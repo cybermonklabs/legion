@@ -20,26 +20,28 @@ import (
 const publicationInfoLimit = 64 << 10
 
 type publicationTrace struct {
-	mu   sync.Mutex
-	last time.Time
+	mu      sync.Mutex
+	last    time.Time
+	written int
 }
 
-func (t *publicationTrace) wrote(at time.Time) {
+func (t *publicationTrace) wrote(at time.Time, written int) {
 	t.mu.Lock()
+	t.written += written
 	if !at.Before(t.last) {
 		t.last = at
 	}
 	t.mu.Unlock()
 }
 
-func (t *publicationTrace) lastSent() *time.Time {
+func (t *publicationTrace) snapshot() (int, *time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.last.IsZero() {
-		return nil
+		return t.written, nil
 	}
 	at := t.last
-	return &at
+	return t.written, &at
 }
 
 type publicationParser struct {
@@ -52,8 +54,8 @@ type publicationParser struct {
 	trailer   int
 }
 
-func (p *publicationParser) add(b []byte) bool {
-	published := false
+func (p *publicationParser) add(b []byte) int {
+	published := 0
 	for len(b) > 0 {
 		if p.remaining > 0 {
 			n := min(uint64(len(b)), p.remaining)
@@ -75,7 +77,9 @@ func (p *publicationParser) add(b []byte) bool {
 			}
 			b = b[1:]
 			p.trailer--
-			published = published || p.trailer == 0
+			if p.trailer == 0 {
+				published++
+			}
 			continue
 		}
 		x := b[0]
@@ -135,22 +139,22 @@ func (c *publicationConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	at := time.Now()
 	if n > 0 {
-		var published bool
+		var published int
 		if c.websocket {
 			published = c.addWebSocket(b[:n])
 		} else {
 			published = c.parser.add(b[:n])
 		}
-		if published {
-			c.trace.wrote(at)
+		if published > 0 {
+			c.trace.wrote(at, published)
 		}
 	}
 	return n, err
 }
 
-func (c *publicationConn) addWebSocket(b []byte) bool {
+func (c *publicationConn) addWebSocket(b []byte) int {
 	const end = "\r\n\r\n"
-	published := false
+	published := 0
 	for len(b) > 0 {
 		if !c.upgraded {
 			x := b[0]
@@ -179,7 +183,7 @@ func (c *publicationConn) addWebSocket(b []byte) bool {
 							unmasked[i] ^= c.wsMask[(c.wsOffset+uint64(i))%4]
 						}
 					}
-					published = c.parser.add(unmasked[:m]) || published
+					published += c.parser.add(unmasked[:m])
 					chunk = chunk[m:]
 					c.wsOffset += uint64(m)
 				}

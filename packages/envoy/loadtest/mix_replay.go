@@ -58,6 +58,7 @@ type mixReplayOptions struct {
 	daemonBrokerTokensFile string
 	schedule               *mixScheduleInput
 	scheduleStart          int
+	planSHA256             string
 	// meanRate sends the whole window at the mean rate of the mix's hour. A load by agents that names a
 	// schedule is refused without that schedule but for this, since the schedule is of the measured
 	// hour's window alone and a step after it has none.
@@ -100,9 +101,9 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		hour:          fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
 		only:          fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
 		createProject: fs.String("mix-create-project", "", "send issue creates to this existing copy project. Empty keeps the saved project spread. Other draws stay unchanged"),
-		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
+		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix, the answers polls among them, at its rate of -mix-hour times r"),
 		share:         fs.Float64("share", 1, mixShareUsage+"; the live sessions, the registered sessions, the open sockets and the schedule's factors stay whole"),
-		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions and the browser and document sockets times s"),
+		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, which share the answers polls out in turn, and the browser and document sockets times s"),
 		registered: fs.Float64("registered-session-multiple", 0, "the sessions that register with the listener times this, in place of s, at most s: each has a consumer of its own on "+
 			"the bus. Every session that writes or that a request names is one of them, but the polls' and the readers are of all; 0, the default, registers all"),
 		rosterSessionsPath: fs.String("roster-sessions", "", "roster-sessions JSON file of added ids, also given to roster-front -sessions; the driver polls and reads as these ids beyond the registered ones"),
@@ -115,7 +116,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),
 	}
-	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: "+mixChangeForms+". "+
+	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: "+mixChangeForms+", which draws a list's project again among those of at most N issues at the copy: N given, or max-bytes over the bytes an issue of one list read before the load. "+
 		"one-project adds a line of its own, beside the mix's, that creates issues in one project of the copy or moves its open issues on the board: the project KEY, or without KEY the one with the most creates. "+
 		"-share multiplies per-hour=<n> and -rate-multiple does not. A run with such a line passes no load at ten times")
 	for _, c := range mixCredentialFiles {
@@ -303,6 +304,7 @@ type mixSetup struct {
 	liveOpens        *mixEntry
 	changes          []mixChange
 	topUp            *mixTopUpRecord
+	redraws          map[string]*mixRedraw
 	oneProject       *mixOneProject
 	leftOut          []mixLeftOut
 	sessions         int
@@ -322,6 +324,7 @@ type mixSetup struct {
 	pin              int
 	credentials      mixCredentials
 	edits            *mixEditWalks
+	callers          *mixCallers
 }
 
 func (s *mixSetup) mode() string {
@@ -409,10 +412,14 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	if s.credentials, err = readMixCredentials(o); err != nil {
 		return nil, err
 	}
-	if err := s.credentialGaps(s.credentials); err != nil {
+	if err := s.validateCredentials(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *mixSetup) validateCredentials() error {
+	return s.credentialGaps(s.credentials)
 }
 
 func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRecord, copySHA string, pools mixPools) (*mixSetup, error) {
@@ -480,6 +487,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		s.opt.rosterIDs = slices.Concat(rec.RegisteredIDs, rec.IDs)
 	}
 	s.changes = changes
+	if err := s.planRedraws(); err != nil {
+		return nil, err
+	}
 	if err := s.planOneProject(); err != nil {
 		return nil, err
 	}

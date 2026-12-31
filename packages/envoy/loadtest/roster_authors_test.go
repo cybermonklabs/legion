@@ -5,11 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-)
 
-const (
-	editCommentMount   = "PATCH /api/v1/comments/{id}"
-	retractResultMount = "POST /api/v1/results/{id}/retract"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 func authoredEntry(mount string, perSecond float64) *mixEntry {
@@ -47,6 +44,18 @@ func TestTheSessionsWithTheMostPlannedWritesToTheirItemsRegisterFirst(t *testing
 	}
 	if want := []string{"popular", "ses-lg-0000", "ses-lg-0001", "ses-lg-0002", "ses-lg-0003"}; !slices.Equal(plan.RegisteredIDs, want) {
 		t.Errorf("a population larger than its authors registers %v, want %v: a daemon's id is no session's", plan.RegisteredIDs, want)
+	}
+}
+
+func TestAnAuthorsWriteOnABrokersTokenRegistersItsAuthor(t *testing.T) {
+	t.Parallel()
+	onBroker := &mixRoute{Peers: mixPeers{Credentials: map[string]mixCount{accesslog.KindBrokerToken: {Requests: 3}, accesslog.KindSharedToken: {Requests: 1}}}}
+	for mount, want := range map[string]float64{editCommentMount: 60, retractResultMount: 60, editAskMount: 15, "POST /api/v1/issues": 0} {
+		e := authoredEntry(mount, 60)
+		e.source = onBroker
+		if got := e.authoredPerSecond(); got != want {
+			t.Errorf("%s sends %g of its 60 a second as an item's author, want %g", mount, got, want)
+		}
 	}
 }
 

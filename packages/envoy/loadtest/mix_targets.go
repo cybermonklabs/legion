@@ -168,7 +168,6 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 const (
 	mixRatingRoute   = "PUT /api/v1/issues/{key}/steps/{id}/rating"
 	mixResultRoute   = "POST /api/v1/issues/{key}/results"
-	mixNoCheck       = "lgm-no-such-check"
 	mixGatedStepSpec = "spec"
 	mixNoGatedStep   = "design"
 	mixNoIssueRole   = "controller"
@@ -280,6 +279,7 @@ func nextPlan(t mixTarget, uses int, nonce int64) mixTarget {
 		body["version"] = heldNumber(held, workflowstore.AttributeVersion) + 1 + uses
 	default:
 		t.id = copyReplicaID(mixRunID(t.source, nonce, uses), t.replica)
+		t.generated = &mixTarget{id: t.id, source: mixRunID(t.source, nonce, uses), replica: t.replica}
 		body["generation"] = heldNumber(held, workflowstore.AttributeGeneration) + 1 + uses
 	}
 	t.body = body
@@ -302,6 +302,7 @@ func nextStepRun(t mixTarget, uses int, nonce int64) mixTarget {
 	}
 	body := stepIdentity(held)
 	t.id = copyReplicaID(mixRunID(t.source, nonce, uses/2), t.replica)
+	t.generated = &mixTarget{id: t.id, source: mixRunID(t.source, nonce, uses/2), replica: t.replica}
 	if uses%2 == 0 {
 		body["started_at"] = now
 	} else {
@@ -342,7 +343,7 @@ func nextResult(t mixTarget, uses int, nonce int64) mixTarget {
 		body["negative_control"] = recorded.NegativeControl
 	}
 	if t.refused {
-		body["check"] = mixNoCheck
+		body["check"] = ""
 	}
 	t.body = body
 	return t
@@ -401,19 +402,29 @@ func entryCorrelationOf(method, route string) mixCorrelation {
 	return mixCorrelationOf(route, mixReadQueries[method+" "+route])
 }
 
+func (s *mixSetup) callerSpec(spec mixTargetSpec, caller, credential string) (_ mixTargetSpec, person bool) {
+	person = caller == mixPersonKind || caller == accesslog.KindToken
+	spec.writerUnproven = !person && credential != accesslog.KindBrokerToken
+	spec.personalToken = credential == accesslog.KindToken
+	spec.caller = caller
+	spec.writerBound = credential == accesslog.KindBrokerToken
+	spec.noRefusal = spec.noRefusal || (spec.overridden && credential == accesslog.KindToken)
+	if caller == accesslog.KindToken {
+		spec.person = s.pools.personalOwner
+	}
+	return spec, person
+}
+
+// writtenByItsAuthor tells whether the mount changes an item that its author alone may change.
+func writtenByItsAuthor(mount string) bool {
+	spec := mixTargetSpecs[mount]
+	return spec.authored && !spec.anyWriter
+}
+
 func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, req *mixRequest) (*mixTarget, map[string]string, map[string]string, int, string) {
 	s := d.s
 	mount := e.Method + " " + e.Route
-	spec := mixTargetSpecs[mount]
-	person := req.caller == mixPersonKind || req.caller == accesslog.KindToken
-	spec.writerUnproven = !person && req.credential != accesslog.KindBrokerToken
-	spec.personalToken = req.credential == accesslog.KindToken
-	spec.caller = req.caller
-	spec.writerBound = req.credential == accesslog.KindBrokerToken
-	spec.noRefusal = spec.noRefusal || (spec.overridden && req.credential == accesslog.KindToken)
-	if req.caller == accesslog.KindToken {
-		spec.person = s.pools.personalOwner
-	}
+	spec, person := s.callerSpec(mixTargetSpecs[mount], req.caller, req.credential)
 	drawn := func(t mixTarget, source string, remapped int) (*mixTarget, map[string]string, map[string]string, int, string) {
 		vals, srcs := map[string]string{}, map[string]string{}
 		if spec.hole != "" {

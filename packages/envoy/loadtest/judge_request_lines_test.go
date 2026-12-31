@@ -42,7 +42,8 @@ func judgedSearchRun(t *testing.T, run searchRun) (judgeInput, []measure) {
 		first[key], last[key] = 0, v
 	}
 	writeJudgeStepJSON(t, dir, judgeProcessesFile, judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{
-		{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}}})
+		{At: winStart, CompletedAt: winStart, Series: first},
+		{At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: last}}})
 	n := int64(run.requests)
 	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{MixSHA256: "mixsha", CorpusMultiple: 10, RateMultiple: 1, SessionMultiple: 1,
 		Entries: []mixEntryRecord{{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
@@ -211,7 +212,7 @@ func TestTheServersLinesCountTheSearchesTheDriverCounts(t *testing.T) {
 				mr.windowAgent = mixWindowAgent(nonce)
 				recs := newCollector[reqRec](16)
 				for range n {
-					mr.send(context.Background(), a, mixRequest{entry: search, method: "GET", path: "/api/v1/search"}, in, recs)
+					mr.send(context.Background(), a, mixRequest{entry: search, method: "GET", path: "/api/v1/search"}, in, &requestLoad{recs: recs})
 				}
 				return mr.record(recs.snapshot(), nil, nil, mixSocketCounts{})
 			}

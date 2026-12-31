@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, mix_day, legion_sample, identity_no_record, file_store_no_record, file_store_why, stand_in_args, other_stand_in_args, embed_args, replay_mix_file, cloudsql_args, copy_args and commit_ok, and its replay_mix_setup sets run
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, public_projects, mix_day, legion_sample, identity_no_record, file_store_no_record, file_store_why, stand_in_args, other_stand_in_args, embed_args, replay_mix_file, cloudsql_args, copy_args and commit_ok, and its replay_mix_setup sets run
 
 stand_ins_samples() {
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s request lines of the routes that call the broker", "lines": [' \
@@ -20,7 +20,14 @@ part_stand_ins() {
 
 local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
 local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
-local start token dispatch want bad flags broker_token
+local start token dispatch want bad flags broker_token delays=$tmp/query-delays no_record="--embed-no-record none --stub-embed-latency 250ms --stub-embed-documents-latency 100ms"
+printf '%s\n' 0 180000 9123456789 >"$delays"
+: >"$delays-none"
+echo pairs >"$delays-title"
+printf '%s\n' 180000 pairs >"$delays-late-title"
+printf '%s\n' pairs 180000 1.5 >"$delays-fraction"
+printf '%s\n' -5 >"$delays-negative"
+printf '180000\n\n9123456789\n' >"$delays-blank"
 local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
 local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 stand_ins_samples
@@ -118,8 +125,15 @@ grep -qE -- "^-n $ns cp $run_dir/steps/si/stand-ins.json [^ ]+:/work/steps/si/st
   fail "replay-mix did not put stand-ins.json into the runner's step directory"
 grep -qE '^si [^ ]+ .* stand-ins\.json( |$)' "$fake/job-files-runs" || fail "replay-mix did not ship stand-ins.json with the step's files: $(cat "$fake/job-files-runs")"
 FAKE_SERVED_NO_ABANDONED=stub-broker \
-  run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+  run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" --embed-query-delays "$delays"
 ((RC == 0)) || fail "replay-mix with a stand-in that counts no abandoned call exited $RC: $(cat "$tmp/out")"
+start=$(grep '^stub-embed-sn ' "$fake/runner-starts") || fail "replay-mix --embed-query-delays started no stub embedder"
+{ [[ $start == *" -documents-latency 100ms -query-delays /work/stub-embed/sn/query-delays.txt -key-file "* ]] &&
+  grep -qE -- "^-n $ns cp $delays [^ ]+:/work/stub-embed/sn/query-delays.txt " "$fake/kubectl.log"; } ||
+  fail "the stub embedder does not draw from --embed-query-delays, or the file did not reach the runner: $start"
+jq -e --arg sha "$(sha256sum "$delays" | cut -d' ' -f1)" '.embed.query_delays == {sha256: $sha, lines: 3}' "$run_dir/steps/sn/stand-ins.json" >/dev/null ||
+  fail "the step's stand-ins.json does not name --embed-query-delays by its SHA-256 and its lines: $(jq -c .embed "$run_dir/steps/sn/stand-ins.json" 2>/dev/null)"
+! grep -qF 9123456789 "$run_dir/state.json" "$run_dir/steps/sn/stand-ins.json" || fail "a record of the stub embedder holds --embed-query-delays' times"
 jq -e '.secrets_broker.served == {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} and .chat.served.alive == true' "$run_dir/steps/sn/stand-ins.json" >/dev/null ||
   fail "a stand-in that answered no abandoned count read as alive in stand-ins.json: $(jq -c '{secrets_broker, chat}' "$run_dir/steps/sn/stand-ins.json" 2>/dev/null)"
 run_cluster replay-mix --namespace "$ns" se --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-sample "$embed_sample" \
@@ -140,6 +154,14 @@ for bad in "|give --embed-sample FILE, a sample of production's record of the na
   "--embed-sample $embed_sample --stub-embed-latency 250ms|--stub-embed-latency is the stub embedder's fallback where production's record lacks the day" \
   "--embed-no-record none --stub-embed-latency 250ms|--stub-embed-documents-latency <duration> is required" \
   "--embed-no-record none --stub-embed-latency 250ms --stub-embed-documents-latency 0s|--stub-embed-documents-latency '0s' is not a whole number of ms or s above 0" \
+  "--embed-sample $embed_sample --stub-embed-documents-latency 100ms --embed-query-delays $delays|--embed-query-delays is for a stub embedder with a stated answer time (--embed-no-record), and --embed-sample was given" \
+  "$no_record --embed-query-delays $delays-absent|--embed-query-delays '$delays-absent' is not a file" \
+  "$no_record --embed-query-delays $delays-none|--embed-query-delays '$delays-none' holds no line of a time" \
+  "$no_record --embed-query-delays $delays-title|--embed-query-delays '$delays-title' holds no line of a time" \
+  "$no_record --embed-query-delays $delays-late-title|--embed-query-delays '$delays-late-title' line 2, 'pairs', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-fraction|--embed-query-delays '$delays-fraction' line 3, '1.5', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-negative|--embed-query-delays '$delays-negative' line 1, '-5', is no whole number of microseconds" \
+  "$no_record --embed-query-delays $delays-blank|--embed-query-delays '$delays-blank' line 2, '', is no whole number of microseconds" \
   "--embed-sample $utc_sample --stub-embed-documents-latency 100ms|--embed-sample '$utc_sample' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster replay-mix --namespace "$ns" sx --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m ${flags[@]+"${flags[@]}"}
@@ -277,6 +299,12 @@ done
 pass "a stand-in that never serves stops up before the copy's Dispatch starts; a stand-in given neither a sample nor the no-record words, or both, a sample that is no file, over 1 MiB or refused by loadgen, words a manifest cannot carry, and a merge window's flags beside no fake are refused by name before the lock"
 }
 
+# copy_dispatch_applied: the line of applies-ok.log that first places an object of the copy's
+# Dispatch. dispatch-listener is the run's own listener, which no person signs in to.
+copy_dispatch_applied() {
+  awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(Service|Deployment)\/dispatch(-[^ ]+)?$/ && $i !~ /\/dispatch-listener$/) { print NR; exit } }' "$fake/applies-ok.log" 2>/dev/null || true
+}
+
 part_sign_in() {
 
 local sample=$tmp/identity-sample.json big=$tmp/identity-sample-big.json start secret dispatch runner_doc want stub_at dispatch_at scale_at aliased bad flags
@@ -331,7 +359,7 @@ for want in "- name: LOADTEST_SIGN_IN_ISSUER|  value: https://127.0.0.1:8445" '-
     fail "the runner does not sign its people in with ${want%%|*} ${want#*|}: $(grep -A1 LOADTEST_SIGN_IN <<<"$runner_doc")"
 done
 stub_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/stub-identity") { print NR; exit } }' "$fake/applies-ok.log")
-dispatch_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(Service|Deployment)\/dispatch(-[^ ]+)?$/ && $i !~ /\/dispatch-listener$/) { print NR; exit } }' "$fake/applies-ok.log")
+dispatch_at=$(copy_dispatch_applied)
 { [ -n "$stub_at" ] && [ -n "$dispatch_at" ] && ((stub_at < dispatch_at)); } ||
   fail "up applied a Dispatch object before a separate apply of Service stub-identity: $(cat "$fake/applies-ok.log")"
 stub_at=$(grep -n -m1 'cat /work/stub-identity/cert.pem' "$fake/kubectl.log" | cut -d: -f1)
@@ -368,7 +396,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-sign-in-no-ip
 FAKE_STUB_IDENTITY_IP=None run_cluster up "${up_args[@]}" "${identity_no_record[@]}" --dispatch-commit "$commit_ok"
 { ((RC != 0)) && grep -qF "Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: 'None'" "$tmp/out"; } ||
   fail "up went on, or stopped otherwise, with Service stub-identity holding no cluster IP: exit $RC: $(tail -n 3 "$tmp/out")"
-! grep -oE '(Service|Deployment)/dispatch[^ ]*' "$fake/applies-ok.log" 2>/dev/null | grep -qv '/dispatch-listener$' || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
+[ -z "$(copy_dispatch_applied)" ] || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
 pass "up places Service stub-identity before any Dispatch render and keeps its cluster IP, which each Dispatch Deployment's pods alone resolve accounts.google.com to; it starts loadgen stub-identity in the runner for the copy's client and domain with the run's client secret by file, before the copy's Dispatch, its certificate in ConfigMap stub-identity-cert beside stub-chat's in SSL_CERT_DIR; the copy's Dispatch takes production's DISPATCH_SIGNIN_* settings and no header identity, the runner signs its people in through the stand-in, the stand-in answers on --identity-sample or, with --identity-no-record, after loadgen's fallback for its words; neither or both, a sample over 1 MiB or refused by loadgen, and a Service with no cluster IP, are refused"
 }
 
@@ -493,28 +521,80 @@ pass "up starts loadgen stub-file-store in the runner on every run before the co
 }
 
 part_session_list() {
-local start dispatch
+local start applied_at scale_at reuse_file=$tmp/session-list-copy.json kept=$tmp/session-list-kept.json
 replay_mix_setup "$tmp/root-session-list"
+dispatch_calls() { grep -A1 -- '- name: ENVOY_URL$' <<<"$(doc_of Deployment dispatch)" | grep -qF "http://$1.$ns.svc:9020"; }
+embedder_runs() {
+  jq '.stub_embed_job = "stub-embed-seed"' "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+}
 run_cluster replay-mix --namespace "$ns" plain --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "plain replay failed: $(cat "$tmp/out")"
-dispatch=$(doc_of Deployment dispatch)
-grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://dispatch-listener.$ns.svc:9020" ||
-  fail "a replay that registers all sessions does not call Dispatch's own listener"
+dispatch_calls dispatch-listener || fail "a replay that registers all sessions does not call Dispatch's own listener"
 ! grep -q '^session-list-' "$fake/runner-starts" || fail "a replay that registers all sessions started the front"
 run_cluster replay-mix --namespace "$ns" padded --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "padded replay failed: $(cat "$tmp/out")"
-dispatch=$(doc_of Deployment dispatch)
-grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://session-list.$ns.svc:9020" ||
-  fail "Dispatch does not call session-list"
+dispatch_calls session-list || fail "Dispatch does not call session-list"
 start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front was not started"
 [[ $start == *" -upstream http://dispatch-listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* && $start != *" -upstream http://listener.$ns.svc:9020 "* ]] ||
   fail "the front does not call Dispatch's own listener with the shared ids: $start"
 start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
 [[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
   fail "the driver does not keep the real listener and the front's id file: $start"
-jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and .traffic.writes.registered_sender == 17 and .traffic.writes.daemon_writes == 3 and (has("ids") | not) and (has("registered_ids") | not)' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
-  fail "stand-ins.json does not state the population, shortfall, registry lookup and write classes"
+jq -e '.session_list | .answer_time == "listener" and .served.alive == true and .served.answered > 0
+  and (.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and .traffic.writes.registered_sender == 17 and .traffic.writes.daemon_writes == 3 and (has("ids") | not) and (has("registered_ids") | not))' \
+  "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not state the population, shortfall, registry lookup, write classes and what the front served: $(jq -c .session_list "$run_dir/steps/padded/stand-ins.json")"
+
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
+((RC == 0)) || fail "start after a window behind session-list exited $RC: $(cat "$tmp/out")"
+applied_at=$(awk -v b="$base" 'NR > b && / apply / { n = NR } END { print n }' "$fake/kubectl.log") scale_at=$(rline 'scale deployment dispatch --replicas 1')
+{ dispatch_calls dispatch-listener && [ -n "$applied_at" ] && [ -n "$scale_at" ] && ((applied_at < scale_at)); } ||
+  fail "a start between windows does not put Dispatch back on its own listener before it scales it up (apply ${applied_at:-none}, scale ${scale_at:-none})"
+jq -e '.session_list == null and .session_list_job == "session-list-padded"' "$run_dir/state.json" >/dev/null ||
+  fail "a start between windows does not drop the session list, or loses the job whose port the next front needs: $(jq -c '{session_list, session_list_job}' "$run_dir/state.json")"
+
+embedder_runs
+FAKE_SESSION_REGISTRY_FAIL=1 run_cluster replay-mix --namespace "$ns" again --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a padded replay beside a running embedder failed: $(cat "$tmp/out")"
+dispatch_calls session-list || fail "a replay whose embedder already runs did not roll Dispatch to session-list"
+grep -qxF session-list-padded "$fake/runner-stops" || fail "a second front started while the first held its port: $(cat "$fake/runner-stops")"
+jq -e '.session_list.sessions.added_registry_live == false' "$run_dir/steps/again/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not say that no added session was read live: $(jq -c .session_list "$run_dir/steps/again/stand-ins.json")"
+embedder_runs
+run_cluster replay-mix --namespace "$ns" all --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a replay of all sessions after a padded one failed: $(cat "$tmp/out")"
+{ dispatch_calls dispatch-listener && jq -e 'has("session_list") | not' "$run_dir/steps/all/stand-ins.json" >/dev/null; } ||
+  fail "a replay that registers all sessions keeps the front of the replay before it: $(jq -c .session_list "$run_dir/steps/all/stand-ins.json")"
+
+FAKE_STAND_IN_DOWN=session-list run_cluster replay-mix --namespace "$ns" down --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF 'replay-mix down: the session-list stand-in did not serve within' "$tmp/out" && ! grep -q '^replay-mix-down ' "$fake/runner-starts"; } ||
+  fail "a replay went on past a front that never served: exit $RC: $(tail -n 3 "$tmp/out")"
+jq -e '.session_list_job == "session-list-down"' "$run_dir/state.json" >/dev/null || fail "state.json does not name the front that never served, so the next one cannot stop it"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
-pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids; registering all calls dispatch-listener directly"
+
+mkdir -p "$tmp/root-session-list-kept"
+echo '{}' >"$tmp/root-session-list-kept/state.json"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=tenfold NS=$ns LOADTEST_TENFOLD_STEP=window RUN_DIR=$tmp/root-session-list-kept STATE=$tmp/root-session-list-kept/state.json OPT=() MIX_CHANGES=()
+  # shellcheck disable=SC2329 # session_list_start calls each by name
+  {
+    copy_is_ours() { :; }
+    copy_detached() { :; }
+    apply_manifest() { :; }
+    runner_start() { :; }
+    runner_exec() { echo '{"registered": 1, "added": 2, "ids": ["a", "b"]}'; }
+    run_state_keep() { cp -- "$STATE" "$kept"; }
+    stand_in_wait() { [ -s "$kept" ] || die "the kept state does not name the front before it serves"; }
+  }
+  session_list_start held /work/steps/held/mix.json 12.5 peak fewer
+) || fail "a held run's front started before the state that a take-over reads named it"
+jq -e '.session_list.sessions.added == 2 and .session_list_job == "session-list-held"' "$kept" >/dev/null ||
+  fail "the kept state of a held run does not name the front that Dispatch calls: $(cat "$kept")"
+pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids, also where the embedder already runs; registering all calls dispatch-listener directly; a start between windows puts Dispatch back on dispatch-listener before it scales up; a new front first stops the one before it, one that never serves stops the replay, and a held run keeps the front's name for a take-over"
 }

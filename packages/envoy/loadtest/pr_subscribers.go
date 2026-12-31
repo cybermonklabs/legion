@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,6 +115,7 @@ type prSubscriberRecord struct {
 	Session      string         `json:"session"`
 	Replica      int            `json:"replica"`
 	PullRequests []prSubscribed `json:"pull_requests"`
+	Topics       []string       `json:"topics,omitempty"`
 }
 
 type prSubscribed struct {
@@ -174,20 +176,22 @@ type prSubscriberSessions struct {
 	reg *registrar
 }
 
-func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerclient.Client, sessions []prSubscriberRecord) (*prSubscriberSessions, error) {
+func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerclient.Client, sessions []prSubscriberRecord,
+	taken func(relayFrameRec, contracts.Envelope, []byte)) (*prSubscriberSessions, error) {
 	nc, err := nats.Connect(natsURL, nats.Name("loadgen-pr-subscribers"), nats.MaxReconnects(-1))
 	if err != nil {
 		return nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
 	}
 	ns := &natsSessions{conns: []*nats.Conn{nc}, receipts: newCollector[receipt](1 << 10),
 		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}, relay: newRelaySessions(len(sessions), 1, os.Getenv("LOADTEST_NO_RESUME") == "1")}
+	ns.relay.taken = taken
 	p := &prSubscriberSessions{ns: ns, reg: &registrar{listener: listener, bodies: make([]listenerwire.SubscribeRequest, len(sessions)), relay: ns.relay}}
 	for i, s := range sessions {
 		if _, err := nc.Subscribe(bus.DeliverSubject(s.Session), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(s.Session), 0)); err != nil {
 			p.close()
 			return nil, err
 		}
-		var topics []string
+		topics := slices.Clone(s.Topics)
 		for _, pr := range s.PullRequests {
 			topics = append(topics, prSubscriptionTopics(pr)...)
 		}
@@ -322,7 +326,7 @@ func runPRSubscribers(args []string) error {
 		defer cancel()
 	}
 	listener := newListenerClient(*listenerURL, token, &http.Client{Timeout: 10 * time.Second})
-	subscribers, err := startPRSubscribers(ctx, *natsURL, listener, sessions)
+	subscribers, err := startPRSubscribers(ctx, *natsURL, listener, sessions, nil)
 	if err != nil {
 		return err
 	}

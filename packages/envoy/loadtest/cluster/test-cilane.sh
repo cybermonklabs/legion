@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets cluster, tmp, ns, fake, here, embed_args, up_args, replay_mix_file, cloudsql_args, copy_args, dsn_sentinel_env, replay_fast_sleep, public_projects and commit_ok, and its pod_up and replay_mix_setup set run and run_dir
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets cluster, tmp, ns, fake, here, embed_args, production_args, up_args, replay_mix_file, cloudsql_args, copy_args, dsn_sentinel_env, replay_fast_sleep, public_projects and commit_ok, and its pod_up and replay_mix_setup set run and run_dir
 
 ci_lane_hooked() {
   local pace=packages/envoy/cmd/dispatch/ci_backfill_pace.go
@@ -41,6 +41,11 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 
 pod_up "$tmp/root-ci-lane" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
 ci_lane_hooked "$commit_ok"
+run_cluster run-job "${production_args[@]}" --name ci-lane-hooked --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve
+{ ((RC == 0)) && jq -e '[.items[] | select(.kind == "Job")] | length == 1' "$tmp/out" >/dev/null &&
+  jq -e '[.items[] | select(.kind == "ConfigMap") | .data | has("ci-backfill-check")] | any | not' "$tmp/out" >/dev/null; } ||
+  fail "run-job refused the selected build's spacing hook without a separate backfill image: exit $RC: $(cat "$tmp/out")"
 export FAKE_FAST_SLEEP=$replay_fast_sleep
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_CI_LANE='f|2|suspend|f' run_cluster replay-mix --namespace "$ns" lane1 "${lane_args[@]}" --ci-lane serve
@@ -57,12 +62,12 @@ hooked=$(awk -v b="$base" 'NR > b && /DISPATCH_TEST_/' "$fake/kubectl.log")
   "PUT -H Content-Type: application/json --data {\"core\":250000} http://github-fake.$ns.svc:9022/_githubfake/limits" \
   "DELETE http://github-fake.$ns.svc:9022/_githubfake/limits")" ] ||
   fail "the switch did not stamp the fake's CI as made, raise the fake's core limit to 250000 and lower it back, once each: $(cat "$fake/github-fake-admin" 2>/dev/null)"
-grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X PUT " "$fake/kubectl.log" ||
+grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X PUT " "$fake/kubectl.log" ||
   fail "the fake's core limit was not raised from the copy's Dispatch pod: $(grep -F '_githubfake' "$fake/kubectl.log")"
 grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- /usr/local/bin/envoy-dispatch ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "$fake/kubectl.log" ||
   fail "ci-lane activate did not run in the copy's Dispatch pod: $(grep -F 'ci-lane activate' "$fake/kubectl.log")"
 # shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
-grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- sh -c b=\$1;" "$fake/kubectl.log" ||
+grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- sh -c b=\$1;" "$fake/kubectl.log" ||
   fail "a build that takes the spacing hook did not run its backfill in its own Dispatch pod: $(grep -F 'sh -c b=$1' "$fake/kubectl.log")"
 [ ! -s "$fake/ci-backfill-pod.log" ] || fail "a build that takes the spacing hook made a backfill pod of its own: $(cat "$fake/ci-backfill-pod.log")"
 activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls")
@@ -140,7 +145,7 @@ pass "replay-mix --ci-lane serve refuses another value before any kubectl call, 
 
 part_ci_lane_failures() {
 
-local fimg lane_args lane activate backfill serve read_at run_at hooked made_at up_at back_at polled streams claim healthz_at bound_at folded_at other
+local fimg lane_args lane activate backfill serve read_at run_at hooked made_at up_at back_at polled streams claim healthz_at bound_at folded_at other case_ name fault want
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
 export "${dsn_sentinel_env[@]}"
@@ -161,7 +166,24 @@ polled=$(awk -v b="$base" 'NR > b && index($0, ".rc\" 2>/dev/null") { n = NR } E
   ((backfill < polled && polled < back_at)); } ||
   fail "the fake's core limit was not lowered back once a backfill that failed ended (backfill ${backfill:-none}, last poll ${polled:-none}): $(cat "$fake/github-fake-admin" 2>/dev/null)"
 ! grep -q '^replay-mix-lane4 ' "$fake/runner-starts" || fail "replay-mix started its replay after a backfill that exited 1"
+{ grep -qF 'ci-backfill --steady-hour acme=0 ' "$tmp/out" && grep -qF 'ci-backfill: head whole before read: acme/widgets' "$tmp/out"; } ||
+  fail "replay-mix did not print the backfill's owners and the end of its log: $(tail -n 3 "$tmp/out")"
 ci_lane_restored lane4 "$back_at"
+
+identity_state '.from_snapshot = "copy-1"'
+for case_ in "lane4-dump|FAKE_CI_BACKFILL_RC=1|envoy-dispatch ci-backfill exited 1: class unclassified, stage replay-mix, image " \
+  "lane7-dump|FAKE_CI_LANE_MODE_BY_WINDOW=f|window every hour; an owner: reading 0, limit 15000, allowance 6000"; do
+  IFS='|' read -r name fault want <<<"$case_"
+  ci_lane_clear
+  (
+    export FAKE_CI_LANE='f|2|suspend|f' "${fault?}"
+    run_cluster replay-mix --namespace "$ns" "$name" "${lane_args[@]}" --ci-lane serve
+    { ((RC != 0)) && grep -qF -- '--steady-hour <owner>=0 for each of 2 owners' "$tmp/out" && grep -qF -- "$want" "$tmp/out"; } ||
+      fail "on a dump's database replay-mix under $fault exited $RC without '$want': $(tail -n 3 "$tmp/out")"
+    ! grep -qE 'acme(=0|/widgets|: reading)' "$tmp/out" || fail "on a dump's database replay-mix prints an owner or a repository of the backfill: $(grep -F acme "$tmp/out")"
+  )
+done
+identity_state 'del(.from_snapshot)'
 
 ci_lane_clear
 FAKE_CI_LANE='f|2|suspend|f' FAKE_GITHUB_FAKE_LIMITS_FAIL=1 run_cluster replay-mix --namespace "$ns" lane5 "${lane_args[@]}" --ci-lane serve
@@ -300,9 +322,14 @@ ci_lane_backfill_setup "$tmp/root-ci-lane-pod"
 
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" nohook "${lane_args[@]}" --ci-lane serve
-{ ((RC != 0)) && grep -qF "replay-mix: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out"; } ||
-  fail "replay-mix --ci-lane serve on a measured build without the spacing hook went on with no --ci-backfill-commit: exit $RC: $(tail -n 3 "$tmp/out")"
-ci_lane_untouched nohook || fail "replay-mix switched something before refusing a measured build without the spacing hook"
+{ ((RC != 0)) && grep -qF "replay-mix: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out" &&
+  ci_lane_untouched nohook; } ||
+  fail "replay-mix started load, changed the lane or omitted the measured commit and setting when refusing an unsupported build: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster run-job "${production_args[@]}" --name ci-lane-nohook --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve
+{ ((RC != 0)) && grep -qF "run-job: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out" &&
+  ! grep -q '"kind"' "$tmp/out"; } ||
+  fail "run-job printed a manifest for a measured build without the spacing hook: exit $RC: $(cat "$tmp/out")"
 
 for case in "$branch $commit_ok|$commit_ok|$extra|replay-mix: --ci-backfill-commit $extra changes, beside the spacing hook's files, the measured build $commit_ok's packages/envoy/cmd/dispatch/main.go," \
   "$branch $commit_ok|$commit_ok|$orphan|replay-mix: --ci-backfill-commit $orphan's parents are '$head', not the measured build $commit_ok alone" \
@@ -329,9 +356,9 @@ printf '%s\n' "$commit_ok" >"$fake/git-main-ref"
 ci_lane_clear
 FAKE_CI_LANE='t|3|activate|t' run_cluster replay-mix --namespace "$ns" restored "${lane_args[@]}"
 { ((RC != 0)) && grep -qF "replay-mix restored: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out" &&
-  grep -qF "replay-mix restored: the CI lane: the copy serves the CI lane as restored" "$tmp/out"; } ||
-  fail "replay-mix switched a copy that serves the lane as restored with a measured build without the spacing hook and no --ci-backfill-commit: exit $RC: $(tail -n 3 "$tmp/out")"
-ci_lane_untouched restored || fail "replay-mix switched something of a copy served as restored before its hook check refused it"
+  grep -qF "replay-mix restored: the CI lane: the copy serves the CI lane as restored" "$tmp/out" &&
+  ci_lane_untouched restored; } ||
+  fail "replay-mix started load, changed the restored serving lane or omitted the measured commit and setting when refusing an unsupported build: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the backfill check's runs exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --ci-lane serve refuses, before anything, a measured build whose ci-backfill reads no spacing hook unless --ci-backfill-commit names a backfill commit; it refuses one, naming why, whose diff from the measured build holds a file beside the hook's, whose parent is not the measured build, whose hook file is not the checkout's head's, or whose measured build is not the main commit the head last merged, the parent of the head's last merge on its first-parent line that refs/remotes/origin/main holds; it refuses, naming why, a head with no merge, a last merge of more than two parents, one neither of whose parents the ref holds (a stale ref among them), one both of whose parents it holds, and a store with no ref; a copy that serves the lane as restored takes the same check, refused with no backfill commit"
@@ -356,7 +383,7 @@ created=$(awk '$1 == "create" { print $2; exit }' "$fake/ci-backfill-pod.log") d
 suspend=$(awk '$3 == "suspend" { print $1; exit }' "$fake/ci-lane-calls")
 activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls") serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
 # shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
-backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs") exec_at=$(rline 'exec ci-backfill -c envoy-dispatch -- sh -c b=$1;')
+backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs") exec_at=$(rline 'exec -i ci-backfill -c envoy-dispatch -- sh -c b=$1;')
 { [ -n "$suspend" ] && [ -n "$created" ] && [ -n "$deleted" ] && [ -n "$exec_at" ] &&
   ((suspend < created && created < activate && activate < exec_at && exec_at <= backfill && backfill < deleted && deleted < serve)); } ||
   fail "the restored copy's switch did not suspend, then run the backfill in its own pod, made before the activation and deleted after the backfill and before the serve (kubectl.log lines: suspend ${suspend:-none}, created ${created:-none}, activate $activate, exec ${exec_at:-none}, backfill $backfill, deleted ${deleted:-none}, serve $serve)"
@@ -387,7 +414,7 @@ FAKE_UNPUBLISHED_COMMIT="$bf test-$bf" FAKE_CI_LANE='t|3|activate|t' run_cluster
   fail "replay-mix --ci-backfill-commit of a commit with neither image went on, or did not name the candidate image envoy:test-<sha> to publish: exit $RC: $(tail -n 3 "$tmp/out")"
 ci_lane_untouched nocand || fail "replay-mix switched the lane, made the backfill pod or started its replay with no image of the backfill commit"
 
-run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+run_cluster run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
   tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$bf" --ci-backfill-image "$pod_image" \
   --webhook-no-record $'one line\n--ci-lane\nserve'
 ((RC == 0)) || fail "run-job with --ci-backfill-commit exited $RC: $(tail -n 3 "$tmp/out")"
@@ -399,28 +426,28 @@ jq -e --arg h "$head" --arg b "$bf" --arg m "$commit_ok" --arg i "$pod_image" '(
       and index(["one line\n--ci-lane\nserve"]) != null and (map(select(. == "--ci-lane")) | length == 1))' <<<"$job" >/dev/null ||
   fail "run-job did not carry its check of the backfill commit into the Job's ConfigMap and args, or split a value at its newlines into args: $job"
 set +e
-FAKE_UNPUBLISHED_COMMIT=$bf bash "$cluster" run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+FAKE_UNPUBLISHED_COMMIT=$bf bash "$cluster" run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
   tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$bf" --ci-backfill-image "$cand_image" >"$tmp/out" 2>"$tmp/err"
 RC=$?
 set -e
 { ((RC == 0)) && jq -e --arg i "$cand_image" '.items[] | select(.kind == "ConfigMap") | .data["ci-backfill-check"] | fromjson | .image == $i' "$tmp/out" >/dev/null &&
   grep -qxF "cluster.sh: image 'ghcr.io/cybermonklabs/legion/envoy:$bf' does not resolve: ghcr.io holds no manifest for it" "$tmp/err"; } ||
   fail "run-job did not take --ci-backfill-image of a backfill commit published as envoy:test-<sha> alone, after trying envoy:<sha> first: exit $RC: $(cat "$tmp/err")"
-FAKE_UNPUBLISHED_COMMIT=$bf run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+FAKE_UNPUBLISHED_COMMIT=$bf run_cluster run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
   tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$bf" --ci-backfill-image "$pod_image"
 { ((RC != 0)) && grep -qF "run-job: --ci-backfill-image '$pod_image' is not backfill commit $bf's image $cand_image" "$tmp/out" && ! grep -q '"kind"' "$tmp/out"; } ||
   fail "run-job took a --ci-backfill-image whose digest is not that of the backfill commit's published image: exit $RC: $(tail -n 3 "$tmp/out")"
 for case in "$(printf 'ghcr.io/cybermonklabs/legion/envoy@sha256:%s' "$(image_digest_of "$head")")|$bf|run-job: --ci-backfill-image 'ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$head")' is not backfill commit $bf's image $pod_image" \
   "$pod_image|$extra|run-job: --ci-backfill-commit $extra changes, beside the spacing hook's files, the measured build $commit_ok's packages/envoy/cmd/dispatch/main.go,"; do
   IFS='|' read -r file check job <<<"$case"
-  run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  run_cluster run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
     tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$check" --ci-backfill-image "$file"
   { ((RC != 0)) && grep -qF -- "$job" "$tmp/out" && ! grep -q '"kind"' "$tmp/out"; } ||
     fail "run-job printed a Job for backfill commit $check with --ci-backfill-image $file: exit $RC: $(tail -n 3 "$tmp/out")"
 done
 for case in "--ci-lane|--ci-lane serve" "--ci-backfill-commit|--ci-backfill-commit $bf --ci-backfill-image $pod_image"; do
   read -r -a flags <<<"${case#*|}"
-  run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  run_cluster run-job "${production_args[@]}" --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
     tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" "${flags[@]}" --webhook-no-record "${case%%|*}"
   { ((RC != 0)) && grep -qF -- "run-job: ${case%%|*} appears twice in the cluster.sh args; cluster.sh takes one as the flag and another as a flag's value, or refuses it given twice, so run-job cannot tell which to check; give it once; no manifest was printed" "$tmp/out" &&
     ! grep -q '"kind"' "$tmp/out"; } ||

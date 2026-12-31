@@ -155,7 +155,7 @@ func TestReplayFedRetrosKeepTheirLogicalReplicaFamilies(t *testing.T) {
 	t.Parallel()
 	feeds := newMixTargetPool(true, nil)
 	steps := newMixTargetPool(true, nil)
-	s := &mixSetup{copy: copyRecord{Multiple: 2}, pools: mixPools{targets: map[string]*mixTargetPool{mixRatingRoute: feeds}}}
+	s := &mixSetup{copy: copyRecord{Multiple: 2}, pools: mixPools{dry: true, targets: map[string]*mixTargetPool{mixRatingRoute: feeds}}}
 	d := &mixDrawer{s: s, nonce: 7159}
 	for _, family := range []string{"A", "B"} {
 		for k := range 2 {
@@ -169,7 +169,9 @@ func TestReplayFedRetrosKeepTheirLogicalReplicaFamilies(t *testing.T) {
 			if ended.landed == nil {
 				t.Fatal("an ended retro did not feed the rating pool")
 			}
-			ended.landed()
+			if err := ended.landed(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if len(feeds.sources.list) != 2 {
@@ -230,11 +232,11 @@ func TestReplayMissingRefusalDoesNotSpendSuccess(t *testing.T) {
 
 func TestReplayMissingAuthorKindStaysUnsent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
-	if _, err := c.database.Pool.Exec(context.Background(), `update comments set deleted_at = now() where author->>'kind' in ('user', 'person')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, caller := range []string{mixPersonKind, accesslog.KindBrokerToken} {
+	for caller, kinds := range map[string][]string{mixPersonKind: {"user", "person"}, accesslog.KindBrokerToken: {accesslog.KindSession}} {
+		c := writeTargetCopy(t)
+		if _, err := c.database.Pool.Exec(context.Background(), `update comments set deleted_at = now() where author->>'kind' = any($1::text[])`, kinds); err != nil {
+			t.Fatal(err)
+		}
 		route := targetRoute("PATCH /api/v1/comments/{id}", caller, landing)
 		if caller == accesslog.KindBrokerToken {
 			route.CallerKinds = map[string]float64{accesslog.KindSession: 1000}
@@ -267,7 +269,7 @@ func TestReplayAuthorWritesKeepTheirWireCallerKind(t *testing.T) {
 			t.Fatalf("%s's author selection changed the caller to %s", caller, req.caller)
 		}
 		recs := newCollector[reqRec](1)
-		mr.send(context.Background(), newAPI(wire.URL, mixAgentToken, 1), req, true, recs)
+		mr.send(context.Background(), newAPI(wire.URL, mixAgentToken, 1), req, true, &requestLoad{recs: recs})
 		sent := recs.snapshot()
 		if len(sent) != 1 || sent[0].status/100 != 2 {
 			t.Fatalf("%s's comment edit was refused: %+v", caller, sent)
@@ -442,7 +444,7 @@ func TestReplayBrokerAuthorMismatchKeepsItsWireCredential(t *testing.T) {
 	}
 	send := func(req mixRequest) int {
 		recs := newCollector[reqRec](1)
-		mr.send(ctx, newAPI(server.URL, mixAgentToken, 1), req, true, recs)
+		mr.send(ctx, newAPI(server.URL, mixAgentToken, 1), req, true, &requestLoad{recs: recs})
 		sent := recs.snapshot()
 		if len(sent) != 1 || sent[0].transport {
 			t.Fatalf("the broker request did not receive one HTTP answer: %+v", sent)
@@ -466,8 +468,9 @@ func TestReplayBrokerAuthorMismatchKeepsItsWireCredential(t *testing.T) {
 	route = targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindSession, landing)
 	route.Peers.Credentials = map[string]mixCount{accesslog.KindBrokerToken: {Requests: 1000}}
 	_, d = c.drawerFor(t, route)
-	if req, ok := d.draw(rand.New(rand.NewPCG(3, 9))); ok || req.credential != accesslog.KindBrokerToken {
-		t.Fatalf("an unavailable broker author draw changed credential or was sent: %+v, held %t", req, ok)
+	req, ok = d.draw(rand.New(rand.NewPCG(3, 9)))
+	if author := c.value(t, `select author->>'id' from comments where id = $1::uuid`, id); !ok || req.credential != accesslog.KindBrokerToken || req.author.session != author {
+		t.Fatalf("the broker's comment edit was drawn %t as %q under %q, want its author %q under a broker's token", ok, req.author.session, req.credential, author)
 	}
 }
 
@@ -601,6 +604,51 @@ func TestReplayFedRetroFamiliesSurviveReload(t *testing.T) {
 			t.Fatalf("reloaded fed retro rating %d was refused %d", k, code)
 		}
 	}
+	steps.s.opt.phaseCopies = 1
+	for range 2 {
+		reqs, held := steps.drawCopies(19)
+		if !held[0] || c.send(t, mr, reqs[0]) != http.StatusOK {
+			t.Fatalf("one-copy generated retro was unavailable or refused: %+v %v", reqs, held)
+		}
+	}
+	mr, _ = c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: routes}, *rec)
+	ratings = drawer(mixRatingRoute)
+	reqs, held = ratings.drawCopies(23)
+	if !held[0] || held[1] {
+		t.Fatalf("reload lost the generated original or invented its uncreated twin: %+v %v", reqs, held)
+	}
+	original := strings.Split(reqs[0].path, "/")[6]
+	if twins := c.value(t, `select count(*)::text from workflow_nodes where id = $1`, copyReplicaID(original, 1)); twins != "0" {
+		t.Fatalf("one-copy phase created %s twins, want none", twins)
+	}
+	if code := c.send(t, mr, reqs[0]); code != http.StatusOK {
+		t.Fatalf("reloaded one-copy retro rating was refused %d", code)
+	}
+	mr, _ = c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: routes[:1]}, *rec)
+	steps = drawer(routes[0].Method + " " + routes[0].Route)
+	steps.s.opt.phaseCopies = 1
+	steps.nonce++
+	for range 2 {
+		reqs, held := steps.drawCopies(29)
+		if !held[0] || c.send(t, mr, reqs[0]) != http.StatusOK {
+			t.Fatalf("second one-copy generated retro was unavailable or refused: %+v %v", reqs, held)
+		}
+	}
+	conn, err := pgx.Connect(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	pool := ratings.s.pools.targets[mixRatingRoute]
+	rows, err := pool.read(ctx, conn)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("refill lost the one-copy generated family: %+v %v", rows, err)
+	}
+	pool.refill(rows)
+	reqs, held = ratings.drawCopies(31)
+	if !held[0] || held[1] || c.send(t, mr, reqs[0]) != http.StatusOK {
+		t.Fatalf("refilled one-copy family lost its pin or could not be rated: %+v %v", reqs, held)
+	}
 }
 
 // TestAClaimThatLandedIsTheNextRefusedClaim: on a copy where no person holds an issue, a claim that
@@ -625,8 +673,40 @@ func TestAClaimThatLandedIsTheNextRefusedClaim(t *testing.T) {
 	if !ok || taken.landed == nil {
 		t.Fatalf("the claim drew %+v, %t", taken, ok)
 	}
-	taken.landed()
+	if err := taken.landed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if target, ok := draw(refused); !ok || target.id != taken.id || !target.refused {
 		t.Errorf("after %s was claimed a refused claim was drawn for %+v, %t; want it", taken.id, target, ok)
+	}
+}
+
+func TestReplayGeneratedFamilyPersistenceFailureDoesNotFeedARating(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	mr, d := c.drawerOf(t, accesslog.KindSession, landing, "PUT /api/v1/issues/{key}/steps/{id}", mixRatingRoute)
+	held := mr.setup.pools.targets[mixRatingRoute].unusedAll
+	target := mixTarget{id: workflowEndedStep, source: workflowEndedStep, key: "ED-1", attributes: map[string]any{
+		workflowstore.AttributeKind: workflowstore.StepKindRetro, workflowstore.AttributeResult: workflowstore.ResultPassed,
+	}}
+	pool := newMixTargetPool(true, nil)
+	spec := mixTargetSpec{next: nextStepRun, feeds: mixRatingRoute}
+	d.advance(target, pool, spec)
+	ended := d.advance(target, pool, spec)
+	if err := mr.setup.edits.connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.database.Pool.Exec(context.Background(), `drop table public.loadtest_copy_progress`); err != nil {
+		t.Fatal(err)
+	}
+	if ended.landed == nil {
+		t.Fatal("the generated retro has no completion callback")
+	}
+	if err := ended.landed(context.Background()); err == nil {
+		t.Fatal("a missing durable family table was silently accepted")
+	}
+	if now := mr.setup.pools.targets[mixRatingRoute].unusedAll; now != held {
+		t.Fatalf("failed persistence fed a rating: %d became %d", held, now)
 	}
 }

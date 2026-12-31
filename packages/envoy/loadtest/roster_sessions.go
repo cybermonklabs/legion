@@ -17,25 +17,24 @@ const rosterSessionsTimeout = 10 * time.Minute
 
 type rosterSessions struct {
 	rosterAuthorPlan
-	Registered         int                   `json:"registered"`
-	Added              int                   `json:"added"`
-	FromCopy           int                   `json:"from_copy"`
-	MadeUp             int                   `json:"made_up"`
-	AddedWithoutEvents int                   `json:"added_without_events"`
-	AddedRegistryLive  *bool                 `json:"added_registry_live,omitempty"`
-	Traffic            *sessionTrafficRecord `json:"traffic,omitempty"`
-	IDs                []string              `json:"ids,omitempty"`
+	Registered         int      `json:"registered"`
+	Added              int      `json:"added"`
+	FromCopy           int      `json:"from_copy"`
+	MadeUp             int      `json:"made_up"`
+	AddedWithoutEvents int      `json:"added_without_events"`
+	AddedRegistryLive  *bool    `json:"added_registry_live,omitempty"`
+	IDs                []string `json:"ids,omitempty"`
 }
 
 func (r rosterSessions) says() string {
-	says := fmt.Sprintf("Dispatch sees %d sessions, %d of them registered: the other %d (%d with events in the copy, %d made up) are in the answers it gets and nowhere else, so the run shows neither the bus nor the listener with that many",
-		r.Registered+r.Added, r.Registered, r.Added, r.FromCopy, r.MadeUp)
+	says := fmt.Sprintf("Dispatch sees %d sessions, %d of them registered: the other %d (%d with events in the copy, %d made up) are in the answers it gets and nowhere else. The run shows neither the message bus nor the listener with %d sessions.",
+		r.Registered+r.Added, r.Registered, r.Added, r.FromCopy, r.MadeUp, r.Registered+r.Added)
 	if r.RequiredAuthorSessions > 0 {
-		says += fmt.Sprintf("; %d of the %d sessions whose items the replay's writes change are registered, and those writes, %.3g of all writes, change the items of these alone",
+		says += fmt.Sprintf(" %d of the %d sessions whose items the replay's writes change are registered, and those writes, %.3g of all writes, change the items of these alone.",
 			r.RegisteredAuthorSessions, r.RequiredAuthorSessions, r.AuthorWriteShare)
 	}
 	if r.AddedRegistryLive != nil {
-		says += fmt.Sprintf("; an added session read live through a Dispatch pod's GET /v1/registry/<id>: %t", *r.AddedRegistryLive)
+		says += fmt.Sprintf(" An added session read live through a Dispatch pod's GET /v1/registry/<id>: %t.", *r.AddedRegistryLive)
 	}
 	return says
 }

@@ -41,7 +41,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds snapshot-to-build and ready-to-run to 24 hours each, the run's multiples and each route's sent count to the plan of the -mix file, and the sent share and the live sessions to the ten-times load (default: reported and not gated)")
+	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds snapshot-to-build and ready-to-run to 24 hours each, the run's multiples and each route's sent count to the plan of the -mix file, the webhook sender's deliveries to the whole window and to the share sent of those planned in it, and the sent share and the live sessions to the ten-times load (default: reported and not gated)")
 	mix := fs.String("mix", "", "the mix file the run drove, whose planned rate each route's sent count is judged by; its SHA-256 must be the one the run recorded (default the step's mix-<day>.json; -floors "+floorsTenfold+" fails without one)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
@@ -262,7 +262,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		in.DiskReadOps, in.DiskWriteOps = &cio.ReadOps.Total, &cio.WriteOps.Total
 	}
 	measures := runJudgeMeasures(in)
-	rep := reportOf(in, run2, measures)
+	rep := judgeReport(in, run2, measures)
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err
@@ -278,6 +278,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	for _, verdict := range run2.loadVerdicts() {
 		logger.Printf("the run sent %s", verdict)
 	}
+	logSmallAnswers(logger, in.AnswerSizes)
 	logLighterRoutes(logger, rep.RouteCalls)
 	passed := "every gated measure passed"
 	for _, m := range measures {
@@ -303,12 +304,18 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 }
 
-func reportOf(in judgeInput, run reportRun, measures []measure) report {
+func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
-	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
-		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation, Readings: reportReadingsOf(in),
-		SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks), LoadPlan: in.loadPlan(), Closes: in.closesReport(), RouteCalls: in.comparedRoutes(), Refusals: in.refusals()}
+	notes := in.Notes
+	if notes == nil {
+		notes = []string{}
+	}
+	production := reportProduction{AtSnapshot: productionAtSnapshot(in.Copy), Peak: productionPeakLine(in.ProductionPeak, in.Load)}
+	return report{Schema: reportSchema, Run: run, Notes: notes, Production: &production, Measures: measures, AnswerSizes: reportAnswerSizesOf(in.AnswerSizes),
+		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
+		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
+		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window), SharedBurst: sharedBurstForInput(in), LoadPlan: in.loadPlan(), Closes: in.closesReport(),
+		RouteCalls: in.comparedRoutes(), Refusals: in.refusals(), Readings: reportReadingsOf(in), SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks)}
 }
 
 const (

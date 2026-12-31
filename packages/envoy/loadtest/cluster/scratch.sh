@@ -855,7 +855,7 @@ prepare_seed_fixture() {
   sql_pod_up "$what"
   before=$(prepare_seed_sql 'select max(version) from schema_migrations') || {
     restore_delete
-    die "$what: reading the restored seed's migration failed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+    die "$what: reading the restored seed's migration failed; $log says why: $(log_said 3 "$log")"
   }
   [ "$before" = "$want" ] || {
     restore_delete
@@ -863,7 +863,7 @@ prepare_seed_fixture() {
   }
   PREPARE_SEED_FIXTURE=$(prepare_seed_sql "$SEED_CREATOR_SQL") || {
     restore_delete
-    die "$what: loadgen replay-creator-sql's statement failed on the restored seed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+    die "$what: loadgen replay-creator-sql's statement failed on the restored seed; $log says why: $(log_said 3 "$log")"
   }
   jq -e --arg sha "$sha" '.ran == true and .seed_dump_sha256 == $sha and .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
     <<<"$PREPARE_SEED_FIXTURE" >/dev/null 2>&1 || {
@@ -1065,7 +1065,7 @@ prepare_fill() {
 prepare_seed_embedder() {
   OPT[embed-no-record]="the seed holds no vector, so its windows take the stand-in's before the graphs are built"
   OPT[stub-embed-latency]=1ms OPT[stub-embed-documents-latency]=1ms
-  stub_embed_up seed prepare "$COPY_DIR"
+  stub_embed_up prepare seed "$COPY_DIR"
   apply_dispatch
 }
 
@@ -1255,7 +1255,7 @@ prepare_drop_meaning_graphs() {
     sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -c "drop index public.\"$idx\"" >>"$log" 2>&1 || rc=$?
     ((rc == 0)) || {
       restore_delete
-      die "prepare: dropping the meaning graph $idx ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+      die "prepare: dropping the meaning graph $idx ended with $rc; $log says why: $(log_said 3 "$log")"
     }
   done
   restore_delete
@@ -1442,25 +1442,6 @@ prepare_first_count() {
   }
 }
 
-go_duration_seconds() {
-  LC_ALL=C awk -v d="$1" 'BEGIN {
-    if (d == "") exit 1
-    while (d != "") {
-      if (!match(d, /^[0-9]+(\.[0-9]+)?/)) exit 1
-      n = substr(d, 1, RLENGTH) + 0
-      d = substr(d, RLENGTH + 1)
-      if (sub(/^h/, "", d)) s += n * 3600
-      else if (sub(/^ms/, "", d)) s += n / 1000
-      else if (sub(/^(us|µs|μs)/, "", d)) s += n / 1000000
-      else if (sub(/^ns/, "", d)) s += n / 1000000000
-      else if (sub(/^m/, "", d)) s += n * 60
-      else if (sub(/^s/, "", d)) s += n
-      else exit 1
-    }
-    printf "%.3f\n", s
-  }'
-}
-
 PREPARE_GRAPH_BUILT_LINE='msg="dispatch: built a meaning vector index"'
 PREPARE_GRAPH_BUILT_LINE_PER_KIND='msg="dispatch: built a meaning graph"'
 
@@ -1577,7 +1558,7 @@ scratch_freeze() {
     sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -c "$sql" >>"$log" 2>&1 || rc=$?
     ((rc == 0)) || {
       restore_delete
-      die "$CMD: $sql on database dispatch ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+      die "$CMD: $sql on database dispatch ended with $rc; $log says why: $(log_said 3 "$log")"
     }
     if [ "$sql" = CHECKPOINT ]; then scratch_step checkpoint "$started"; else scratch_step vacuum "$started"; fi
   done
@@ -1754,7 +1735,10 @@ END { flush(); exit bad }'
 # (dispatch.yaml's maxSurge) or a killed pod's replacement starts, and one pod of each Job that comes and
 # goes. Those overlap: the index swap's SQL pod is up while its replay kills a server.
 run_requests() {
-  local servers=$1 dir fake=${OPT[github-fake]:-} n i m values=() text
+  local servers=$1 dir fake=${OPT[github-fake]:-} n i m values=() text listeners=()
+  # shellcheck disable=SC2016 # jq's variables
+  text=$(listener_sizes "$CMD") && text=$(jq -r 'to_entries[] | "\(.key | ascii_upcase)=\(.value)"' <<<"$text") || exit 1
+  mapfile -t listeners <<<"$text"
   layout_opts "${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}"
   dir=$(mktemp -d "${TMPDIR:-/tmp}/run-requests.XXXXXX") || die "$CMD: making a directory for the run's requests failed"
   # shellcheck disable=SC2064 # the directory is named now
@@ -1772,7 +1756,7 @@ run_requests() {
   n=$(dispatch_count)
   for m in "${standing[@]}" "${REQUESTS_PASSING[@]}"; do
     values=("NATS_CLAIM=${HUB_CLAIM_GI}Gi" "RUNNER_CPU=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT}" "RUNNER_MEMORY=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}"
-      "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" DISPATCH_LISTENER_REPLICAS=0)
+      "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" DISPATCH_LISTENER_REPLICAS=0 "${listeners[@]}")
     case $m in
       dispatch)
         for ((i = 0; i < n; i++)); do
@@ -2036,7 +2020,7 @@ calibrate_statements() {
   sql_pod_psql 600 postgres -c 'create extension if not exists pg_stat_statements' >>"$log" 2>&1 && raw=$(sql_pod_psql 600 postgres -c "$SCRATCH_RAW_SETTINGS_SQL" 2>>"$log") || rc=$?
   restore_delete
   ((rc == 0)) && [ -n "$raw" ] ||
-    die "calibrate: create extension pg_stat_statements on postgres, or the read of its settings, ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+    die "calibrate: create extension pg_stat_statements on postgres, or the read of its settings, ended with $rc; $log says why: $(log_said 3 "$log")"
   scratch_flags "$raw"
   scratch_step pg-stat-statements "$started"
 }

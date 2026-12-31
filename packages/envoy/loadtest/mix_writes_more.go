@@ -180,6 +180,7 @@ func nextStepCommits(t mixTarget, uses int, nonce int64) mixTarget {
 	}
 	run := mixRunID(t.source+":commits", nonce, uses/2)
 	t.id = copyReplicaID(run, t.replica)
+	t.generated = &mixTarget{id: t.id, source: run, replica: t.replica}
 	t.body = stepIdentity(t.attributes)
 	t.body[workflowstore.AttributeStartCommit] = mixHex(run + ":start")
 	if uses%2 == 1 {

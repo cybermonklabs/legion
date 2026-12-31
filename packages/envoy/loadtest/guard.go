@@ -96,7 +96,7 @@ func loadStack(path string) (*stackFile, error) {
 
 type endpoints struct {
 	dispatch, listener, nats, natsMon, pprof, pg string
-	metrics                                      string
+	metrics, dispatchPods                        string
 	token, listenerToken                         string
 	natsServerName                               string
 	pids                                         map[string]int
@@ -109,7 +109,7 @@ type endpoints struct {
 type endpointFlags struct {
 	stack                                   string
 	url, listener, nats, natsMon, pprof, pg string
-	metrics                                 string
+	metrics, dispatchPods                   string
 	pgGiven                                 argvFlag
 	token, listenerToken                    string
 	tokenGiven, listenerTokenGiven          removedFlag
@@ -126,6 +126,7 @@ func (f *endpointFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's)")
 	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's)")
 	fs.StringVar(&f.metrics, "metrics", "", "Dispatch metrics base URL, which serves /metrics (default: the stack's; optional with -allow-foreign)")
+	fs.StringVar(&f.dispatchPods, "dispatch-pods", "", "with -allow-foreign: base URL of a headless Service of every Dispatch pod, on the port of -metrics; loadgen run then reads each pod by name at that address and the port of -pprof (default: Dispatch is read as one process)")
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's)")
@@ -342,7 +343,7 @@ func (e *bothCredentialFormsError) Error() string {
 	return fmt.Sprintf("%s and %s both give the same credential; pass one of them", e.Flag, e.FileFlag)
 }
 
-var urlFlags = []string{"-url", "-listener", "-nats", "-nats-mon", "-pprof", "-metrics", "-pg"}
+var urlFlags = []string{"-url", "-listener", "-nats", "-nats-mon", "-pprof", "-metrics", "-dispatch-pods", "-pg"}
 
 func redactURL(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -494,6 +495,7 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 		{"-nats-mon", strings.TrimRight(f.natsMon, "/"), local("http", sv.Ports.NATSMonitor), &e.natsMon, false},
 		{"-pprof", strings.TrimRight(f.pprof, "/"), local("http", sv.Ports.Pprof), &e.pprof, false},
 		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Metrics), &e.metrics, true},
+		{"-dispatch-pods", strings.TrimRight(f.dispatchPods, "/"), "", &e.dispatchPods, true},
 		{"-pg", f.pg, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", sv.Ports.Postgres), &e.pg, false},
 		{"-token-file", f.token, sv.DispatchToken, &e.token, false},
 		{"-listener-token-file", f.listenerToken, sv.ListenerToken, &e.listenerToken, false},

@@ -30,7 +30,8 @@ type mixPools struct {
 	words         []string
 	docs          map[string][]mixDoc
 	docRoutes     map[string]mixSources
-	docSlugs      map[string]map[string]mixSources
+	docSlugs      map[string]mixSources
+	docJoint      map[string]*mixDocCoupling
 	docIssues     []string
 	docProjects   []string
 	deletes       map[string]int64
@@ -116,6 +117,8 @@ func dryMixPools(n int) mixPools {
 	}
 	for i := range 64 {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
+	}
+	for i := range n {
 		p.people = append(p.people, fmt.Sprintf("person-%d", i))
 	}
 	p.uploadSizes = []int{1 << 10, 64 << 10, 1 << 20}
@@ -126,13 +129,16 @@ const mixPoolLimit = 50000
 
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{},
-		docRoutes: map[string]mixSources{}, docSlugs: map[string]map[string]mixSources{},
+		docRoutes: map[string]mixSources{}, docSlugs: map[string]mixSources{}, docJoint: map[string]*mixDocCoupling{},
 		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, closes: s.pools.closes, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, copyProgressDDL); err != nil {
+		return p, fmt.Errorf("mix pools: target family records: %w", err)
+	}
 	if credential := s.credentials[accesslog.KindToken]; credential != nil {
 		hash := sha256.Sum256([]byte(credential.token))
 		if err := conn.QueryRow(ctx, `select coalesce((select owner from public.agent_tokens
@@ -365,8 +371,6 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	return p, nil
 }
-
-const mixPeopleStream = 0x70656f706c65
 
 func loadMixPeople(ctx context.Context, conn *pgx.Conn, rngSeed uint64) ([]string, error) {
 	rows, err := conn.Query(ctx, `select distinct login from public.user_threads order by login`)
@@ -619,16 +623,60 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 		population := mixSources{list: owners}
 		population.spread(holeSpread(route.Keys, "key"))
 		p.docRoutes[route.Route] = population
-		p.docSlugs[route.Route] = map[string]mixSources{}
+		counts := map[string]int{}
 		for _, owner := range owners {
-			var slugs []string
 			for _, doc := range p.docs[owner] {
-				slugs = append(slugs, doc.slug)
+				counts[doc.slug]++
 			}
-			available := mixSources{list: slugs}
-			available.spread(holeSpread(route.Keys, "slug"))
-			p.docSlugs[route.Route][owner] = available
 		}
+		slugs := sortedKeys(counts)
+		slices.SortStableFunc(slugs, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
+		spread := holeSpread(route.Keys, "slug")
+		available := mixSources{list: slugs, stand: map[string]string{}}
+		named := map[string]bool{}
+		for _, kw := range spread.Top {
+			named[kw.Key] = true
+		}
+		var others []string
+		for _, slug := range slugs {
+			if !named[slug] {
+				others = append(others, slug)
+			}
+		}
+		next := 0
+		for _, kw := range spread.Top {
+			if !slices.Contains(slugs, kw.Key) && next < len(others) {
+				available.stand[kw.Key] = others[next]
+				next++
+			}
+		}
+		if rest := spreadRest(spread); rest > 0 {
+			available.tail = others[next:min(len(others), next+rest)]
+		}
+		p.docSlugs[route.Route] = available
+		coupling, err := newMixDocCoupling(
+			mixDocClasses(holeSpread(route.Keys, "key"), population.tail, func(key string) string {
+				if stand, ok := population.stand[key]; ok {
+					return stand
+				}
+				if slices.Contains(owners, key) {
+					return key
+				}
+				return ""
+			}),
+			mixDocClasses(spread, available.tail, func(key string) string {
+				if stand, ok := available.stand[key]; ok {
+					return stand
+				}
+				if slices.Contains(slugs, key) {
+					return key
+				}
+				return ""
+			}), p.docs)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", route.Method, route.Route, err)
+		}
+		p.docJoint[route.Route] = coupling
 	}
 	return nil
 }

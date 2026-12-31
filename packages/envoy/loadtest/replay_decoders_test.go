@@ -80,6 +80,7 @@ func decodeRecords() map[string]decodeRecord {
 		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(displaymodel.IssueSummary{})},
 		"main.servedArtifact":               {servedArtifact{}, "a row of an issue's artifact listing", goType(model.Artifact{})},
 		"main.servedArtifactBlock":          {servedArtifactBlock{}, "a block of GET /api/v1/artifacts/{id}/blocks", goType(model.ArtifactBlock{})},
+		"main.servedDashboardBuilds":        {servedDashboardBuilds{}, "GET /api/v1/dashboard/builds", answer("GET /api/v1/dashboard/builds")},
 		"main.servedAsk":                    {servedAsk{}, "an ask", goType(model.Ask{})},
 		"main.servedSubscriber":             {servedSubscriber{}, "a row of a document's or an issue's subscribers", goType(core.Subscriber{})},
 		"main.stubEmbedRequest":             {stubEmbedRequest{}, "the body Dispatch's Azure client sends (Azure's embeddings request)", goType(embed.AzureEmbedRequest{})},

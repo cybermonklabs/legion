@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -285,10 +286,18 @@ func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec 
 func prepareAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) (*mixSetup, error) {
 	t.Helper()
 	ctx := context.Background()
+	doc.Routes = slices.Clone(doc.Routes)
+	for i := range doc.Routes {
+		route := &doc.Routes[i]
+		if route.CallerKinds[accesslog.KindSession] > 0 && len(route.Peers.Credentials) == 0 {
+			route.Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: route.CallerKinds[accesslog.KindSession]}}
+		}
+	}
 	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
 	if err != nil {
 		t.Fatalf("the run's first plan, made before the copy's pools are read, refuses: %v", err)
 	}
+	first.credentials = mixCredentials{accesslog.KindSharedToken: nil}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err != nil {
@@ -638,10 +647,12 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	doc.Source = mixSource{From: day.From.Add(-48 * time.Hour), To: day.From.Add(-24 * time.Hour)}
 	doc.Routes[0] = readRoute(http.MethodPost, route, 2*mixRefuseAbove, spreadOf("key", keys))
 	doc.Routes[0].Kind = kindWrite
+	doc.Routes[0].Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: doc.Routes[0].RequestsPerDay}}
 	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
 	if err != nil {
 		t.Fatalf("the run's first plan refuses: %v", err)
 	}
+	first.credentials = mixCredentials{accesslog.KindSharedToken: nil}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err == nil || !strings.Contains(err.Error(), "POST "+route) {
@@ -668,7 +679,7 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 // entries that carry them: the sizes of the mix's uploads, with the window the run reads them in,
 // which is the copy's last full day for a mix of a day after its recovery point, and what the
 // created issues hold. A read whose path holds no drawn value is named by none of them but the
-// caller's, and that only where a person calls: the run registers its sessions itself.
+// callers'.
 func TestAPlanNamesTheValuesItMadeUp(t *testing.T) {
 	t.Parallel()
 	const issueUploads, projectUploads = "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/projects/{key}/artifacts"
@@ -700,23 +711,19 @@ func TestAPlanNamesTheValuesItMadeUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Source.From, doc.Source.To = doc.Source.From.Add(5*24*time.Hour), doc.Source.To.Add(5*24*time.Hour)
-	byPerson := readRoute(http.MethodGet, "/api/v1/inbox", 2*mixRefuseAbove)
-	byPerson.CallerKinds = map[string]float64{mixPersonKind: byPerson.RequestsPerDay}
-	doc.Routes = append(doc.Routes, byPerson, readRoute(http.MethodGet, "/api/v2/me/inbox", 2*mixRefuseAbove))
+	doc.Routes = append(doc.Routes, readRoute(http.MethodGet, "/api/v1/inbox", 2*mixRefuseAbove))
 	later := planMix(planServerMix(t, doc), time.Minute, requestStream)
 	if live := liveSizes(later); !strings.Contains(live, "2026-11-30T01:00:00Z") || !strings.Contains(live, "2026-12-01T01:00:00Z") {
 		t.Errorf("for a mix of a later day the plan says the run reads its upload sizes from %q, want the copy's last full day moved by its hour of shift", live)
 	}
-	for entry, want := range map[string]int{inbox: 1, "GET /api/v2/me/inbox": 0} {
-		var named int
-		for _, made := range later.MadeUp {
-			if slices.Contains(made.Entries, entry) {
-				named++
-			}
+	var named int
+	for _, made := range later.MadeUp {
+		if slices.Contains(made.Entries, inbox) {
+			named++
 		}
-		if named != want {
-			t.Errorf("the plan names %d values made up for %s, want %d, the person that calls: %+v", named, entry, want, later.MadeUp)
-		}
+	}
+	if named != 1 {
+		t.Errorf("the plan names %d values made up for %s, want its callers alone: %+v", named, inbox, later.MadeUp)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,13 +20,15 @@ var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_DOMAIN)"},
 }
 
-var manifestHostAliases = regexp.MustCompile(`(?m)^\s+hostAliases:\n\s+- ip: (\S+)\n\s+hostnames: \[([^\]]*)\]$`)
+var manifestHostAlias = regexp.MustCompile(`(?m)^\s+- ip: (\S+)\n\s+hostnames: \[([^\]]*)\]$`)
 
 // TestTheCopySignsPeopleInWithGoogleAtTheStandIn: the copy's Dispatch and its migrate Job set
 // production's sign-in settings (copySignInSettings) and no header identity; the Dispatch pods
 // alone, of every manifest of the copy, resolve the host of the issuer to the stand-in's Service,
-// whose port 443 is the issuer URL's and reaches the stand-in; and the runner and the drive, whose
-// people sign in there, name the stand-in at its own port and trust the certificate it writes.
+// whose port 443 is the issuer URL's and reaches the stand-in, and the other host aliases on the
+// Dispatch pods and the migrate Job are the file store's, the stub embedder's and, on the Dispatch
+// pods, the SQL proxy's; and the runner and the drive, whose people sign in there, name the
+// stand-in at its own port and trust the certificate it writes.
 func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
@@ -50,23 +53,30 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var aliased []string
+	issuerAlias := [2]string{`"__SIGN_IN_ISSUER_IP__"`, issuer.Hostname()}
+	fileStoreAlias := [2]string{`"__FILE_STORE_IP__"`, "storage.__NAMESPACE__.svc.cluster.local"}
+	stubEmbedAlias := [2]string{`"__STUB_EMBED_IP__"`, `"__STUB_EMBED_ALIAS__"`}
+	sqlProxyAlias := [2]string{`"__SQL_PROXY_ADMIN_ADDRESS__"`, "sqladmin.googleapis.com"}
+	want := map[string][][2]string{
+		"dispatch.yaml":         {issuerAlias, fileStoreAlias, stubEmbedAlias, sqlProxyAlias},
+		"dispatch-migrate.yaml": {fileStoreAlias, stubEmbedAlias},
+	}
+	aliases := map[string][][2]string{}
 	for _, path := range manifests {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries := manifestHostAliases.FindAllStringSubmatch(string(body), -1)
-		if !slices.ContainsFunc(entries, func(e []string) bool { return strings.TrimSpace(e[2]) == issuer.Hostname() }) {
-			continue
-		}
-		aliased = append(aliased, filepath.Base(path))
-		if len(entries) != 1 || entries[0][1] != `"__SIGN_IN_ISSUER_IP__"` {
-			t.Errorf("%s's host aliases are %q, want the one entry resolving %s to the stand-in's cluster IP (__SIGN_IN_ISSUER_IP__)", filepath.Base(path), entries, issuer.Hostname())
+		name := filepath.Base(path)
+		for _, entry := range manifestHostAlias.FindAllStringSubmatch(string(body), -1) {
+			alias := [2]string{entry[1], strings.TrimSpace(entry[2])}
+			if _, ok := want[name]; ok || slices.Contains([]string{issuerAlias[1], fileStoreAlias[1], stubEmbedAlias[1]}, alias[1]) {
+				aliases[name] = append(aliases[name], alias)
+			}
 		}
 	}
-	if !slices.Equal(aliased, []string{"dispatch.yaml"}) {
-		t.Errorf("the manifests resolving %s are %v, want dispatch.yaml's Dispatch pods alone", issuer.Hostname(), aliased)
+	if !maps.EqualFunc(aliases, want, slices.Equal) {
+		t.Errorf("the manifests' host aliases are %q, want %q: the issuer's host resolved to the stand-in's cluster IP on dispatch.yaml's Dispatch pods alone, and the file store's and the stub embedder's hosts on the Dispatch pods and the migrate Job", aliases, want)
 	}
 
 	service, err := os.ReadFile(filepath.Join("cluster", "manifests", "stub-identity.yaml"))

@@ -88,6 +88,9 @@ func jsonFields(line string) (map[string]string, error) {
 	}
 	fields := make(map[string]string, len(members)+1)
 	for key, raw := range members {
+		if strings.IndexByte("{[n", raw[0]) >= 0 {
+			continue
+		}
 		var text string
 		if json.Unmarshal(raw, &text) != nil {
 			text = string(raw)

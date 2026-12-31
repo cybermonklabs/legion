@@ -54,7 +54,7 @@ func TestSearchCountsReachThePublicReport(t *testing.T) {
 			missing++
 			return true
 		}
-		run.send(context.Background(), a, req, true, recs)
+		run.send(context.Background(), a, req, true, &requestLoad{recs: recs})
 		sent++
 		return true
 	})

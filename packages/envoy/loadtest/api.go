@@ -349,6 +349,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if opts.form != nil {
 		client = a.forms
 		opts.form.setHeaders(req.Header)
+	} else {
+		req.Header.Set("Accept-Encoding", encodingGzip)
 	}
 	res.start = time.Now().UnixNano()
 	resp, err := client.Do(req)
@@ -371,7 +373,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
 		default:
-			res.body, err = io.ReadAll(resp.Body)
+			res.body, res.bytes, err = readAnswer(resp)
 		}
 		_ = resp.Body.Close()
 	}

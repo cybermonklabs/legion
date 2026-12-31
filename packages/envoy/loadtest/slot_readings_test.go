@@ -395,7 +395,7 @@ func TestARunWithNoReadingOfItsSlotsSaysWhyAndKeepsItsReport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := reportOf(in, run, runJudgeMeasures(in))
+		r := judgeReport(in, run, runJudgeMeasures(in))
 		md := renderReportMarkdown(r)
 		slots := r.SearchSlots
 		r.SearchSlots = nil
@@ -466,7 +466,7 @@ func TestTheMinuteReadingsTakeOneSampleOfEachMinute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := reportOf(in, run, runJudgeMeasures(in))
+		r := judgeReport(in, run, runJudgeMeasures(in))
 		r.SearchSlots = nil
 		return r
 	}

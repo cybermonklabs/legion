@@ -530,7 +530,7 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup, 
 		r := rand.New(rand.NewPCG(7170, uint64(i)))
 		send := func(req mixRequest) (int64, int) {
 			recs := newCollector[reqRec](1)
-			run.send(ctx, a, req, true, recs)
+			run.send(ctx, a, req, true, &requestLoad{recs: recs})
 			answers := recs.snapshot()
 			if len(answers) == 0 {
 				return 0, 0

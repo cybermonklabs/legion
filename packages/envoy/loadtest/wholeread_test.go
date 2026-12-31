@@ -104,7 +104,7 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 				mix := mustMix(t, "1 v1-x token GET /api/v1/issues "+encoding+" whole")
 				rt := &mix.Routes[0]
 				res, _ := rt.send(context.Background(), newAPI(srv.URL, "token", 1), "/api/v1/issues"+c.query, who{person: "person-0"}, "")
-				summary := summarizeRequests([]reqRec{requestRecord(rt, res, "")}, 0, nil, 0, 0).Routes[rt.Name]
+				summary := summarizeRequests([]reqRec{requestRecord(rt, res, "")}, requestSendSnapshot{}, 0, nil, 0, 0).Routes[rt.Name]
 				if c.cutAt > 0 || c.status != 0 {
 					if res.cut != (c.cutAt > 0) || res.whole != nil || summary.Whole != nil || summary.EarlyEnds != len(summary.Status)-min(1, c.status) || summary.Failures != 1 {
 						t.Fatalf("it reads as cut %t, a list %+v and %+v, want an early end %t and no list", res.cut, res.whole, summary, c.cutAt > 0)

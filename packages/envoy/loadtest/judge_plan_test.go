@@ -499,7 +499,7 @@ func TestTheJudgeReadsThePlanFromTheMixFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var rep report
+		var rep judgedStep
 		if err := json.Unmarshal(b, &rep); err != nil {
 			t.Fatal(err)
 		}
@@ -753,6 +753,7 @@ func TestARouteAMixChangeAddsToHasItsLinesWhateverItsCount(t *testing.T) {
 		{"no change", nil, false},
 		{"an add", []mixChange{{Op: "add", Source: "GET " + over, Target: "GET " + quiet + "?view=all", Share: 0.1}}, true},
 		{"a move", []mixChange{{Op: "move", Source: "GET " + over, Target: "GET " + quiet, Share: 0.1}}, true},
+		{"a redraw", []mixChange{{Op: mixRedrawOp, Target: "GET " + quiet, MaxBytes: 1000}}, false},
 	} {
 		has := judged(t, c.changes)
 		if has[quiet] != c.quiet || has[other] || !has[over] {

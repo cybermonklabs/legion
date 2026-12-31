@@ -1874,7 +1874,7 @@ func TestTheV2SummaryKeepsValueOffersAndPagerOutcomes(t *testing.T) {
 		request := mix.Routes[0].nextRequest()
 		records = append(records, requestRecord(request, callResult{status: 200}, outcome))
 	}
-	summary := summarizeRequests(records, 0, nil, 1, 4)
+	summary := summarizeRequests(records, requestSendSnapshot{}, 0, nil, 1, 4)
 	path := filepath.Join(t.TempDir(), "summary.json")
 	writeFixtureJSON(t, path, struct {
 		Requests requestsSummary `json:"requests"`

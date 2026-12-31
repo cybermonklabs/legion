@@ -3,9 +3,11 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -54,6 +56,7 @@ type mixPlanCounts struct {
 	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
 	TopUp              *mixTopUpRecord           `json:"top_up,omitempty"`
 	Search             *searchRecord             `json:"search_text"`
+	Documents          []mixDocReport            `json:"documents,omitempty"`
 	MadeUp             []mixPlanMadeUp           `json:"made_up,omitempty"`
 }
 
@@ -117,6 +120,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	var marker int64
 	d := newMixDrawer(s, ids, 0, func() int64 { marker++; return marker })
 	offered := map[string]int{}
+	docs := s.docTallies()
 	type holeTally struct {
 		draws  int
 		counts map[string]int
@@ -141,6 +145,12 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			perSession[req.reader]++
 		} else {
 			out.Offered++
+		}
+		if t := docs[e.Name]; t != nil {
+			t.offer(req)
+			if held {
+				t.send(req)
+			}
 		}
 		if !held {
 			return
@@ -245,6 +255,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 	}
 	out.Search = search.record(s.pools.search)
+	out.Documents = s.docReports(docs)
 	if s.pools.dry {
 		out.MadeUp = s.madeUp()
 	}
@@ -294,7 +305,9 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		}},
 		{"the item the question is about", "the copy's documents, asks, comments and messages", queried(drawQuestion)},
 		{"the words searched for", "the titles of the copy's issues", queried(drawSearch, drawWords)},
-		{"the person that calls", "the copy's logins with an inbox", func(e *mixEntry) bool { return slices.Contains(e.kinds, mixPersonKind) }},
+		{"the person or session that calls", "the copy's logins with an inbox, and its sessions that wrote an event in the day before its snapshot", func(e *mixEntry) bool {
+			return slices.ContainsFunc(e.kinds, func(kind string) bool { return kind != mixAnonymousKind })
+		}},
 	} {
 		var entries []string
 		for _, e := range s.recorded() {
@@ -343,9 +356,12 @@ func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")
 	duration := fs.Duration("duration", 180*time.Second, "the measured window the plan walks; with -schedule, it must end inside the schedule's hour")
 	schedulePath := fs.String("schedule", "", "a schedule of loadgen mix-fetch -schedule-hours, schedule-<day>T<HH>.json: each source minute's factor of the hour's mean rate; -mix-hour defaults to its hour, and day or another hour is refused")
+	planPath := fs.String("plan", "", "the JSON this command printed before: it is compared with the plan of these flags, and at a difference the command names each input and entry that differs, prints no plan and fails, as loadgen run -plan does")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return mixPlanCounts{}, err
 	}
+	planGiven := false
+	fs.Visit(func(fl *flag.Flag) { planGiven = planGiven || fl.Name == "plan" })
 	o, err := mf.options(*rngSeed)
 	if err != nil {
 		return mixPlanCounts{}, err
@@ -353,11 +369,112 @@ func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
 	if o, err = mf.scheduleOptions(o, *schedulePath, *duration); err != nil {
 		return mixPlanCounts{}, err
 	}
+	p, err := dryMixPlan(o, *duration)
+	if err != nil {
+		return mixPlanCounts{}, err
+	}
+	if planGiven {
+		if _, err := checkMixPlan(*planPath, p); err != nil {
+			return mixPlanCounts{}, err
+		}
+	}
+	return p, nil
+}
+
+func dryMixPlan(o mixReplayOptions, duration time.Duration) (mixPlanCounts, error) {
 	s, err := newMixSetup(o, dryMixPools(4096))
 	if err != nil {
 		return mixPlanCounts{}, err
 	}
-	return planMix(s, *duration, requestStream), nil
+	return planMix(s, duration, requestStream), nil
+}
+
+func checkMixPlan(path string, run mixPlanCounts) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("-plan: %w", err)
+	}
+	var p mixPlanCounts
+	if err := json.Unmarshal(b, &p); err != nil {
+		return "", fmt.Errorf("-plan %s: %w", path, err)
+	}
+	if p.MixSHA256 == "" || p.CopySHA256 == "" || len(p.Entries) == 0 {
+		return "", fmt.Errorf("-plan %s is no output of loadgen replay-plan -source %s: it lacks mix_sha256, copy_sha256 or entries", path, sourceMix)
+	}
+	if differences := p.differences(run); len(differences) > 0 {
+		return "", fmt.Errorf("-plan %s is not the plan of these flags, and nothing was sent: %s", path, strings.Join(differences, "; "))
+	}
+	return sha256Hex(b), nil
+}
+
+type mixPlanInput struct {
+	name  string
+	value any
+}
+
+func (p mixPlanCounts) inputs() []mixPlanInput {
+	changes := make([]string, len(p.Changes))
+	for i, c := range p.Changes {
+		changes[i] = c.Text
+	}
+	schedule := cmp.Or(p.Schedule, &mixPlanSchedule{})
+	return []mixPlanInput{
+		{"mix_sha256", p.MixSHA256},
+		{"copy_sha256", p.CopySHA256},
+		{"mix_hour", p.MixHour},
+		{"rate_multiple", p.RateMultiple},
+		{"share", cmp.Or(p.Share, 1)},
+		{"session_multiple", p.SessionMultiple},
+		{"registered_sessions", p.Registered},
+		{"corpus_multiple", p.CorpusMultiple},
+		{"duration_s", p.DurationS},
+		{"changes", strings.Join(changes, "; ")},
+		{"only", p.Only},
+		{"create_project", p.CreateProject},
+		{"schedule.sha256", schedule.SHA256},
+		{"schedule.start_minute", schedule.StartMinute},
+		{"schedule.mean_rate", schedule.MeanRate},
+	}
+}
+
+func (e mixPlanEntry) text() string {
+	text := fmt.Sprintf("%g/s with %d offered", e.PerSecond, e.Offered)
+	if e.Project != "" {
+		text += " in project " + e.Project
+	}
+	return text
+}
+
+func (p mixPlanCounts) differences(run mixPlanCounts) []string {
+	var out, entries []string
+	inputs := run.inputs()
+	for i, planned := range p.inputs() {
+		if planned != inputs[i] {
+			out = append(out, fmt.Sprintf("%s is %#v in the plan and %#v in this run", planned.name, planned.value, inputs[i].value))
+		}
+	}
+	differ := func(name, planned, sent string) {
+		entries = append(entries, fmt.Sprintf("%s is %s in the plan and %s in this run", name, planned, sent))
+	}
+	left := slices.Clone(p.Entries)
+	for _, e := range run.Entries {
+		i := slices.IndexFunc(left, func(planned mixPlanEntry) bool { return planned.Name == e.Name })
+		if i < 0 {
+			differ(e.Name, "absent", e.text())
+			continue
+		}
+		if planned := left[i]; planned.Project != e.Project || planned.Offered != e.Offered || !mixSame(planned.PerSecond, e.PerSecond) {
+			differ(e.Name, planned.text(), e.text())
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	for _, e := range left {
+		differ(e.Name, e.text(), "absent")
+	}
+	if len(entries) > 0 {
+		out = append(out, fmt.Sprintf("%d of %d entries differ: %s", len(entries), len(run.Entries)+len(left), strings.Join(entries[:min(3, len(entries))], ", ")))
+	}
+	return out
 }
 
 func runReplayPlanCommand(args []string) error {

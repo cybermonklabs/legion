@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -239,5 +240,61 @@ func TestJudgeJobGivesTheDataCacheOfAnInstanceWithoutOneUnmeasured(t *testing.T)
 	}
 	if m := measureByID(t, rep.Measures, "db.disk.read_iops.max_1m"); m.Value == nil || *m.Value != 2.5 {
 		t.Errorf("db.disk.read_iops.max_1m is %+v, want 2.5 with no data cache", m)
+	}
+}
+
+// Each note given to judge-input reaches report.json's notes and a line under REPORT.md's header,
+// in the order given; a run with no note writes "notes": [].
+func TestReportNotesReachTheReportInOrder(t *testing.T) {
+	t.Parallel()
+	const first, second = "File and download durations are the time to the first byte.", "GET /api/v1/issues streams its answer (bounded at 130 s)."
+	for _, c := range []struct {
+		name  string
+		notes []string
+	}{{"two notes", []string{first, second}}, {"no note", nil}} {
+		dir := judgeInputFixture(t)
+		args := []string{"-step", dir}
+		for _, n := range c.notes {
+			args = append(args, "-report-note", n)
+		}
+		if err := runJudgeInput(args); err != nil {
+			t.Fatalf("%s: judge-input: %v", c.name, err)
+		}
+		var exit exitStatusError
+		if err := judgeCommand(context.Background(), []string{"-step", dir}, nil, loggingPacing{}); err != nil && (!errors.As(err, &exit) || exit.status > exitUnmeasured) {
+			t.Fatalf("%s: judge: %v", c.name, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, reportFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep struct {
+			Notes *[]string `json:"notes"`
+		}
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatal(err)
+		}
+		want := c.notes
+		if want == nil {
+			want = []string{}
+		}
+		if rep.Notes == nil || !slices.Equal(*rep.Notes, want) {
+			t.Errorf("%s: report.json's notes are %v, want %q", c.name, rep.Notes, want)
+		}
+		md, err := os.ReadFile(filepath.Join(dir, reportMarkdownFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, _, _ := strings.Cut(string(md), "| measure |")
+		if c.notes == nil {
+			if strings.Contains(header, "Note:") {
+				t.Errorf("%s: REPORT.md's header holds a note: %q", c.name, header)
+			}
+			continue
+		}
+		i, j := strings.Index(header, "Note: "+first+"\n"), strings.Index(header, "Note: "+second+"\n")
+		if i < 0 || j < i {
+			t.Errorf("%s: REPORT.md's header does not hold the two notes as lines in order: %q", c.name, header)
+		}
 	}
 }

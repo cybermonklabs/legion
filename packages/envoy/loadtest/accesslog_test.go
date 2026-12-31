@@ -179,6 +179,20 @@ func TestTheAccessLogReaderReadsBothFormsAlike(t *testing.T) {
 	}
 }
 
+func TestTheRefusalOfAJSONLineQuotesNoneOfIt(t *testing.T) {
+	line := accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3)
+	for name, bad := range map[string]string{
+		"a cut line":              strings.TrimSuffix(line, "}"),
+		"words after the object":  line + " person@example.com",
+		"an object for a number":  strings.Replace(line, `"status":200`, `"status":{"caller":"person@example.com"}`, 1),
+		"a list of request lines": `{"message":"dispatch: request","lines":[` + line + `]}`,
+	} {
+		if _, ok, err := parseAccessLine(bad); ok || err == nil || strings.Contains(err.Error(), "person@") {
+			t.Errorf("%s was read (%t) or refused with %v, want a refusal that quotes none of the line", name, ok, err)
+		}
+	}
+}
+
 func TestTheAccessLogAndServerLatencyReadAbortedOneWay(t *testing.T) {
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	route := routeKey{method: "GET", route: "/api/v1/whoami"}

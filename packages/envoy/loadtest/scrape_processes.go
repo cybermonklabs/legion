@@ -98,6 +98,7 @@ type addrTrack struct {
 	baseline    int
 	windowEnd   int
 	boundary    map[int]bool
+	declared    []string
 }
 
 func newProcessScraper(resolve func() ([]string, error), now func() time.Time, window func() (reportWindow, bool)) *processScraper {
@@ -158,8 +159,8 @@ func (s *processScraper) round() {
 		go func() {
 			defer wg.Done()
 			scrape := processScrape{At: s.now().UTC()}
-			if series, err := scrapeEnvoyMetrics("http://" + addr); err == nil {
-				scrape.Series = series
+			if page, err := scrapeEnvoyMetrics("http://" + addr); err == nil {
+				scrape.Series, scrape.Declared = page.series, page.declared
 			} else {
 				s.logger.Printf("scrape of %s failed: %v", addr, err)
 			}
@@ -183,6 +184,11 @@ func (s *processScraper) record(addr string, scrape processScrape) {
 	if t == nil {
 		t = &addrTrack{lastGoodIdx: -1, baseline: -1, windowEnd: -1, boundary: map[int]bool{}}
 		s.track[addr] = t
+	}
+	if slices.Equal(scrape.Declared, t.declared) {
+		s.scrapes[addr][idx].Declared = nil
+	} else {
+		t.declared = scrape.Declared
 	}
 	c := processCounter(scrape.Series)
 	if t.hasGood && c < t.lastCounter {

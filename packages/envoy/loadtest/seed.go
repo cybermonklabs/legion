@@ -209,14 +209,45 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 
 var seedProjectDocumentNames = []string{"charter", "architecture", "runbook"}
 
+const (
+	seedIssueNotes        = 19
+	seedIssueNotesEach    = 3
+	seedProjectGuides     = 20
+	seedProjectGuidesEach = 12
+)
+
 func seedProjectDocuments(ctx context.Context, a *api, project string, projectIndex int) error {
 	r := rand.New(rand.NewPCG(uint64(projectIndex), 43))
-	for _, name := range seedProjectDocumentNames {
-		content := fmt.Sprintf("# %s %s\n\n%s.\n\n%s.\n", project, name, sentence(r, 40), sentence(r, 40))
+	write := func(name, content string) error {
 		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects/"+project+"/artifacts", who{person: seedPerson},
 			map[string]any{"name": name + ".md", "content": content}, "seed-project-"+name+"-"+project)
 		if !res.ok() && !res.landed() {
 			return fmt.Errorf("seed the %s document of %s: %d %s %v", name, project, res.status, trunc(res.body), res.err)
+		}
+		return nil
+	}
+	for _, name := range seedProjectDocumentNames {
+		if err := write(name, fmt.Sprintf("# %s %s\n\n%s.\n\n%s.\n", project, name, sentence(r, 40), sentence(r, 40))); err != nil {
+			return err
+		}
+	}
+	for i := range seedProjectGuidesEach {
+		name := fmt.Sprintf("guide-%02d", 1+(projectIndex*(seedProjectGuides-seedProjectGuidesEach)+i)%seedProjectGuides)
+		if err := write(name, fmt.Sprintf("# %s %s\n\n%s.\n", project, name, sentence(r, 30))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedIssueDocuments(ctx context.Context, a *api, sess, key string, projectIndex, n int) error {
+	r := rand.New(rand.NewPCG(uint64(projectIndex)<<32|uint64(n), 44))
+	for i := range seedIssueNotesEach {
+		name := fmt.Sprintf("notes-%02d", 1+((projectIndex+n)*seedIssueNotesEach+i)%seedIssueNotes)
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{},
+			map[string]any{"name": name + ".md", "content": fmt.Sprintf("# %s\n\n%s.\n", name, sentence(r, 30)), "actor": sessionActor(sess)}, "seed-"+name+"-"+key)
+		if !res.ok() && !res.landed() {
+			return fmt.Errorf("seed the %s document of %s: %d %s %v", name, key, res.status, trunc(res.body), res.err)
 		}
 	}
 	return nil
@@ -271,6 +302,9 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		} else {
 			is.PlainCommentIDs = append(is.PlainCommentIDs, comment.ID)
 		}
+	}
+	if err := seedIssueDocuments(ctx, a, sess, is.Key, projectIndex, n); err != nil {
+		return seedIssue{}, err
 	}
 	switch {
 	case closed:

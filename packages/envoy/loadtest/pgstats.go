@@ -73,6 +73,7 @@ type pgStatementsOut struct {
 	LockIntervalS        float64                `json:"lock_interval_s"`
 	LockWaitSource       string                 `json:"lock_wait_source"`
 	LockWaits            []pgLockWaitGroup      `json:"lock_waits"`
+	WALFsync             walFsyncReading        `json:"wal_fsync"`
 	IO                   *pgIOWindow            `json:"io"`
 	HotSet               *pgHotSet              `json:"hot_set,omitempty"`
 	MeaningGraphs        *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
@@ -209,6 +210,7 @@ type pgStatsDB interface {
 	extensions(ctx context.Context) ([]pgExtension, error)
 	sharedBuffers(ctx context.Context) (int64, error)
 	activity(ctx context.Context) (pgActivitySample, error)
+	walFsyncs(ctx context.Context) (walFsyncCounters, error)
 	tableExists(ctx context.Context, name string) (bool, error)
 	queueCount(ctx context.Context) (int64, error)
 	writes(ctx context.Context) (pgWritesReading, error)
@@ -654,6 +656,8 @@ type pgStatementsOptions struct {
 	activityInterval time.Duration
 	window           time.Duration
 	windowStart      func() (time.Time, bool)
+	walEvery         time.Duration
+	readings         *dbReadingsRun
 	hotSet           []string
 	searchStatements []*regexp.Regexp
 	meaningGraphs    meaningGraphKinds
@@ -709,6 +713,10 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	out.StartedAt = time.Now().UTC()
+	startReadings := opt.readings.begin(dbReadingEdgeStart, out.StartedAt)
+	defer startReadings()
+	wal := newWALFsyncSampler(opt.walEvery, opt.lg)
+	wal.read(db, out.StartedAt)
 	edge, edgeCancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer edgeCancel()
 	startStatements, err := db.windowStatements(edge)
@@ -764,6 +772,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	active := make(chan *pgActivityWindow, 1)
 	go func() { active <- sampleActivity(ctx, opt.pg, start, until, opt.activityInterval, opt.lg) }()
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
+		if now := time.Now(); wal.due(now) {
+			wal.read(db, now)
+		}
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
 		waits, err := db.lockWaits(read, waitstart)
@@ -776,11 +787,15 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
 	out.LockMsByQueryID = lockMsByQueryID(samples, opt.interval)
+	out.WALFsync = wal.reading()
 	out.Activity = <-active
 	if opt.counting == nil {
 		out.QueueCount = new(<-queued)
 	}
 
+	startReadings()
+	endReadings := opt.readings.begin(dbReadingEdgeEnd, time.Now().UTC())
+	defer endReadings()
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
 	endStatements, err := db.windowStatements(end)
@@ -807,7 +822,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	ranked, partial := topStatementsByIncrease(startStatements, endStatements, endDealloc > startDealloc, opt.top)
 	out.Statements = append(out.Statements, ranked...)
 	out.StatementsPartial = partial
-	out.StatementsStart, out.StatementsEnd = searches(startStatements), searches(endStatements)
+	out.StatementsStart, out.StatementsEnd = startStatements, endStatements
 	if opt.searchStatements != nil {
 		out.SearchStatements = &pgSearchStatements{Statements: matchingStatements(startStatements, endStatements, opt.searchStatements)}
 		for _, re := range opt.searchStatements {
@@ -880,21 +895,25 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>... -graph-kinds <file>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>... -graph-kinds <file>] [-reading NAME:EDGES:LIMIT=FILE]...")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start (-meta's window_start), samples the lock waits of")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
-		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_locks, the active backends of pg_stat_activity and, each minute from the window's start, the WAL's fsyncs in")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_stat_io, and on SIGTERM reads every row again and writes the")
+		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits, backends and fsyncs and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
 		_, _ = fmt.Fprintln(fs.Output(), "neither view is reset: the end read minus the start read is what a reset at the window's start would read.")
+		_, _ = fmt.Fprintln(fs.Output(), "Each -reading runs its statement at its edges, as the rows are read there, on a connection of its own to the")
+		_, _ = fmt.Fprintln(fs.Output(), "same database, in a read-only transaction under a statement_timeout of LIMIT, and writes "+dbReadingsFileName+" beside")
+		_, _ = fmt.Fprintln(fs.Output(), pgStatementsFileName+"; a statement of more than three parameters is refused before the window.")
 		_, _ = fmt.Fprintln(fs.Output(), `
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
-  lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
+  lock_interval_s, lock_wait_source, lock_waits, wal_fsync, io, database_bytes, shared_buffers_bytes,
   extensions, activity, queue_count, queue_count_statements,
   recount_statements, writes, io_timed (track_io_timing), parallel_workers_counted
   (PostgreSQL 18), lock_ms_by_queryid (the samples in which a statement waited for a
-  lock, each counted as one interval), statements_start and statements_end (the
-  statements that search, at each edge of the window), with -hot-set-relations,
+  lock, each counted as one interval), statements_start and statements_end (every
+  statement at each edge of the window), with -hot-set-relations,
   hot_set, with -search-statements, search_statements and, with -meaning-graphs,
   meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
@@ -903,6 +922,12 @@ pg-statements.json fields:
   and later, counted only with track_io_timing on).
   Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
   observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.
+  wal_fsync has source, minutes, failures (the reads that failed) and reason (why
+  it read no minute: a server before PostgreSQL 18, or track_wal_io_timing off).
+  Each minutes entry, from one read to the next a minute later, has from, to,
+  fsyncs, fsync_time_ms and mean_ms (null for a minute of no fsync). A minute
+  with a failed read at either end, or that spans more than a minute and a half,
+  is left out.
   io is pg_stat_io's end read minus its start read by (backend_type, object, context):
   track_io_timing (on at both edges, so read_time_ms is a reading), read_bytes_source
   (read_bytes on Postgres 18, op_bytes on 16 and 17, "" where the server gives neither),
@@ -953,9 +978,21 @@ pg-statements.json fields:
   meaning_graphs is start and end, each loadgen graph-walkable's reading without -wait at
   the -bound and -graph-kinds given (see loadgen graph-walkable -h for its fields); a reading
   that failed, or that found copies of a kind -bound names no bound for, is recorded with no graph and
-  unmeasured, its error, and the watcher goes on.`)
+  unmeasured, its error, and the watcher goes on.
+
+db-readings.json fields:
+  window_start, window_end, start_xmax (pg_current_snapshot()'s xmax at the start
+  edge), start_xmax_error and readings. Each readings entry has name, edges, limit,
+  sha256 (of the statement's file) and results, one an edge it reached, each with
+  edge, at, duration_ms, state, sqlstate, reason, columns, rows (each a JSON array
+  of the row's values; at most 1000 rows and 256 KiB) and truncated. state is ok;
+  not_run where Postgres answers 42P01 or 42703 (the build lacks the table or the
+  column); timed_out (57014, past LIMIT); or failed, with the SQLSTATE and message
+  (25006: the statement writes).`)
 		fs.PrintDefaults()
 	}
+	var readings dbReadingFlags
+	fs.Var(&readings, "reading", "NAME:EDGES:LIMIT=FILE, repeatable: the read-only statement in FILE (at most 64 KiB), run at EDGES (start, end or start,end) under a statement_timeout of LIMIT (a Go duration, at most 2m) and kept in "+dbReadingsFileName+" as NAME (a-z, 0-9 and '-', each its own); it takes "+dbReadingParamsText)
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -1042,6 +1079,18 @@ pg-statements.json fields:
 	}()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer cancel()
+	var readingsRun *dbReadingsRun
+	if len(readings) > 0 {
+		conn, err := connectAs(connect, pg, pgStatementsApplication)
+		if err != nil {
+			return fmt.Errorf("-reading: connecting to %s: %w", redactPG(pg), err)
+		}
+		defer conn.Close(context.Background())
+		readingsRun = newDBReadingsRun(conn, readings)
+		if err := readingsRun.check(connect); err != nil {
+			return err
+		}
+	}
 	db, err := openPGStats(connect, pg)
 	if err != nil {
 		return err
@@ -1053,19 +1102,23 @@ pg-statements.json fields:
 		windowStart = pgStatementsWindowStart(*meta)
 	}
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
+		windowStart: windowStart, walEvery: walFsyncEvery, readings: readingsRun, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningKinds
 	}
 	f, err := collectPGStatements(ctx, db, opt)
-	if err != nil {
+	readingsOut := filepath.Join(filepath.Dir(*out), dbReadingsFileName)
+	if err := errors.Join(err, readingsRun.write(readingsOut)); err != nil {
 		return err
+	}
+	if readingsRun != nil {
+		lg.Printf("wrote %s: %d readings", readingsOut, len(readings))
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
-	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
-		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures)
+	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed); %d minutes of WAL fsyncs (%d reads failed)",
+		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures, len(f.WALFsync.Minutes), f.WALFsync.Failures)
 	records, recordsCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	n, err := writeSearchRecords(records, db, *step, f.StartedAt, f.EndedAt)
 	recordsCancel()
@@ -1239,10 +1292,6 @@ func (r pgStatementReading) classified() pgStatementReading {
 
 // searches are the readings that searchCosts reads: the file holds these alone, since the readings
 // of every statement at both edges are megabytes.
-func searches(readings []pgStatementReading) []pgStatementReading {
-	return slices.DeleteFunc(append([]pgStatementReading{}, readings...), func(r pgStatementReading) bool { return r.SearchKind == "" })
-}
-
 var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "shared_blk_read_time", "query"}
 
 const pgParallelWorkersColumn = "parallel_workers_launched"

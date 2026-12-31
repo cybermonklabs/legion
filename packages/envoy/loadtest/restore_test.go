@@ -523,11 +523,11 @@ func rolesOfTheMigrations(t *testing.T) []string {
 // nothing from it. A login that may create no role is refused before the restore writes anything,
 // so the same database takes the next restore. A dump without a policy, restored once the server has
 // lost the roles again, brings each role that the migrations name too, since those that run after the
-// restore name them and none makes them again. Roles belong to a server, so each case has a server
+// restore name them and none makes them again, and dispatch_open, which a newer server's policies name. Roles belong to a server, so each case has a server
 // of its own, and no other test sees them.
 func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 	t.Parallel()
-	named := rolesOfTheMigrations(t)
+	named := append(rolesOfTheMigrations(t), "dispatch_open")
 	for _, form := range []struct {
 		name    string
 		restore func(t *testing.T, file, target string) error
@@ -613,7 +613,7 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 				}
 			}
 			for _, statement := range []string{`drop database first`, `drop database second`, `drop role dispatch_app`, `drop role dispatch_row_limited`,
-				`drop role if exists dispatch_reader`, `create database third owner restorer`} {
+				`drop role if exists dispatch_reader`, `drop role dispatch_open`, `create database third owner restorer`} {
 				if _, err := admin.Exec(ctx, statement); err != nil {
 					t.Fatalf("%s: %v", statement, err)
 				}

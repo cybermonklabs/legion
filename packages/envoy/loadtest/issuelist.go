@@ -115,17 +115,11 @@ func issueListFormOf(agent string) (form string, ok bool) {
 }
 
 func (f *encodedForm) read(resp *http.Response) ([]byte, int64, error) {
-	wire := &countedReader{r: resp.Body}
 	if !f.keep && resp.StatusCode/100 == 2 {
-		_, err := io.Copy(io.Discard, wire)
-		return nil, wire.n, err
+		n, err := io.Copy(io.Discard, resp.Body)
+		return nil, n, err
 	}
-	body, err := decodedBody(resp, wire)
-	if err != nil {
-		return nil, wire.n, err
-	}
-	b, err := io.ReadAll(body)
-	return b, wire.n, err
+	return readAnswer(resp)
 }
 
 func decodedBody(resp *http.Response, wire io.Reader) (io.Reader, error) {

@@ -334,7 +334,7 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 	step := judgeInputFixture(t)
 	scraped := judgeProcessRecord{Pod: "dispatch-a", Address: "10.0.0.1:8080", StartTime: winStart.Add(-time.Hour)}
 	for at := winStart.Add(-judgeScrapeInterval); !at.After(winStart.Add(30*time.Minute + judgeScrapeInterval)); at = at.Add(judgeScrapeInterval) {
-		scraped.Scrapes = append(scraped.Scrapes, processScrape{At: at, Series: map[string]float64{"requests_count": float64(len(scraped.Scrapes) + 1)}})
+		scraped.Scrapes = append(scraped.Scrapes, processScrape{At: at, CompletedAt: at, Series: map[string]float64{"requests_count": float64(len(scraped.Scrapes) + 1)}})
 	}
 	if err := writeIndentedJSON(filepath.Join(step, judgeProcessesFile), scraped); err != nil {
 		t.Fatal(err)

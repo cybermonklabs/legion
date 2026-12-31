@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -60,6 +61,9 @@ func TestRosterAuthorsNarrowTheCopyPoolsAndSendAsTheItemsOwnSessions(t *testing.
 		req, held := d.draw(rng)
 		if !held {
 			continue
+		}
+		if actor, _ := req.body.(map[string]any)["actor"].(map[string]any); !slices.Contains(authors.RegisteredIDs, fmt.Sprint(actor["id"])) {
+			t.Fatalf("%s %s is sent as %v, want one of the registered %v", req.method, req.path, actor, authors.RegisteredIDs)
 		}
 		mr.sessionTraffic.plan(req)
 		if status := c.send(t, mr, req); status/100 != 2 {

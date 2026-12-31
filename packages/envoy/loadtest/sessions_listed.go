@@ -21,6 +21,7 @@ type listedSessions struct {
 	failureRun        int
 	Lowest            *int64     `json:"lowest"`
 	LowestAt          *time.Time `json:"lowest_at,omitempty"`
+	Highest           *int64     `json:"highest"`
 	LastError         string     `json:"last_error,omitempty"`
 }
 
@@ -33,14 +34,17 @@ func (l *listedSessions) read(ctx context.Context, a *api) {
 	l.Reads++
 	if err != nil {
 		l.Failed++
-		l.LastError = err.Error()
 		l.failureRun++
 		l.LongestFailureRun = max(l.LongestFailureRun, l.failureRun)
+		l.LastError = err.Error()
 		return
 	}
 	l.failureRun = 0
 	if l.Lowest == nil || n < *l.Lowest {
 		l.Lowest, l.LowestAt = &n, &at
+	}
+	if l.Highest == nil || n > *l.Highest {
+		l.Highest = &n
 	}
 }
 
@@ -79,18 +83,18 @@ func watchListedSessions(ctx context.Context, a *api, every time.Duration) *list
 	}
 }
 
-func (l *listedSessions) floor() (*int64, string) {
+func (l *listedSessions) span() (lowest, highest *int64, note string) {
 	switch {
 	case l == nil:
-		return nil, "summary.json holds no reading of the sessions that Dispatch lists"
+		return nil, nil, "summary.json holds no reading of the sessions that Dispatch lists"
 	case l.Lowest == nil:
-		return nil, fmt.Sprintf("none of %d reads of Dispatch's GET %s in the window answered: %s", l.Reads, l.Path, l.LastError)
+		return nil, nil, fmt.Sprintf("none of %d reads of Dispatch's GET %s in the window answered: %s", l.Reads, l.Path, l.LastError)
 	case l.LongestFailureRun >= 2 || l.Failed*10 > l.Reads:
-		return nil, fmt.Sprintf("%d of %d reads of Dispatch's GET %s in the window failed, with %d consecutive failures at most; the last failed with %s", l.Failed, l.Reads, l.Path, l.LongestFailureRun, l.LastError)
+		return nil, nil, fmt.Sprintf("%d of %d reads of Dispatch's GET %s in the window failed, with %d consecutive failures at most; the last failed with %s", l.Failed, l.Reads, l.Path, l.LongestFailureRun, l.LastError)
 	}
-	note := fmt.Sprintf("the fewest sessions that Dispatch's GET %s listed in %d reads of the window, at %s", l.Path, l.Reads, l.LowestAt.Format(time.RFC3339))
+	note = fmt.Sprintf("Dispatch's GET %s listed from %d (at %s) to %d sessions in %d reads of the window", l.Path, *l.Lowest, l.LowestAt.Format(time.RFC3339), *l.Highest, l.Reads)
 	if l.Failed > 0 {
 		note += fmt.Sprintf("; %d reads failed, the last with %s", l.Failed, l.LastError)
 	}
-	return l.Lowest, note
+	return l.Lowest, l.Highest, note
 }

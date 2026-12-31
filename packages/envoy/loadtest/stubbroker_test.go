@@ -473,6 +473,15 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	if got := introspect("known"); !got.Active || got.Session != "s1" || got.Person != "ada" {
 		t.Errorf("the introspection of a token -introspections names answered %+v", got)
 	}
+	if got := introspect(authorBrokerToken("known", "s2", "bea")); !got.Active || got.Session != "s2" || got.Person != "bea" {
+		t.Errorf("the introspection of a token that names the author s2 of bea answered %+v", got)
+	}
+	if got := introspect(authorBrokerToken("known", "s2", "")); !got.Active || got.Session != "s2" || got.Person != "ada" {
+		t.Errorf("the introspection of a token that names an author tied to nobody answered %+v, want the token's own person", got)
+	}
+	if got := introspect(authorBrokerToken("unknown", "s2", "bea")); got.Active {
+		t.Errorf("the introspection of an author's token on one that no one issued answered %+v, want inactive", got)
+	}
 	if got := introspect("unknown"); got.Active {
 		t.Errorf("the introspection of a token no one issued answered %+v, want inactive", got)
 	}
@@ -493,8 +502,8 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&counts); err != nil {
 		t.Fatal(err)
 	}
-	if want := (standInServed{Alive: true, Answered: 4 + 1 + 2, Refused: 6 + 1}); counts[stubBrokerKey] != want {
-		t.Errorf("the stand-in counts %+v, want %+v: 4 lists, the metadata and 2 introspections answered; 6 decisions and 1 bad bearer refused", counts[stubBrokerKey], want)
+	if want := (standInServed{Alive: true, Answered: 4 + 1 + 5, Refused: 6 + 1}); counts[stubBrokerKey] != want {
+		t.Errorf("the stand-in counts %+v, want %+v: 4 lists, the metadata and 5 introspections answered; 6 decisions and 1 bad bearer refused", counts[stubBrokerKey], want)
 	}
 }
 

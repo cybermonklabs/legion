@@ -10,10 +10,7 @@ import (
 	"time"
 )
 
-const (
-	mixHourSchema        = 1
-	productionHourLayout = "2006-01-02T15:04Z"
-)
+const mixHourSchema = 1
 
 const mixSocketCloses = 36 * time.Hour
 

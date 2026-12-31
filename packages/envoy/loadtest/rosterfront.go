@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,8 +23,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+//go:embed testdata/rosterfront/sessions.json
+var rosterFrontFixture []byte
 
 const (
 	rosterFrontRegistryRoute    = "/v1/registry/"
@@ -32,6 +37,7 @@ const (
 	rosterFrontDelivery         = "consumer"
 	rosterFrontEncodeEvery      = time.Second
 	rosterFrontAll              = -1
+	rosterFrontSpreadMs         = 90_000
 )
 
 type rosterFront struct {
@@ -42,6 +48,7 @@ type rosterFront struct {
 	ids       []string
 	index     map[string]int
 	total     int
+	synthetic []listenerwire.SessionInfo
 
 	mu        sync.Mutex
 	encoded   []byte
@@ -60,9 +67,49 @@ func newRosterFront(upstream *url.URL, ids []string, total int, lg *log.Logger) 
 func rosterFrontPadIDs(n int) []string {
 	ids := make([]string, n)
 	for k := range ids {
-		ids[k] = fmt.Sprintf("ses-list-%05d", k)
+		ids[k] = listseed.SessionID(k)
 	}
 	return ids
+}
+
+func newRosterPadFront(upstream *url.URL, pad int, fixture []listenerwire.SessionInfo, now time.Time, lg *log.Logger) (*rosterFront, error) {
+	if len(fixture) == 0 {
+		return nil, errors.New("roster-front: the fixture holds no session to clone")
+	}
+	f := newRosterFront(upstream, rosterFrontPadIDs(pad), pad, lg)
+	f.synthetic = syntheticSessions(fixture, f.ids, now)
+	_, _, err := f.rows()
+	return f, err
+}
+
+func syntheticSessions(fixture []listenerwire.SessionInfo, ids []string, now time.Time) []listenerwire.SessionInfo {
+	var newest int64
+	for _, row := range fixture {
+		newest = max(newest, row.LastSeen)
+	}
+	out := make([]listenerwire.SessionInfo, len(ids))
+	for k, id := range ids {
+		row := fixture[k%len(fixture)]
+		own := func(s string) string { return strings.ReplaceAll(s, row.SessionID, id) }
+		s := row
+		s.SessionID = id
+		s.Dir, s.Title = own(row.Dir), own(row.Title)
+		s.Topics = make([]string, len(row.Topics))
+		for i, topic := range row.Topics {
+			s.Topics[i] = own(topic)
+		}
+		s.Capabilities = append([]string(nil), row.Capabilities...)
+		s.Roles = append([]string(nil), row.Roles...)
+		if row.TmuxPlace != nil {
+			place := *row.TmuxPlace
+			place.WindowName = own(place.WindowName)
+			s.TmuxPlace = &place
+		}
+		s.LastSeen = now.UnixMilli() - (newest - row.LastSeen) - int64((k*7919)%rosterFrontSpreadMs)
+		s.UpdatedAt = s.LastSeen + (row.UpdatedAt - row.LastSeen)
+		out[k] = s
+	}
+	return out
 }
 
 func rosterFrontSession(id string, lastSeen int64) listenerwire.SessionInfo {
@@ -74,6 +121,9 @@ func rosterFrontSession(id string, lastSeen int64) listenerwire.SessionInfo {
 }
 
 func (f *rosterFront) session(k int, now time.Time) listenerwire.SessionInfo {
+	if f.synthetic != nil {
+		return f.synthetic[k]
+	}
 	at := now.UnixMilli()
 	return rosterFrontSession(f.ids[k], at-(at+int64(k)*7919)%contracts.SessionHeartbeat.Milliseconds())
 }
@@ -186,13 +236,34 @@ func (f *rosterFront) addToList(query url.Values, resp *http.Response) error {
 }
 
 func (f *rosterFront) added(query url.Values, listed []byte) ([]byte, error) {
-	held := rosterFrontListed(listed)
+	var rows []struct {
+		ID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(listed, &rows); err != nil {
+		return nil, fmt.Errorf("read the sessions it lists: %w", err)
+	}
+	held := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		held[row.ID] = true
+	}
 	dir, title := query.Get("dir"), query.Get("title")
 	if !query.Has("ids") && dir == "" && title == "" {
-		return f.wholeRows(f.beside(held))
+		encoded, ends, err := f.rows()
+		if err != nil {
+			return nil, err
+		}
+		whole := make([]byte, 0, len(encoded))
+		for _, k := range f.beside(held) {
+			start := 0
+			if k > 0 {
+				start = ends[k-1]
+			}
+			whole = append(whole, encoded[start:ends[k]]...)
+		}
+		return bytes.TrimSuffix(whole, []byte(",")), nil
 	}
 	now := f.now()
-	var rows [][]byte
+	var added [][]byte
 	for _, k := range f.asked(query, held) {
 		s := f.session(k, now)
 		if !strings.Contains(s.Dir, dir) || !strings.Contains(s.Title, title) {
@@ -202,43 +273,9 @@ func (f *rosterFront) added(query url.Values, listed []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, row)
+		added = append(added, row)
 	}
-	return bytes.Join(rows, []byte(",")), nil
-}
-
-func rosterFrontListed(listed []byte) map[string]bool {
-	held := map[string]bool{}
-	for {
-		_, row, found := bytes.Cut(listed, []byte(`"session_id":"`))
-		if !found {
-			return held
-		}
-		id, rest, _ := bytes.Cut(row, []byte(`"`))
-		held[string(id)], listed = true, rest
-	}
-}
-
-func (f *rosterFront) wholeRows(added []int) ([]byte, error) {
-	if len(added) == 0 {
-		return nil, nil
-	}
-	encoded, ends, err := f.rows()
-	if err != nil {
-		return nil, err
-	}
-	if last := len(added) - 1; added[last] == last {
-		return encoded[:ends[last]-1], nil
-	}
-	whole := make([]byte, 0, len(encoded))
-	for _, k := range added {
-		start := 0
-		if k > 0 {
-			start = ends[k-1]
-		}
-		whole = append(whole, encoded[start:ends[k]]...)
-	}
-	return whole[:len(whole)-1], nil
+	return bytes.Join(added, []byte(",")), nil
 }
 
 func (f *rosterFront) beside(held map[string]bool) []int {
@@ -272,7 +309,7 @@ func (f *rosterFront) rows() ([]byte, []int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()
-	if f.encoded != nil && now.Sub(f.encodedAt) < rosterFrontEncodeEvery {
+	if f.encoded != nil && (f.synthetic != nil || now.Sub(f.encodedAt) < rosterFrontEncodeEvery) {
 		return f.encoded, f.ends, nil
 	}
 	encoded, ends := make([]byte, 0, len(f.encoded)), make([]int, 0, len(f.ids))
@@ -300,8 +337,9 @@ func rosterFrontArgs(args []string) (rosterFrontOptions, error) {
 	fs := newCommandFlagSet("roster-front", "-listen <addr> -upstream <url> [-sessions <file> | -pad <n>]",
 		"Passes every request on to the Envoy listener at -upstream, unchanged, its Authorization header too, and adds live sessions\n"+
 			"to two of its answers: GET /v1/sessions, whole or with ids=, and GET /v1/registry/<id> of an added session.\n"+
-			"An added session has the fields of one the driver registers and a last_seen within a heartbeat of now,\n"+
-			"and an id that the listener lists is not added.\n"+
+			"With -sessions, an added session has the fields of one the driver registers and a last_seen within a heartbeat of now,\n"+
+			"and an id that the listener lists is not added. With -pad, it is a copy of a row of testdata/rosterfront/sessions.json,\n"+
+			"some of them unresponsive, made once as the command starts.\n"+
 			"An answer of the listener's that is a refusal passes as it is. No added session is on the bus or in the listener.")
 	listen := fs.String("listen", "", "address to serve http on (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://listener:9020 (required)")
@@ -326,7 +364,7 @@ func rosterFrontArgs(args []string) (rosterFrontOptions, error) {
 	if err != nil || (up.Scheme != "http" && up.Scheme != "https") || up.Host == "" {
 		return rosterFrontOptions{}, fmt.Errorf("-upstream %q is no base URL of a listener, such as http://listener:9020", redactURL(*upstream))
 	}
-	opts := rosterFrontOptions{listen: *listen, upstream: up, ids: rosterFrontPadIDs(*pad), total: *pad, adds: fmt.Sprintf("made-up sessions up to %d", *pad)}
+	opts := rosterFrontOptions{listen: *listen, upstream: up, total: *pad, adds: fmt.Sprintf("made-up sessions up to %d", *pad)}
 	if *sessions != "" {
 		rec, err := readRosterSessions(*sessions)
 		if err != nil {
@@ -348,6 +386,15 @@ func runRosterFront(args []string) error {
 		return err
 	}
 	front := newRosterFront(opts.upstream, opts.ids, opts.total, lg)
+	if opts.total != rosterFrontAll {
+		var fixture []listenerwire.SessionInfo
+		if err := json.Unmarshal(rosterFrontFixture, &fixture); err != nil {
+			return fmt.Errorf("the embedded fixture testdata/rosterfront/sessions.json: %w", err)
+		}
+		if front, err = newRosterPadFront(opts.upstream, opts.total, fixture, time.Now(), lg); err != nil {
+			return err
+		}
+	}
 	server := &http.Server{Handler: countStandIn(front, lg, func(*http.Request) string { return rosterFrontKey }, rosterFrontKey), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

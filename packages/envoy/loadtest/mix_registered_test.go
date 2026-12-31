@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -56,5 +57,52 @@ func TestPollsComeFromEverySessionAndWritesFromTheRegisteredOnes(t *testing.T) {
 	}
 	if p := planMix(s, time.Minute, 1); p.Sessions != all.sessions || p.Registered != s.registered || p.Messages != len(mixMessageSessions(registered)) {
 		t.Errorf("the plan gives %d sessions, %d registered and messages to %d, want %d, %d and %d", p.Sessions, p.Registered, p.Messages, all.sessions, s.registered, len(mixMessageSessions(registered)))
+	}
+}
+
+func TestARunRegistersTheFirstOfTheCopysSessionsAndPollsAsAllOfThem(t *testing.T) {
+	t.Parallel()
+	to := time.Now().UTC().Truncate(time.Second)
+	var events []callersEvent
+	for _, id := range []string{"ses-a", "ses-b", "ses-c", "ses-d"} {
+		events = append(events, callersEvent{"session", id, to.Add(-time.Hour)})
+	}
+	st, err := callersStep(t, callersCopy(t, events, nil), []mixRoute{readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400)}, 4, callersRecord(1, to.Add(-24*time.Hour), to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.mix.setup.registered = 1
+	if err := st.prepareMixCallers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.ids) != 1 || len(st.mix.ids) != 4 || st.ids[0] != st.mix.ids[0] {
+		t.Fatalf("the run registers %q of its sessions %q, want the first alone", st.ids, st.mix.ids)
+	}
+	d, r := st.mixDrawer(), rand.New(rand.NewPCG(5, 11))
+	polled := map[string]bool{}
+	for range 40 {
+		req, _ := d.draw(r)
+		polled[req.reader] = true
+	}
+	if len(polled) != 4 {
+		t.Errorf("the polls come from %v, want all four sessions", polled)
+	}
+}
+
+func TestARunWithARosterActsAsItsSessionsAndRegistersTheRegisteredOnes(t *testing.T) {
+	t.Parallel()
+	to := time.Now().UTC().Truncate(time.Second)
+	st, err := callersStep(t, callersCopy(t, []callersEvent{{"session", "ses-a", to.Add(-time.Hour)}}, nil),
+		[]mixRoute{readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400)}, 4, callersRecord(1, to.Add(-24*time.Hour), to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st.mix.setup
+	s.registered, s.opt.rosterIDs = 1, []string{"ses-writer", "ses-b", "ses-c", "ses-d"}
+	if err := st.prepareMixCallers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.ids, []string{"ses-writer"}) || !slices.Equal(st.mix.ids, s.opt.rosterIDs) || !s.callers.Sessions.Roster || s.callers.Sessions.RunSessions != 4 {
+		t.Fatalf("the run registers %q of its sessions %q and records %+v, want the roster's four and its first alone registered", st.ids, st.mix.ids, s.callers)
 	}
 }

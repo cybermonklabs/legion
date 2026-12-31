@@ -175,11 +175,6 @@ func countedLines(t *testing.T, spans ...[2]time.Time) *fakeLogging {
 
 // countingMonitoring answers the request counter from the log's counter, else from the lines that
 // the log was given, those that it lost among them, and every other query as fakeMonitoring does.
-const (
-	productionTestSelector = `envoy_dispatch_http_request_duration_seconds_count{namespace="dispatch"}`
-	productionTestPromBase = "/v1/projects/example-project/location/global/prometheus"
-)
-
 func countingMonitoring(logging *fakeLogging) http.Handler {
 	lines := map[int64]int{}
 	for _, e := range logging.entries {

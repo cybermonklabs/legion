@@ -93,7 +93,7 @@ func (v *verdictWitness) request(name, pattern string, status, ms int, transport
 	if logLine {
 		v.logRequest(v.n, pattern, status, ms)
 	}
-	one := summarizeRequests([]reqRec{rec}, 0, map[string]routeSchedule{name: {scheduled: 1}}, 0, readLimitsWindowS).Routes[name]
+	one := summarizeRequests([]reqRec{rec}, requestSendSnapshot{}, 0, map[string]routeSchedule{name: {scheduled: 1}}, 0, readLimitsWindowS).Routes[name]
 	r := v.summary.Requests.Routes[name]
 	r.Count += one.Count
 	r.Scheduled += one.Scheduled
@@ -185,7 +185,7 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
 		{"sent fewer than scheduled", func(v *verdictWitness) {
 			good(v)
-			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, 0,
+			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, requestSendSnapshot{count: 1}, 0,
 				map[string]routeSchedule{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
 		}, "judged", 2, []string{"no verdict", "sent 1 of 2 scheduled", askMixName}},
 		{"log count not answered count", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Answered-- }) }, "judged", 2, []string{"no verdict", "answered", askMixName}},

@@ -105,7 +105,7 @@ func TestTheReplayNamesItselfInEachRequest(t *testing.T) {
 	t.Cleanup(a.client.CloseIdleConnections)
 	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
 	newMixRun(s, newLogger("test", io.Discard)).send(t.Context(), a, mixRequest{entry: s.entries[0], method: http.MethodGet, path: "/api/v1/issues/FIXT-1/events"},
-		true, newCollector[reqRec](1))
+		true, &requestLoad{recs: newCollector[reqRec](1)})
 	if agent := <-agents; agent != "loadgen-replay" {
 		t.Errorf("a replayed request's User-Agent is %q, want loadgen-replay, by which the judge finds it in Dispatch's log", agent)
 	}

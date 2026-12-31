@@ -187,7 +187,7 @@ func (in judgeInput) closeMeasures() []measure {
 	}
 	reported := func(id string, value *float64, unit, reason string) measure {
 		if value == nil {
-			return measure{ID: id, Unit: unit, State: measureUnmeasured, Reason: reason}
+			return unmeasuredReport(id, unit, reason)
 		}
 		m := diagnostic(id, *value, unit)
 		m.Reason = reason

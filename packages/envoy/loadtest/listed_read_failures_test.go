@@ -40,9 +40,9 @@ func TestListedSessionsRejectsSustainedOrFrequentReadFailures(t *testing.T) {
 			for range tc.reads {
 				listed.read(t.Context(), &api{base: server.URL, client: server.Client()})
 			}
-			n, why := listed.floor()
+			n, _, why := listed.span()
 			if (n != nil) != tc.measured {
-				t.Fatalf("floor = %v (%s), want measured %t", n, why, tc.measured)
+				t.Fatalf("the lowest count = %v (%s), want measured %t", n, why, tc.measured)
 			}
 			if !tc.measured && !strings.Contains(why, fmt.Sprintf("%d of %d", len(tc.fail), tc.reads)) {
 				t.Errorf("the missing measurement does not name its failures: %s", why)

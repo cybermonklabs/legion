@@ -19,7 +19,131 @@ const (
 
 const podCPUDefaultRole = "postgres"
 
-func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCPUFile, error) {
+const diskSectorBytes = 512
+
+type podCPUFile struct {
+	cloudsqlCPUFile
+	Disk *podDiskReading `json:"disk"`
+}
+
+type podDiskReading struct {
+	From    *time.Time              `json:"from"`
+	To      *time.Time              `json:"to"`
+	Devices map[string]podDiskRates `json:"devices"`
+	LeftOut map[string]string       `json:"left_out"`
+	Reason  string                  `json:"reason,omitempty"`
+}
+
+type podDiskRates struct {
+	WritesPerS       float64 `json:"writes_per_s"`
+	BytesPerS        float64 `json:"bytes_per_s"`
+	WritesPerSPeak5s float64 `json:"writes_per_s_peak_5s"`
+	BytesPerSPeak5s  float64 `json:"bytes_per_s_peak_5s"`
+}
+
+func summarizePodDisk(good []cgroupSample, ws, we time.Time) *podDiskReading {
+	var in []*cgroupSample
+	for i := range good {
+		if s := &good[i]; !s.At.Before(ws) && !s.At.After(we) {
+			in = append(in, s)
+		}
+	}
+	d := &podDiskReading{Devices: map[string]podDiskRates{}, LeftOut: map[string]string{}}
+	if len(in) < 2 || !in[len(in)-1].At.After(in[0].At) {
+		d.Reason = fmt.Sprintf("the window holds %d good samples and no two apart in time, which a disk's rate needs", len(in))
+		return d
+	}
+	first, last := in[0], in[len(in)-1]
+	d.From, d.To = &first.At, &last.At
+	type diskTrack struct {
+		prev   diskStat
+		prevAt time.Time
+		fell   string
+		peak   podDiskRates
+	}
+	tracks := map[string]*diskTrack{}
+	for _, s := range in {
+		for _, st := range s.DiskStats {
+			if !wholeDisk(s.DiskStats, st.Device) {
+				continue
+			}
+			tr := tracks[st.Device]
+			switch {
+			case tr == nil:
+				tr = &diskTrack{}
+				tracks[st.Device] = tr
+			case tr.fell != "":
+			case st.Writes < tr.prev.Writes || st.SectorsWritten < tr.prev.SectorsWritten:
+				tr.fell = fmt.Sprintf("its counters fell from the sample at %s to the one at %s, as on a node that restarted or another node's disk",
+					tr.prevAt.UTC().Format(time.RFC3339Nano), s.At.UTC().Format(time.RFC3339Nano))
+			case s.At.After(tr.prevAt):
+				dt := s.At.Sub(tr.prevAt).Seconds()
+				tr.peak.WritesPerSPeak5s = max(tr.peak.WritesPerSPeak5s, float64(st.Writes-tr.prev.Writes)/dt)
+				tr.peak.BytesPerSPeak5s = max(tr.peak.BytesPerSPeak5s, float64(st.SectorsWritten-tr.prev.SectorsWritten)*diskSectorBytes/dt)
+			}
+			tr.prev, tr.prevAt = st, s.At
+		}
+	}
+	if len(tracks) == 0 {
+		d.Reason = "no good sample in the window holds a diskstat line of a whole disk"
+		return d
+	}
+	span := last.At.Sub(first.At).Seconds()
+	for name, tr := range tracks {
+		a, atFirst := wholeDiskStat(first, name)
+		b, atLast := wholeDiskStat(last, name)
+		switch {
+		case !atFirst:
+			d.LeftOut[name] = fmt.Sprintf("the window's first sample, at %s, holds no line of it", first.At.UTC().Format(time.RFC3339Nano))
+		case !atLast:
+			d.LeftOut[name] = fmt.Sprintf("the window's last sample, at %s, holds no line of it", last.At.UTC().Format(time.RFC3339Nano))
+		case tr.fell != "":
+			d.LeftOut[name] = tr.fell
+		default:
+			rates := tr.peak
+			rates.WritesPerS = float64(b.Writes-a.Writes) / span
+			rates.BytesPerS = float64(b.SectorsWritten-a.SectorsWritten) * diskSectorBytes / span
+			d.Devices[name] = rates
+		}
+	}
+	return d
+}
+
+func wholeDiskStat(s *cgroupSample, name string) (diskStat, bool) {
+	for _, st := range s.DiskStats {
+		if st.Device == name {
+			return st, wholeDisk(s.DiskStats, name)
+		}
+	}
+	return diskStat{}, false
+}
+
+func wholeDisk(stats []diskStat, name string) bool {
+	if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") || strings.HasPrefix(name, "zram") {
+		return false
+	}
+	for _, st := range stats {
+		if partitionOf(name, st.Device) {
+			return false
+		}
+	}
+	return true
+}
+
+func partitionOf(name, disk string) bool {
+	number, ok := strings.CutPrefix(name, disk)
+	if !ok || disk == "" {
+		return false
+	}
+	if last := disk[len(disk)-1]; last >= '0' && last <= '9' {
+		if number, ok = strings.CutPrefix(number, "p"); !ok {
+			return false
+		}
+	}
+	return number != "" && strings.Trim(number, "0123456789") == ""
+}
+
+func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (podCPUFile, error) {
 	_, good, cut := rs.series()
 	var last *cgroupSample
 	for i := range good {
@@ -28,11 +152,11 @@ func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCP
 		}
 	}
 	if last == nil {
-		return cloudsqlCPUFile{}, fmt.Errorf("the samples hold no good sample of %s up to %s", role, we.UTC().Format(time.RFC3339))
+		return podCPUFile{}, fmt.Errorf("the samples hold no good sample of %s up to %s", role, we.UTC().Format(time.RFC3339))
 	}
 	limit := cpuMaxCores(last.CPUMax)
 	if limit == nil {
-		return cloudsqlCPUFile{}, fmt.Errorf("%s's container %s/%s has no CPU limit (cpu.max %q), which its CPU is a share of", role, last.Pod, last.Container, last.CPUMax)
+		return podCPUFile{}, fmt.Errorf("%s's container %s/%s has no CPU limit (cpu.max %q), which its CPU is a share of", role, last.Pod, last.Container, last.CPUMax)
 	}
 	f := cloudsqlCPUFile{
 		Source:           podCPUSource,
@@ -59,7 +183,7 @@ func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCP
 		f.MemoryPoints = append(f.MemoryPoints, cloudsqlMemoryPoint{At: at, Bytes: minute.WorkingSetBytesMean})
 	}
 	if len(values) == 0 {
-		return cloudsqlCPUFile{}, fmt.Errorf("no whole minute of %s from %s to %s has samples without a gap over %s: a window with no sample is not 0",
+		return podCPUFile{}, fmt.Errorf("no whole minute of %s from %s to %s has samples without a gap over %s: a window with no sample is not 0",
 			role, ws.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339), cgroupMaxGap)
 	}
 	f.Samples = len(values)
@@ -89,7 +213,7 @@ func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (cloudsqlCP
 	if limitBytes, err := strconv.ParseFloat(strings.TrimSpace(last.MemoryMax), 64); err == nil && limitBytes > 0 {
 		f.MemoryLimitBytes, f.MemoryUtilizationMean = new(limitBytes), new(f.MemoryBytesMean/limitBytes)
 	}
-	return f, nil
+	return podCPUFile{cloudsqlCPUFile: f, Disk: summarizePodDisk(good, ws, we)}, nil
 }
 
 func runPodCPU(args []string) error {
@@ -100,7 +224,15 @@ for each whole minute the samples span without a gap: the container's mean cores
 divided by its CPU limit. It also holds the p95 and the highest of the points, the limit in cores,
 and the container's working set as its memory. The file has the shape of cloudsql-cpu.json, with
 source "pod", and the judge reads it in place of a Cloud SQL reading. A window with no such
-minute is refused, and no file is written.`)
+minute is refused, and no file is written.
+
+It also holds disk, the writes of each whole disk of the pod's node: the sampler's diskstat lines
+of the node's /proc/diskstats, which count the writes of every process on the node, not of
+Postgres alone. from and to are the window's first and last good samples; each disk under devices
+has writes_per_s and bytes_per_s (sectors of 512 bytes) from the one to the other, and
+writes_per_s_peak_5s and bytes_per_s_peak_5s, the highest of them between two samples of it. A
+disk that the first or the last sample lacks, or whose counters fell, is under left_out with the
+reason; partitions, loop and ram devices are no disks. With no disk, reason says why.`)
 	step := flags.String("step", "", "the step directory whose meta.json gives the window (required)")
 	samples := flags.String("samples", "", "the run's cgroup.jsonl, the cluster sampler's samples (required)")
 	role := flags.String("role", podCPUDefaultRole, "the sampler's role of the Postgres container")

@@ -311,6 +311,51 @@ stub_legion_tokens_apply() {
     die "up: kubectl could not apply Secret ${P}stub-legion-tokens"
 }
 
+ATTRIBUTION_ISSUE_GIVE_SQL="with given as (update issues set repo = null where key = (
+    select i.key from issues i join projects p on p.key = i.project_key
+    where i.project_key not in ('PROBEA', 'PROBEB') and i.parent_key is null and p.default_repo is null
+    order by i.project_key, i.number limit 1)
+  returning key) select key from given"
+ATTRIBUTION_STAGE_ISSUE_SQL="	with recursive subjects as (select key from issues), repo_chain as (
+		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
+		from subjects s join issues i on i.key = s.key
+		union all
+		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
+		from repo_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
+		where c.repo is null and c.depth < 32
+	), repo as (
+		select c.start as key,
+		       max(c.repo) as owned,
+		       bool_or(c.depth = 32 and c.repo is null and c.parent_key is not null) as too_deep
+		from repo_chain c
+		group by c.start
+	)
+	select i.key from issues i left join repo on repo.key = i.key
+	left join projects repo_default on repo_default.key = i.project_key
+	where not coalesce(repo.too_deep, false) and coalesce(repo.owned, repo_default.default_repo) is null and coalesce(i.project_key, '') not in ('PROBEA', 'PROBEB')
+	order by i.project_key, i.number
+	limit 1"
+
+attribution_issue_give() {
+  local kind issue
+  kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
+  [ "$kind" = seed ] || return 0
+  issue=$(psql_write dispatch "$ATTRIBUTION_ISSUE_GIVE_SQL") || die "copy: taking the repository from one issue of the seed's copy failed"
+  [[ $issue =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "copy: the seed's copy holds no issue whose repository can be taken ('$issue'), so a window on it would hold no attribution pass"
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.attribution_issue = $i' --arg i "$issue"
+  note "copy: $issue, the first issue by project and number that has no parent, names no repository from here on, so the pull requests the replay stages for it as its window opens move in one attribution pass"
+}
+
+attribution_issue_check() {
+  local issue given
+  given=$(state '.attribution_issue // empty')
+  issue=$(psql_at dispatch "$ATTRIBUTION_STAGE_ISSUE_SQL") || die "$1: reading the issue that the staged pull requests credit failed; no load was started"
+  [ -n "$issue" ] || die "$1: the copy holds no issue of no repository, so the run could stage no attribution pass; no load was started"
+  [ -z "$given" ] || [ "$issue" = "$given" ] || die "$1: loadgen would stage its pull requests for $issue, not for $given, the issue that the copy gave them; no load was started"
+  note "$1: loadgen stages its pull requests for $issue, an issue of no repository"
+}
+
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
   local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
@@ -318,6 +363,7 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
+  attribution_issue_give
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
@@ -482,11 +528,14 @@ stub_embed_check_opts() {
   if [ -n "${OPT[embed-sample]:-}" ]; then
     [ -z "${OPT[stub-embed-latency]:-}" ] ||
       die "$cmd: --stub-embed-latency is the stub embedder's fallback where production's record lacks the day (--embed-no-record), and --embed-sample was given"
+    [ -z "${OPT[embed-query-delays]:-}" ] ||
+      die "$cmd: --embed-query-delays is for a stub embedder with a stated answer time (--embed-no-record), and --embed-sample was given, whose lines hold production's spread"
   else
     [ -n "${OPT[stub-embed-latency]:-}" ] ||
       die "$cmd: --embed-no-record needs --stub-embed-latency <duration>, the stub embedder's stated answer time (for example 300ms)"
     valid embed_latency "${OPT[stub-embed-latency]}" ||
       die "$cmd: --stub-embed-latency '${OPT[stub-embed-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
+    [ -z "${OPT[embed-query-delays]+set}" ] || stub_embed_query_delays_check "$cmd" "${OPT[embed-query-delays]}"
   fi
   [ -n "${OPT[stub-embed-documents-latency]:-}" ] ||
     die "$cmd: --stub-embed-documents-latency <duration> is required: the stub embedder's stated answer time of a document embedding call, which production's record holds no line of"
@@ -494,59 +543,118 @@ stub_embed_check_opts() {
     die "$cmd: --stub-embed-documents-latency '${OPT[stub-embed-documents-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
 }
 
-stub_embed_start() {
-  local name=$1 i
-  stub_embed_up "$name" replay-mix "/work/steps/$name"
-  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  stub_embed_resolves replay-mix
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(state .stub_embed)"), a document embedding call's $(stand_in_says "$(state .stub_embed_documents)")"
+stub_embed_query_delays_check() {
+  local cmd=$1 file=$2 problem
+  [ -f "$file" ] || die "$cmd: --embed-query-delays '$file' is not a file"
+  problem=$(awk 'NR == 1 && $0 == "pairs" { next }
+    !/^[0-9]+$/ { bad = 1; printf "line %d, \047%.40s\047, is no whole number of microseconds", NR, $0; exit }
+    { times++ }
+    END { if (!bad && !times) printf "holds no line of a time" }' "$file") || die "$cmd: could not read --embed-query-delays '$file'"
+  [ -z "$problem" ] ||
+    die "$cmd: --embed-query-delays '$file' $problem: each line is one query call's wait in whole microseconds, after an optional first line, the word pairs"
+}
+
+stub_embed_describe() {
+  local file=${OPT[embed-query-delays]:-} described sum lines
+  described=$(stand_in_describe "$1" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
+    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || return 1
+  if [ -n "$file" ]; then
+    { sum=$(sha256_of "$file") && lines=$(awk 'END { print NR }' "$file"); } || die "$1: could not read --embed-query-delays '$file'"
+    # shellcheck disable=SC2016 # $sum and $lines are jq's variables
+    described=$(jq -c --arg sum "$sum" --argjson lines "$lines" '.embed.query_delays = {sha256: $sum, lines: $lines}' <<<"$described") || return 1
+  fi
+  printf '%s\n' "$described"
+}
+
+stub_embed_says() {
+  printf "a meaning search's answer time %s%s, a document embedding call's %s" \
+    "$(stand_in_says "$(jq -c .embed <<<"$1")")" \
+    "$(jq -r '.embed.query_delays // empty | ", plus a draw for each query call from the file of \(.lines) lines of SHA-256 \(.sha256)"' <<<"$1")" \
+    "$(stand_in_says "$(jq -c .embed_documents <<<"$1")")"
 }
 
 stub_embed_up() {
-  local name=$1 cmd=$2 dir=$3 described
+  local cmd=$1 job=stub-embed-$2 described i
   copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
     die "$cmd: refusing to start the stub embedder: the lock does not give this run the copy (above)"
-  described=$(stand_in_describe "$cmd" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
-    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || exit 1
-  note "$cmd $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
+  described=$(stub_embed_describe "$cmd") || exit 1
+  note "$cmd: starting the copy's stub embedder (loadgen stub-embed, runner job $job) in the runner pod, behind the Service ${P}stub-embed"
   if [ -z "$(state '.secrets.stub_embed_key // empty')" ]; then
     # shellcheck disable=SC2016 # $k is jq's variable
     state_set '.secrets.stub_embed_key = $k' --rawfile k <(random_hex 32)
   fi
-  # shellcheck disable=SC2016 # $e is jq's variable
-  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
+  # shellcheck disable=SC2016 # $e and $j are jq's variables
+  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents | .stub_embed_job = $j' --argjson e "$described" --arg j "$job"
   apply_manifest secrets.yaml.tmpl
-  stub_embed_place "$cmd" "$dir"
-  stub_embed_serve "$name" "$cmd $name: the stub embedder"
+  stub_embed_place "$cmd" "${3:-}"
+  stub_embed_serve "${job#stub-embed-}" "$cmd: the stub embedder"
+  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
+  note "$cmd: the copy's Dispatch embeds through the stub embedder, $(stub_embed_says "$described")"
 }
 
-# Dispatch deletes each vector whose identity, its embedder's host and deployment, is not its own
-# embedder's. So the stand-in answers under the host that made the copy's vectors, which the pods
-# resolve to its Service.
+stub_embed_start() {
+  local name=$1 job
+  job=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed"
+  if [ -z "$job" ]; then
+    stub_embed_up "replay-mix $name" "$name" "/work/steps/$name"
+    return 0
+  fi
+  stub_embed_place "replay-mix $name" "/work/steps/$name"
+  note "replay-mix $name: the copy's Dispatch embeds through the run's running stub embedder (runner job $job), $(stub_embed_says "$(state '{embed: .stub_embed, embed_documents: .stub_embed_documents} | tojson')")"
+}
+
+stub_embed_reuse_check() {
+  local name=$1 job described
+  job=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed; nothing was started"
+  [ -n "$job" ] || return 0
+  described=$(stub_embed_describe "replay-mix $name") || exit 1
+  # shellcheck disable=SC2016 # $d is jq's variable
+  jq -e --argjson d "$described" '$d == {embed: .stub_embed, embed_documents: .stub_embed_documents}' "$STATE" >/dev/null ||
+    die "replay-mix $name: the run's running stub embedder (runner job $job) answers at $(stub_embed_says "$(state '{embed: .stub_embed, embed_documents: .stub_embed_documents} | tojson')"); this replay-mix states $(stub_embed_says "$described"). Give replay-mix the answer times that stub embedder was started with; nothing was started"
+}
+
+stub_embed_stop() {
+  local cmd=$1 job
+  job=$(state '.stub_embed_job // empty') || {
+    note "$cmd: reading the run's stub embedder from $STATE failed, so it is not stopped"
+    return 0
+  }
+  [ -n "$job" ] || return 0
+  runner_stop "$job" TERM || note "$cmd: stopping the stub embedder (runner job $job) returned non-zero"
+  state_set 'del(.stub_embed_job)'
+}
+
+# Dispatch drops each vector whose identity, its embedder's host and deployment, is not its own
+# embedder's, so the stand-in answers under the host and deployment that made the copy's vectors,
+# which each Dispatch pod resolves to the Service stub-embed by a host alias. A seed's database
+# holds no vector before the seed, so the seed counts none and its vectors are the Service's.
 stub_embed_place() {
-  local cmd=$1 dir=$2 said host deployment ip
-  if [ -z "$(state '.stub_embed_host // empty')" ]; then
-    # shellcheck disable=SC2016
+  local cmd=$1 dir=$2 said="" host deployment ip
+  if [ -n "$dir" ]; then
+    note "$cmd: counting the copy's vectors by the embedder that made them (loadgen copy-vectors)"
+    # shellcheck disable=SC2016 # $f is the runner's sh variable
     said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
       die "$cmd: loadgen copy-vectors named no one embedder that made the copy's vectors (above), so no server was given an embedder and no load was sent"
-    read -r host deployment <<<"${said:-stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
+  fi
+  if [ -z "$(state '.stub_embed_host // empty')" ]; then
+    read -r host deployment <<<"${said:-${P}stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
     case $host in
-    *:443 | *:"$STUB_EMBED_PORT") ;;
-    *:*) die "$cmd: the copy's vectors were made at port ${host##*:}, and the Service ${P}stub-embed serves 443 and $STUB_EMBED_PORT alone" ;;
+      *:443 | *:"$STUB_EMBED_PORT") ;;
+      *:*) die "$cmd: the copy's vectors were made at port ${host##*:}, and the Service ${P}stub-embed serves 443 and $STUB_EMBED_PORT alone" ;;
     esac
-    # shellcheck disable=SC2016
+    # shellcheck disable=SC2016 # $h and $d are jq's variables
     state_set '.stub_embed_host = $h | .stub_embed_deployment = $d' --arg h "$host" --arg d "$deployment"
   fi
   apply_manifest stub-embed.yaml
   ip=$(kube_read get service "${P}stub-embed" -o 'jsonpath={.spec.clusterIP}') ||
     die "$cmd: kubectl could not read the cluster IP of Service ${P}stub-embed"
   valid ip "$ip" || die "$cmd: Service ${P}stub-embed has no cluster IP the Dispatch pods can resolve the embedder's host to: '$ip'"
-  # shellcheck disable=SC2016
+  # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.stub_embed_ip = $i' --arg i "$ip"
 }
 
-# The servers name the host of the embedder that made the copy's vectors, production's for a dump,
-# so no server takes load until each resolves it to the stand-in.
+# A dump's vectors name production's embedder host, so no server takes load until each resolves it
+# to the stand-in.
 stub_embed_resolves() {
   local cmd=$1 pods pod said ip
   ip=$(state .stub_embed_ip)
@@ -555,35 +663,38 @@ stub_embed_resolves() {
     die "$cmd: kubectl could not list the Dispatch pods to check where they reach their embedder"
   [ -n "$pods" ] || die "$cmd: the run has no running Dispatch pod to check where it reaches its embedder"
   for pod in $pods; do
-    # shellcheck disable=SC2016
+    # shellcheck disable=SC2016 # expanded by the pod's sh
     said=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c 'h=${DISPATCH_AZURE_EMBED_ENDPOINT#https://}; h=${h%%/*}; getent hosts "${h%%:*}"') || said=""
     said=$(awk '{ print $1 }' <<<"$said" | sort -u)
     [ "$said" = "$ip" ] ||
       die "$cmd: the pod $pod resolves its embedder's host to '$said', not to the stand-in's $ip, so no load was sent"
   done
-  note "$cmd: each Dispatch pod resolves its embedder's host to the stand-in"
+  note "$cmd: each running Dispatch pod resolves its embedder's host to the stand-in"
 }
 
 copy_vectors_after() {
   local name=$1
   runner_exec test -e "/work/steps/$name/vectors-before.json" || return 0
   note "replay-mix $name: counting the copy's vectors by their embedder again (loadgen copy-vectors)"
-  # shellcheck disable=SC2016
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
   runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase after\n' "$COPY_DSN_ENV_PREFIX" "/work/steps/$name")" sh ||
     note "replay-mix $name: the second count of the copy's vectors failed, so the judge finds void.embed.vectors_dropped unmeasured"
 }
 
 stub_embed_serve() {
-  local who=$2 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() delays=()
+  local who=$2 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() delays=() hosts placed
   runner_exec mkdir -p "$dir" || die "$who: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
   if [ -n "${OPT[embed-query-delays]:-}" ]; then
-    runner_put "${OPT[embed-query-delays]}" "$dir/query-delays"
-    delays=(-query-delays "$dir/query-delays")
+    runner_put "${OPT[embed-query-delays]}" "$dir/query-delays.txt"
+    delays=(-query-delays "$dir/query-delays.txt")
   fi
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "${P}stub-embed.$NS.svc" \
-    -host "$(state '.stub_embed_host | sub(":[0-9]+$"; "")')" -cert-out "$dir/cert.pem" -pair /work/stub-embed/pair.pem "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
+  hosts=(-host "${P}stub-embed.$NS.svc")
+  placed=$(state '.stub_embed_host | sub(":[0-9]+$"; "")')
+  [ "$placed" = "${P}stub-embed.$NS.svc" ] || hosts+=(-host "$placed")
+  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" "${hosts[@]}" \
+    -cert-out "$dir/cert.pem" -pair /work/stub-embed/pair.pem "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
   stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$who"
 }
 
@@ -625,29 +736,32 @@ delivery_settings_give() {
   said=$(runner_exec /work/loadgen delivery-settings -url "http://${P}dispatch.$NS.svc:8766" \
     -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
     die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
-  note "replay-mix $name: $said"
+  note "replay-mix $name: ${said:-loadgen delivery-settings ended with 0, and what it said is in the private log $RUN_DIR/logs/private.log}"
 }
 
 REPLAY_SESSION_FLAGS=()
 REPLAY_PHASE_SESSION_FLAGS=()
 session_list_start() {
   local name=$1 mix=$2 multiple=$3 hour=$4 fewer=$5 registered=${OPT[registered-session-multiple]:-$3} dir=/work/steps/$1
-  local old script rec rc given
+  local old script rec rc given change changes=""
   REPLAY_SESSION_FLAGS=()
   REPLAY_PHASE_SESSION_FLAGS=(-session-multiple 1)
-  given="-registered-session-multiple $registered"
+  given=" -registered-session-multiple $registered"
   # A load by agents states in its file how many sessions it registers, and the replay refuses a multiple of them.
   if [ -n "$fewer" ]; then
     given=""
   elif ! awk -v s="$multiple" -v g="$registered" 'BEGIN { exit !(g < s) }'; then
+    [ -n "$(state '.session_list // empty')" ] || return 0
     state_set 'del(.session_list)'
+    session_list_roll "$name"
     return 0
   fi
   copy_is_ours "the Service ${P}session-list" ||
     die "replay-mix $name: refusing to start the session-list stand-in: the lock does not give this run the copy"
-  script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s%s -out %s/roster-sessions.json\n' \
-    "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "${given:+ $given}" "$dir")
-  [ -z "${OPT[mix-change]:-}" ] || script="${script%$'\n'} -mix-change $(printf '%q' "${OPT[mix-change]}")"$'\n'
+  for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do changes+=" -mix-change $(printf '%q' "$change")"; done
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s%s -out %s/roster-sessions.json%s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "$given" "$dir" "$changes")
   copy_detached "roster-sessions-$name" 660 "loadgen roster-sessions" "$script"
   rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids, .registered_ids)') ||
     die "replay-mix $name: could not read roster-sessions.json: no shared session population was installed"
@@ -660,13 +774,34 @@ session_list_start() {
   apply_manifest session-list.yaml
   runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
     -upstream "http://${P}dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
+  # shellcheck disable=SC2016 # $s and $j are jq's variables
+  state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' \
+    --argjson s "$rec" --arg j "session-list-$name"
+  # A Job that takes the run over finds in the kept state that Dispatch calls the front and which window started it.
+  [ -z "${LOADTEST_TENFOLD_STEP:-}" ] || run_state_keep
   stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
-  state_set "$ONE_DOCUMENT_JQ"'.session_list = {answer_time: "listener", sessions: ($s | one("the shared session population"))} | .session_list_job = $j' \
-    --slurpfile s <(printf '%s' "$rec") --arg j "session-list-$name"
   REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")
   # The pre-window phase of a load by agents replays a day's capture, whose sessions are another count than the roster's.
+  # shellcheck disable=SC2034 # prewindow.sh's replay_prewindow reads it
   [ -n "$fewer" ] || REPLAY_PHASE_SESSION_FLAGS=(-session-multiple "$multiple" -registered-session-multiple "$registered" "${REPLAY_SESSION_FLAGS[@]}")
+  session_list_roll "$name"
   note "replay-mix $name: Dispatch sees $(jq '.registered + .added' <<<"$rec") sessions, $(jq .registered <<<"$rec") registered; neither the bus nor the listener registers the added sessions"
+}
+
+# Where no embedder runs, stub_embed_start starts one next and rolls Dispatch to a render that names both.
+session_list_roll() {
+  local name=$1 order i
+  [ -n "$(state '.stub_embed_job // empty')" ] || return 0
+  order=$(dispatch_roll_order) || die "replay-mix $name: reading the order of the run's Dispatch Deployments from state.json failed"
+  for i in $order; do dispatch_roll "$i"; done
+}
+
+# The front ends with its window's runner jobs where a run is taken over, so a Dispatch that starts
+# between windows calls its own listener until the next window names a front.
+session_list_drop() {
+  [ -n "$(state '.session_list // empty')" ] || return 0
+  state_set 'del(.session_list)'
+  apply_dispatch
 }
 
 session_list_registry_live() {
@@ -675,10 +810,13 @@ session_list_registry_live() {
   id=$(runner_exec cat "$file" | jq -er '.ids[0]') || id=""
   pod=$(find_pod dispatch || true)
   if [ -n "$id" ] && [ -n "$pod" ]; then
+    # shellcheck disable=SC2016 # expanded by the pod's sh
     answer=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c \
       'printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"' sh "$id" 2>/dev/null) || answer=""
+    # shellcheck disable=SC2016 # $id is jq's variable
     live=$(jq -Rs --arg id "$id" 'try (fromjson | .session_id == $id and .state == "live") catch false' <<<"$answer") || live=false
   fi
+  # shellcheck disable=SC2016 # $live is jq's variable
   state_set '.session_list.sessions.added_registry_live = $live' --argjson live "$live"
   note "replay-mix $name: added session read live through Dispatch's session-list registry: $live"
 }

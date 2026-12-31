@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -200,5 +202,44 @@ func TestTheServersQueueDropsTheVectorsOfAnotherHostAlone(t *testing.T) {
 		if m := r.measure(); m.State != c.state || m.Value == nil || *m.Value != c.want {
 			t.Errorf("after a pass of %s the line is %+v (%v), want %s at %g", c.what, m, shown(m.Value), c.state, c.want)
 		}
+	}
+}
+
+// TestTheJudgeReportsTheCopysVectorsDropped: loadgen judge reports void.embed.vectors_dropped from
+// the step's two counts of the copy's vectors, the vectors cleared since the first count and those
+// of an identity the first count did not hold, never gated; a step with no first count reports it
+// unmeasured, naming the file.
+func TestTheJudgeReportsTheCopysVectorsDropped(t *testing.T) {
+	t.Parallel()
+	dropped := judgeInputFixture(t)
+	for name, body := range map[string]string{
+		copyVectorsBeforeFile: `{"at": "2026-12-20T09:00:00Z", "identities": {"0a1b2c3d4e5f": 900}, "cleared": 4}`,
+		copyVectorsAfterFile:  `{"at": "2026-12-20T11:00:00Z", "identities": {"0a1b2c3d4e5f": 893, "ffeeddccbbaa": 2}, "cleared": 9}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dropped, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAssembledInput(t, dropped)
+	rep, md, _ := judgeStep(t, dropped)
+	m := measureByID(t, rep.Measures, measureVoidVectors)
+	if m.Gated || m.State != measureFail || m.Value == nil || *m.Value != 7 || m.Limit == nil || *m.Limit != 0 || m.Comparison != compareAtMost {
+		t.Errorf("void.embed.vectors_dropped is %+v (value %v), want reported and failed at 7: 5 cleared and 2 of another identity", m, shown(m.Value))
+	}
+	if want := "of the copy's 900 vectors 5 were cleared, and 2 stand under another identity after the window"; m.Reason != want {
+		t.Errorf("its reason is %q, want %q", m.Reason, want)
+	}
+	if !strings.Contains(md, "| "+measureVoidVectors+" | fail (reported) |") {
+		t.Errorf("REPORT.md does not show void.embed.vectors_dropped as reported fail:\n%s", md)
+	}
+	if _, named := reportExit(rep.Measures); slices.Contains(named, measureVoidVectors) {
+		t.Errorf("the exit names void.embed.vectors_dropped among %v", named)
+	}
+
+	bare := judgeInputFixture(t)
+	readAssembledInput(t, bare)
+	rep, _, _ = judgeStep(t, bare)
+	if m := measureByID(t, rep.Measures, measureVoidVectors); m.Gated || m.State != measureUnmeasured || m.Value != nil || m.Reason != "the step holds no "+copyVectorsBeforeFile {
+		t.Errorf("a step with no count of the copy's vectors gives %+v, want it reported unmeasured, naming %s", m, copyVectorsBeforeFile)
 	}
 }

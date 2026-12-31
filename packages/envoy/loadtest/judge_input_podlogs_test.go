@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/token"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,7 +58,7 @@ func reportOfStep(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	return renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 }
 
 // TestJudgeInputReadsTheUpkeepsRecountsThatRanInTheWindow: each daily recount that ran in part of the
@@ -122,6 +123,89 @@ func TestJudgeInputReadsTheUpkeepsRecountsThatRanInTheWindow(t *testing.T) {
 		if md, want := reportOfStep(t, dir), "The search upkeep's daily recount in the window: unmeasured, since final-metrics-pod.log's "+c.where; !strings.Contains(md, want) {
 			t.Errorf("%s: REPORT.md lacks %q:\n%s", name, want, md)
 		}
+	}
+}
+
+func TestJudgeInputRequestDiagnosticsUseTheHalfOpenWindow(t *testing.T) {
+	t.Parallel()
+	for form, lineOf := range map[string]func(at, route string, elapsed, bytes int) string{
+		"text": func(at, route string, elapsed, bytes int) string {
+			return fmt.Sprintf("time=%s level=INFO msg=\"dispatch: request\" method=GET route=%q status=200 elapsed_ms=%d bytes=%d\n",
+				at, route, elapsed, bytes)
+		},
+		"JSON": func(at, route string, elapsed, bytes int) string {
+			return fmt.Sprintf(`{"time":%q,"severity":"INFO","message":"dispatch: request","method":"GET","route":%q,"status":200,"elapsed_ms":%d,"bytes":%d}`+"\n",
+				at, route, elapsed, bytes)
+		},
+	} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			dir := judgeInputFixture(t)
+			end := winStart.Add(30 * time.Minute)
+			var log strings.Builder
+			for _, row := range []struct {
+				at      time.Time
+				elapsed int
+				bytes   int
+			}{
+				{at: winStart.Add(-time.Nanosecond), elapsed: 90000, bytes: 9000000},
+				{at: winStart, elapsed: 100, bytes: 100},
+				{at: end.Add(-time.Nanosecond), elapsed: 200, bytes: 200},
+				{at: end, elapsed: 80000, bytes: 8000000},
+				{at: end.Add(time.Second), elapsed: 70000, bytes: 7000000},
+			} {
+				for _, route := range []string{"/api/v1/issues/{key}", artifactsRoutePattern} {
+					log.WriteString(lineOf(row.at.Format(time.RFC3339Nano), route, row.elapsed, row.bytes))
+				}
+			}
+			log.WriteString(lineOf("not-a-time", "/api/v1/issues/{key}", 60000, 6000000))
+			if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"), []byte(log.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			j := readAssembledInput(t, dir)
+			if got := j.RequestLineP95[familyIssueRead]; got != 0.2 {
+				t.Errorf("issue-read p95 = %g, want 0.2 from only the two exact-window requests", got)
+			}
+			if j.ArtifactsLargestBytes == nil || *j.ArtifactsLargestBytes != 200 {
+				t.Errorf("largest artifacts answer = %v, want 200 bytes before the exclusive end", j.ArtifactsLargestBytes)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"),
+				[]byte(lineOf(end.Format(time.RFC3339Nano), artifactsRoutePattern, 80000, 8000000)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			outside := readAssembledInput(t, dir)
+			if len(outside.RequestLineP95) != 0 || outside.ArtifactsLargestBytes != nil {
+				t.Errorf("outside-only log gave p95 %+v and largest %v, want no window observation", outside.RequestLineP95, outside.ArtifactsLargestBytes)
+			}
+		})
+	}
+}
+
+// TestTheJudgeReadsBothFormsOfTheRequestLineAlike reads what Dispatch printed of the same requests in
+// each form, as a step's pod log: both give the judge the same families and database time.
+func TestTheJudgeReadsBothFormsOfTheRequestLineAlike(t *testing.T) {
+	t.Parallel()
+	read := func(name ...string) requestLines {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(append([]string{"testdata"}, name...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rl := requestLines{byFamily: map[routeFamily][]int64{}, calls: callTallies{},
+			window: reportWindow{From: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)}}
+		if err := rl.read(strings.NewReader(string(body))); err != nil {
+			t.Fatal(err)
+		}
+		return rl
+	}
+	text, object := read("accesslog", "issue-list-new-shapes.txt"), read("accesslog", "issue-list-new-shapes-json.txt")
+	if text.dbMs.Lines != 6 || object.dbMs != text.dbMs || !maps.EqualFunc(object.byFamily, text.byFamily, slices.Equal[[]int64]) {
+		t.Errorf("the JSON lines read as %+v, %+v; want the text lines' %+v, %+v, with none of the 6 requests lost",
+			object.byFamily, object.dbMs, text.byFamily, text.dbMs)
+	}
+	socket := read("requestlines", "json", "ws-doc.line.json")
+	if want := (dbMsReading{All: 11, Lines: 1}); socket.dbMs != want || !slices.Equal(socket.byFamily[familyWebsockets], []int64{2078}) {
+		t.Errorf("the socket's JSON line read as %+v, %+v; want 2078 ms in family %s and %+v", socket.byFamily, socket.dbMs, familyWebsockets, want)
 	}
 }
 

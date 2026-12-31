@@ -176,7 +176,7 @@ func (h editHistory) sent(t *testing.T, ctx context.Context, s *mixSetup, body a
 		source: &mixRoute{AnswerBytes: mixBytes{P50: 100, P95: 200}}}
 	recs := newCollector[reqRec](1)
 	mr.send(ctx, newAPI(h.server.URL, mixAgentToken, 1), mixRequest{entry: entry, method: http.MethodPost,
-		path: "/api/v1/artifacts/" + h.doc + "/edits", caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, recs)
+		path: "/api/v1/artifacts/" + h.doc + "/edits", caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, &requestLoad{recs: recs})
 	return recs.snapshot()
 }
 
@@ -209,6 +209,7 @@ var editHistoryOps = [][]map[string]any{
 func TestAReplayedEditWritesTheVersionBesideItsDocumentsNewest(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", editHistoryOps...)
+	settleEditHistoryAsk(t, h)
 	s := &mixSetup{edits: newMixEditWalks(h.url)}
 	t.Cleanup(s.edits.close)
 
@@ -219,7 +220,7 @@ func TestAReplayedEditWritesTheVersionBesideItsDocumentsNewest(t *testing.T) {
 		t.Fatalf("the control edit %v was answered %d and wrote version %d (from %d), want 200 and no version", control, status, after, before)
 	}
 
-	want := []int{5, 4, 3, 2, 1, 2, 3, 4, 5, 6, 5}
+	want := []int{5, 4, 5, 6, 5, 4, 5, 6, 5, 4, 5}
 	for i, holds := range want {
 		number, _ := newestVersion(t, h.database.Pool, h.doc)
 		status := h.replay(t, s, h.replayed(t, s, uint64(i+1)))
@@ -341,6 +342,7 @@ func TestAFallbackReplyFailurePreservesItsTransportTimestamp(t *testing.T) {
 	if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
 		t.Fatal(err)
 	}
+	settleEditHistoryAsk(t, h)
 	calls := 0
 	result := callResult{status: http.StatusConflict, start: 100, wrote: 110, end: 120}
 	var sent mixEditRequest
@@ -531,7 +533,7 @@ func TestAWriteWhoseReplyWasLostCountsOnceAndLeavesItsDocumentEditable(t *testin
 						}
 					}
 					recs := newCollector[reqRec](1)
-					mr.send(ctx, a, req, true, recs)
+					mr.send(ctx, a, req, true, &requestLoad{recs: recs})
 					sent := recs.snapshot()
 					if len(sent) != 1 || sent[0].transport != (marker == lost && !reused) || !sent[0].transport && sent[0].status/100 != 2 {
 						t.Fatalf("write %d (an upload %t) was recorded as %+v, want an answer of 2xx, or for a lost one on a new connection a transport failure", marker, upload, sent)
@@ -670,6 +672,7 @@ func TestAFallbackEditWritesTheKindSizeAsksAndMentionsOfTheRecordedChange(t *tes
 		t.Run(fmt.Sprintf("newest_mention_%t", newestMention), func(t *testing.T) {
 			t.Parallel()
 			h := fallbackEditHistory(t, newestMention)
+			settleEditHistoryAsk(t, h)
 			if _, ok := editOps(h.texts[2], h.texts[1]); ok {
 				t.Fatal("fixture is not a fallback rewrite")
 			}
@@ -723,6 +726,7 @@ func TestAFallbackEditWritesTheKindSizeAsksAndMentionsOfTheRecordedChange(t *tes
 func TestPreparedFallbackAddsOnlyOneServerObservationPerArrival(t *testing.T) {
 	t.Parallel()
 	h := fallbackEditHistory(t, true)
+	settleEditHistoryAsk(t, h)
 	registry := metrics.New()
 	observer := accesslog.NewObserver(registry, []string{http.MethodPost})
 	h.server.Close()
@@ -761,6 +765,7 @@ func TestPreparedFallbackAddsOnlyOneServerObservationPerArrival(t *testing.T) {
 func TestFreshEditWalkersKeepTheOriginalSourceHistory(t *testing.T) {
 	t.Parallel()
 	h := fallbackEditHistory(t, true)
+	settleEditHistoryAsk(t, h)
 	for process, sources := range [][]int{{1}, {2, 1, 2}, {1, 2}} {
 		ws := newMixEditWalks(h.url)
 		if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
@@ -789,7 +794,8 @@ func TestFreshEditWalkersKeepTheOriginalSourceHistory(t *testing.T) {
 func TestFreshWalkersResumeAtTheSourceVersionAlreadyStored(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", editHistoryOps...)
-	for process, sources := range [][]int{{5, 4, 3}, {2, 1, 2, 3, 4, 5, 6}} {
+	settleEditHistoryAsk(t, h)
+	for process, sources := range [][]int{{5, 4}, {5, 6, 5, 4, 5, 6}} {
 		ws := newMixEditWalks(h.url)
 		if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
 			ws.close()

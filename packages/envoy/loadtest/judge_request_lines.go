@@ -80,11 +80,12 @@ func (in judgeInput) missingLines(keep func(map[string]string) bool) (missingLin
 	return out, ""
 }
 
-func (m missingLines) slowerThanTheLimit(line measure, quantile float64) measure {
+func (m missingLines) slowerThanTheLimit(line measure, quantile, outside float64) measure {
 	if m.n == 0 || line.State == measureUnmeasured {
 		return line
 	}
-	if line.State == measurePass && float64(line.Basis.AtOrBelow-m.n)/float64(line.Basis.Total) < quantile {
+	outside = min(outside, float64(line.Basis.AtOrBelow))
+	if line.State == measurePass && (float64(line.Basis.AtOrBelow-m.n)-outside)/(float64(line.Basis.Total)-outside) < quantile {
 		return measure{ID: line.ID, Unit: line.Unit, Limit: line.Limit, Comparison: line.Comparison, Gated: line.Gated, State: measureUnmeasured,
 			Reason: m.text + "; each counted as slower than the limit, they turn a pass into a miss"}
 	}

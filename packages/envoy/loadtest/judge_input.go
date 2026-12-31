@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,8 @@ const (
 	probeFile          = "probe.json"
 	fleetFile          = "fleet.json"
 	summaryFileName    = "summary.json"
+
+	statementTextLeftOut = "(text left out)"
 )
 
 type judgeProcessRecord struct {
@@ -37,18 +40,34 @@ type judgeProcessRecord struct {
 	Scrapes   []processScrape `json:"scrapes"`
 }
 
+type reportNotes []string
+
+func (n *reportNotes) String() string { return strings.Join(*n, "; ") }
+
+func (n *reportNotes) Set(v string) error {
+	if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
+		return fmt.Errorf("a report note is one line of text, not %q", v)
+	}
+	*n = append(*n, v)
+	return nil
+}
+
 func runJudgeInput(args []string) error {
 	fs := newCommandFlagSet("judge-input", "", "")
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
+	noStatementText := fs.Bool("no-statement-text", false, "leave the text of Postgres's slowest statements out of judge-input.json, where queryid still names each: a utility statement's text holds the values it was given")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	sqlProxy := fs.Bool("sql-proxy", false, "the run's servers and driver connect through the Cloud SQL Auth Proxy: sql_proxies then names the proxy of each Dispatch pod that envoy-processes.jsonl names, and the driver's, unmeasured where cgroup.jsonl holds no sample of it in the window")
+	var notes reportNotes
+	fs.Var(&notes, "report-note", "a note the run's report states as a line under REPORT.md's header and in report.json's notes, in the order given; repeatable, and it decides nothing")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build] [-sql-proxy]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]... [-embed-query-delays <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
-		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
+		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
+		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into")
 		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, which loadgen judge reads; runs in the run's Job. Beside it, "+judgedMixFile+" is the mix")
 		_, _ = fmt.Fprintln(fs.Output(), "without its routes' keys, for the judge to take the planned rates from.")
 		_, _ = fmt.Fprintln(fs.Output(), "Its void block holds what a run void for counts for nothing on: the query-embedding answer")
@@ -84,6 +103,12 @@ func runJudgeInput(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *noStatementText {
+		for i := range j.Statements {
+			j.Statements[i].Query = statementTextLeftOut
+		}
+	}
+	j.Notes = notes
 	j.BaseBuild = *baseBuild
 	dst := filepath.Join(*out, judgeInputFile)
 	if err := writeIndentedJSON(dst, j); err != nil {
@@ -207,11 +232,33 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	keepOptionalJudgePart(unread, partBusStream, &busStream, err)
 	ciLane, err := readStepCILane(step)
 	keepOptionalJudgePart(unread, partCILane, &ciLane, err)
+	outboxRun, err := readStepOutbox(step, procs, ws, we)
+	keepOptionalJudgePart(unread, partOutbox, &outboxRun, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
 	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound
+	podClocks, clocksFound, clockErr := readStepFile[podClockRecord](filepath.Join(step, podClocksFile), "pod clocks", "a pod clock record", true)
+	if clockErr != nil {
+		podClocks.Errors = append(podClocks.Errors, clockErr.Error())
+		clocksFound = true
+	}
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
+	}
+	migrateJobs, _, err := readStepFile[migrateJobsRecord](filepath.Join(step, migrateJobsFile), "copy's migrate Jobs", "a migrate Jobs record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	peak, peakFound, err := readStepFile[productionPeak](filepath.Join(step, productionPeakFile), "production's peak", "loadgen production-peak's file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	treeFillWaited, treeFillWaitFound, err := readStepFile[treeFillWait](filepath.Join(step, treeFillWaitFile), "tree fill wait", "the wait's record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	if treeFillWaitFound {
+		logs.treeFill.Wait = &treeFillWaited
 	}
 	load := loadFactsOf(meta, sum, ws, we)
 	if load != nil && subscribersFound {
@@ -221,14 +268,19 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	if restarts != nil && restarts.Unread != "" {
 		counted = nil
 	}
-	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, counted)
+	sizing, err := sizingReadingsOf(step, layout, procs, ws, we, counted)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
 
+	run := runIdentity(step, meta, sum, ws, we)
+	if sum.Mix != nil && copyFacts != nil {
+		run.ListDraws = listDrawsOf(copyFacts.projectSpans)
+	}
+
 	unsent := outboxOldestUnsentOf(procs, ws, we)
 	j := judgeInputJSON{
-		Run:                   runIdentity(step, meta, sum, ws, we),
+		Run:                   run,
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
@@ -245,6 +297,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Entries:               replayEntries(sum),
 		EntryCodes:            entryCodes(sum),
 		RequestLineP95:        requestLineP95OfFamilies(lines.byFamily),
+		IssueListDBMs:         logs.dbMs,
 		SearchCosts:           searches,
 		ArtifactsLargestBytes: lines.artifactsLargest,
 		Fleet:                 fleet,
@@ -264,17 +317,18 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		LiveDeliveries:        liveDeliveriesOf(sum.Live),
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
-	}
-	if sum.Mix != nil {
-		j.SessionTraffic = sum.Mix.SessionTraffic
+		CopyFill:              readStepCopyFill(step),
+		RunnerMemory:          readStepRunnerMemory(step),
+		NATSMemory:            readStepNATSMemory(step, ws, we),
+		TreeFill:              logs.treeFill,
 	}
 	if stmts != nil {
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
+		j.StatementsWindowMs, j.StatementsWindowS = stmts.windowMs(), stmts.WindowS
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
-		j.RecountStatements = stmts.RecountStatements
-		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
+		j.RecountStatements, j.Writes = stmts.RecountStatements, stmts.Writes
 	}
 	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)
 	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
@@ -293,6 +347,13 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
 	j.RouteCalls = lines.calls.runRoutes()
+	if r := sum.Resources; r != nil && r.PGConnsTotal.N > 0 {
+		j.DBConnectionsMax = new(r.PGConnsTotal.Max)
+	}
+	if c, ok := readStepCopy(&meta); ok {
+		j.CopyMaxConnections = c.Postgres.Settings.MaxConnections
+	}
+	j.DiskStalls = readStepDiskStalls(step, meta, ws, we)
 	u := sum.UngrantedLocks
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
@@ -305,14 +366,27 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	if hubStoreFound {
 		j.HubStore = &hubStore
 	}
+	if peakFound {
+		j.ProductionPeak = &peak
+	}
 	j.BusStream = busStream
 	j.CILane = ciLane
+	j.MigrateJobs = migrateJobs.Jobs
+	j.Outbox = outboxRun
+	if sum.Mix != nil {
+		j.LiveClient = &sum.Mix.Frames.Client
+		j.AnswerSizes = sum.Mix.AnswerSizes
+		j.SessionTraffic = sum.Mix.SessionTraffic
+	}
 	if j.Closes, err = readStepCloses(step, sum); err != nil {
 		return judgeInputJSON{}, err
 	}
 	if attributionFound {
 		attribution.withSentBatches(logs.batches)
 		j.AttributionPasses = &attribution
+	}
+	if clocksFound {
+		j.PodClocks = &podClocks
 	}
 	parts := slices.Clone(sum.Parts)
 	for _, part := range sortedKeys(unread) {
@@ -723,6 +797,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		return nil, fmt.Errorf("the run's per-process scrapes: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	withoutFinal := podsWithoutFinalMetricsLog(step)
 	var procs []dispatchProcess
 	dec := json.NewDecoder(f)
 	for rec := 1; ; rec++ {
@@ -754,7 +829,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		}
 		for i := range segments {
 			p := segments[i]
-			p.Pod = r.Pod
+			p.Pod, p.NoFinalSetting = r.Pod, withoutFinal[r.Pod]
 			if i == len(segments)-1 {
 				p.StartTime = r.StartTime
 				p.Ended = r.Ended
@@ -938,10 +1013,25 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 		return nil, err
 	}
 	facts := &copyFacts{CopyID: rec.CopyID, Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
-		AcceptedDump: rec.Source.AcceptedDump, EventTypes: &rec.Census.EventTypes}
+		AcceptedDump: rec.Source.AcceptedDump, LiveSessions: rec.Census.LiveSessions, projectSpans: rec.ProjectSpans}
+	if types := rec.Census.EventTypes; types.Clone.ByType != nil && types.Copy.ByType != nil {
+		facts.EventTypes = &types
+	}
+	for _, k := range rec.Kinds {
+		switch k.Kind {
+		case copyKindIssues:
+			facts.Issues = &k
+		case copyKindEvents:
+			facts.Events = &k
+		}
+	}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
+	}
+	if !rec.Clone.RecoveryPoint.IsZero() {
+		recovery := rec.Clone.RecoveryPoint
+		facts.RecoveryPoint = &recovery
 	}
 	if !rec.Source.BuildStartedAt.IsZero() {
 		built := rec.Source.BuildStartedAt
@@ -981,8 +1071,7 @@ func loadFactsOf(meta metaFile, sum summary, ws, we time.Time) *loadFacts {
 		f.SessionsHeldReason = "summary.json holds no reading of the listener's live sessions at the window's end"
 	}
 	if sum.Mix.Registered > 0 && sum.Mix.Registered < sum.Mix.Sessions {
-		f.RegisteredScheduled = sum.Mix.Registered
-		f.SessionsListed, f.SessionsListedNote = sum.Sessions.Listed.floor()
+		f.RegisteredScheduled, f.SessionsListed = sum.Mix.Registered, sum.Sessions.Listed
 	}
 	for _, e := range sum.Mix.Entries {
 		f.Offered += e.Offered - e.TopUpOffered
@@ -1054,6 +1143,18 @@ type stepStatements struct {
 	pgStatementsOut
 	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs"`
 	QueueCount    json.RawMessage     `json:"queue_count"`
+}
+
+func (s stepStatements) windowMs() *float64 {
+	if s.StatementsStart == nil || s.StatementsEnd == nil {
+		return nil
+	}
+	all, _ := topStatementsByIncrease(s.StatementsStart, s.StatementsEnd, false, 0)
+	var total float64
+	for _, one := range all {
+		total += one.TotalExecTimeIncrease
+	}
+	return &total
 }
 
 func queueCountOf(stmts *stepStatements, unread string) *pgQueueCount {
@@ -1200,9 +1301,10 @@ func replayEntries(sum summary) []replayEntryCounts {
 	}
 	out := make([]replayEntryCounts, 0, len(sum.Mix.Entries))
 	for _, e := range sum.Mix.Entries {
-		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped}
+		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
 		if (mountedRoute{Method: e.Method, Pattern: e.Route}) == rumForward {
 			counts.RUMDisabled = int64(sum.Requests.Routes[e.Name].Codes[rumDisabled])
+			counts.FiveXX -= counts.RUMDisabled
 		}
 		if e.Project != "" {
 			counts.OneProject = &replayOneProject{Project: e.Project, LatencyMs: e.LatencyMs, Codes: sum.Requests.Routes[e.Name].Codes}
@@ -1229,6 +1331,10 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 	}
 	run.HarnessIdentityUnread = strings.Join(absent, "; ")
 	run.ServerCommit, run.ServerImageDigest, run.ServerCommitUnread = serverBuildOf(step, meta)
+	run.PostgresVersion = meta.PostgresVersion
+	if c, ok := readStepCopy(&meta); ok {
+		run.DumpServerVersion, run.CopyServerVersion = c.Postgres.DumpServerVersion, c.Postgres.CopyServerVersion
+	}
 	if sum.Mix != nil {
 		run.MixSHA256 = sum.Mix.MixSHA256
 		run.MixMode = sum.Mix.MixMode
@@ -1236,6 +1342,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		run.CreatesByProject = sum.Mix.CreatesByProject
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
+		run.Callers = sum.Mix.Callers
 		run.TopUp = sum.Mix.TopUp
 		run.Search = sum.Mix.Search
 		if u := sum.Mix.Uploads; u.Of != "" && u.DayFiles > 0 {
@@ -1254,4 +1361,23 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		run.OneProject = oneProjectSent(sum.Mix)
 	}
 	return run
+}
+
+func listDrawsOf(spans []copyProjectSpan) *reportListDraws {
+	d := &reportListDraws{Routes: projectListRoutes()}
+	var drawn []copyProjectSpan
+	total := 0
+	for _, s := range spans {
+		if s.Issues > 0 {
+			drawn = append(drawn, s)
+			total += s.Issues
+		}
+	}
+	slices.SortFunc(drawn, func(a, b copyProjectSpan) int {
+		return cmp.Or(cmp.Compare(b.Issues, a.Issues), cmp.Compare(a.Project, b.Project))
+	})
+	for _, s := range drawn[:min(3, len(drawn))] {
+		d.Largest = append(d.Largest, reportProjectShare{Project: s.Project, Issues: s.Issues, Share: float64(s.Issues) / float64(total)})
+	}
+	return d
 }

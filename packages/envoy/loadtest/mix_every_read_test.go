@@ -144,7 +144,7 @@ var notSentReads = map[string][]string{
 
 const documentSocketWhy = "the run's editors open this socket, and no read does"
 
-type readAnswer struct {
+type readReply struct {
 	status int
 	text   string
 }
@@ -174,7 +174,7 @@ func (s namedSender) RoundTrip(r *http.Request) (*http.Response, error) {
 // after its reader has left, when the next request is on its way.
 type keptAnswer struct {
 	mu     sync.Mutex
-	got    readAnswer
+	got    readReply
 	cancel context.CancelFunc
 }
 
@@ -228,7 +228,7 @@ func (k *keptAnswer) began(status int, header http.Header) {
 	}
 }
 
-func (k *answerKeeper) answerTo(sender int, send func(ctx context.Context)) readAnswer {
+func (k *answerKeeper) answerTo(sender int, send func(ctx context.Context)) readReply {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	kept := &keptAnswer{cancel: cancel}
@@ -244,7 +244,7 @@ type sentRead struct {
 	entry         *mixEntry
 	mount, caller string
 	req           mixRequest
-	got           readAnswer
+	got           readReply
 }
 
 func (k *answerKeeper) sendAll(base string, reads []*sentRead, send func(ctx context.Context, a *api, req mixRequest)) {
@@ -514,7 +514,7 @@ func checkReadsNotSent(t *testing.T, s *mixSetup) map[string]bool {
 
 func checkOneLiveSession(t *testing.T, s *mixSetup, base string) {
 	t.Helper()
-	url, err := liveSocketURL(base)
+	url, err := liveSocketURL(base, liveSocketDevBuild)
 	if err != nil {
 		t.Fatal(err)
 	}

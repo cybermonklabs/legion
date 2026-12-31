@@ -548,7 +548,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_LISTENER_FINISHED_BODY_LIMIT":    {"", whyDefault},
 	"ENVOY_LISTENER_ROLE":                   {"", whyDefault},
 	"ENVOY_LISTEN_FD":                       {"", whyDefault},
-	"ENVOY_MERGE_BOT_APP_ID":                {"", whyDefault},
+	"ENVOY_MERGE_BOT_APP_ID":                {"5341240", whyLive},
 	"ENVOY_NATS_SOCKS5_PROXY":               {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_ACCOUNTS":            {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_AUDIENCE":            {"", whyDefault},

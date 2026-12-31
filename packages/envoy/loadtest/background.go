@@ -48,6 +48,85 @@ type backgroundFile struct {
 	Prewindow        *backgroundPrewindow `json:"prewindow,omitempty"`
 	Setup            *backgroundSetup     `json:"setup,omitempty"`
 	Drained          []backgroundDrained  `json:"drained,omitempty"`
+	TextTrees        *textTreeFillState   `json:"text_trees,omitempty"`
+}
+
+type textTreeFillState struct {
+	Version    int    `json:"version,omitempty"`
+	Done       bool   `json:"done"`
+	Rows       *int64 `json:"rows,omitempty"`
+	Unmeasured string `json:"unmeasured,omitempty"`
+}
+
+const textTreeFillQuery = `select b.version, coalesce(r.done, false)
+	  from public.text_tree_builds b left join public.text_tree_rebuild r on r.version = b.version
+	 where b.version is not null order by b.last_started desc limit 1`
+
+func readTextTreeFill(ctx context.Context, conn *pgx.Conn, countRows bool) (*textTreeFillState, error) {
+	var present bool
+	if err := conn.QueryRow(ctx, `select to_regclass('public.text_tree_builds') is not null and to_regclass('public.text_tree_rebuild') is not null`).Scan(&present); err != nil {
+		return nil, fmt.Errorf("display tree fill: look for text_tree_builds and text_tree_rebuild: %w", err)
+	}
+	if !present {
+		return &textTreeFillState{Unmeasured: "the database holds no text_tree_builds or text_tree_rebuild, so the build it runs has no display tree fill"}, nil
+	}
+	s := &textTreeFillState{}
+	err := conn.QueryRow(ctx, textTreeFillQuery).Scan(&s.Version, &s.Done)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &textTreeFillState{Unmeasured: "text_tree_builds holds no build of a known display tree version: no server that records one has started"}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("display tree fill: read the version of the build that started last and its cursor: %w", err)
+	}
+	if countRows {
+		var rows int64
+		if err := conn.QueryRow(ctx, `select count(*) from public.text_trees where version = $1`, s.Version).Scan(&rows); err != nil {
+			return nil, fmt.Errorf("display tree fill: count text_trees of version %d: %w", s.Version, err)
+		}
+		s.Rows = &rows
+	}
+	return s, nil
+}
+
+func runTreeFill(args []string) error {
+	fs := newCommandFlagSet("tree-fill", "", "")
+	var pg, pgFile string
+	var pgGiven argvFlag
+	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
+	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen tree-fill (-pg <postgres url> | -pg-file <path>)")
+		_, _ = fmt.Fprintln(fs.Output(), `Prints {"version","done","unmeasured"} on stdout: the display tree version of the build that started last`)
+		_, _ = fmt.Fprintln(fs.Output(), "(text_tree_builds) and whether the display tree fill at that version is done (text_tree_rebuild), or why")
+		_, _ = fmt.Fprintln(fs.Output(), "neither reads. cluster.sh's wait before a window (--tree-fill-wait) polls it.")
+		fs.PrintDefaults()
+	}
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
+		return err
+	}
+	if pg == "" {
+		return errors.New("-pg or -pg-file is required: the copy's dispatch database")
+	}
+	if _, ok := parsePG(pg); !ok {
+		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pg)
+	if err != nil {
+		return fmt.Errorf("connect to -pg: %w", err)
+	}
+	defer conn.Close(context.Background())
+	state, err := readTextTreeFill(ctx, conn, false)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(state)
 }
 
 type backgroundLoop struct {
@@ -181,8 +260,8 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-copy <copy.json>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file> -phase-record <phase.json>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] [-merge-group-cancels <entries>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured","inactive","parts":[{"name","owed","unit"}]}],`)
-		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write",`)
-		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
+		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write","cutoff","stop_clocks",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","uid","deployment","last_present_at","gone_at","stop_after_last_write":{"low_seconds","high_seconds"}}]}}. A multi-input loop records each part separately.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations; with -phase start a re-mark loop counted by")
 		_, _ = fmt.Fprintln(fs.Output(), "parts is raised part by part, each by its own M × max(B, R) − R. A loop that runs in one CI lane mode alone")
 		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, with no class, and neither drained nor judged.")
@@ -331,6 +410,9 @@ func runBackground(args []string) error {
 		if file, err = countBackground(ctx, conn, js, cancels, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
 			return err
 		}
+		if err := validateBackgroundEmbeddingBaseline(file, *embedPending, *embedFloor); err != nil {
+			return err
+		}
 		file.Setup, file.Prewindow = setup, prewindow
 	}
 	if dir := filepath.Dir(*out); dir != "" {
@@ -442,6 +524,11 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if missing[queue] == "" {
 		var err error
 		if file.Embedding, err = countEmbedding(ctx, conn); err != nil {
+			return backgroundFile{}, err
+		}
+	}
+	if phase == backgroundPhaseStart || phase == backgroundPhaseEnd {
+		if file.TextTrees, err = readTextTreeFill(ctx, conn, true); err != nil {
 			return backgroundFile{}, err
 		}
 	}

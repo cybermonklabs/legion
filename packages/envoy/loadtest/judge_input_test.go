@@ -54,13 +54,13 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.LockWaits == nil || *j.LockWaits != 3 {
 		t.Errorf("lock_waits = %v, want the 3 groups the file held", shown(j.LockWaits))
 	}
-	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Method: issueReadPlanned.Method, Route: issueReadPlanned.Route, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
+	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Method: "GET", Route: "/api/v1/issues/{key}", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
 	}
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
 		t.Errorf("request_line_p95 = %+v, want an issue-read p95 from the pod logs", j.RequestLineP95)
 	}
-	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
+	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.HarnessCommit != "harnesscommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
 		t.Errorf("run identity = %+v, want it from meta.json and summary.json's mix block", j.Run)
 	}
 	if len(j.Run.MixChanges) != 1 || !strings.HasPrefix(j.Run.MixChanges[0], "move 0.5 GET /api/v1/issues/{key}") {
@@ -68,38 +68,6 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
-	}
-}
-
-// judge-input's entries carry each entry's method and route, which the judge maps to the route's
-// family, and count the answers 503 RUM_DISABLED of the RUM route alone, by summary.json's codes.
-func TestJudgeInputCarriesEachReplayEntrysRouteAndItsRUMDisabledAnswers(t *testing.T) {
-	t.Parallel()
-	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
-	entry := s.entries[0]
-	rum, rumByGet := *entry, *entry
-	rum.Name, rum.Method, rum.Route = "POST /api/v2/rum/forward?ddforward={target}", http.MethodPost, "/api/v2/rum/forward"
-	rumByGet.Name, rumByGet.Route = "GET /api/v2/rum/forward", rum.Route
-	s.entries = append(s.entries, &rum, &rumByGet)
-	var recs []reqRec
-	for _, e := range s.entries {
-		for _, answer := range []struct {
-			status int
-			code   string
-		}{{http.StatusOK, ""}, {http.StatusServiceUnavailable, "RUM_DISABLED"}, {http.StatusServiceUnavailable, "OVERLOADED"},
-			{http.StatusBadGateway, "RUM_DISABLED"}, {http.StatusNotFound, ""}, {0, ""}} {
-			recs = append(recs, reqRec{route: e.Name, status: answer.status, code: answer.code, transport: answer.status == 0})
-		}
-	}
-	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}),
-		Requests: summarizeRequests(recs, 0, nil, 0, 0)})
-	want := []replayEntryCounts{
-		{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 5},
-		{Entry: rum.Name, Method: rum.Method, Route: rum.Route, Answered: 5, RUMDisabled: 1},
-		{Entry: rumByGet.Name, Method: rumByGet.Method, Route: rumByGet.Route, Answered: 5},
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
 	}
 }
 
@@ -338,6 +306,39 @@ func TestJudgeInputCarriesTheDatabasesReadsToTheJudge(t *testing.T) {
 	}
 }
 
+// The mix record counts each entry's answers whose status is a 5xx, and judge-input's entries carry
+// that count with the entry's method and route, which the judge maps to the route's family. The
+// answers 503 RUM_DISABLED of the RUM route alone are counted apart, by summary.json's codes.
+func TestJudgeInputCarriesEachReplayEntrysRouteAndAnswered5xx(t *testing.T) {
+	t.Parallel()
+	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
+	entry := s.entries[0]
+	rum, rumByGet := *entry, *entry
+	rum.Name, rum.Method, rum.Route = "POST /api/v2/rum/forward?ddforward={target}", http.MethodPost, "/api/v2/rum/forward"
+	rumByGet.Name, rumByGet.Route = "GET /api/v2/rum/forward", rum.Route
+	s.entries = append(s.entries, &rum, &rumByGet)
+	var recs []reqRec
+	for _, e := range s.entries {
+		for _, answer := range []struct {
+			status int
+			code   string
+		}{{http.StatusOK, ""}, {http.StatusServiceUnavailable, "RUM_DISABLED"}, {http.StatusServiceUnavailable, "OVERLOADED"},
+			{http.StatusBadGateway, "RUM_DISABLED"}, {http.StatusNotFound, ""}, {0, ""}} {
+			recs = append(recs, reqRec{route: e.Name, status: answer.status, code: answer.code, transport: answer.status == 0})
+		}
+	}
+	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}),
+		Requests: summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0)})
+	want := []replayEntryCounts{
+		{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 5, FiveXX: 3},
+		{Entry: rum.Name, Method: rum.Method, Route: rum.Route, Answered: 5, FiveXX: 2, RUMDisabled: 1},
+		{Entry: rumByGet.Name, Method: rumByGet.Method, Route: rumByGet.Route, Answered: 5, FiveXX: 3},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
+	}
+}
+
 func TestJudgeInputNamesAMissingFile(t *testing.T) {
 	t.Parallel()
 	for missing, want := range map[string]string{
@@ -563,7 +564,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	if in.MixDay == nil || !in.MixDay.From.Equal(mixFrom) || !in.MixDay.To.Equal(mixFrom.Add(24*time.Hour)) {
 		t.Errorf("the judge's input holds the mix's day %+v, want %s to the next day's 04:00Z", in.MixDay, from)
 	}
-	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	section := func(md, heading string) string {
 		t.Helper()
 		i := strings.Index(md, "## "+heading+"\n")
@@ -584,7 +585,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 			"| CI intake | messages | inactive | inactive | inactive: the CI lane serves no event evidence |",
 			"| CI verify | requests | 1 | inactive | the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE; at the window's end, inactive: the CI lane serves event evidence |",
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |",
-			"One-source seed: stopped inside comment at the copy's snapshot; the copy read 1234 sources of its tail at multiple 10, reading work the run's seed did not do."},
+			"One-source seed: stopped inside comment at the copy's snapshot; the copy ran it to its end over the snapshot's sources, 1234 of them, before the multiply to 10, reading work the run's seed did not do."},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
 		"Stand-ins": {"| merge_window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-11-30, from the merge-window worker's request lines | pass: ",
@@ -613,7 +614,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	md = renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md = renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	for heading, file := range map[string]string{
 		"Layout": layoutFileName, "Background work": backgroundStartFile, "5xx and resets by minute": "summary.json", "Rollout": rolloutFileName, "Sizing": layoutFileName, "Stand-ins": standInsFileName,
 	} {
@@ -905,7 +906,7 @@ func TestJudgePostsLostQueueCountsAndLeavesTheRunAsItIs(t *testing.T) {
 			t.Fatalf("the judge: %v", err)
 		}
 		ms := runJudgeMeasures(in)
-		return ms, reportOf(in, run, ms)
+		return ms, judgeReport(in, run, ms)
 	}
 	counted := fmt.Sprintf(`{"table":"search_items_queue","interval_s":1,"seconds":[{"at":%q,"count":5}],"missed":[],"failures":0}`, winStart.Add(time.Second).Format(time.RFC3339))
 	control, controlReport := judge(t, counted, true)
@@ -969,7 +970,7 @@ func disturbedPodsSection(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	i := strings.Index(md, "\n## Disturbed pods\n")
 	if i < 0 {
 		t.Fatalf("REPORT.md has no Disturbed pods section:\n%s", md)
@@ -987,7 +988,7 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	windowEnd := winStart.Add(30 * time.Minute)
 	writeJudgeStepJSON(t, dir, "meta.json", metaFile{
 		Step: "tenfold", Start: winStart.Add(-30 * time.Second), WindowStart: winStart, WindowEnd: windowEnd,
-		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+		DispatchCommit: "servercommit", BuildCommit: "servercommit", HarnessCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 	at := func(d time.Duration) *time.Time {
 		v := winStart.Add(d)
@@ -1145,5 +1146,59 @@ func TestStoredRunNeverCallsTheServersCommitTheHarnessCommit(t *testing.T) {
 	}
 	if md := renderReportMarkdown(report{Run: r}); !strings.Contains(md, image) || !strings.Contains(md, commit) {
 		t.Fatalf("REPORT.md omits the harness identity: %s", md)
+	}
+}
+
+// The copy's migrate Job and rank Job, as cluster.sh records them in migrate-jobs.json, reach the
+// judge's input and give two reported lines each: the Job's duration, and the time and rows of its
+// task-run-starts-fill pass. A pass with no line is skipped and a Job that did not end has no
+// duration, each unmeasured with its reason; none of the lines is gated.
+func TestTheCopysMigrateJobsGiveReportedLines(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "migrate-jobs.json"), []byte(`{"jobs": [
+		{"job": "migrate-dispatch", "deployment": "dispatch", "image": "ghcr.io/example/envoy@sha256:aa", "deadline_seconds": 21600,
+		 "started_at": "2026-12-20T09:00:00Z", "ended_at": "2026-12-20T10:00:00Z", "end": "Complete", "seconds": 3600, "log": "copy-migrate-dispatch.log",
+		 "task_run_starts_fill": {"state": "ran", "rows": 123456, "from": "2026-12-20T09:20:00.500Z",
+		   "from_line": "dispatch: filled artifact_version_counts for the artifacts stored before this release", "at": "2026-12-20T09:57:30.750Z", "seconds": 2250.25}},
+		{"job": "migrate-dispatch-rank", "deployment": "dispatch-rank", "image": "ghcr.io/example/envoy@sha256:aa", "deadline_seconds": 21600,
+		 "started_at": "2026-12-20T08:00:00Z", "ended_at": null, "end": "unended", "seconds": null, "log": "copy-migrate-dispatch-rank.log",
+		 "task_run_starts_fill": {"state": "skipped"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if j := readAssembledInput(t, dir); len(j.MigrateJobs) != 2 {
+		t.Fatalf("judge-input holds %d migrate Jobs, want the 2 of migrate-jobs.json", len(j.MigrateJobs))
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		id     string
+		state  measureState
+		value  float64
+		reason []string
+	}{
+		{"copy.migrate_job.dispatch.duration", measurePass, 3600, []string{"migrate-dispatch", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z", "Complete", "21600"}},
+		{"copy.migrate_job.dispatch.task_run_starts_fill", measurePass, 2250.25, []string{"123456 rows", "artifact_version_counts", "2026-12-20T09:20:00.500Z", "2026-12-20T09:57:30.750Z", "copy-migrate-dispatch.log"}},
+		{"copy.migrate_job.dispatch-rank.duration", measureUnmeasured, 0, []string{"migrate-dispatch-rank", "unended", "2026-12-20T08:00:00Z"}},
+		{"copy.migrate_job.dispatch-rank.task_run_starts_fill", measureUnmeasured, 0, []string{"skipped", "copy-migrate-dispatch-rank.log"}},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Gated || m.State != c.state || m.Unit != unitSeconds {
+			t.Errorf("%s is %+v, want %s, reported, in seconds", c.id, m, c.state)
+		}
+		if c.state == measurePass && (m.Value == nil || *m.Value != c.value) {
+			t.Errorf("%s has value %v, want %g", c.id, m.Value, c.value)
+		}
+		if c.state == measureUnmeasured && m.Value != nil {
+			t.Errorf("%s has value %g, want none", c.id, *m.Value)
+		}
+		for _, want := range c.reason {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not name %q", c.id, m.Reason, want)
+			}
+		}
 	}
 }

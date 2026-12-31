@@ -25,6 +25,20 @@ type stepLayout struct {
 	Layout      string             `json:"layout"`
 	Deployments []layoutDeployment `json:"deployments"`
 	Pods        []layoutPod        `json:"pods"`
+	Bus         *layoutBus         `json:"bus,omitempty"`
+	Listeners   []layoutListener   `json:"listeners,omitempty"`
+}
+
+type layoutBus struct {
+	Image        string `json:"image"`
+	Servers      int    `json:"servers"`
+	ClaimGiB     int    `json:"claim_gib"`
+	StorageClass string `json:"storage_class"`
+}
+
+type layoutListener struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
 }
 
 type layoutDeployment struct {
@@ -153,7 +167,7 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 		why := in.refusal()
 		answer, from := "unmeasured", "stand-ins.json: "+why
 		if why == "" {
-			answer, from = fmt.Sprintf("the fallback, %s", in.Latency), in.Why
+			answer, from = fmt.Sprintf("the fallback, %s", in.fallbackTime()), in.Why
 			if in.AnswerTime == standInListener {
 				answer, from = "the real listener's answer", in.Sessions.says()
 			}
@@ -199,6 +213,23 @@ func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 		return
 	}
 	fmt.Fprintf(b, "Layout `%s`.\n\n", l.Layout)
+	if l.Bus != nil {
+		fmt.Fprintf(b, "NATS: `%s`, %d servers, %d GiB per claim, storage class `%s`.\n\n",
+			l.Bus.Image, l.Bus.Servers, l.Bus.ClaimGiB, l.Bus.StorageClass)
+	}
+	switch len(l.Listeners) {
+	case 0:
+		fmt.Fprint(b, "The window recorded no listener layout.\n\n")
+	case 1:
+		fmt.Fprintf(b, "The run's one listener `%s` (`%s`) stands for production's envoy/envoy-listener and also takes the callers of dispatch/dispatch-listener and envoy/envoy-nats-listener.\n\n",
+			l.Listeners[0].Name, l.Listeners[0].Image)
+	default:
+		fmt.Fprint(b, "Dispatch alone calls `dispatch-listener`; sessions, webhooks and the generator call `listener`.\n\n")
+		for _, listener := range l.Listeners {
+			fmt.Fprintf(b, "- `%s`: `%s`\n", listener.Name, listener.Image)
+		}
+		fmt.Fprintln(b)
+	}
 	fmt.Fprintln(b, "| deployment | roles | replicas | CPU | memory | pool sizes |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, d := range l.Deployments {
@@ -309,13 +340,16 @@ func oneSourceSeedSentence(s *copyOneSourceSeed) string {
 		return fmt.Sprintf("One-source seed at the copy's snapshot: unknown, since the step's %s records no reading of it.", copyRecordFile)
 	case s.Kind == "":
 		return "One-source seed: finished at the copy's snapshot."
-	case !s.Inside:
-		return fmt.Sprintf("One-source seed: at the start of %s at the copy's snapshot; the run's seed reads it and each kind after it whole, replicas included.", s.Kind)
-	case s.Multiple < 2:
-		return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; at multiple %d the copy keeps its cursor, and the run's seed reads its tail.", s.Kind, s.Multiple)
 	}
-	return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; the copy read %d sources of its tail at multiple %d, reading work the run's seed did not do.",
-		s.Kind, s.TailRead, s.Multiple)
+	at := "at the start of"
+	if s.Inside {
+		at = "inside"
+	}
+	if s.Multiple < 2 {
+		return fmt.Sprintf("One-source seed: stopped %s %s at the copy's snapshot; at multiple %d the copy keeps its cursor, and the run's seed reads what is left.", at, s.Kind, s.Multiple)
+	}
+	return fmt.Sprintf("One-source seed: stopped %s %s at the copy's snapshot; the copy ran it to its end over the snapshot's sources, %d of them, before the multiply to %d, reading work the run's seed did not do.",
+		at, s.Kind, s.TailRead, s.Multiple)
 }
 
 func compactionSweepSentence(s *compactionSweepReading) string {

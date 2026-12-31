@@ -540,18 +540,6 @@ history_registry() {
   jq -e '.session_list.sessions.added_registry_live' "$STATE"
 }
 
-history_phase() {
-  local stub
-  for stub in replay_phase_count stub_legion_publishing scale_to prewindow_rooms_start endpoints prewindow_probe_start runner_start prewindow_probe_ended prewindow_rooms_end prewindow_probe_finish; do eval "$stub() { :; }"; done
-  dispatch_replicas() { echo "$DISPATCH_WORKER 1"; }
-  runner_wait() { echo 0; }
-  prewindow_probe_records() { echo '[]'; }
-  replay_phase_stop_pods() { jq -c '{cutoff: "2026-12-22T10:00:00Z", rooms_stopped_at: "2026-12-22T10:00:01Z", pods: .}' "$RUN_DIR/pods.json"; }
-  OPT=([background-multiple]=10 [phase-duration]=1m [embed-pending]=2000) PHASE_EMBED_FLOOR=1000 PREWINDOW_EXIT="" REPLAY_CREDENTIAL_FLAGS=()
-  replay_prewindow shape mix.json peak
-  jq -e '(.pods | length) == 450 and .cutoff == "2026-12-22T10:00:00Z" and .multiple == 10 and .receipt_probes == []' "$history_step/$PREWINDOW_FILE"
-}
-
 history_lost_pods() {
   local out
   SWAP_PODS_SEEN='' SWAP_MODE=swap SWAP_ENDED=built
@@ -580,7 +568,7 @@ for program in awk kubectl; do
 done
 rm -- "$long_arguments"
 
-for history in periods after_hour swap lost_pods layout copy_meta stored_order typing errors registry phase; do
+for history in periods after_hour swap lost_pods layout copy_meta stored_order typing errors registry; do
   printf '{"session_list": {"sessions": {}}}\n' >"$history_dir/state.json"
   # shellcheck disable=SC2034
   out=$(

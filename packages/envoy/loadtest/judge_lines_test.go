@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 // TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay: the comments family's
@@ -81,8 +86,9 @@ func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
 // whose step holds none of their files gives each part's lines unmeasured, naming the file: the
 // probe's, the merges driver's, the effects', the pod restarts', the GitHub fake's and the lock
 // waits', and the one line each of the layout, the rollout, the background counts, the pre-window
-// phase, the webhook sender and the stand-ins has for its file. A run that names none of them, with
-// no such file, has no line of theirs, and so no pods.restarts read as 0.
+// phase, the webhook sender and the stand-ins has for its file. The lock waits and the merges
+// driver's lines are reported; the others are gated. A run that names none of them, with no such
+// file, has no line of theirs, and so no pods.restarts read as 0.
 func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -100,25 +106,29 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 		t.Fatal(err)
 	}
 	ms := runJudgeMeasures(in)
+	reported := []string{measureDBLockWaits, measureHubDirtyAgeP99, measureHubRecomputeP95, measureHubRecomputeP99, measureHubMergesUnacked, measureFakeUnhandled}
 	for id, file := range map[string]string{
-		"probe.events.leaks":  probeFile,
-		measureHubDirtyAgeP99: mergesFile,
-		measureEffectsLost:    effectsInputFile,
-		measurePodsRestarts:   podsWindowStartFile,
-		measureFakeUnhandled:  githubFakeFile,
-		measureDBLockWaits:    pgStatementsFileName,
-		"part.layout":         layoutFileName,
-		"part.rollout":        rolloutFileName,
-		"part.background":     backgroundEndFile,
-		"part.phase":          prewindowFile,
-		"part.webhooks":       webhooksFile,
-		"part.stand_ins":      standInsFileName,
+		"probe.events.leaks":    probeFile,
+		measureHubDirtyAgeP99:   mergesFile,
+		measureHubRecomputeP95:  mergesFile,
+		measureHubRecomputeP99:  mergesFile,
+		measureHubMergesUnacked: mergesFile,
+		measureEffectsLost:      effectsInputFile,
+		measurePodsRestarts:     podsWindowStartFile,
+		measureFakeUnhandled:    githubFakeFile,
+		measureDBLockWaits:      pgStatementsFileName,
+		"part.layout":           layoutFileName,
+		"part.rollout":          rolloutFileName,
+		"part.background":       backgroundEndFile,
+		"part.phase":            prewindowFile,
+		"part.webhooks":         webhooksFile,
+		"part.stand_ins":        standInsFileName,
 	} {
 		m := measureByID(t, ms, id)
 		if m.State != measureUnmeasured || !strings.Contains(m.Reason, file) {
 			t.Errorf("%s is %s (%q), want unmeasured naming %s", id, m.State, m.Reason, file)
 		}
-		if m.Gated != (id != measureDBLockWaits) {
+		if m.Gated == slices.Contains(reported, id) {
 			t.Errorf("%s is gated %t", id, m.Gated)
 		}
 	}
@@ -353,8 +363,6 @@ func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
 	}
 }
 
-// TestTheResultsFamilyIsJudgedOverBothRoutes: one observation over the p95 or the p99 limit on
-// either results route alone fails the family's measure, so the family is not judged on one route.
 func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -366,8 +374,12 @@ func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	} {
 		delta := resultsWindow()
 		moveObs(delta, "GET", c.route, "2xx", c.from, "2xx", c.to)
-		if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true}), c.id); s != measureFail {
-			t.Errorf("one observation of %s over %s's limit: %s is %s, want a fail", c.route, c.id, c.id, s)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+		if m := measureByID(t, ms, c.id); m.State != measureFail || m.Gated {
+			t.Errorf("one observation of %s over %s's limit: %s is %s (gated %t), want a reported fail", c.route, c.id, c.id, m.State, m.Gated)
+		}
+		if code, named := reportExit(ms); slices.Contains(named, c.id) {
+			t.Errorf("one observation of %s over %s's limit exits %d naming %v, the reported %s among them", c.route, c.id, code, named, c.id)
 		}
 	}
 }
@@ -446,8 +458,11 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 // set, its allow_atomic and its dispatch.stream-generation metadata as the copy's NATS gave them:
 // each as the stream info holds it, and absent, never false, where it holds none; allow_batched
 // "set by the run's setup" where bus-stream.json says up --bus-allow-batched set it
-// (allow_batched_set_by_setup), "as made" otherwise, true included. A step without
-// bus-stream.json has the line unmeasured, naming the file.
+// (allow_batched_set_by_setup), "as made" otherwise, true included. It then names the
+// DISPATCH_OUTBOX_LANE_WINDOW up --outbox-lane-window set (outbox_lane_window_set_by_setup), or
+// none, and each Dispatch pod's own value as bus-stream.json read it back (dispatch_pods), unset
+// where the pod has none, so a pod at the server's default shows beside a setup that set 1. A step
+// without bus-stream.json has the line unmeasured, naming the file.
 func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -473,14 +488,16 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 	const of = "the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: "
 	for _, c := range []struct{ raw, want string }{
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true}`,
-			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9"},
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
-			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9"},
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
-			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true,` +
+			`"outbox_lane_window_set_by_setup":1,"dispatch_pods":[{"pod":"dispatch-a1","outbox_lane_window":"1"},{"pod":"dispatch-a2","outbox_lane_window":null},{"pod":"dispatch-worker-w1","outbox_lane_window":"1"}]}`,
+			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9; " +
+				"the run's setup set DISPATCH_OUTBOX_LANE_WINDOW 1, and each Dispatch pod has: dispatch-a1 1, dispatch-a2 unset, dispatch-worker-w1 1"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4},"dispatch_pods":[{"pod":"dispatch-5d9c"}]}`,
+			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: dispatch-5d9c unset"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4},"dispatch_pods":[{"pod":"dispatch-5d9c","outbox_lane_window":"200"}]}`,
+			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: dispatch-5d9c 200"},
 		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3},"state":{"messages":4}}`,
-			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent"},
+			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: no pod read"},
 	} {
 		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want {
 			t.Errorf("from %s the line is %+v, want reported: %q", c.raw, m, c.want)
@@ -488,6 +505,176 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 	if m := line(""); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, busStreamFile) {
 		t.Errorf("with no %s the line is %+v, want reported unmeasured naming the file", busStreamFile, m)
+	}
+}
+
+// The outbox part's lines, each reported and none gated: each Dispatch pod's /healthz before any
+// load as outbox-healthz.json holds it, a field a build lacks named absent; each outcome of
+// envoy_dispatch_outbox_windows_total summed over the window scrape's processes at the window's
+// start and end, from the last scrape completed by each edge (a process started in the window
+// counts from 0), with the delta as the value; and envoy_dispatch_outbox_oldest_unsent_seconds over
+// the outbox watch's rounds, the most any pod served each round: its maximum and the longest gap
+// between two rounds that read it, and a line naming each run of values and each gap of 60 s or
+// more. A part whose files are missing has its lines unmeasured.
+func TestTheOutboxLinesReportTheHealthzReadTheLaneRunsAndTheOldestUnsent(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partOutbox}})
+	windows := func(batch, stopped, one float64) map[string]float64 {
+		return map[string]float64{
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "batch"}):         batch,
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "stopped"}):       stopped,
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "one_at_a_time"}): one,
+		}
+	}
+	at := func(d time.Duration) time.Time { return winStart.Add(d) }
+	scrape := func(d time.Duration, s map[string]float64) processScrape {
+		return processScrape{At: at(d), CompletedAt: at(d + time.Second), Series: s}
+	}
+	var procs []byte
+	for _, rec := range []judgeProcessRecord{
+		{Address: "10.0.0.1:8766", Scrapes: []processScrape{scrape(-5*time.Second, windows(10, 1, 0)),
+			scrape(10*time.Minute, windows(40, 1, 0)), scrape(29*time.Minute, windows(70, 2, 3)), scrape(31*time.Minute, windows(90, 2, 3))}},
+		{Address: "10.0.0.2:8766", StartTime: at(5 * time.Minute), Scrapes: []processScrape{scrape(5*time.Minute, windows(0, 0, 0)),
+			scrape(28*time.Minute, windows(5, 0, 1)), scrape(31*time.Minute, windows(9, 0, 1))}},
+	} {
+		line, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		procs = append(append(procs, line...), '\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, judgeProcessesFile), procs, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeJudgeStepJSON(t, dir, outboxHealthzFile, json.RawMessage(`{"lane_window":null,"checked":false,"problems":null,"pods":[
+		{"pod":"dispatch-a1","status":200,"healthz":{"ok":true,"outbox_inbox":"confirmed","outbox_one_at_a_time":false},"error":null,"no_fast_batch_line":false},
+		{"pod":"dispatch-w1","status":200,"healthz":{"ok":true},"error":null,"no_fast_batch_line":true}]}`))
+	t0 := at(-10 * time.Minute).Unix()
+	var watch strings.Builder
+	for _, s := range []struct {
+		at    int64
+		pod   string
+		value string
+	}{
+		{t0, "dispatch-a1", "0"}, {t0, "dispatch-w1", "null"}, {t0 + 10, "dispatch-a1", "30"}, {t0 + 20, "dispatch-a1", "65"},
+		{t0 + 50, "dispatch-a1", "null"}, {t0 + 90, "dispatch-w1", "70"}, {t0 + 100, "dispatch-a1", "10"},
+	} {
+		fmt.Fprintf(&watch, `{"at":%d,"pod":%q,"oldest_unsent_seconds":%s,"sent":4,"windows":{}}`+"\n", s.at, s.pod, s.value)
+	}
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(watch.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	stamp := func(seconds int64) string { return time.Unix(t0+seconds, 0).UTC().Format(time.RFC3339) }
+	const read = "envoy_dispatch_outbox_oldest_unsent_seconds, read every Dispatch pod's /metrics from before the pre-window phase to the window's end (outbox-watch.jsonl): "
+	for _, c := range []struct {
+		id     string
+		value  float64
+		reason string
+	}{
+		{measureOutboxHealthz, 0, "each Dispatch pod's /healthz before any load: dispatch-a1 200 ok true, outbox_inbox \"confirmed\", outbox_one_at_a_time false; " +
+			"dispatch-w1 200 ok true, outbox_inbox absent, outbox_one_at_a_time absent, its log holds the line that the stream takes no fast batch; " +
+			"the run set no --outbox-lane-window, so nothing was checked"},
+		{"outbox.windows.batch", 65, `envoy_dispatch_outbox_windows_total{outcome="batch"} summed over each Dispatch process's scrape: 10 at the window's start, 75 at its end, 65 in the window`},
+		{"outbox.windows.stopped", 1, `envoy_dispatch_outbox_windows_total{outcome="stopped"} summed over each Dispatch process's scrape: 1 at the window's start, 2 at its end, 1 in the window`},
+		{"outbox.windows.one_at_a_time", 4, `envoy_dispatch_outbox_windows_total{outcome="one_at_a_time"} summed over each Dispatch process's scrape: 0 at the window's start, 4 at its end, 4 in the window`},
+		{measureOutboxUnsentRunMax, 70, read + "5 samples in 6 rounds from " + stamp(0) + " to " + stamp(100) + "; the most 70 s at " + stamp(90) +
+			"; the longest gap between two samples 70 s from " + stamp(20)},
+		{measureOutboxUnsentOverLine, 2, read + "60 s or more from " + stamp(20) + " to " + stamp(90) + ", at most 70 s; a gap of 70 s from " + stamp(20) + " to " + stamp(90)},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Gated || m.State != measurePass || m.Reason != c.reason || (c.id != measureOutboxHealthz && (m.Value == nil || *m.Value != c.value)) {
+			t.Errorf("%s is %+v (value %v), want reported at %g: %q", c.id, m, m.Value, c.value, c.reason)
+		}
+	}
+	if _, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, "outbox.") }) {
+		t.Errorf("the verdict names an outbox line: %v", named)
+	}
+	database := fmt.Sprintf(`{"at":%[1]d,"pod":"dispatch-a1","oldest_unsent_seconds":null,"sent":null,"windows":{}}
+{"at":%[1]d,"pod":"postgres-0","oldest_unsent_seconds":4,"sent":null,"events_updated":12,"windows":{}}
+{"at":%[2]d,"pod":"postgres-0","oldest_unsent_seconds":6,"sent":null,"events_updated":15,"windows":{}}
+`, t0, t0+10)
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(database), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureOutboxUnsentRunMax); m.Value == nil || *m.Value != 6 ||
+		!strings.Contains(m.Reason, ", and in 2 rounds, where no pod served it, the same age read from the database: 2 samples in 2 rounds") {
+		t.Errorf("the run's oldest-unsent line over the database's rows is %+v, want 6 with the words that they are the database's", m)
+	}
+	if err := os.Remove(filepath.Join(dir, outboxWatchFile)); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureOutboxUnsentRunMax); m.State != measureUnmeasured || !strings.Contains(m.Reason, outboxWatchFile) {
+		t.Errorf("with no %s the run's oldest-unsent line is %+v, want unmeasured naming the file", outboxWatchFile, m)
+	}
+}
+
+// TestTheOutboxDumpLineNamesEachDumpedPodItsRoleAndTime: the outbox part's dump line is reported and
+// never gated. A step without outbox-dump.json dumped no Dispatch pod; a step with one counts the pods
+// sent SIGQUIT and names why, the holder, and each pod's role, time and saved log in the order sent,
+// standbys first. An unwritten outbox part leaves the line unmeasured.
+func TestTheOutboxDumpLineNamesEachDumpedPodItsRoleAndTime(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partOutbox}})
+	writeJudgeStepJSON(t, dir, outboxHealthzFile, json.RawMessage(`{"lane_window":null,"checked":false,"problems":null,"pods":[]}`))
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(`{"at":1800000000,"pod":"dispatch-a1","oldest_unsent_seconds":90,"sent":12,"windows":{}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line := func() measure {
+		t.Helper()
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		if _, named := reportExit(ms); slices.Contains(named, measureOutboxDump) {
+			t.Errorf("the verdict names %s: %v", measureOutboxDump, named)
+		}
+		return measureByID(t, ms, measureOutboxDump)
+	}
+	const none = "no Dispatch pod was dumped in this step: it holds no outbox-dump.json, which the run writes once, at the first read of each Dispatch pod's outbox series that finds the oldest unsent event 60 s old or more and the sends unchanged for 60 s"
+	if m := line(); m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 0 || m.Reason != none {
+		t.Errorf("with no %s the dump line is %+v (value %v), want reported at 0: %q", outboxDumpFile, m, m.Value, none)
+	}
+	writeJudgeStepJSON(t, dir, outboxDumpFile, json.RawMessage(`{"why":{"oldest_unsent_seconds":90,"sent":12,"unchanged_since":1800000000,"at":1800000070},
+		"holder":{"pod":"dispatch-a1","instance":"i-7"},"pods":[
+		{"pod":"dispatch-a2","role":"standby","at":"2027-01-15T08:01:10Z","sent":true,"log":"goroutines-dispatch-a2.log"},
+		{"pod":"dispatch-worker-w1","role":"standby","at":"2027-01-15T08:01:11Z","sent":false,"log":null},
+		{"pod":"dispatch-a1","role":"holder","at":"2027-01-15T08:01:12Z","sent":true,"log":null}]}`))
+	const dumped = "the outbox stood still, its oldest unsent event 90 s old and its sends unchanged at 12 since 2027-01-15T08:00:00Z, " +
+		"so each Dispatch pod's envoy-dispatch was sent SIGQUIT, standbys first and the holder dispatch-a1 (instance i-7) last: " +
+		"dispatch-a2, the standby, at 2027-01-15T08:01:10Z, its goroutines in goroutines-dispatch-a2.log; " +
+		"dispatch-worker-w1, the standby, at 2027-01-15T08:01:11Z, the SIGQUIT not delivered; " +
+		"dispatch-a1, the holder, at 2027-01-15T08:01:12Z, no log of its dumped container read"
+	if m := line(); m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 3 || m.Reason != dumped {
+		t.Errorf("with a dump of three pods the dump line is %+v (value %v), want reported at 3: %q", m, m.Value, dumped)
+	}
+	writeJudgeStepJSON(t, dir, outboxDumpFile, json.RawMessage(`{"why":{"oldest_unsent_seconds":61,"sent":0,"unchanged_since":1800000000,"at":1800000060},
+		"holder":null,"pods":[{"pod":"dispatch-a1","role":"standby","at":"2027-01-15T08:01:00Z","sent":true,"log":"goroutines-dispatch-a1.log"}]}`))
+	if m := line(); m.Value == nil || *m.Value != 1 || !strings.Contains(m.Reason, "standbys first, no pod's log naming a holder: dispatch-a1, the standby,") {
+		t.Errorf("with a dump and no holder the dump line is %+v, want it to say no pod's log named a holder", m)
+	}
+	if err := os.Remove(filepath.Join(dir, outboxHealthzFile)); err != nil {
+		t.Fatal(err)
+	}
+	if m := line(); m.State != measureUnmeasured {
+		t.Errorf("with the outbox part unwritten the dump line is %+v, want unmeasured", m)
 	}
 }
 
@@ -667,5 +854,239 @@ func TestAnUnreadStandInDoesNotHideOtherStandIns(t *testing.T) {
 		if m := measureByID(t, ms, "standin.other.served"); m.State != measurePass {
 			t.Errorf("the other stand-in is %+v, want pass", m)
 		}
+	}
+}
+
+// TestTheClientsLiveLinesSitBesideTheServersWithOnlyTheClientsP99Gated: the judge reports the
+// server's live delivery p50, p95 and p99 on each path, the p95 interpolated in the bucket of its
+// slowest tenth, then the client's p50, p95 and p99 in seconds from the mix record's client time,
+// with the offset of Postgres's clock in their reason, or that it was not read, in that order in
+// REPORT.md. Only live.client.p99 is gated: a record with no fresh frame leaves the client lines
+// unmeasured, and the exit names live.client.p99 alone of them. A run with no mix record has no
+// client line.
+func TestTheClientsLiveLinesSitBesideTheServersWithOnlyTheClientsP99Gated(t *testing.T) {
+	t.Parallel()
+	delta := map[string]float64{}
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredSocket)}, append(slices.Repeat([]float64{0.04}, 90), slices.Repeat([]float64{0.09}, 10)...)...)
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredBus)}, append(slices.Repeat([]float64{0.18}, 90), slices.Repeat([]float64{0.45}, 10)...)...)
+	clientIDs := []string{"live.client.p50", "live.client.p95", "live.client.p99"}
+	times := stat{N: 4, P50: 20, P90: 30, P95: 30, P99: 40, Max: 40}
+	ahead, bound := 0.0012, 0.0004
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &ahead, BoundS: &bound}}})
+	for id, want := range map[string]float64{"live.socket.p95": 0.0875, "live.socket.p99": 0.0975, "live.bus.p95": 0.45, "live.bus.p99": 0.49,
+		"live.client.p50": 0.02, "live.client.p95": 0.03, "live.client.p99": 0.04} {
+		if m := measureByID(t, ms, id); m.Gated != (id == "live.client.p99") || m.State != measurePass || m.Unit != unitSeconds || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+			t.Errorf("%s is %+v (value %v), want a pass at %g s, gated only if it is live.client.p99", id, m, shown(m.Value), want)
+		}
+	}
+	for _, id := range clientIDs {
+		reason := measureByID(t, ms, id).Reason
+		for _, says := range []string{"4 frames", "fresh or replayed after a reconnect", "starts at the commit", "Postgres's clock was 0.0012 s ± 0.0004 s ahead of the runner's"} {
+			if !strings.Contains(reason, says) {
+				t.Errorf("%s's reason %q does not say %q", id, reason, says)
+			}
+		}
+	}
+	var rows []string
+	for line := range strings.Lines(renderReportMarkdown(report{Measures: ms})) {
+		if id, _, ok := strings.Cut(strings.TrimPrefix(line, "| "), " |"); ok && strings.HasPrefix(id, "live.") {
+			rows = append(rows, id)
+		}
+	}
+	if want := []string{measureLiveUnstamped, "live.socket.p50", "live.socket.p95", "live.socket.p99", "live.bus.p50", "live.bus.p95", "live.bus.p99",
+		"live.client.p50", "live.client.p95", "live.client.p99"}; !slices.Equal(rows, want) {
+		t.Errorf("REPORT.md's live lines are %q, want %q", rows, want)
+	}
+
+	behind := -ahead
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &behind, BoundS: &bound}}})
+	if m := measureByID(t, ms, clientIDs[0]); !strings.Contains(m.Reason, "Postgres's clock was 0.0012 s ± 0.0004 s behind the runner's") {
+		t.Errorf("with Postgres's clock behind, %s's reason is %q", m.ID, m.Reason)
+	}
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		LiveClient: &liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{Error: "connect: connection refused"}}})
+	if m := measureByID(t, ms, clientIDs[0]); m.State != measurePass || !strings.Contains(m.Reason, "Postgres's clock was not read: connect: connection refused") {
+		t.Errorf("with the clock unread, %s is %s with the reason %q, want a pass saying the clock was not read and why", m.ID, m.State, m.Reason)
+	}
+
+	unmeasured := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, LiveClient: &liveClientFrames{}})
+	for _, id := range clientIDs {
+		if m := measureByID(t, unmeasured, id); m.Gated != (id == "live.client.p99") || m.State != measureUnmeasured || m.Value != nil || m.Reason == "" {
+			t.Errorf("with no fresh frame %s is %+v, want unmeasured with a reason, gated only if it is live.client.p99", id, m)
+		}
+	}
+	if _, named := reportExit(unmeasured); !slices.Contains(named, "live.client.p99") || slices.Contains(named, "live.client.p50") || slices.Contains(named, "live.client.p95") {
+		t.Errorf("with no fresh frame the exit names %q, want live.client.p99 and neither the client's p50 nor its p95", named)
+	}
+	if hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}}), clientIDs[0]) {
+		t.Errorf("a run with no mix record has a line %s", clientIDs[0])
+	}
+}
+
+// TestJudgeInputCarriesTheClientsLiveTimeFromTheMixRecord: judge-input copies summary.json's mix
+// frames' client time and clock offset into judge-input.json, from which the judge reports them.
+func TestJudgeInputCarriesTheClientsLiveTimeFromTheMixRecord(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	times := stat{N: 4, P50: 20, P90: 30, P95: 30, P99: 40, Max: 40}
+	ahead, bound := 0.0012, 0.0004
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned},
+		Frames: mixFrames{Client: liveClientFrames{MsFromCreatedAt: times, PGClock: pgClockOffset{AheadS: &ahead, BoundS: &bound}}}}})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := in.LiveClient; c == nil || c.MsFromCreatedAt != times || c.PGClock.AheadS == nil || *c.PGClock.AheadS != ahead || c.PGClock.BoundS == nil || *c.PGClock.BoundS != bound {
+		t.Fatalf("the judge's input holds the client time %+v, want summary.json's %+v with the clock %g s ± %g s", c, times, ahead, bound)
+	}
+	if v := measureValueOf(t, runJudgeMeasures(in), "live.client.p99"); math.Abs(v-0.04) > 1e-9 {
+		t.Errorf("live.client.p99 is %g s, want the record's 40 ms", v)
+	}
+}
+
+// TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries: a run on main with no hub,
+// results, GitHub budget or deploy-lock series and no server live delivery, whose gated lines all pass,
+// exits 0, and REPORT.md has no failed line, whether its process wrote a final metrics line or ran
+// without DISPATCH_FINAL_METRICS_LOG and wrote none, its window then ending at its last scrape. The
+// lines of the series it lacks are reported and unmeasured; the copy's open checks, from
+// copy.json's own counts, stay gated and pass.
+func TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries(t *testing.T) {
+	t.Parallel()
+	final := map[string]float64{}
+	httpObs(final, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 1000)...)
+	first := issueReadScrape(0, 0)
+	first.Declared = []string{httpDurationMetric, liveDeliveryMetric}
+	procs, err := readEnvoyProcesses(finalSettingStep(t, judgeProcessRecord{Scrapes: []processScrape{
+		first, issueReadScrape(1, 400), issueReadScrape(2, 1000), issueReadScrape(3, 1000)}}, finalSettingListing("dispatch-a", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastScrape := sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), procs, judgeScrapeInterval)
+	if lastScrape.Unmeasured || len(lastScrape.ScrapeEnds) != 1 {
+		t.Errorf("the window of a process run without the final metrics setting is unmeasured %t (%s) with scrape ends %+v, want measured to its last scrape",
+			lastScrape.Unmeasured, lastScrape.Reason, lastScrape.ScrapeEnds)
+	}
+	client := liveClientFrames{MsFromCreatedAt: stat{N: 10, P50: 50, P90: 90, P95: 95, P99: 99, Max: 100}}
+	for name, window := range map[string]windowSeries{"a final metrics line": {Delta: final}, "no final metrics line and no setting": lastScrape} {
+		ms := runJudgeMeasures(judgeInput{Window: window, Families: []routeClass{{familyIssueRead, kindRead}},
+			CPU: &cloudsqlCPUFile{UtilizationP95: 0.3, UtilizationMax: 0.4, Samples: 60}, CPUMinutesExpected: 60, Restarts: &podRestarts{},
+			ResultsMix: true, DeployMix: true, Copy: openChecks(10, 120, 1200), GitHubFake: &githubFakeWindow{Error: "connection refused"},
+			LiveClient: &client})
+		if code, named := reportExit(ms); code != exitAllPass {
+			t.Errorf("%s: the run exits %d naming %v, want 0", name, code, named)
+		}
+		for _, id := range []string{measureResultsP95, measureResultsPerRead, measureFakeUnhandled, measureDeployP95, measureDeployLockWait,
+			liveP99ID(events.DeliveredSocket), liveP99ID(events.DeliveredBus)} {
+			if m := measureByID(t, ms, id); m.Gated || m.State != measureUnmeasured {
+				t.Errorf("%s: %s is %s (gated %t), want reported unmeasured", name, id, m.State, m.Gated)
+			}
+		}
+		for _, id := range []string{measureDeployOpenChecks, "live.client.p99", "family.issue-read.read.p95"} {
+			if m := measureByID(t, ms, id); !m.Gated || m.State != measurePass {
+				t.Errorf("%s: %s is %s (gated %t), want a gated pass", name, id, m.State, m.Gated)
+			}
+		}
+		for line := range strings.Lines(renderReportMarkdown(report{Measures: ms})) {
+			if cells := strings.Split(line, " | "); len(cells) > 1 && strings.HasPrefix(cells[1], string(measureFail)) {
+				t.Errorf("%s: REPORT.md has a failed line: %s", name, line)
+			}
+		}
+	}
+}
+
+func servedScrapes(t *testing.T, declared []string, series map[string]float64) windowSeries {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"Declared": declared, "Series": series})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scrapes []processScrape
+	for i := range 3 {
+		var s processScrape
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		s.At = winStart.Add(time.Duration(i) * judgeScrapeInterval)
+		s.CompletedAt = s.At
+		scrapes = append(scrapes, s)
+	}
+	return sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), []dispatchProcess{{Address: "10.0.0.1:8766", Pod: "dispatch-a", Scrapes: scrapes}}, judgeScrapeInterval)
+}
+
+// TestTheClientsLiveTimeNeverPassesAloneOnABuildWithoutTheServersOwn: where no scrape holds the
+// server's live delivery series, a client time over the limit fails, and one within it is not
+// decided: the line keeps its value, says why, and the exit names it. Where the build serves the
+// series, even one with no delivery yet, a time within the limit passes.
+func TestTheClientsLiveTimeNeverPassesAloneOnABuildWithoutTheServersOwn(t *testing.T) {
+	t.Parallel()
+	http := map[string]float64{}
+	httpObs(http, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	delivered := maps.Clone(http)
+	histObs(delivered, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredSocket)}, 0.04)
+	const undecided = "the client's time is within the limit, and it is not yet compared with the server's own time, which "
+	for _, c := range []struct {
+		name     string
+		declared []string
+		series   map[string]float64
+		p99Ms    float64
+		want     measureState
+		says     string
+	}{
+		{"not served, over the limit", []string{httpDurationMetric}, http, 1200, measureFail, ""},
+		{"not served, within the limit", []string{httpDurationMetric}, http, 40, measureUnmeasured, undecided + "this build does not serve"},
+		{"no # TYPE lines kept, within the limit", nil, http, 40, measureUnmeasured, undecided + "no scrape of a Dispatch process holds"},
+		{"served with no delivery, within the limit", []string{httpDurationMetric, liveDeliveryMetric}, http, 40, measurePass, ""},
+		{"served, within the limit", nil, delivered, 40, measurePass, ""},
+		{"served, over the limit", nil, delivered, 1200, measureFail, ""},
+	} {
+		ms := runJudgeMeasures(judgeInput{Window: servedScrapes(t, c.declared, c.series),
+			LiveClient: &liveClientFrames{MsFromCreatedAt: stat{N: 10, P50: 20, P95: 30, P99: c.p99Ms}}})
+		m := measureByID(t, ms, "live.client.p99")
+		if m.State != c.want || !m.Gated || m.Value == nil || *m.Value != c.p99Ms/1000 {
+			t.Errorf("%s: live.client.p99 is %s (gated %t, value %v), want a gated %s that keeps %g s", c.name, m.State, m.Gated, shown(m.Value), c.want, c.p99Ms/1000)
+		}
+		if !strings.Contains(m.Reason, c.says) || strings.Contains(m.Reason, undecided) != (c.says != "") || !strings.Contains(m.Reason, "10 frames") {
+			t.Errorf("%s: the reason is %q, want %q beside the frames counted", c.name, m.Reason, c.says)
+		}
+		if _, named := reportExit(ms); slices.Contains(named, "live.client.p99") != (c.want != measurePass) {
+			t.Errorf("%s: the exit names %q", c.name, named)
+		}
+	}
+}
+
+// TestTheReportListsTheSeriesTheBuildLacks: a series that the judge reads and no process declares
+// is named with what cannot be told without it. One declared with no sample is not, nor is one with
+// a sample. Scrapes that kept no # TYPE lines cannot tell a quiet series from one not served, so
+// they say so, and say nothing of the series they never kept.
+func TestTheReportListsTheSeriesTheBuildLacks(t *testing.T) {
+	t.Parallel()
+	const waits, queued = "envoy_dispatch_db_pool_acquire_seconds", "dispatch_http_queued"
+	series := map[string]float64{poolInUseGauge + `{pool="shared"}`: 3}
+	lines := func(declared []string) string {
+		in := judgeInput{Window: servedScrapes(t, declared, series)}
+		md := renderReportMarkdown(judgeReport(in, reportRun{}, nil))
+		_, section, _ := strings.Cut(md, "\n## Series this build lacks\n")
+		section, _, _ = strings.Cut(section, "\n## ")
+		return section
+	}
+
+	lacking := lines([]string{poolInUseGauge, liveDeliveryMetric})
+	wantLines(t, lacking, "| `"+waits+"` | not served | how long a request waited for a database connection, by pool and by role |", "| `"+queued+"` | not served |")
+	for _, held := range []string{liveDeliveryMetric, poolInUseGauge} {
+		if strings.Contains(lacking, "`"+held+"`") {
+			t.Errorf("%s is served and listed as lacking:\n%s", held, lacking)
+		}
+	}
+	if present := lines([]string{poolInUseGauge, waits, queued}); strings.Contains(present, "`"+waits+"`") || strings.Contains(present, "`"+queued+"`") {
+		t.Errorf("served series listed as lacking:\n%s", present)
+	}
+
+	unsure := lines(nil)
+	wantLines(t, unsure, "| `"+waits+"` | no line in any scrape |", "may be served and have had no sample")
+	if strings.Contains(unsure, "not served") || strings.Contains(unsure, "`"+queued+"`") {
+		t.Errorf("scrapes with no # TYPE lines decide what the build serves:\n%s", unsure)
 	}
 }

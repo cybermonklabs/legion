@@ -82,11 +82,13 @@ const (
 )
 
 type openDocsReportSocket struct {
-	Doc     string `json:"doc"`
-	Caller  string `json:"caller"`
-	Process string `json:"process"`
-	Opened  string `json:"opened"`
-	Closed  string `json:"closed"`
+	Doc         string `json:"doc"`
+	Caller      string `json:"caller"`
+	Process     string `json:"process"`
+	Opened      string `json:"opened"`
+	Closed      string `json:"closed"`
+	OpenedEvent uint64 `json:"opened_event,omitempty"`
+	ClosedEvent uint64 `json:"closed_event,omitempty"`
 }
 
 type openDocsReportUpdates struct {
@@ -695,9 +697,11 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, s
 func (dr *openDocsDrive) opened(s *openDocsDriveSocket, process string) int {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
-	dr.report.Sockets = append(dr.report.Sockets, openDocsReportSocket{
-		Doc: s.ed.artifactID, Caller: s.login, Process: process, Opened: *openDocsStamp(time.Now()),
-	})
+	record := openDocsReportSocket{Doc: s.ed.artifactID, Caller: s.login, Process: process, Opened: *openDocsStamp(time.Now())}
+	if dr.phaseReceipts != nil {
+		record.OpenedEvent = phaseEvent()
+	}
+	dr.report.Sockets = append(dr.report.Sockets, record)
 	return len(dr.report.Sockets) - 1
 }
 
@@ -705,6 +709,9 @@ func (dr *openDocsDrive) closed(i int) {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
 	dr.report.Sockets[i].Closed = *openDocsStamp(time.Now())
+	if dr.phaseReceipts != nil {
+		dr.report.Sockets[i].ClosedEvent = phaseEvent()
+	}
 }
 
 func openDocsCloseCleanly(c *editorConn) {

@@ -1,11 +1,21 @@
 -- The roles that a Dispatch server's migrations make and then name. pg_dump writes no role, but the
 -- dump's rows of schema_migrations say that the migration that made one has run, so no migration
 -- makes it again on the server that takes the dump. That server needs dispatch_app before the
--- restore reaches a row policy, and dispatch_reader before a later migration grants to it.
+-- restore reaches a row policy, and dispatch_reader before a later migration grants to it. The dump of
+-- a newer server has policies for dispatch_open too.
 do $$
 begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_app') then
     create role dispatch_app nologin nobypassrls noinherit;
+  end if;
+exception when duplicate_object or unique_violation then null;
+end
+$$;
+
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_open') then
+    create role dispatch_open nologin nobypassrls noinherit;
   end if;
 exception when duplicate_object or unique_violation then null;
 end

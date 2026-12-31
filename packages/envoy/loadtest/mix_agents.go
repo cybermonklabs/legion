@@ -396,7 +396,9 @@ func (d mixDocument) plannedRoutes(changes []string, share float64) ([]mixPlanne
 		}
 	}
 	for _, c := range parsed {
-		at(mixKey{c.method, c.route}).Added = true
+		if c.Op != mixRedrawOp {
+			at(mixKey{c.method, c.route}).Added = true
+		}
 	}
 	out := make([]mixPlannedRoute, 0, len(planned))
 	for _, p := range planned {

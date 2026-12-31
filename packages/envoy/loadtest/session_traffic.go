@@ -138,6 +138,8 @@ func (req mixRequest) namedSender(body any) string {
 	switch {
 	case req.daemonProject != "":
 		return replayDaemonPrefix + req.daemonProject
+	case req.author.session != "":
+		return req.author.session
 	case req.credential == accesslog.KindBrokerToken:
 		return mixBrokerSession
 	}

@@ -248,7 +248,7 @@ func TestASentCloseCountsOnlyWithItsEvent(t *testing.T) {
 	client := newAPI(c.server.URL, mixAgentToken, 1)
 	recs := newCollector[reqRec](8)
 	for i, req := range closes {
-		st.mix.send(t.Context(), client, req, i < 2, recs)
+		st.mix.send(t.Context(), client, req, i < 2, &requestLoad{recs: recs})
 	}
 	const events = `select count(*)::text from events where type = 'issue.closed' and issue_key = $1`
 	for i, want := range []string{"1", "0", "1"} {

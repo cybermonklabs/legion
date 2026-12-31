@@ -421,6 +421,7 @@ func TestTheRunSendsAndRecordsTheOneProjectLines(t *testing.T) {
 		})}}
 		st := &step{cfg: runConfig{rngSeed: s.opt.rngSeed}, lg: newLogger("test", io.Discard), ids: s.sessionIDs(), nonce: 7159}
 		st.mix = newMixRun(s, st.lg)
+		st.mix.ids = st.ids
 		st.start = time.Now()
 		st.winStart, st.winEnd = st.start, st.start.Add(window)
 		load, done := st.runMix(context.Background(), a, &population{requestStream: requestStream})

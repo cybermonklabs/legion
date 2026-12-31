@@ -29,7 +29,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 		{route: name, status: 200, latency: 5 * time.Millisecond},
 		{route: name, status: 503, latency: 8 * time.Millisecond},
 		{route: name, transport: true, latency: 4 * time.Millisecond},
-	}, 1, map[string]routeSchedule{name: {scheduled: 4, dropped: 1}}, 2, 2)
+	}, requestSendSnapshot{count: 3}, 1, map[string]routeSchedule{name: {scheduled: 4, dropped: 1}}, 2, 2)
 	b, err := json.Marshal(summary{Requests: counts})
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	t.Run("a failed request counts once", func(t *testing.T) {
 		for _, r := range []reqRec{{status: 503}, {status: 429}, {transport: true}, {status: 503, transport: true}} {
 			r.route = name
-			if got := summarizeRequests([]reqRec{r}, 0, nil, 0, 1).Routes[name].Failures; got != 1 {
+			if got := summarizeRequests([]reqRec{r}, requestSendSnapshot{}, 0, nil, 0, 1).Routes[name].Failures; got != 1 {
 				t.Errorf("status %d, transport error %t: %d failures, want 1", r.status, r.transport, got)
 			}
 		}

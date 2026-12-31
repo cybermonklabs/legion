@@ -348,6 +348,28 @@ func typedBlockID(chunk string) string {
 	return ""
 }
 
+func typedTextOps(from, to string) ([]replayEditOp, bool) {
+	cur, want := strings.Split(from, "\n"), strings.Split(to, "\n")
+	if len(cur) != len(want) || typedBlockID(from) != typedBlockID(to) {
+		return nil, false
+	}
+	var ops []replayEditOp
+	for i := range cur {
+		if cur[i] == want[i] {
+			continue
+		}
+		d := scanMarkdown(strings.Join(cur, "\n"))
+		d.lines[i].editable = !strings.HasPrefix(strings.TrimSpace(cur[i]), ":::")
+		find, with, ok := lineOp(d, i, want[i])
+		if !ok {
+			return nil, false
+		}
+		ops = append(ops, replayEditOp{Op: "replace", Find: find, With: &with})
+		cur[i] = want[i]
+	}
+	return ops, len(ops) > 0
+}
+
 func renderedOnce(d *mdDoc, s string) bool {
 	return s != "" && strings.Count(d.rendered, s) == 1
 }
@@ -1016,8 +1038,45 @@ func blockOps(before, after []mixEditBlock) ([]replayEditOp, error) {
 	if !ok {
 		return nil, errors.New("the edit's source transition changes no stored block")
 	}
-	var ops []replayEditOp
+	var expanded []diffRun
 	for _, run := range runs {
+		if len(run.removed) != len(run.added) {
+			expanded = append(expanded, run)
+			continue
+		}
+		start := 0
+		for i := range run.removed {
+			old := before[run.at+i]
+			newer := chunkTexts(run.added[i : i+1])[0]
+			if old.id == "" || typedBlockID(newer) != old.id {
+				continue
+			}
+			if start < i {
+				expanded = append(expanded, diffRun{at: run.at + start, removed: run.removed[start:i], added: run.added[start:i]})
+			}
+			expanded = append(expanded, diffRun{at: run.at + i, removed: run.removed[i : i+1], added: run.added[i : i+1]})
+			start = i + 1
+		}
+		if start < len(run.removed) {
+			expanded = append(expanded, diffRun{at: run.at + start, removed: run.removed[start:], added: run.added[start:]})
+		}
+	}
+	runs = expanded
+	var ops []replayEditOp
+	var replaced []diffRun
+	var inlineOps []replayEditOp
+	for _, run := range runs {
+		if len(run.removed) == 1 && len(run.added) == 1 {
+			old := before[run.at]
+			newer := chunkTexts(run.added)[0]
+			if old.id != "" && typedBlockID(newer) == old.id {
+				if inline, ok := typedTextOps(old.markdown, newer); ok {
+					inlineOps = append(inlineOps, inline...)
+					continue
+				}
+			}
+		}
+		replaced = append(replaced, run)
 		for i := range run.removed {
 			block := before[run.at+i]
 			if block.id == "" {
@@ -1026,7 +1085,7 @@ func blockOps(before, after []mixEditBlock) ([]replayEditOp, error) {
 			ops = append(ops, replayEditOp{Op: "delete", Block: block.id})
 		}
 	}
-	for _, run := range slices.Backward(runs) {
+	for _, run := range slices.Backward(replaced) {
 		if len(run.added) == 0 {
 			continue
 		}
@@ -1041,5 +1100,6 @@ func blockOps(before, after []mixEditBlock) ([]replayEditOp, error) {
 		}
 		ops = append(ops, op)
 	}
+	ops = append(ops, inlineOps...)
 	return ops, nil
 }

@@ -193,8 +193,20 @@ func monitoringGet(ctx context.Context, client *http.Client, tokens oauth2.Token
 }
 
 func readLogEntryCount(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project string, from, to time.Time) (int64, error) {
-	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
+	hours, err := readLogEntryHours(ctx, client, base, tokens, project, from, to)
+	if err != nil {
+		return 0, err
+	}
 	var total int64
+	for _, n := range hours {
+		total += n
+	}
+	return total, nil
+}
+
+func readLogEntryHours(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project string, from, to time.Time) (map[time.Time]int64, error) {
+	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
+	hours := map[time.Time]int64{}
 	points := 0
 	pageToken := ""
 	for page := 1; ; page++ {
@@ -210,19 +222,19 @@ func readLogEntryCount(ctx context.Context, client *http.Client, base string, to
 		}
 		b, err := monitoringGet(ctx, client, tokens, endpoint, q, logEntryMetric)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		var answer cloudsqlTimeSeriesAnswer
 		if err := json.Unmarshal(b, &answer); err != nil {
-			return 0, fmt.Errorf("the read of %s failed: Cloud Monitoring's answer did not decode as a timeSeries list: %w: %s", logEntryMetric, err, trunc(b))
+			return nil, fmt.Errorf("the read of %s failed: Cloud Monitoring's answer did not decode as a timeSeries list: %w: %s", logEntryMetric, err, trunc(b))
 		}
 		for _, series := range answer.TimeSeries {
 			for i, p := range series.Points {
 				v, ok := p.Value.number()
 				if !ok {
-					return 0, fmt.Errorf("point %d of %s carries no int64Value and no doubleValue", i, logEntryMetric)
+					return nil, fmt.Errorf("point %d of %s carries no int64Value and no doubleValue", i, logEntryMetric)
 				}
-				total += int64(v)
+				hours[p.Interval.EndTime.UTC().Add(-time.Hour)] += int64(v)
 				points++
 			}
 		}
@@ -230,14 +242,14 @@ func readLogEntryCount(ctx context.Context, client *http.Client, base string, to
 			break
 		}
 		if page == cloudsqlPageMax {
-			return 0, fmt.Errorf("the read of %s failed: Cloud Monitoring is still paging after %d pages", logEntryMetric, cloudsqlPageMax)
+			return nil, fmt.Errorf("the read of %s failed: Cloud Monitoring is still paging after %d pages", logEntryMetric, cloudsqlPageMax)
 		}
 		pageToken = answer.NextPageToken
 	}
 	if points == 0 {
-		return 0, fmt.Errorf("the read of %s found nothing: Cloud Monitoring holds no point for project %s from %s to %s", logEntryMetric, project, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		return nil, fmt.Errorf("the read of %s found nothing: Cloud Monitoring holds no point for project %s from %s to %s", logEntryMetric, project, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
-	return total, nil
+	return hours, nil
 }
 
 type promPoint struct {
@@ -295,8 +307,6 @@ func readPromRange(ctx context.Context, client *http.Client, base string, tokens
 	}
 	return points, nil
 }
-
-const productionRequestCounter = httpDurationMetric + "_count"
 
 type promNoSeriesError struct {
 	query    string

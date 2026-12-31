@@ -54,9 +54,9 @@ func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 
 // TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer: every path the server's events package
 // declares is in events.DeliveryPaths, the list its live delivery series is made from, and the
-// judge holds each path of that list to its own gated p99 line over that path's series alone: slow
-// deliveries on one path fail its line and no other's. A path the server declares and the list
-// leaves out fails by name, as does a listed path the judge gives no line.
+// judge holds each path of that list to its own reported p99 line over that path's series alone:
+// slow deliveries on one path fail its line and no other's. A path the server declares and the
+// list leaves out fails by name, as does a listed path the judge gives no line.
 func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
 	t.Parallel()
 	declared := serverDeliveryPaths(t)
@@ -89,8 +89,8 @@ func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
 			if path == slow {
 				want = measureFail
 			}
-			if m := measures[i]; !m.Gated || m.State != want {
-				t.Errorf("with the %q deliveries slow, %s is %s (gated %t), want a gated %s", slow, id, m.State, m.Gated, want)
+			if m := measures[i]; m.Gated || m.State != want {
+				t.Errorf("with the %q deliveries slow, %s is %s (gated %t), want a reported %s", slow, id, m.State, m.Gated, want)
 			}
 		}
 	}
@@ -107,16 +107,16 @@ func TestTheJudgeTimesLiveDeliveriesABuildDoesNotExport(t *testing.T) {
 		Bus:    &deliveryTimes{Count: 1000, WithinLimit: 980, Unpublished: 20},
 	}
 	ms := runJudgeMeasures(judgeInput{LiveDeliveries: own})
-	if m := measureByID(t, ms, liveP99ID(events.DeliveredSocket)); m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0.6 ||
+	if m := measureByID(t, ms, liveP99ID(events.DeliveredSocket)); m.State != measurePass || m.Gated || m.Value == nil || *m.Value != 0.6 ||
 		m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: 995, Total: 1000}) || !strings.Contains(m.Reason, liveDeliveryMetric) {
-		t.Errorf("the driver's own sockets give %+v, want a gated pass at 0.6 s on 995 of 1,000 that names the missing series", m)
+		t.Errorf("the driver's own sockets give %+v, want a reported pass at 0.6 s on 995 of 1,000 that names the missing series", m)
 	}
 	if m := measureByID(t, ms, liveP99ID(events.DeliveredBus)); m.State != measureFail || m.Value != nil || !strings.Contains(m.Reason, "20 of them were not published") {
 		t.Errorf("the events' rows give %+v, want a fail that names the 20 unpublished", m)
 	}
 	for name, given := range map[string]*liveDeliveries{"no own times": nil, "a failed read": {Bus: &deliveryTimes{Unmeasured: "the read failed"}}} {
-		if m := measureByID(t, runJudgeMeasures(judgeInput{LiveDeliveries: given}), liveP99ID(events.DeliveredBus)); m.State != measureUnmeasured || !m.Gated || m.Reason == "" {
-			t.Errorf("with %s the bus path is %+v, want it gated and unmeasured with a reason", name, m)
+		if m := measureByID(t, runJudgeMeasures(judgeInput{LiveDeliveries: given}), liveP99ID(events.DeliveredBus)); m.State != measureUnmeasured || m.Gated || m.Reason == "" {
+			t.Errorf("with %s the bus path is %+v, want it reported unmeasured with a reason", name, m)
 		}
 	}
 	delta := map[string]float64{}

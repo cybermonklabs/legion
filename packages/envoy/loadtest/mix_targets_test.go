@@ -194,7 +194,7 @@ func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord) (*mi
 func (c targetCopy) send(t *testing.T, mr *mixRun, req mixRequest) int {
 	t.Helper()
 	recs := newCollector[reqRec](1)
-	mr.send(context.Background(), newAPI(c.server.URL, mixAgentToken, 1), req, true, recs)
+	mr.send(context.Background(), newAPI(c.server.URL, mixAgentToken, 1), req, true, &requestLoad{recs: recs})
 	sent := recs.snapshot()
 	if len(sent) != 1 {
 		t.Fatalf("the replay recorded %d answers, want 1", len(sent))
@@ -859,6 +859,7 @@ func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: mr.setup.sessionIDs()}
 	st.cfg.ep.pg = c.url
 	st.mix = newMixRun(mr.setup, st.lg)
+	st.mix.ids = st.ids
 	st.openWindow(time.Now())
 	load, done := st.runMix(ctx, newAPI(c.server.URL, mixAgentToken, 4), &population{requestStream: requestStream})
 	testwait.Receive(t, "the run's window to end", done)
@@ -1066,7 +1067,7 @@ func TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor(t *testing.T)
 	id := pathID("/api/v1/comments/{id}", req.path)
 	before := c.value(t, state, id)
 	recs := newCollector[reqRec](1)
-	mr.send(ctx, newAPI(wire.URL, mixAgentToken, 1), req, true, recs)
+	mr.send(ctx, newAPI(wire.URL, mixAgentToken, 1), req, true, &requestLoad{recs: recs})
 	sent := recs.snapshot()
 	if len(sent) != 1 || sent[0].status/100 != 2 || c.value(t, state, id) == before {
 		t.Fatalf("PATCH %s as %s was answered %+v and left the comment %q", req.path, author, sent, c.value(t, state, id))
@@ -1251,6 +1252,30 @@ func TestReplayRefusedGateDoesNotAdvanceItsSuccessTransition(t *testing.T) {
 			}
 		} else if code != http.StatusOK || after == before {
 			t.Fatalf("success %d answered %d and changed %s to %s, want a new transition", i, code, before, after)
+		}
+	}
+}
+
+func TestReplayRefusedResultCannotNameALegalStoredCheck(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writer := sessionActor("ses-writer")
+	content := strings.ReplaceAll(resultCheckDocument, "#c1", "#lgm-no-such-check")
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{
+		"name": "verification.md", "content": content, "actor": writer,
+	})
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/results", "", map[string]any{
+		"check": "lgm-no-such-check", "commit": strings.Repeat("ab", 20), "verdict": "pass",
+		"negative_control": "Drop the route: the read answers 404.", "observed": "The read answered 200.", "actor": writer,
+	})
+	for _, route := range []string{"/api/v1/issues/{key}/results", "/api/v1/issues/{key}/results/dry-run"} {
+		mr, req := c.drawn(t, http.MethodPost, route, accesslog.KindSession, refused)
+		before := c.value(t, `select count(*)::text from check_results`)
+		if code := c.send(t, mr, req); code/100 != 4 {
+			t.Fatalf("intended refusal %s answered %d", req.path, code)
+		}
+		if after := c.value(t, `select count(*)::text from check_results`); after != before {
+			t.Fatalf("intended refusal recorded a result: %s became %s", before, after)
 		}
 	}
 }

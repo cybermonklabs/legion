@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,40 @@ func TestTheLayoutTableShowsThePoolSizesTheRunSet(t *testing.T) {
 	}
 }
 
+func TestTheLayoutReportNamesTheBusAndListenersOfItsWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		listeners string
+		want      []string
+		absent    string
+	}{
+		{"one", `[{"name":"listener","image":"example/listener@sha256:111"}]`,
+			[]string{"The run's one listener", "example/listener@sha256:111", "dispatch/dispatch-listener"}, ""},
+		{"two", `[{"name":"listener","image":"example/listener@sha256:111"},{"name":"dispatch-listener","image":"example/dispatch@sha256:222"}]`,
+			[]string{"Dispatch alone calls `dispatch-listener`", "example/listener@sha256:111", "example/dispatch@sha256:222"}, "The run's one listener"},
+		{"unrecorded", `null`, []string{"The window recorded no listener layout"}, "The run's one listener"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var layout stepLayout
+			err := json.Unmarshal([]byte(`{"layout":"all","bus":{"image":"example/nats@sha256:333","servers":3,"claim_gib":1467,"storage_class":"premium-rwo"},"listeners":`+tc.listeners+`}`), &layout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var b strings.Builder
+			renderLayoutMarkdown(&b, &layout)
+			for _, want := range append(tc.want, "example/nats@sha256:333", "3 servers", "1467 GiB", "premium-rwo") {
+				if !strings.Contains(b.String(), want) {
+					t.Errorf("the %s window's layout lacks %q:\n%s", tc.name, want, b.String())
+				}
+			}
+			if tc.absent != "" && strings.Contains(b.String(), tc.absent) {
+				t.Errorf("the %s window's layout says %q:\n%s", tc.name, tc.absent, b.String())
+			}
+		})
+	}
+}
+
 func sizingRunInput() judgeInput {
 	return judgeInput{
 		Window:     windowSeries{Delta: map[string]float64{}},
@@ -50,7 +85,7 @@ func TestEachFamilyMeasureReachesTheSizing(t *testing.T) {
 	in := sizingRunInput()
 	in.Families = []routeClass{{familyComments, kindRead}}
 	httpObs(in.Window.Delta, "GET", "/api/v1/issues/{key}/comments", "2xx", slices.Repeat([]float64{2.5}, 100)...)
-	s := reportOf(in, reportRun{}, runJudgeMeasures(in)).Sizing
+	s := judgeReport(in, reportRun{}, runJudgeMeasures(in)).Sizing
 	i := slices.IndexFunc(s.Families, func(f sizingFamily) bool { return f.ID == "family.comments.read.p95" })
 	if i < 0 || s.Families[i].State != measureFail || s.FamiliesPass {
 		t.Fatalf("the sizing's families %+v (pass %t), want family.comments.read.p95 failed and not every family passed", s.Families, s.FamiliesPass)

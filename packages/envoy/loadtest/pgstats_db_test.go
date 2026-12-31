@@ -329,7 +329,7 @@ func TestTheQueueCountPostsEachSecondsCountAndTheLargest(t *testing.T) {
 	ms := runJudgeMeasures(in)
 	ungatedValue(t, ms, "db.search_items_queue.count.max", 7)
 	ungatedValue(t, ms, "db.search_items_queue.count.missed_seconds", 0)
-	rep := reportOf(in, reportRun{}, ms)
+	rep := judgeReport(in, reportRun{}, ms)
 	var points []cloudsqlGaugePoint
 	if rep.Readings != nil {
 		for _, s := range rep.Readings.Series {

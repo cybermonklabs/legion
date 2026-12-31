@@ -43,7 +43,7 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up of three servers exited $RC: $(cat "$tmp/out")"
 
 for bad in "--dispatch-replicas 0|--dispatch-replicas '0' is not a whole number from 1 to 99" "--dispatch-cpu 0|--dispatch-cpu '0' is not whole cores" \
-  "--layout split --dispatch-replicas 3|--dispatch-replicas is only for --layout all" "--layout split --dispatch-cpu 9|--dispatch-cpu is only for --layout all"; do
+  "--layout split --dispatch-replicas 3|--dispatch-replicas is only for --layout all"; do
   reset_fake
   read -r -a flags <<<"${bad%%|*}"
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"

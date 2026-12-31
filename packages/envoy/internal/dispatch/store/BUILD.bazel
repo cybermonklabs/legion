@@ -109,6 +109,7 @@ go_test(
         "//packages/envoy/loadtest:cluster/cilane.sh",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:cluster/failover.sh",  # keep
+        "//packages/envoy/loadtest:cluster/held.sh",  # keep
         "//packages/envoy/loadtest:cluster/prewindow.sh",  # keep
         "//packages/envoy/loadtest:cluster/readiness-graphs.sql",  # keep
         "//packages/envoy/loadtest:cluster/readiness-owed-indexes.sql",  # keep

@@ -108,7 +108,7 @@ func TestPhaseReplayStartsNoUnmultipliedTraffic(t *testing.T) {
 			d := st.startDashboard(ctx, liveURL, newAPI(srv.URL, "", 4))
 			docs := st.startDocSockets(ctx)
 			messages := st.startMessages(ctx, newAPI(srv.URL, "", 4))
-			<-st.startLiveOpens(ctx, d, newCollector[reqRec](16))
+			<-st.startLiveOpens(ctx, d, &requestLoad{recs: newCollector[reqRec](16)})
 			messages.Wait()
 			cancel()
 			docs.Wait()

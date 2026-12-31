@@ -43,7 +43,6 @@ const (
 	releaseMount      = "DELETE /api/v1/issues/{key}/claim"
 	claimMount        = "POST /api/v1/issues/{key}/claim"
 	rankMount         = "POST /api/v1/projects/{key}/delivery-rank"
-	editAskMount      = "PATCH /api/v1/asks/{id}"
 	resolveAskMount   = "POST /api/v1/asks/{id}/resolve"
 	answerAskMount    = "POST /api/v1/asks/{id}/answer"
 	rumMount          = "POST /api/v2/rum/forward"
@@ -528,6 +527,73 @@ func TestDispatchTakesTheMoreWritesOnTheDaysCredential(t *testing.T) {
 	}
 }
 
+// TestDispatchTakesAnAuthorsWriteOnTheAuthorsOwnBrokerToken: a comment's edit and a result's retraction that the day
+// sent on a broker's token go out as the item's author. The server takes each, records that session as its actor and
+// ties it to the person it was tied to, or to the token's own where it was tied to none. An author whose newest ties
+// name two persons writes nothing, since the server refuses it. The control is the same edit on the load's own broker
+// token, which the server refuses and which changes nothing. A retraction has no such control: the server takes one from
+// another session too, where its token names a person.
+//
+//nolint:paralleltest // The broker client uses http.DefaultTransport, shared with other test servers.
+func TestDispatchTakesAnAuthorsWriteOnTheAuthorsOwnBrokerToken(t *testing.T) {
+	c := writeTargetCopy(t)
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/comments", "bob", map[string]any{"body": "Another person's comment."})
+	c, creds := c.onBroker(t)
+	const (
+		commentBody = `select body from comments where id = $1::uuid`
+		commentBy   = `select author->>'id' from comments where id = $1::uuid`
+		retractions = `select count(*)::text from check_result_retractions where result_id = $1::uuid`
+		resultBy    = `select session from check_results where id = $1::uuid`
+	)
+	for i, tc := range []struct {
+		name, mount, state, author, event string
+		ties                              []string
+		want                              string
+	}{
+		{"a comment of a session tied to nobody", editCommentMount, commentBody, commentBy, "comment.edited", nil, "alice"},
+		{"a comment of a session tied to bob", editCommentMount, commentBody, commentBy, "comment.edited", []string{"bob"}, "alice bob"},
+		{"a result of a session tied to nobody", retractResultMount, retractions, resultBy, "result.retracted", nil, "alice"},
+		{"a comment of a session tied to two persons at one time", editCommentMount, commentBody, commentBy, "", []string{"alice", "bob"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.ties) > 0 {
+				c.exec(t, `insert into session_owners (session_id, login, first_at) select 'ses-writer', login, now() + interval '1 second' from unnest($1::text[]) login`, tc.ties)
+			}
+			route := targetRoute(tc.mount, accesslog.KindSession, landing)
+			route.Peers.Credentials = map[string]mixCount{accesslog.KindBrokerToken: {Requests: 1000}}
+			mr, d := c.drawerFor(t, route)
+			mr.setup.credentials = creds
+			req, ok := d.draw(rand.New(rand.NewPCG(3, uint64(i))))
+			if ok != (tc.want != "") {
+				t.Fatalf("the day's %s on a broker's token drew an item: %t (%s)", tc.mount, ok, req.path)
+			}
+			if !ok {
+				return
+			}
+			id := pathID(req.entry.Route, req.path)
+			author, before := c.value(t, tc.author, id), c.value(t, tc.state, id)
+			if tc.mount == editCommentMount {
+				control := mixRequest{entry: req.entry, method: req.method, path: req.path, caller: req.caller, credential: req.credential, body: req.body}
+				if status := c.send(t, mr, control); status != http.StatusForbidden || c.value(t, tc.state, id) != before {
+					t.Errorf("the control %s %s as %s was answered %d and left %q, want 403 and %q", req.method, req.path, mixBrokerSession, status, c.value(t, tc.state, id), before)
+				}
+			}
+			if sender := req.author.session; sender != author {
+				t.Errorf("the write of %s is counted as one of %q, want its author %q", req.path, sender, author)
+			}
+			if status := c.send(t, mr, req); status/100 != 2 || c.value(t, tc.state, id) == before {
+				t.Fatalf("%s %s as its author %s was answered %d and left %q", req.method, req.path, author, status, c.value(t, tc.state, id))
+			}
+			if by := c.value(t, `select actor->>'id' from events where type = $1 order by id desc limit 1`, tc.event); by != author {
+				t.Errorf("the server recorded the write as %q, want %q", by, author)
+			}
+			if owners := c.value(t, `select coalesce(string_agg(login, ' ' order by first_at, login), '') from session_owners where session_id = $1`, author); owners != tc.want {
+				t.Errorf("after the write %s is tied to %q, want %q", author, owners, tc.want)
+			}
+		})
+	}
+}
+
 func TestAPersonsCredentialReleasesNoClaimOfAPerson(t *testing.T) {
 	t.Parallel()
 	c := writeDaemonCopy(t)
@@ -639,7 +705,7 @@ func TestTheReplayTellsRUMDisabledFromOtherFailures(t *testing.T) {
 	t.Parallel()
 	mr, d := rumDrawer(t)
 	r := rand.New(rand.NewPCG(3, 9))
-	recs := newCollector[reqRec](8)
+	load := &requestLoad{recs: newCollector[reqRec](8)}
 	for body, n := range map[string]int{`{"error":"RUM is not configured","code":"RUM_DISABLED"}`: 3, `{"error":"busy","code":"OVERLOADED"}`: 2, `upstream reset`: 1} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -648,10 +714,10 @@ func TestTheReplayTellsRUMDisabledFromOtherFailures(t *testing.T) {
 		t.Cleanup(server.Close)
 		for range n {
 			req, _ := d.draw(r)
-			mr.send(context.Background(), newAPI(server.URL, mixAgentToken, 1), req, true, recs)
+			mr.send(context.Background(), newAPI(server.URL, mixAgentToken, 1), req, true, load)
 		}
 	}
-	got := summarizeRequests(recs.snapshot(), 0, nil, 0, 1).Routes[rumMount]
+	got := summarizeRequests(load.recs.snapshot(), load.sends.snapshot(), 0, nil, 0, 1).Routes[rumMount]
 	want := map[string]int{"503 RUM_DISABLED": 3, "503 OVERLOADED": 2, "503": 1}
 	for code, n := range want {
 		if got.Codes[code] != n {

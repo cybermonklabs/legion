@@ -25,6 +25,8 @@ import (
 
 const seedFinishPoll = 2 * time.Second
 
+const treeFillWork = "text_tree_rebuild"
+
 const (
 	seedEmbedTimeout  = 8 * time.Hour
 	seedEmbedPoll     = 15 * time.Second
@@ -76,6 +78,8 @@ type seedFinisher struct {
 	embedTimeout, embedPoll time.Duration
 	coverage                coverageReader
 	embedProgress           string
+	skipTreeFill            bool
+	embedDrain              time.Duration
 	only                    string
 	unindexed               int64
 	imageMigrated           bool
@@ -91,6 +95,8 @@ type seedFinishFlags struct {
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
 	embedProgress         string
+	skipTreeFill          bool
+	embedDrain            time.Duration
 	only                  string
 	unindexed             int64
 	imageMigrated         bool
@@ -105,6 +111,8 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.BoolVar(&f.skipTreeFill, "skip-tree-fill", false, "do not wait for the display tree fill (boot work "+treeFillWork+"): the run waits for it before its window (cluster.sh --tree-fill-wait)")
+	fs.DurationVar(&f.embedDrain, "embed-drain", 0, "with it, seed-finish then waits, bounded by it, until the embedding queue holds no pending row, so a template taken next holds the seed's vectors")
 	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count")
 	fs.StringVar(&f.only, "only", "", "wait without other seed work: search_upkeep (the search upkeep's first count), meaning_vectors (fill, partitions and graphs), vectors (that first count, block indexes, windows and vectors), or, with -image-migrated, server_work (that first count and live-schema work including residency and both counts)")
 	fs.BoolVar(&f.imageMigrated, "image-migrated", false, "the image migrated this dump: use live-schema vector, search-index, count and retirement waits; full seed-finish leaves residency to graph-walkable")
@@ -142,10 +150,14 @@ func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
 		return fmt.Errorf("-unindexed-documents goes with no -only %s, which waits for no block index", f.only)
 	case len(besideOnly) > 0:
 		return fmt.Errorf("%s with -only: -only waits on no deployment, so it takes neither -url nor -embed-*", strings.Join(besideOnly, " and "))
+	case f.skipTreeFill && (f.only != "" || f.imageMigrated):
+		return fmt.Errorf("-skip-tree-fill goes with neither -only nor -image-migrated: -only waits for its own work alone, and an image's display trees are checked")
 	case f.timeout <= 0:
 		return fmt.Errorf("-timeout must be more than 0, not %s", f.timeout)
 	case f.embedTimeout <= 0:
 		return fmt.Errorf("-embed-timeout must be more than 0, not %s", f.embedTimeout)
+	case f.embedDrain < 0:
+		return fmt.Errorf("-embed-drain must be 0, for no wait, or more, not %s", f.embedDrain)
 	case f.url == "" && f.token != "":
 		return fmt.Errorf("-token-file names no deployment to read: it needs -url")
 	case f.url != "" && f.token == "":
@@ -168,21 +180,23 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>] | -only meaning_vectors | -only search_upkeep]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-skip-tree-fill] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>] [-only meaning_vectors | -only search_upkeep]")
 		_, _ = fmt.Fprintln(fs.Output(), "With -image-migrated, live-schema waits replace this binary's meaning-vector, search-index and index-retirement rules.")
 		_, _ = fmt.Fprintln(fs.Output(), "The full seed-finish leaves residency to graph-walkable. -only meaning_vectors includes current-start residency;")
 		_, _ = fmt.Fprintln(fs.Output(), "-only server_work includes it, search indexes, retirement and both counts. Missing tables are reported absent, not measured as zero.")
 		_, _ = fmt.Fprintln(fs.Output(), "A paused image-mode fill remains owed until resumed. cluster.sh resumes it after migration using the restored backup reference.")
 		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the search upkeep's first count, which a server makes once")
 		_, _ = fmt.Fprintln(fs.Output(), "before it embeds, and stops after the second start of it that has no end; for the outbox to publish every seed")
-		_, _ = fmt.Fprintln(fs.Output(), "event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "event; counts the search words of each project the server's walk still owes; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
 		_, _ = fmt.Fprintln(fs.Output(), "an operator resumes, owes nothing); and for every project's term statistics totals (search_term_totals). A")
-		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
-		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
-		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait, and -skip-tree-fill skips the display tree fill's. With -url, it")
+		_, _ = fmt.Fprintln(fs.Output(), "then waits for embeddings, bounded by -embed-timeout. With -embed-drain, it then waits, bounded by it, until the")
+		_, _ = fmt.Fprintln(fs.Output(), "embedding queue holds no pending row (each text the embedder owes it, every kind), logging each minute the")
+		_, _ = fmt.Fprintln(fs.Output(), "queue's pending and embedded counts and the rate since the wait began. It deletes the seed's idempotency keys")
+		_, _ = fmt.Fprintln(fs.Output(), "(request_keys) when the build has them, vacuums the seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Before the meaning-vector graphs, also with -only meaning_vectors, it waits for each index that a release")
 		_, _ = fmt.Fprintln(fs.Output(), "declared in index_build_declarations and left to a server's job, whose builds hold the graphs' build back.")
 		_, _ = fmt.Fprintln(fs.Output(), "While it waits for the key fill (key_fills), it gives the fill the highest duty and a high write-ahead log rate")
@@ -215,6 +229,7 @@ func runSeedFinish(args []string) error {
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
+		skipTreeFill: f.skipTreeFill, embedDrain: f.embedDrain,
 		only: f.only, unindexed: f.unindexed,
 		imageMigrated: f.imageMigrated,
 		now:           time.Now,
@@ -238,6 +253,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
 		return err
 	}
+	if err := f.fillSearchWords(ctx, db); err != nil {
+		return err
+	}
 	if err := f.waitBootWork(ctx, db); err != nil {
 		return err
 	}
@@ -247,7 +265,19 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	if err := f.waitEmbeddingDrained(ctx, db); err != nil {
+		return err
+	}
 	return f.settle(ctx, db)
+}
+
+func (f seedFinisher) waitEmbeddingDrained(ctx context.Context, db pgSession) error {
+	if f.embedDrain == 0 {
+		f.lg.Print("no -embed-drain: not waiting for the embedding queue to drain")
+		return nil
+	}
+	_, err := waitEmbeddingPending(ctx, db, 0, 0, f.embedDrain, f.now, f.sleep, f.lg)
+	return err
 }
 
 func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
@@ -339,6 +369,10 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 		return err
 	}
 	for _, work := range bootwork.Works {
+		if f.skipTreeFill && work.Name == treeFillWork {
+			f.lg.Printf("-skip-tree-fill: not waiting for Dispatch's %s (%s); the run waits for it before its window", work.Name, work.What)
+			continue
+		}
 		present, err := work.Present(ctx, db)
 		if err != nil {
 			return err
@@ -356,7 +390,9 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var err error
 		owed, err = bootwork.Owed(ctx, db)
-		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool { return d.Count <= f.never(d.Name) })
+		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool {
+			return d.Count <= f.never(d.Name) || f.skipTreeFill && d.Name == treeFillWork
+		})
 		return int64(len(owed)), err
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)

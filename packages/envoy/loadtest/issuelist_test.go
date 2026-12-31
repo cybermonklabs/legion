@@ -645,7 +645,7 @@ func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
 			if sent := server.sent(); !slices.Equal(sent, c.want) {
 				t.Fatalf("the line sent offset %v, want %v", sent, c.want)
 			}
-			if rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != c.sum {
+			if rs := summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != c.sum {
 				t.Fatalf("the line's summary counts %+v, want %+v", rs.Cursor, c.sum)
 			}
 		})
@@ -732,7 +732,7 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 	if sent, _ := server.sent(); !slices.Equal(sent, want) {
 		t.Fatalf("the line sent changed_after %v, want %v: the corpus's cursor, each incomplete page's changed_through, and the corpus's cursor after the complete page and after the refusal", sent, want)
 	}
-	if rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 3, LastPages: 1, Refusals: 1}) {
+	if rs := summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 3, LastPages: 1, Refusals: 1}) {
 		t.Fatalf("the line's summary counts %+v, want 3 pages, 1 last page and 1 refusal", rs.Cursor)
 	}
 }
@@ -1660,11 +1660,11 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	if res := results["v1-gone"]; res.cut || res.err == nil || res.status != 0 {
 		t.Errorf("a refused dial read as status %d, cut %t, %v; want a transport error", res.status, res.cut, res.err)
 	}
-	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != 0 || res.cut {
-		t.Errorf("a route that is no form kept %d of the %d decoded bytes (%d counted, %v), want its answer decoded and kept as always", len(res.body), len(listing), res.bytes, res.err)
+	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != int64(zipped.Len()) || res.cut {
+		t.Errorf("a route that is no form kept %d of the %d decoded bytes and counted %d of the %d gzipped (%v), want its answer decoded and kept, and counted as it came", len(res.body), len(listing), res.bytes, zipped.Len(), res.err)
 	}
 
-	summary := summarizeRequests(recs, 0, nil, 0, 0)
+	summary := summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0)
 	for _, c := range []struct {
 		caller                         string
 		earlyEnds, transport, failures int
@@ -1814,7 +1814,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		if !slices.Equal(sent, want) {
 			t.Fatalf("the line sent changed_after %v, want %v: each page's changed_through, the seed cursor first and after the refusal", sent, want)
 		}
-		rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]
+		rs := summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0).Routes[rt.Name]
 		if rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 6, Refusals: 1}) || rs.Codes["400 QUERY_KEY_UNKNOWN"] != 1 || rs.TransportErrors != 0 || rs.EarlyEnds != 0 {
 			t.Fatalf("the line's summary is %+v (cursor %+v), want 6 pages, the one refusal of 400 QUERY_KEY_UNKNOWN and no fault", rs, rs.Cursor)
 		}
@@ -1883,7 +1883,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
 			}
 		}
-		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
+		rs := summarizeRequests(p.reqs.recs.snapshot(), requestSendSnapshot{}, 0, nil, 0, 0).Routes[mix.Routes[0].Name]
 		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
 			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
 		}
@@ -2503,7 +2503,7 @@ func TestTheV2FilterCyclesKeepOriginalValuesAndIndependentPages(t *testing.T) {
 			if !slices.Equal(seen, want) {
 				t.Fatalf("sent %v, want %v", seen, want)
 			}
-			sum := summarizeRequests(recs, 0, nil, 1, 10)
+			sum := summarizeRequests(recs, requestSendSnapshot{count: len(recs)}, 0, nil, 1, 10)
 			if sum.Sent != len(want) || len(sum.Routes) != 1 || sum.Routes[mix.Routes[0].Name].Count != len(want) {
 				t.Fatalf("cycle changed the aggregate request count or name: %+v", sum)
 			}

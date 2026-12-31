@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,31 @@ func TestMixReadersUseTheRosterFrontsAddedIDs(t *testing.T) {
 	_, err := newMixSetup(mixReplayOptions{mixPath: mixFixtureFile, copyPath: copyFixtureFile, sessions: 2, registered: 1, rate: 1, hour: "day", rosterSessionsPath: file}, dryMixPools(4096))
 	if err == nil {
 		t.Fatal("the driver took an id file made for another population")
+	}
+}
+
+func TestTheReportNamesTheSessionsThatTheListenerNeverHeld(t *testing.T) {
+	t.Parallel()
+	live := true
+	rec := newRosterSessions([]string{"ses-lg-0000", "ses-lg-0001"}, 4, []string{"recent", "older"})
+	rec.AddedRegistryLive = &live
+	in := standIn{AnswerTime: standInListener, Sessions: &rec, Served: &standInServed{Alive: true, Answered: 7}}
+	standIns := &stepStandIns{rosterFrontKey: &in}
+	measures := standInMeasures(judgeInput{StandIns: standIns})
+	var b strings.Builder
+	renderStandInsMarkdown(&b, standIns, measures)
+	for _, want := range []string{"| session_list | the real listener's answer |", "Dispatch sees 6 sessions, 2 of them registered: the other 4 (2 with events in the copy, 2 made up)",
+		"The run shows neither the message bus nor the listener with 6 sessions.", "read live through a Dispatch pod's GET /v1/registry/<id>: true", "| pass: 7 answers"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the stand-ins section does not say %q:\n%s", want, b.String())
+		}
+	}
+	rec.Added = 5
+	if got := standInMeasures(judgeInput{StandIns: standIns}); len(got) != 1 || got[0].State != measureUnmeasured || !strings.Contains(got[0].Reason, "do not add up") {
+		t.Errorf("a population that does not add up is judged %+v", got)
+	}
+	in.Sessions = nil
+	if got := standInMeasures(judgeInput{StandIns: standIns}); len(got) != 1 || got[0].State != measureUnmeasured {
+		t.Errorf("a session list with no population is judged %+v", got)
 	}
 }

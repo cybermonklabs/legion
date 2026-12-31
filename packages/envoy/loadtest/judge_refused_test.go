@@ -41,7 +41,7 @@ func TestTheReportNamesARouteThatOnlyTheRunWasRefused(t *testing.T) {
 	if want := []string{"GET /api/github/rest/", "GET /api/v1/added", "GET /api/v1/small"}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("the reading names %q, want %q", named, want)
 	}
-	md := renderReportMarkdown(reportOf(in, reportRun{}, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, reportRun{}, runJudgeMeasures(in)))
 	for _, want := range []string{
 		"| GET /api/v1/small | 0.67% | 20 | 75.0% | 1.0% | 404 NOT_FOUND: 12, 500 INTERNAL: 3 | none |",
 		"| GET /api/github/rest/ | 0.67% | 20 | 100.0% | 0.0% | 404: 20 | " + mixRefusedReads["GET /api/github/rest/"] + " |",

@@ -253,12 +253,17 @@ var copyRunShapes = []struct{ name, change string }{
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
+	{"--outbox-lane-window", `.outbox_lane_window = 1`},
+	{"access accounts", `.access_accounts = true | .settings_table = ["DISPATCH_ACCESS_ACCOUNTS"]`},
+	{"version pass", `.settings_table = ["DISPATCH_VERSION_PASS"]`},
 }
 
 const copyTestNamespace = "loadtest"
 
+const copyTestRun = "lt-20261220t000000-abcd"
+
 func copyUpState(image, hex string) string {
-	return fmt.Sprintf(`{"namespace": %[3]q, "run": "lt-20261220t000000-abcd", "storage_class": "premium-rwo",
+	return fmt.Sprintf(`{"namespace": %[3]q, "run": %[5]q, "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77", "file_store_ip": "10.96.0.78",
   "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q, "nats": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
@@ -267,7 +272,7 @@ func copyUpState(image, hex string) string {
   "oidc_key": {"kid": %[4]q, "x": %[4]q, "y": %[4]q},
   "secrets": {"account_token": "header.claims.signature", "pg_password": %[2]q, "dispatch_token": %[2]q, "listener_token": %[2]q,
     "signing_key": %[2]q, "push_vapid_key": %[4]q, "stub_chat_token": %[2]q, "stub_broker_token": %[2]q, "sign_in_client_secret": %[2]q}}`,
-		image, hex, copyTestNamespace, strings.Repeat("k", 43))
+		image, hex, copyTestNamespace, strings.Repeat("k", 43), copyTestRun)
 }
 
 type copyRendered map[string]struct {
@@ -344,12 +349,18 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window", "access accounts", "version pass"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
 	"DISPATCH_FINAL_METRICS_LOG": {[]string{"final metrics log"},
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
+	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
+		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
+	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"access accounts"},
+		"only a run whose mix holds the membership route or an access/person route (cluster.sh up --mix or replay-mix, state.json access_accounts) gets the line, and only on a build whose envoy-dispatch settings lists it (state.json settings_table): the server answers those routes to a service account the setting names alone"},
+	"DISPATCH_VERSION_PASS": {[]string{"version pass"},
+		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json settings_table) gets the line, since a build refuses a DISPATCH_* setting it does not define; each run of such a build gets it, whatever its mix"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -375,13 +386,14 @@ var copyConditionalSettings = map[string]copyConditional{
 	"ENVOY_REVIEWER_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"ENVOY_VERDICT_APP_ID":                   {[]string{"--github-fake"}, whenFake},
 	"ENVOY_MERGE_WINDOW_APP_ID":              {[]string{"--github-fake"}, whenFake},
+	"ENVOY_MERGE_BOT_APP_ID":                 {[]string{"--github-fake"}, whenFake},
+	"ENVOY_GITHUB_BODIES":                    {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_VERIFY":                        {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_LANE":                          {[]string{"--github-fake"}, whenFake},
-	"ENVOY_GITHUB_BODIES":                    {[]string{"--github-fake"}, whenFake},
 }
 
 func copyClassifiedValue(value string) string {
-	return strings.ReplaceAll(value, "__NAMESPACE__", copyTestNamespace)
+	return strings.NewReplacer("__NAMESPACE__", copyTestNamespace, "__RUN_ID__", copyTestRun).Replace(value)
 }
 
 func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ copy, why string }) map[string]bool {
@@ -649,8 +661,8 @@ var copyProductionSettings = map[string]otherRendered{
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
 	"DISPATCH_MIGRATE_STEP": {"on where the stack's migrateStep input is set", infraGCP + "994-996", "on",
 		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
-	"ENVOY_MACHINE_ID": {"production's host name, the machine id of its NATS grant (value at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:133 (ownReplyInbox); " + infraGCP + "794-796", "dispatch-local",
-		"set as in production, so that the outbox sends its events in fast batches: with none it sends one at a time (cmd/dispatch/startup_message_bus.go's outboxReplies); the copy's NATS runs without auth and admits any id"},
+	"ENVOY_MACHINE_ID": {"production's host name, the machine id of its NATS grant (value at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:133 (ownReplyInbox); " + infraGCP + "794-796", "__RUN_ID__",
+		"the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one host name for its whole Deployment, so that the outbox sends its events in fast batches: with none it sends one at a time (cmd/dispatch/startup_message_bus.go's outboxReplies); the copy's NATS runs without auth, so the id keys no grant and names only the inbox"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
 	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://dispatch-listener.__NAMESPACE__.svc:9020", "the copy's own dispatch-listener, a second listener that serves Dispatch alone, as production's does"},
@@ -697,8 +709,8 @@ var layoutPool = otherRendered{"none: its role entries give no poolSizes, so eac
 	"what up's --api-pools and --worker-pools give (cluster.sh POOL_SETTINGS), and none without them", "the measured runs' fleet gives none, so their pools have production's sizes"}
 
 var copyOtherRenderedSettings = map[string]otherRendered{
-	"DISPATCH_VERSION_PASS": {"off", agentInfraNow + "dispatch/Pulumi.prod.yaml:378, dispatch/stacktransforms.go:36-37 (versionPass)", "",
-		"no manifest of the copy renders it: each campaign run, the base's control too, sets it at run time to the value that campaign start -version-pass names, which the run's record holds"},
+	"DISPATCH_VERSION_PASS": {"off", agentInfraNow + "dispatch/Pulumi.prod.yaml:378, dispatch/stacktransforms.go:36-37 (versionPass)", "off",
+		"production's, so the copy runs no version pass either; a build that lists the setting gets it on every Dispatch process (copyConditionalSettings)"},
 	"DISPATCH_BROKER_SERVICE_ACCOUNT": {"the account of the secrets broker's writer (value at source)", agentInfraNow + "dispatch/component.go:55-59, dispatch/Pulumi.prod.yaml:181-182, shared/dispatchwriter/dispatchwriter.go:5",
 		"", "the server reads it only where DISPATCH_BROKER_URL is set (cmd/dispatch/settings_broker.go), which the copy does not set (copySettingExceptions), so its server knows no secrets broker"},
 	"DISPATCH_FILE_STORE_BUCKET": {"an external Google Cloud Storage bucket (URI at source)", agentInfra + "dispatch/Pulumi.prod.yaml:493, dispatch/main.go:853-856,2030-2032,2301-2323",
@@ -738,8 +750,8 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 	"DISPATCH_DECISION_MODEL":                      {"jev-latest", decisionModelSource + "339", "", whyDecisionModel},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"the model's own HTTP endpoint (URL at source)", decisionModelSource + "345", "", whyDecisionModel},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"the model's mounted key file (path at source)", decisionModelSource + "339, dispatch/decisionmodel.go:20", "", whyDecisionModel},
-	"DISPATCH_ACCESS_ACCOUNTS": {"one service account (identity at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:38, dispatch/accessaccounts.go:57", "",
-		"a stated difference: production names the one service account that its membership and access/person routes admit, and a run whose mix sends those requests names the replay's own there, as cluster.sh up's --mix says; it sets it beside the run's --dispatch-env, so no manifest renders it"},
+	"DISPATCH_ACCESS_ACCOUNTS": {"one service account (identity at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:38, dispatch/accessaccounts.go:57", "system:serviceaccount:__NAMESPACE__:loadgen-replay",
+		"a stated difference: production names the one service account that its membership and access/person routes admit, and the copy names the replay's own, the caller of those routes in the mix (copyConditionalSettings says when the copy sets it)"},
 	"DISPATCH_EXCLUSION_ROSTER_READERS": {"service accounts (identities at source)", agentInfraNow + "dispatch/privateprojects.go:50", "", whyAdmitsNoCaller},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND": {"anthropic", agentInfra + "dispatch/Pulumi.prod.yaml:543, dispatch/main.go:2066-2068,2440-2500",
 		"anthropic", "production's: Anthropic Messages, which the model gateway and the stand-in serve"},
@@ -777,7 +789,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_ISSUE_STREAM_BOUND":               {"", whyNewer},
 	"DISPATCH_MERGE_WRITER":                     {"", whyNewer + "; this build does not read its value"},
 
-	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},
+	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"1", whyNamedNowhere + "; the copy runs that default too but for a run given up --outbox-lane-window N, whose every Dispatch process gets N (copyConditionalSettings), as its run shape gets 1, one publish at a time"},
 	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
 	"DISPATCH_INVOCATIONS":                          {"", whyNamedNowhere + "; off, its default, the served OpenAPI document of /api/v2 declares no invocations, and the server handles a request that names one as it does when on"},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", whyNamedNowhere + "; its default, 2, pauses the keyword fill before a batch while two or more other clients of the database are in a transaction, so on the copy the load itself holds the fill back, as production's requests do there"},

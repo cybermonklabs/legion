@@ -92,9 +92,9 @@ cmd_shape() {
   fi
   [ "$SWAP_MODE" != swap ] || [ -n "${OPT[hub-claim-bytes]+set}" ] ||
     die "shape: --swap-index swap needs --hub-claim-bytes, claims that hold the swap's bytes beside the run's store, which the campaign gives"
-  SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  SHAPE_WARMUP_S=$(replay_warmup_seconds)
   ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS && SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
-    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
+    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${REPLAY_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
   shape_cache_planned
   [ -z "${OPT[webhook-rates]:-}" ] ||
     die "shape: --webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file or at 2 hours; the sender cannot follow that window"
@@ -296,10 +296,10 @@ shape_later_plans_check() (
   ((${#HEADROOM_LIST[@]} + ${#PREWARM_LIST[@]} > 0)) || [ -n "${OPT[connection-memory-split]:-}$SWAP_MODE" ] || return 0
   unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
   REPLAY_MEAN_RATE=1 OPT[duration]=${SHAPE_HEADROOM_DURATION:-${OPT[duration]}}
-  replay_mix_schedule_check shape "$loadgen" "$copy"
+  replay_mix_load_check shape "$loadgen" "$copy"
   for f in "${!HEADROOM_MIX[@]}"; do
     headroom_mix_take "$f"
-    replay_mix_schedule_check shape "$loadgen" "$copy"
+    replay_mix_load_check shape "$loadgen" "$copy"
   done
 )
 
@@ -403,7 +403,7 @@ shape_prewarm_opts() {
   [ -n "${OPT[prewarm-at]:-}" ] || die "shape: --prewarm needs --prewarm-at OFFSET: when, into each prewarm step's replay, the instance restarts"
   valid offset "${OPT[prewarm-at]}" || die "shape: --prewarm-at '${OPT[prewarm-at]}' is not 0 or a whole number of s, m or h"
   PREWARM_AT=$(duration_seconds "${OPT[prewarm-at]}")
-  warmup_s=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  warmup_s=$(replay_warmup_seconds)
   ((PREWARM_AT < warmup_s + SHAPE_PREWARM_SECONDS)) ||
     die "shape: --prewarm-at ${OPT[prewarm-at]} is past each prewarm step's warm-up and window, $((warmup_s + SHAPE_PREWARM_SECONDS)) s, so its restart would land in no replay"
   if [ -z "$SHAPE_PAST_60" ]; then
@@ -1059,7 +1059,7 @@ swap_watch() {
 
 swap_replay() {
   local warmup=${OPT[warmup]-} duration=${OPT[duration]}
-  OPT[warmup]=${HUB_WARMUP_SECONDS}s OPT[duration]=$SWAP_REPLAY_DURATION OPT[kill-at]=$SWAP_KILL_AT OPT[kill]=dispatch-pod
+  OPT[warmup]=${REPLAY_WARMUP_SECONDS}s OPT[duration]=$SWAP_REPLAY_DURATION OPT[kill-at]=$SWAP_KILL_AT OPT[kill]=dispatch-pod
   prewarm_window_end "$SWAP_STEP"
   note "shape: the index swap's replay at the measured step's rates with no schedule, for $SWAP_REPLAY_DURATION at the longest; a Dispatch pod is killed at $SWAP_KILL_AT, and its replacement's boot builds the head's index under load"
   replay_mix_run "$SWAP_STEP" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SWAP_REPLAY_DURATION" "${OPT[probe]:-}"
@@ -1247,7 +1247,7 @@ shape_drop_neighbours() {
     drop_when_free "$db" "$log" || rc=$?
     ((rc == 0)) || {
       restore_delete
-      die "shape: dropping $db ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+      die "shape: dropping $db ended with $rc; $log says why: $(log_said 3 "$log")"
     }
   done
   restore_delete
@@ -1406,7 +1406,7 @@ shape_prewarm() {
 shape_store_short() {
   local readings=$RUN_DIR/$HUB_STORE_READINGS seconds
   [ -s "$readings" ] || return 1
-  seconds=$(($(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}") + SHAPE_PREWARM_SECONDS))
+  seconds=$(($(replay_warmup_seconds) + SHAPE_PREWARM_SECONDS))
   # shellcheck disable=SC2016
   jq -rs -e --argjson pct "$HUB_STORE_STOP_PCT" --argjson s "$seconds" --arg id "$1" --argjson reserve "$(cat -- "$RUN_DIR/$HUB_STORE_RESERVE" 2>/dev/null || echo 0)" '
     [group_by(.pod)[] | map(select(has("error") | not)) | sort_by(.at) | select(length >= 2) | first as $f | last as $l
@@ -1456,7 +1456,7 @@ shape_prewarm_report() {
 
 shape_past_60_plan() {
   local warmup_s seconds
-  warmup_s=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  warmup_s=$(replay_warmup_seconds)
   SHAPE_PAST_60_LIFE_END=$(($(date -u -d "$SHAPE_DELETE_AFTER" +%s) - SHAPE_PAST_60_LIFE_MARGIN_SECONDS))
   seconds=$((SHAPE_PAST_60_LIFE_END - $(now) - warmup_s))
   ((seconds >= SHAPE_PREWARM_SECONDS)) || seconds=$SHAPE_PREWARM_SECONDS

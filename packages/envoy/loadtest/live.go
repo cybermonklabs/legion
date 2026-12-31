@@ -1,8 +1,12 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -148,8 +152,52 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 	}
 }
 
-func liveSocketURL(dispatch string) (string, error) {
-	query := "?" + contracts.LiveSocketWebBuildParam + "=dev"
+const liveSocketDevBuild = "dev"
+
+type servedDashboardBuilds struct {
+	Serving string `json:"serving"`
+}
+
+func servedWebBuild(ctx context.Context, dispatch string, header http.Header) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch+"/api/v1/dashboard/builds", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header = header.Clone()
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("read the dashboard build the Dispatch at %s serves: %w", redactURL(dispatch), err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return liveSocketDevBuild, nil
+	default:
+		return "", fmt.Errorf("read the dashboard build the Dispatch at %s serves: GET /api/v1/dashboard/builds answered %s", redactURL(dispatch), resp.Status)
+	}
+	var builds servedDashboardBuilds
+	if err := json.NewDecoder(resp.Body).Decode(&builds); err != nil {
+		return "", fmt.Errorf("read the dashboard build the Dispatch at %s serves: %w", redactURL(dispatch), err)
+	}
+	return cmp.Or(builds.Serving, liveSocketDevBuild), nil
+}
+
+func servedLiveSocketURL(ctx context.Context, dispatch, person string) (string, error) {
+	header, err := personHeader(ctx, dispatch, person)
+	if err != nil {
+		return "", err
+	}
+	build, err := servedWebBuild(ctx, dispatch, header)
+	if err != nil {
+		return "", err
+	}
+	return liveSocketURL(dispatch, build)
+}
+
+func liveSocketURL(dispatch, build string) (string, error) {
+	query := "?" + url.Values{contracts.LiveSocketWebBuildParam: {build}}.Encode()
 	if rest, ok := strings.CutPrefix(dispatch, "http://"); ok {
 		return "ws://" + rest + "/ws/live" + query, nil
 	}

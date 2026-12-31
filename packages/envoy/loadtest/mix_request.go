@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -17,6 +18,7 @@ type mixRequest struct {
 	anonymous          bool
 	caller, credential string
 	daemonProject      string
+	author             mixAuthor
 	reader             string
 	conditional        bool
 	browser            bool
@@ -28,12 +30,16 @@ type mixRequest struct {
 	remapped           int
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
-	landed             func()
+	landed             func(context.Context) error
 	sender             string
 	topUp              bool
 	search             *searchDraw
 	closing            *mixCloseIssue
 }
+
+// mixAuthor is the session that a broker's token speaks for where its item has an author, and the person that the
+// session is tied to; the person is empty where none is, and the token's own person then stands.
+type mixAuthor struct{ session, person string }
 
 type mixDrawer struct {
 	s          *mixSetup
@@ -163,6 +169,14 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		cvals, csrcs = map[string]string{"key": issueKey}, map[string]string{"key": issueKey}
 	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
+		if e.correlation == correlateDoc && cvals == nil {
+			for _, h := range holes {
+				if src, ok := csrcs[h.hole]; ok {
+					req.sources = append(req.sources, src)
+				}
+			}
+			return req, false
+		}
 	}
 	req.remapped += crem
 	for _, seg := range e.segments {
@@ -334,6 +348,12 @@ func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session st
 	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && sentByDaemon(mount) {
 		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
 	}
+	if t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && writtenByItsAuthor(mount) {
+		req.author = mixAuthor{session: t.session}
+		if len(t.owners) > 0 {
+			req.author.person = t.owners[0]
+		}
+	}
 	switch {
 	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential != accesslog.KindBrokerToken:
 		return t.session
@@ -385,7 +405,7 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 		case drawSearch:
 			value = d.searchQuery(r, e)
 		case drawProject:
-			value = url.QueryEscape(s.project(r))
+			value = url.QueryEscape(s.listProject(r, e.Method+" "+e.Route))
 		case drawKeyRef:
 			value = url.QueryEscape("dispatch://" + key())
 		case drawKey:

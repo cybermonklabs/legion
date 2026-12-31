@@ -138,7 +138,7 @@ Run it from a checkout of the head.
 `loadgen open-docs` holds a multiple of production's peak open documents on Dispatch, each with its row's size and typing sockets.
 It carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs), from `loadgen open-docs-day`); `loadgen open-docs-reading` prints it.
 `loadgen open-docs-series` records Dispatch memory and open documents; `loadgen open-docs-judge` requires each process below 80% memory and documents at least 95% of target from warm-up through the window, with no missing reading.
-On the cluster copy, `cluster.sh open-docs`, `--open-docs M`, and the pre-window phase (`loadgen open-docs-lists`) use the binary's reading, and `cluster.sh` reads its rows and bands from `loadgen open-docs-reading`.
+On the cluster copy, `cluster.sh open-docs` and `--open-docs M` use the binary's reading, and `cluster.sh` reads its rows and bands from `loadgen open-docs-reading`.
 Each command's `-h` gives its rules, files and fields.
 
 ## The embedding gate and the stub embedder
@@ -223,7 +223,7 @@ See [Cluster copy](#cluster-copy).
 ## Cluster copy
 
 Use a dedicated namespace with permission to manage the copy's workloads, Jobs, Services, Secrets and volumes.
-Check quota and storage against `cluster/cluster.sh --help`.
+Before it creates anything, `up` reads the namespace's ResourceQuotas and refuses the run's new claims when they do not fit the `requests.storage` room left, naming each claim and the quota's numbers (`cluster/cluster.sh --help`).
 The worker needs `kubectl`, `gh` and read access to the deployment repo; help lists other tools and prebuilt binaries.
 Use a Dispatch commit with an image and production's Postgres major.
 Supply a stored-order checker commit if that build lacks one.
@@ -243,12 +243,12 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
 Choose the full profile for the longer windows and refinement steps.
-The cluster copy uses a runner pod for load and separate Postgres, listener, dispatch-listener and three-pod NATS hub pods.
-Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
-When `--registered-session-multiple` is below `--session-multiple`, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
-The second listener requests and limits 500m CPU and 1Gi memory, matching the live production `dispatch-listener` Deployment.
+The cluster copy uses a runner pod for load and separate Postgres, two listeners and three-pod NATS hub pods.
+As in production, Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
+When fewer sessions register than the run plans, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
 `REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
+The listeners default to production's sizes (`--listener-cpu`, `--listener-memory`, `--dispatch-listener-cpu`, `--dispatch-listener-memory`): `dispatch-listener` requests and limits 500m CPU and 1Gi memory.
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 `--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
@@ -323,6 +323,8 @@ This workflow separates copying the data, replaying the workload, and judging th
 A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the namespace's only bucket reader, mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
+`loadgen restore` and `loadgen copy` each take an older snapshot only by name (`-accept-dump <snapshot time> -accept-dump-reason <text>`), and *copy.json*'s source records its age and the reason.
+`loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database `dispatch-seed` seeded, so a small copy can prove each step first; its copy's source is of kind `seed`.
 With `--dump-key-secret projects/<project>/secrets/<name>/versions/<number> --dump-manifest-sha256 <hex>` the prefix is a sealed dump's, `sealed/<snapshot>/`, whose objects are encrypted with a customer-supplied key.
 The restore then mounts no bucket: `loadgen restore -dump-bucket` reads the key and the objects as that ServiceAccount, gives `pg_restore` each table's rows on standard input and writes no row to a file.
 Before the first paid preparation, and again when either commit is another, `restore-proof.sh <release> <head>` proves that the head's migrations run on a restored dump of the release that production runs:
@@ -333,7 +335,8 @@ On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs 
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 A document whose text the parser refuses does not stop the copy: each of its replicas keeps the room of its source, and *copy.json* counts them by refusal in `rooms_kept`.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
-`start --reuse-copy` restarts a finished copy.
+`start --reuse-copy` restarts a finished copy, and a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
+*copy-steps.json* holds each multiply step's end, which *REPORT.md*'s fill section times, not gated.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
 That second run refuses a database on which a server has started since the scrub, and keeps a ranking of the scrubbed copy that it finds in *copy.json*.
@@ -517,7 +520,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    For a load set by agents, fetch each whole UTC day of a week, then let `loadgen mix-week` decide which days and hours count.
    It reads the request counter, the connected agents and the downtime from Managed Prometheus, and names the peak hour: the counted hour whose agents' requests have the most estimated database time for each connected agent.
    It writes `mix-week-<first day>-<last day>.json` and a table of every hour, `MIX-WEEK-<first day>-<last day>.md` (`mix-week -h`).
-   Both also name the hours in which the agents write most and search most, for a step after the judged hour (`mix-agents -h`).
+   Both also name the hours in which the agents write most and search most: a held run sends each as a step of its own after the judged hour (`mix-agents -h`; `cluster.sh -h`, `next`).
 
    ```bash
    packages/envoy/loadtest/stack.sh loadgen mix-week \
@@ -557,8 +560,15 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    With `--accept-private-projects`, whose file names private projects, `run-job` prints no manifest and takes `--create`, which makes the Job itself.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
+   On a dump restored into the Postgres pod, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
+   When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
+   A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.
+   Each window's *layout.json* and report name the hub image, disk and listeners that window used.
    `<up's flags>` here stand for up's flags and the stub embedder's:
-   `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
+   `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]`, and `--stub-embed-documents-latency D`.
+   `run-job` refuses listeners of another size than production's, which it reads in the two `--production-…-namespace`s.
+   The plan reads no row of the copy: its `made_up` names each value that the run reads there instead.
+   When the mix's day ends after the copy's recovery point, upload sizes, the share of forced creates, deploy weights and a production copy's write targets come from the last full UTC day before that point; *copy.json*'s `write_targets` keeps the window `asked` for, and *summary.json* and the report give the uploads' day and the reason.
    With a mix of `mix-agents`, set the rate and the session multiple to its `agents.multiple` and give its schedule; the mix sets the registered sessions, so leave `--registered-session-multiple` out.
    A phase before the window refuses that mix: `--phase-mix FILE` gives it a day's capture.
    `--share S` sends the share S, at most 1, of that mix's requests and webhooks in the window.
@@ -570,7 +580,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    multiple=$(jq .agents.multiple "$mix_file")
    packages/envoy/loadtest/cluster/cluster.sh run-job \
      --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
-     --active-deadline-seconds "$deadline_seconds" -- \
+     --active-deadline-seconds "$deadline_seconds" \
+     --production-listener-namespace "$listener_ns" --production-dispatch-namespace "$dispatch_ns" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none --public-projects public-projects.json \
@@ -582,6 +593,12 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    - `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
 
    - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+
+   - Repeat `--mix-change C` to apply several changes in order; each reaches `replay-plan` and the measured runner.
+     A held `next -- window NAME` accepts the same repeated flags and replaces that window's inherited changes with them.
+     A change with `one-project` adds a line of its own that creates issues in one project, or moves that project's open issues on the board, beside the mix's own requests ([One project's creates and board moves](#one-projects-creates-and-board-moves)).
+
+   - Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
 
    - `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates.
      Prepare the copy project and memberships before the window.
@@ -651,9 +668,9 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Issue changes set the fields a copied change set, then restore their initial values. No change closes an issue.
      Plans and *summary.json.mix.write_content* count each route's sampled rows and exclusions, explain safety omissions in `not_replayed`, and name missing-content fallbacks in `fallback`.
 
-   - Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+   - Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` ([30 November's](webhook-rates-2026-11-30.json)) or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
 
-   - Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
+   - Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase: steps 0 to 3 and 5 to 7, with no step 4, open-documents drive or receipt probe; any failed step stops the run naming its error.
 
    - Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
 
@@ -663,7 +680,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - `up --mix` and `replay-mix` refuse wrong-day samples up front; *stand-ins.json* records timings and counts.
 
-   - With `--registered-session-multiple G` below `--session-multiple S`, each replay starts `loadgen roster-front` behind the `session-list` Service.
+   - With fewer sessions registered than planned (a mix of `mix-agents`, or `--registered-session-multiple G` below `--session-multiple S`), each replay starts `loadgen roster-front` behind the `session-list` Service.
      Only Dispatch uses it.
      The driver, probes and pull-request subscribers keep the real listener.
      `roster-sessions.json` gives the driver and proxy the same registered and added ids.
@@ -682,6 +699,13 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    - Agents use `loadgen mix-credentials` files (`-h` lists them).
      Missing credentials refuse startup.
 
+   - A later shared-burst window can add `--pod-clocks on` (`off` by default, also accepted by a held window).
+     The holder brackets each Dispatch container's `date` with two direct Postgres clock reads, verifies its identity after exec, watches replacements, and samples again after the existing 60 seconds plus two scrape intervals of drain.
+     *pod-clocks.json* keeps all raw attempts, namespace/name, UID, container ID, restart count and start time.
+     Its separate shared-burst report adds the largest measured inter-pod understatement, including the full bracket errors, to raw `live.bus` p99 and the completely stamped attribution pass's last-event time.
+     Both adjusted values must be at most one second; missing census, watch, identity, clock or complete pass evidence is unmeasured.
+     The report retains whether bracket uncertainty changes that verdict for the burst architect to review; the run's R3 judgments remain unchanged.
+
    - `replay-mix --help` lists flags/files.
      Logs list window-start Deployments, pods, endpoints and rolls.
 
@@ -691,6 +715,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      A failed switch, wrong window mode, or serving with no `ci_check_runs` row stops before load.
 
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
+   `meta.json.harness_commit` identifies loadgen (`-harness-commit`, from the runner image or its build info); `-build-commit` identifies Dispatch.
 
    ```bash
    packages/envoy/loadtest/stack.sh loadgen judge -floors tenfold -mix "$mix_file" \
@@ -720,7 +745,8 @@ Each run is this command with its own image, window and flags (`run_flags`):
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh run-job \
   --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
-  --active-deadline-seconds "$deadline_seconds" -- \
+  --active-deadline-seconds "$deadline_seconds" \
+  --production-listener-namespace "$listener_ns" --production-dispatch-namespace "$dispatch_ns" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" --dispatch-image "$dispatch_image" --seed --merges-per-day 1450 \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration "$window" "${run_flags[@]}" > "$job_manifest"
 ```
@@ -985,25 +1011,36 @@ At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fa
 
 The merges driver is four `loadgen run` flags, beside `-github-fake`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each told to the fake first; `-merge-heads` names *seeded-heads.json*, whose open heads of the deploy repository it merges; `-merge-settings` names *delivery-settings.json*; `-merge-views N` holds N views on `/ws/live`.
 The run writes *merges.json*; `loadgen run -h` gives the rest.
+In *merges.json*, `attempts` include failed fake notifications; `merges` count successful notifications, `envelopes` planned messages, `written` complete transport frames with retries, and `acked` stream acknowledgements.
+Webhook `attempts` include failed dials; `deliveries`/event `sent` count complete writes, `acked` 2xx. Older records lacking `attempts` do not prove writes. `minutes` counts each delivery in the minute it was planned for, dropped ones among the planned (`loadgen webhooks -h`).
+With `-accepted FILE` the sender lists each 2xx answer, and `loadgen intake-check` fails if an id there is absent from a list of the handled ids. A delivery posted twice (`-twice-share`) is owed once either post got a 2xx.
+
+`cluster/intake.sh` runs the webhook intake alone (receiver, Pub/Sub, listener) beside other runs in a namespace, with restarts, stops and events that fail, and judges it with `loadgen intake-judge`.
+`cluster/intake.sh --help` gives each command, each input and what a pass means.
 
 ## The limits the judge holds
 
-`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
-*report.json* also says whether the measure is gated (it decides the verdict) or reported.
+`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), value, limit, reason and, for a percentile or share, the counts behind it.
 A measure the run cannot read is *unmeasured*, never a pass.
+*REPORT.md*'s `PostgreSQL:` line and *report.json*'s `run` give the versions (`postgres_version`, `dump_server_version`, `copy_server_version`), from *meta.json* and its `copy.postgres`.
+Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) and applied `-mix-change` with its numbers is a line under *REPORT.md*'s header, in order, as in *report.json*'s `notes` or `run.mix_changes`.
 
 | Measures | Limit |
 | --- | --- |
-| `family.<family>.<kind>.p95`, `family.<family>.<kind>.p99` | For each family and kind (reads or writes) the run's plan sent: at most 1 s and 2.5 s for search, 0.3 s and 1 s for a read, and 0.5 s and 2 s for a write, gated; unmeasured with no request in the window. |
-| `family.<family>.<kind>.5xx_rate` | At most 1 answer in 1,000 a 5xx, for each family and kind the run's plan sent, gated. A `POST /api/v2/rum/forward` answered 503 `RUM_DISABLED`, as a server without RUM settings answers, is no failure here or in the two rows below; `replay.<entry>.rum_disabled` reports how many. |
-| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day, and for each route that a `--mix-change` adds to or moves to, whatever its count, gated; the day is the named one, or the mean day of a load by agents; reported where the hour the run replays holds no request of it. |
-| `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
-| `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. Where the scrapes hold no such series, as from a build without the harness's own, the run times each path itself, from the event's `created_at`, never later than its commit: `socket` to the arrival at the driver's live sockets, `bus` to the event row's `published_at`, an event still unpublished at the run's end counting as over the limit. |
-| `results.p95`, `results.p99`, `results.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
-| `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake. |
-| `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit, gated; the busiest hour at most 80%, gated for a window of one hour and reported for any other; at most 40% (f349), reported; the App's own calls an hour, reported with no limit. |
-| `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, not just in the window. Gated in a run that names the fake; unmeasured without its counts at both window ends. |
-| `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
+| `family.<family>.<kind>.p95`, `.p99` | Per family and kind (reads or writes) the plan sent: at most 1 s and 2.5 s for search, 0.3 s and 1 s for reads, 0.5 s and 2 s for writes, gated; unmeasured with no request in the window. |
+| `family.<family>.<kind>.5xx_rate` | At most 1 failure in 1,000 per family and kind, gated: the server's 5xx plus, per route, the replay's unanswered sends and answered 5xx beyond them (both in the reason); with no replay entry, the server's 5xx alone. A `POST /api/v2/rum/forward` answered 503 `RUM_DISABLED`, as a server without RUM settings answers, is no failure here or in the two rows below; `replay.<entry>.rum_disabled` reports how many. |
+| `route.<method> <pattern>.p95`, `.p99`, `.5xx_rate` | Its family and kind's limits and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the plan sends over 1,000 times a day, and for each route that a `--mix-change` adds to or moves to, whatever its count; a redraw does not count. The day is the named one, or the mean day of a schema 2 mix file. Gated. |
+| `errors.all.5xx_rate` | At most 1 failure in 2,000 over every request the server timed, counted as in the family lines, gated. |
+| `live.<path>.p50`, `.p95`, `.p99`, `.before_start`; `live.client.p50`, `.p95`, `.p99` | Reported: the server's commit-to-delivery (p99 at most 1 s) on each path (`events.DeliveryPaths`: `socket`, a fresh live-socket frame; `bus`, a publish Envoy's bus acks), and deliveries with no commit stamp in 60 s. Where the scrapes hold no such series, as from a build without the harness's own, the run times each path itself, from the event's `created_at`: `socket` to the arrival at the driver's live sockets, `bus` to the event row's `published_at`, an event still unpublished at the run's end counting as over the limit. The client's, `created_at` to arrival on each replay socket, reconnects included, adds commit, network and clock skew; its p99, at most 1 s, is gated. |
+| `results.p95`, `.p99`, `.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `/api/v2/issues/{key}/checks` together), reported, as is each route's p95 and p99; unmeasured under 1,000 requests. |
+| `results.github_requests_per_read` | At most 0 GitHub calls a results read (Dispatch's GitHub call counter, caller kind `results`), reported if the run names the fake. |
+| `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit; the busiest hour at most 80%; at most 40% (f349); the App's own calls an hour, with no limit. Reported. |
+| `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, reported; unmeasured without both snapshots of the same process. |
+| `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`; over it, `accepted_exception` (neither a pass nor a fail) for a dump taken with `-accept-dump`, or for the copy `loadgen judge -accept-copy-age <copy id> -accept-copy-age-reason <text>` names. |
+| `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
+| `copy.events.check_state_changed` | `check.state_changed`'s count and share of all events in *copy.json*'s census at the dump and the copy's multiple; reported. |
+| `production.at_snapshot` | Under *REPORT.md*'s run line: issues, events and live sessions (an event in the 24 h before) at the snapshot beside the copy's, and each multiple; reported. |
+| `production.peak` | Beside it, given `--production-peak FILE` (`loadgen production-peak -h`): production's busiest hour of the day before the snapshot and the listener's peak sessions beside the run's; reported. |
 | `load.plan` | The mix file that `loadgen judge -mix` names (default: the step's one *mix-<day>.json*) holds a load by agents (schema 2), and its SHA-256 is the one that the run recorded. *REPORT.md*'s "The planned load" gives the versions of its rules, its days and hours with their reasons, each group's share and the routes left out. Gated under `-floors tenfold`. |
 | `load.rate_multiple` | The run's rate multiple and session multiple are both the mix file's own. Gated under `-floors tenfold`. |
 | `load.share` | The share of the load that the run sent (`-share`), 1 when it names none. Under 1 the line has no verdict, so the run passes no load, and each other line keeps its value and limit. It fails when the webhooks were sent at another share than the requests. Gated in both cases, and under `-floors tenfold`. |
@@ -1016,60 +1053,66 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `load.route.<method> <route>` | The requests sent in the window are at least the planned count N less 4 × √N. The line fails too when the planned rate is under the required rate, or when the run holds no entry of a planned route. A route that the replay left out, with at most 100 requests on the mean day, has no verdict. Gated under `-floors tenfold`. |
 | `route.<method> <pattern>.*`, `load.route.<method> <route>`: `pass, not yet explained: lighter than production` | The state in place of a pass where the run's `db_calls` or answer bytes of that route are under 80% of production's, or where production has a median and the run has none (not logged, or no request with success), until `loadgen judge -explained` (`loadgen judge -h`) gives the reason. `load.route_calls` is the number of routes compared, unmeasured with none and gated under `-floors tenfold`. |
 | `load.open_sockets.GET <route>`, `load.socket_opens.GET <route>` | The mean number of sockets open in the window on `/ws/live` and on `/ws/doc/{room}` is within 5% of the number that the mix file says must be open, gated under `-floors tenfold`. The opens of either route against their planned count, where the plan holds one, are reported. |
-| `load.live_sessions` | At least 22,890 mix sessions: the sessions' `listener` alone supplies `envoy_active_sessions`, less `pr-subscribers` sessions. The judge does not add `dispatch-listener`'s view of the same registry. Gated under `-floors tenfold`; unmeasured if either count is missing. |
-| `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
-| `load.registered_sessions`, `load.registered_sessions_over_scheduled` | A run that registers fewer sessions than it schedules uses these instead of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 mix sessions and at least 0.95 of the scheduled registrations. `load.live_sessions` uses the fewest sessions Dispatch's `GET /api/v1/agents` listed in the window, read once a minute, less pull-request subscribers. The listed count is unmeasured after two consecutive failed reads or more than one failed read in ten. Missing subscriber evidence leaves it unmeasured too. Gated under `-floors tenfold`. |
+| `load.live_sessions` | At least 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; unmeasured without either count. |
+| `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
+| `load.webhooks_window_missed`, `.webhooks_sent_over_planned` | Only for a run with the webhook sender. It planned deliveries over the whole window, and sent at least 0.95 of those planned in the minutes wholly in it; one dropped at its cap is not sent. Unmeasured for a record without these times. Gated under `-floors tenfold`. |
+| `load.registered_sessions`, `load.registered_sessions_off_schedule`, `load.live_sessions_off_schedule` | Only for a run that registers fewer sessions than it schedules (a mix of `mix-agents`, or `--registered-session-multiple`), in place of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 of them, and at most 5% more or fewer. `load.live_sessions` is then the fewest sessions that Dispatch's own `GET /api/v1/agents` listed in the window, read once a minute, and neither the fewest nor the most is over 5% from 22,890. Gated under `-floors tenfold`. |
 | `load.session_senders_planned_but_silent`, `load.session_requests_under_another_id` | At most zero planned session ids that sent nothing and zero requests sent under a different id. The record separates registered and added sessions and reports their planned-over-listed counts. |
 | `load.unregistered_session_writes` | At most zero writes from added or unknown session senders, or to unregistered session addressees. Item authors retain their identities. |
 | `load.added_session_read_plan_share`, `load.daemon_writes` | The added ids' share of distinct ids planned for session-naming reads, and daemon writes, reported without gates. A daemon id is its credential, not a listener session. Modelled read clients are recorded separately from ids named in requests. |
-| `db.cpu.p95_1m`, `db.cpu.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and the highest at most 0.85, from *db-cpu.json* (the Postgres pod's samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file, no sample, or a minute of the window with no sample, except that a sampled minute over the highest-minute limit still fails that line. |
+| `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (`replay-mix`'s `loadgen pod-cpu`) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no sample, or samples of under 90% of the window's minutes. |
+| `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a reason alone, is one unmeasured line. |
+| `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and any use beyond it. Reported; unmeasured without the peak. |
+| `runner.memory.peak` | The runner's highest working set over the run (*cgroup.jsonl*), beside its memory.max. Reported; unmeasured without a sample. |
+| `nats.memory.<server>.peak` | Each NATS server's highest working set over the window (*cgroup.jsonl*). Its reason gives the first, the last and the growth an hour. Reported; `nats.memory.peak`, unmeasured, without a sample. |
+| `text_tree_fill.rows_left_at_start` | The display tree fill's rows left at the window's start (0 once done), its start, end or progress and rate, from pod logs, and the wait: `seed-finish -skip-tree-fill`, then `--tree-fill-wait`. Reported. |
+| `text_trees.rows_at_window_start`, `_end` | Rows of the fill's version in *background-start.json*, *-end.json*. Reported. |
+| `db.wal.fsync_mean_ms.p95`, `.max` | The mean WAL fsync time of each window minute holding a fsync, from *pg-statements.json*'s `wal_fsync` (`pg_stat_io` object `wal`, `track_wal_io_timing` on). Reported; unmeasured without such a minute. |
+| `db.slow_commits`, `db.slow_writes.<insert\|update\|delete\|select\|other>` | Statements of 1 s or more ending in the window (*postgres.log*'s `log_min_duration_statement` lines): COMMITs, and the rest by first word, with the highest and the minutes. Reported; unmeasured without a UTC-stamped *postgres.log* (*postgres-window.json* says why). |
+| `copy.db.slow_*`, `seed.db.slow_*` | The same over the copy's and the seed's spans, from `postgres-<stage>.log` followed start to end (`postgres-<stage>.json`); reported, unmeasured with its reason. |
+| `db.stall_minutes` | Window minutes with the database's CPU under 20% of the Postgres pod's cores (*db-cpu.json*), a mean WAL fsync above 50 ms and a COMMIT of 1 s or more, listed with the node, storage class and claim. Reported; unmeasured without one of the three readings. |
+| `db.statement.<queryid>.time_share`; `route.GET /api/v1/issues.db_ms_share` | Top 10 statements' shares of all statements' window time (*pg-statements.json*'s edge readings) with query starts, partial on a dealloc rise; the list's `db_ms` share. Reported. |
 | `search.costs`, `search.<kind>.cores` | For each kind of search statement, the processor time of one, its rate and the two multiplied, beside the p95 of the requests that ran it. Processor time is execution time less I/O time and lock waits (*pg-statements.json*), and leaves out parallel workers. `search.costs` fails with the reason when a statement searches and is of no known kind, when `track_io_timing` is off, or when the processor time would be negative. Reported. |
-| `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
+| `deploy.write.p95`, `.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `/api/v2/deploys` together, reported; unmeasured under 100 writes. |
 | `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |
-| `deploy.lock_wait.max` | At most 2 s: the larger of consecutive sampled waits and `pg_locks.waitstart` age. Gated; unmeasured if over 5% of reads failed, the interval is unknown, or adding one interval could cross the limit. |
-| `hub.dirty_age.p99`, `hub.recompute.p95`, `hub.recompute.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, gated; each unmeasured under 100 observations, and reported where the measured build exports no such series. The recompute series leaves out the hub's expiry of a view, which sends it with no recompute. |
-| `hub.merges.unacked` | At most 0 refused, failed or unacknowledged envelopes, including merges the fake refused; a pending envelope gets one minute after the last merge. Gated; unmeasured if the driver made no envelope. |
-| `hub.views`, `hub.github_requests_per_changed_head` | The delivery views the run opened (`-merge-views`), with how many a snapshot answered; and the requests the fake answered in the window over the merges published, unmeasured without the fake's counts at both ends of the window or with no merge; both reported. |
-| `pods.restarts` | At most 0 container restarts over the window, gated. A restart seen fails; else a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json*, a complete watch from the start listing's resourceVersion, holds its DELETED event, same UID, in the window. |
-| `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run that declares `hub_store`. |
-| `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 uses the window histogram. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; incomplete evidence is unmeasured. Reported. |
-| `bus.stream` | The bus stream's `allow_batched` (set by `up --bus-allow-batched` or as made), `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
+| `deploy.lock_wait.max` | At most 2 s: the larger of consecutive sampled waits and `pg_locks.waitstart` age. Reported; unmeasured if over 5% of reads failed, the interval is unknown, or adding one interval could cross the limit. |
+| `hub.dirty_age.p99`, `hub.recompute.p95`, `.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, reported; each unmeasured under 100 samples, or where the measured build exports no such series. The recompute series omits a view's expiry, sent with no recompute. |
+| `hub.merges.unacked` | At most 0 refused, failed or unacknowledged envelopes, including merges the fake refused; a pending envelope gets one minute after the last merge. Reported; unmeasured if the driver made no envelope. |
+| `hub.views`, `.github_requests_per_changed_head` | Opened delivery views and those a snapshot answered; fake window requests per successful merge notification. Reported; ratio unmeasured without same-process snapshots or a notified merge. |
+| `pods.restarts` | At most 0 container restarts over the window, gated. A restart seen fails; else a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json* holds its DELETED event, same UID, in the window. |
+| `nats.store.<pod>.peak` | Each hub pod's peak claim use in GiB, at most the store watch's 80% stop line, reported if the run declares `hub_store`. |
+| `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 is the median of `envoy_dispatch_outbox_publish_round_trip_seconds`; a build without that series leaves it unmeasured. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; else unmeasured. Reported. |
+| `bus.stream` | The stream's `allow_batched` (`--bus-allow-batched` or as made), `allow_atomic`, `dispatch.stream-generation`; each pod's lane window (`--outbox-lane-window`). Reported. |
+| `outbox.healthz`, `.windows.<outcome>`, `.oldest_unsent.run_max`, `.over_60s`, `.dump` | Each pod's `/healthz` before load (`--outbox-lane-window` stops on a wrong answer); lane runs per outcome at both window edges; the oldest-unsent maximum and longest gap, naming any ≥ 60 s; SIGQUIT to each pod, standbys first, once the oldest unsent is ≥ 60 s with sends unchanged for 60 s (`goroutines-<pod>.log`). Reported. |
 | `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build, head and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
-| `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). An event that a later transaction wrote with an earlier write's marker, as an edit does for the approval request open on its document, is owed to the sockets open when it was written. Missing evidence is unmeasured; the cycle line is reported when no link was created. |
+| `effects.lost`, `.doubled`, `.number_gaps`, `.cross_project_cycles`, `.out_of_order`, `.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
-| `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer, no refusal or abandoned call (for `session_list` the line counts the callers that left while the real listener worked), and at least 0.95 of its publishes taken by the bus; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated, but for `chat` and `model_gateway` when no call reached them. |
-| `route.<method> <pattern>.p95`, `.p99` and their families' where the file store or the secrets broker is a stand-in | Each says how the stand-in was timed. A failure is reported and not gated where the stand-in's fallback answer alone is at the limit or over it for more of the line's requests than the limit lets pass. |
+| `standin.<key>.served` | Each started stand-in passes when alive at the window's start and end with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, unmeasured. Gated. |
 | `part.<name>` | A part the run ran whose file has no line of its own, unmeasured where that file is missing or unread, gated. |
-| `background.<loop>.base`, `background.<loop>.start_deviation`, `background.<loop>.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (≥ 0.9 only for compaction sweep). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base leaves start unmeasured; loops stopped by CI lane mode have no line. |
-| `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. |
-| `background.pods.latest_stop_apart`, `.latest_stop_apart_cutoff` | The runs' chronologically latest old-pod stop delays, each from that UID's own origin, differ by at most 60 s under both clocks, using the full uncertainty intervals. |
-| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, gated; derived in `judge-input.json`'s `background.prewindow.rooms` from *phase-rooms.json* (required by `phase` beside *phase.json*). |
+| `background.<loop>.base`, `.start_deviation`, `.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (compaction sweep: ≥ 0.9, its lines reported). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base the start; loops stopped by CI lane mode have no line. |
+| `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. Reported. |
+| `background.pods.latest_stop_apart`, `.latest_stop_apart_cutoff` | Each run's latest captured-old-pod stop minus its latest qualifying send to any captured old pod: delays differ by at most 60 s under both clocks. Full send and disappearance intervals apply. Reported. |
+| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, reported, from *phase-rooms.json*, which `phase` then requires. |
 
-The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
-The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither count proves committed writes.
-Its room and per-pod stop gates remain required without a comparison base; only cross-run comparisons need the base.
-Phase send events and stop observations share the coordinator's `/proc/uptime` clock; probes bound sends without comparing host wall clocks.
-`phase.json` records the cutoff, old pod UIDs and probes; producer reports retain attempts and receipts.
-HTTP receipts need the tested server's additive `X-Dispatch-Process` response header; older builds remain usable but provide no positive receiver identity.
-Broker acknowledgements and listener answers do not prove old-pod receipt;
-unresolved sends remain unmeasured unless strictly dominated by a later confirmed send to the same UID.
+Deploy lines appear when the mix holds a deploy write; hub lines, for a run with *merges.json*.
+The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither proves committed writes.
+The harness's *phase.json* keeps M, T, N, step 0's floor and why, the stub embedder's record and an empty `pods`, so the judge emits no stop or room line and `part.phase` reads it alone. One with cutoff, old UIDs, stop bounds and probes is judged as above; *phase/{summary,merges,webhooks}.json*, *phase-rooms.json* and *phase-legion.json* keep full receipt ledgers. The Legion publisher's unknown-receiver tail ends only after its transport closes.
+Such a record's stop and room lines need no base; its stops, probes and room bounds use the coordinator's `/proc/uptime`, not cross-host wall time. HTTP receipts need the server's `X-Dispatch-Process` header; broker acks and listener answers prove no old-pod receipt, and an unresolved send stays unmeasured unless a later confirmed send to the same UID dominates it.
+`summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `outbox`.
+An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves each line over its route unmeasured, `errors.all.5xx_rate` included.
+`requests.sent` and mix entry/minute sends count each completed transport write once; `requests.last_sent` is the latest. Lost replies count; failed dials and auth setup do not.
+Other judge lines are reported: the count, p50 and 5xx count of each family and kind and each route over 1,000 requests a day, `GET /api/v1/projects/{key}/artifacts`'s p95, p99 and largest answer, each pool's acquire p99, the outbox's oldest unsent age, the database's lock waits and disk operations, the replay's counts per mix entry, and each family's p95 beside its request lines' p95.
+Histogram deltas retain boundary observations, with outside-count and collection-time bounds; only the guaranteed in-window population qualifies a sample floor. Request-line diagnostics use `[window_start, window_end)`.
 A missing or unread file of a declared part makes its lines unmeasured.
-`summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags;
-`-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
 An edit, or an upload of a document's next version, may have landed where its reply was lost, was a 5xx or says that its `Idempotency-Key` is in flight or committed: the replay makes that document's next one from its newest version (*summary.json*'s `mix.edits.unanswered` counts them).
 The effects lines count no such write as acknowledged.
 The replay sends an edit drawn for a document that no edit can be made for to another of its documents, and *summary.json*'s `mix.edits` counts those (`moved`) and why no edit could be made (`no_edit_by`).
 A refused claim of the mix is drawn for an issue a person holds or, where the copy holds none, for one that a session of the replay has claimed.
-An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured:
-its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
-Sends count completed transport writes, including requests whose reply was lost, but not failed dials or authentication setup.
 Routes quiet in the selected hour keep their lines, unmeasured and not gated, without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
-`GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.
-The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
-The report's Disturbed pods section lists each pod of the run the cluster preempted, evicted or failed, and where in the step, and gates nothing (`cluster.sh --help`).
+*REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step, and its Database readings each `--db-reading` statement's result at its window edges (*db-readings.json*, `db_readings`); both gate nothing (`cluster.sh --help`).
 
 ### Missing request lines
 
@@ -1132,6 +1175,7 @@ The `db.backends.*` lines, the limiting minutes and the 1-minute series take the
 
 [WORKLOADS.md](WORKLOADS.md) describes the ten-times, issue-list and ask corpora, the route mixes that read them, and the checks and Jobs that measure them.
 It also says how to finish the retired one-time fills of an old replay dump.
+[LISTS.md](LISTS.md) describes the front of the listener (`loadgen roster-front`), the steps of `run-step.sh` and the server's time per route, and how `job/v1-evidence-build.sh` compares the answers of two builds.
 
 ## Command help
 The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, which Go runs directly, print theirs on stderr.
@@ -1158,7 +1202,7 @@ For the generator examples, run the local setup first to build its binary.
 | [Replay manifest](replay-2026-10-26.json) | Replay bundle and seed dump names/digests; `loadgen replay-input manifest` prints the embedded default for `cluster.sh replay-prepare`. |
 | [Replay residual](cluster/replay-residual.md) | Gaps between captured workload and cluster replay; `loadgen replay-input residual` prints the embedded notes. |
 | [Outage buckets](outage-2026-10-26-buckets.csv) | Reference input for code-path count comparison. |
-| [Pull request subscriptions](pr-subscriptions-2026-11-30.json) | Peak PR subscriptions per session on the file's day, held by `loadgen pr-subscribers`. |
+| [Pull request subscriptions](pr-subscriptions-2026-11-30.json) | Peak PR subscriptions per session on the file's day. |
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
 | [GitHub latency sample](githubfake/github-latency.json) | Real GitHub read timings and check-run counts served by the GitHub fake. |

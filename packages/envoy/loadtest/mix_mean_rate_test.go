@@ -118,7 +118,7 @@ func TestAStepAtTheMeanRateIsNeverTheMeasuredHour(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := "sent at the mean rate of the hour from 2026-11-30T22:00:00Z, at a rate multiple of 1, and without a schedule"
-	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	for _, want := range []string{"a step after the measured hour, " + words + ": it decides nothing about that hour", "The step was " + words + ".",
 		"Minutes that sent under 0.95 of what they offered: 1 of 61."} {
 		if !strings.Contains(md, want) {

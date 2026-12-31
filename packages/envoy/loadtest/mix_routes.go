@@ -579,3 +579,13 @@ var mixBrowserTrees = map[string]string{
 	"PUT /api/v1/me/issues/{key}/state":                   "capture",
 	"PUT /api/v1/me/threads/{id}/read":                    "capture",
 }
+
+func projectListRoutes() []string {
+	var out []string
+	for _, mount := range sortedKeys(mixReadQueries) {
+		if strings.Contains(mixReadQueries[mount].Query, string(drawProject)) {
+			out = append(out, mount)
+		}
+	}
+	return out
+}

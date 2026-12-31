@@ -27,3 +27,9 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 	u.Path = "/" + dbName
 	return u.String()
 }
+
+func missingPostgresForProbe(t *testing.T) string {
+	t.Helper()
+	q := url.Values{"host": {t.TempDir()}, "sslmode": {"disable"}}
+	return "postgres:///dispatch?" + q.Encode()
+}

@@ -446,7 +446,7 @@ func TestReplayReceiptsKeepRedirectedSendsAsUnknownCandidates(t *testing.T) {
 	mr.send(t.Context(), a, mixRequest{
 		entry: &mixEntry{Name: "POST /api/v1/issues"}, method: http.MethodPost,
 		path: "/", anonymous: true, body: map[string]string{"title": "redirected"},
-	}, false, newCollector[reqRec](1))
+	}, false, &requestLoad{recs: newCollector[reqRec](1)})
 	ledger := mr.phaseReceipts.snapshot()
 	var confirmed, unresolved int
 	for _, attempt := range ledger.Attempts {

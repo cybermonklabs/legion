@@ -147,7 +147,7 @@ func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	path := filepath.Join(dir, prewindowFile)
 	for file, v := range map[string]any{
 		path: prewindowRecord{Multiple: multiple, Duration: "10m", EmbedPending: 1500,
-			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
+			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), LastPresentAt: to.Add(39 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
 		filepath.Join(dir, prewindowWritesDir, "meta.json"):     metaFile{Step: "phase", WindowStart: from, WindowEnd: to},
 		filepath.Join(dir, prewindowWritesDir, summaryFileName): summary{Requests: requestsSummary{LastSent: &to}},
 	} {
@@ -279,8 +279,10 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	if threeFile.Multiple != 3 {
 		t.Errorf("the file of -multiple 3 records multiple %g", threeFile.Multiple)
 	}
-	if p := threeFile.Prewindow; p == nil || p.Duration != "10m" || len(p.Pods) != 1 || p.Pods[0].Pod != "dispatch-a" || p.Pods[0].SecondsAfterLastWrite != 40 {
-		t.Errorf("the start file of a pre-window phase records %+v, want its T of 10m and its pod's stop 40 s after the last write", p)
+	if p := threeFile.Prewindow; p == nil || p.Duration != "10m" || len(p.Pods) != 1 || p.Pods[0].Pod != "dispatch-a" ||
+		!p.Pods[0].LastPresentAt.Equal(time.Date(2026, 12, 20, 10, 10, 39, 0, time.UTC)) || !p.Pods[0].GoneAt.Equal(time.Date(2026, 12, 20, 10, 10, 40, 0, time.UTC)) ||
+		p.Pods[0].StopAfterLastWrite != nil {
+		t.Errorf("the start file of a pre-window phase records %+v, want its T of 10m, its pod's last-presence and first-absence bounds, and no public delay without a qualified origin", p)
 	}
 	if oneFile.Prewindow != nil {
 		t.Errorf("the start file of a run with no pre-window phase records one: %+v", oneFile.Prewindow)
@@ -723,6 +725,35 @@ func TestBackgroundRecordsTheSegmentsOfEachSearchIndex(t *testing.T) {
 	_, without := c.run(t, backgroundPhaseEnd, "1")
 	if l := without[loop]; !strings.Contains(l.Unmeasured, "pg_textsearch") || l.Owed != 0 || len(l.Parts) != 0 {
 		t.Errorf("without pg_textsearch the loop reads %+v, want it unmeasured", l)
+	}
+}
+
+// TestTheTreeFillIsReadAtTheBuildThatStartedLast: loadgen background's start and end files, and
+// loadgen tree-fill, read the display tree version of the build that started last
+// (text_tree_builds), whether text_tree_rebuild holds that version done, and, at the window's edges,
+// the text_trees rows of that version and no other's. A copy whose server recorded no build reads
+// unmeasured, with the reason.
+func TestTheTreeFillIsReadAtTheBuildThatStartedLast(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	if f, _ := c.run(t, backgroundPhaseEnd, "1"); f.TextTrees == nil || f.TextTrees.Unmeasured == "" || f.TextTrees.Rows != nil {
+		t.Errorf("with no build recorded, the end file's text_trees is %+v, want unmeasured", f.TextTrees)
+	}
+	c.exec(t, `create table public.text_trees_v998 partition of public.text_trees for values from (998) to (999)`)
+	c.exec(t, `create table public.text_trees_v999 partition of public.text_trees for values from (999) to (1000)`)
+	c.exec(t, `insert into text_trees (sum, mode, version, tree) select int4send(g), 0, 998, '\x00' from generate_series(1, 5) g`)
+	c.exec(t, `insert into text_trees (sum, mode, version, tree) select int4send(g), 0, 999, '\x00' from generate_series(1, 3) g`)
+	c.exec(t, `insert into text_tree_builds (build_commit, version, last_started) values
+		('older', 998, now() - interval '1 hour'), ('newer', 999, now()), ('unknown', null, now() + interval '1 hour')`)
+	c.exec(t, `insert into text_tree_rebuild (version, through, done) values (998, now(), true), (999, now(), false)`)
+	if f, _ := c.run(t, backgroundPhaseStart, "1"); f.TextTrees == nil || f.TextTrees.Version != 999 || f.TextTrees.Done ||
+		f.TextTrees.Rows == nil || *f.TextTrees.Rows != 3 || f.TextTrees.Unmeasured != "" {
+		t.Errorf("the start file's text_trees is %+v, want version 999, not done, 3 rows", f.TextTrees)
+	}
+	c.exec(t, `update text_tree_rebuild set done = true where version = 999`)
+	got, err := readTextTreeFill(context.Background(), openBackgroundConn(t, c), false)
+	if err != nil || got.Version != 999 || !got.Done || got.Rows != nil {
+		t.Errorf("loadgen tree-fill's read is %+v, %v, want version 999 done with no row count", got, err)
 	}
 }
 

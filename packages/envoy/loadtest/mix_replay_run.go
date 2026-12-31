@@ -5,6 +5,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -82,6 +83,7 @@ type mixWrite struct {
 
 type mixRun struct {
 	setup                  *mixSetup
+	ids                    []string
 	tags                   *mixTags
 	inflightCap            int64
 	counts                 map[string]*mixEntryCounts
@@ -106,8 +108,13 @@ type mixRun struct {
 	heldReads              atomic.Int64
 	deadline               time.Duration
 	winEnd                 int64
+	pgClock                pgClockOffset
 	scheduleOnce           sync.Once
 	scheduleLedger         *mixScheduleLedger
+	targetRecordMu         sync.Mutex
+	targetRecordFailures   int64
+	targetRecordError      string
+	docCouplings           map[string]*mixDocTally
 	lg                     *log.Logger
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
@@ -115,7 +122,8 @@ type mixRun struct {
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
-		writes: newCollector[mixWrite](1 << 14), closes: newCollector[mixCloseSent](1 << 10), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
+		writes: newCollector[mixWrite](1 << 14), closes: newCollector[mixCloseSent](1 << 10), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{},
+		docCouplings: s.docTallies(), lg: lg}
 	mr.sessionTraffic = newSessionTraffic(s)
 	mr.search = newSearchLedger(s.opt.searchProfile)
 	if s.opt.phaseCopies > 0 {
@@ -147,7 +155,7 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	s := cfg.mixReplay
 	p := &population{name: populationBaseline, mix: cfg.mix, routes: cfg.routes, requests: s.totalPerSecond(),
 		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.registered)}
-	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.registeredIDs(s.sessionIDs())}
+	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}}
 }
 
 func (st *step) prepareMix(ctx context.Context) error {
@@ -169,6 +177,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		st.lg.Print(searchAvailabilityLine(prepared.Availability))
 	}
 	planned.credentials = s.credentials
+	if err := planned.validateCredentials(); err != nil {
+		return err
+	}
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
 	var ids []string
 	if pool := planned.pools.targets[mixDocumentEditRoute]; pool != nil {
@@ -218,6 +229,99 @@ func (st *step) prepareMix(ctx context.Context) error {
 	return nil
 }
 
+const (
+	mixSessionsStream = 0x73657373696f6e
+	mixPeopleStream   = 0x70656f706c65
+)
+
+func (st *step) prepareMixCallers(ctx context.Context) error {
+	s := st.mix.setup
+	var asPerson []string
+	for _, e := range s.entries {
+		if s.drawn(e) && slices.Contains(e.kinds, mixPersonKind) {
+			asPerson = append(asPerson, e.Name)
+		}
+	}
+	if len(asPerson) > 0 && len(s.pools.people) == 0 {
+		return fmt.Errorf("mix: the run sends %s as a person, and the copy holds no login with an inbox (public.user_threads)", strings.Join(asPerson, ", "))
+	}
+	people := mixPeopleDrawn{Logins: len(s.pools.people)}
+	if len(s.opt.rosterIDs) > 0 {
+		st.mix.ids = s.sessionIDs()
+		st.ids = s.registeredIDs(st.mix.ids)
+		s.callers = &mixCallers{Sessions: mixSessionsDrawn{Roster: true, RunSessions: s.sessions}, People: people}
+		st.lg.Printf("mix: the run's %d sessions are those of -roster-sessions, the first %d registered; its people are %d logins with an inbox", s.sessions, len(st.ids), people.Logins)
+		return nil
+	}
+	live := s.copy.Census.LiveSessions
+	if live == nil || live.Copy.To.IsZero() {
+		return errors.New("mix: copy.json's census.live_sessions.copy names no window, so the run has no copy's sessions to act as")
+	}
+	from, to := live.Copy.From, live.Copy.To
+	originals, err := readMixSessions(ctx, st.cfg.ep.pg, from, to, s.copy.Multiple)
+	if err != nil {
+		return err
+	}
+	if len(originals) == 0 {
+		return fmt.Errorf("mix: the copy holds no session that wrote an event from %s to %s (copy.json census.live_sessions.copy)",
+			from.Format(time.RFC3339), to.Format(time.RFC3339))
+	}
+	replicated := make([]string, 0, len(originals)*s.copy.Multiple)
+	for _, id := range originals {
+		replicated = append(replicated, id)
+		for k := 1; k < s.copy.Multiple; k++ {
+			replicated = append(replicated, id+"-r"+strconv.Itoa(k))
+		}
+	}
+	rand.New(rand.NewPCG(s.opt.rngSeed, mixSessionsStream)).Shuffle(len(replicated), func(i, j int) {
+		replicated[i], replicated[j] = replicated[j], replicated[i]
+	})
+	st.mix.ids = make([]string, s.sessions)
+	for i := range st.mix.ids {
+		st.mix.ids[i] = replicated[i%len(replicated)]
+	}
+	st.ids = s.registeredIDs(st.mix.ids)
+	s.callers = &mixCallers{Sessions: mixSessionsDrawn{From: from, To: to, PerReplica: len(originals), Replicas: s.copy.Multiple, RunSessions: s.sessions},
+		People: people}
+	st.lg.Printf("mix: the run's %d sessions cycle the copy's %d sessions that wrote an event from %s to %s at each of %d replicas; its people are %d logins with an inbox",
+		s.sessions, len(originals), from.Format(time.RFC3339), to.Format(time.RFC3339), s.copy.Multiple, people.Logins)
+	return nil
+}
+
+func readMixSessions(ctx context.Context, pgURL string, from, to time.Time, multiple int) ([]string, error) {
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	rows, err := conn.Query(ctx, `select distinct actor->>'id' from public.events
+		where actor->>'kind' = 'session' and actor->>'id' is not null and not starts_with(actor->>'id', $3)
+			and created_at >= $1 and created_at < $2 order by 1`, from, to, brokerLegionDaemonSessionPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	held := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		held[id] = true
+	}
+	return slices.DeleteFunc(ids, func(id string) bool {
+		i := strings.LastIndex(id, "-r")
+		if i < 0 {
+			return false
+		}
+		k, err := strconv.Atoi(id[i+2:])
+		return err == nil && strconv.Itoa(k) == id[i+2:] && k >= 1 && k < multiple && held[id[:i]]
+	}), nil
+}
+
+func (st *step) mixDrawer() *mixDrawer {
+	return newMixDrawer(st.mix.setup, st.mix.ids, st.nonce, func() int64 { return st.marker.Add(1) })
+}
+
 func (st *step) mixPlan(base float64, start, winStart, winEnd time.Time) []rateSegment {
 	st.mix.scheduleWindow(winStart, winEnd)
 	return st.mix.setup.mixRatePlan(base, start, winStart)
@@ -226,8 +330,7 @@ func (st *step) mixPlan(base float64, start, winStart, winEnd time.Time) []rateS
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: st.newPacer()}
-	d := newMixDrawer(mr.setup, mr.setup.sessionIDs(), st.nonce, func() int64 { return st.marker.Add(1) })
-	one := newOneProjectDrawer(mr.setup, mr.setup.sessionIDs(), st.nonce)
+	d, one := st.mixDrawer(), newOneProjectDrawer(mr.setup, mr.ids, st.nonce)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -248,6 +351,11 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			}
 			entry, offered := reqs[0].entry, len(reqs)
 			topUp := reqs[0].topUp
+			if t := mr.docCouplings[entry.Name]; t != nil && in {
+				for _, req := range reqs {
+					t.offer(req)
+				}
+			}
 			sent := reqs[:0]
 			for k, req := range reqs {
 				if in {
@@ -296,7 +404,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				st.inflight.Add(1)
 				wg.Go(func() {
 					defer st.inflight.Add(-1)
-					mr.send(ctx, a, req, in, load.recs)
+					mr.send(ctx, a, req, in, load)
 				})
 			}
 		}
@@ -307,6 +415,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			load.pace.record(at, time.Now())
 			fire(d, r, at, in)
 		})
+		mr.pgClock = readPGClockOffset(ctx, st.cfg.ep.pg)
 	}()
 	return load, closed
 }
@@ -315,8 +424,8 @@ func mixWindowAgent(markerNonce string) string {
 	return mixReplayAgent + "/" + markerNonce
 }
 
-func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials[req.credentialKey()], userAgent: mixReplayAgent}
+func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
@@ -357,14 +466,13 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	} else {
 		res = call(req.body)
 	}
-	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
-		c.sent.Add(1)
+	if mr.recordSend(req.entry, req.scheduleMinute, in, req.trees, res.wrote, load) {
 		mr.search.observe(req.search, true)
-		if req.trees {
-			c.trees.Add(1)
+		if t := mr.docCouplings[req.entry.Name]; t != nil {
+			t.send(req)
 		}
 		if req.topUp {
-			c.topUpSent.Add(1)
+			mr.recordTopUpSend(req.entry, req.scheduleMinute)
 		}
 	}
 	if mr.phaseReceipts != nil && begin != 0 {
@@ -396,12 +504,13 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		}
 	}
 	if req.landed != nil && res.err == nil && res.status/100 == 2 {
-		req.landed()
-	}
-	if req.scheduleMinute != nil && res.wrote != 0 {
-		req.scheduleMinute.sent.Add(1)
-		if req.topUp {
-			req.scheduleMinute.topUpSent.Add(1)
+		if err := req.landed(ctx); err != nil {
+			mr.targetRecordMu.Lock()
+			mr.targetRecordFailures++
+			if mr.targetRecordError == "" {
+				mr.targetRecordError = req.entry.Name + ": " + recordedError(err)
+			}
+			mr.targetRecordMu.Unlock()
 		}
 	}
 	if size, ok := uploadedSize(req.body); ok && in {
@@ -440,15 +549,41 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if req.closing != nil {
 		mr.closes.add(req.closing.sent(res))
 	}
-	recs.add(reqRec{
+	load.recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
-		transport: res.err != nil,
-		tolerated: res.err == nil && res.status == http.StatusNotModified,
-		at:        res.start,
-		wrote:     res.wrote,
-		latency:   time.Duration(res.end - res.arrival()),
-		connWait:  res.connWait,
+		transport:    res.err != nil,
+		tolerated:    res.err == nil && res.status == http.StatusNotModified,
+		at:           res.start,
+		latency:      time.Duration(res.end - res.arrival()),
+		connWait:     res.connWait,
+		answerBytes:  res.bytes,
+		decodedBytes: int64(len(res.body)),
 	})
+}
+
+func (mr *mixRun) recordSend(entry *mixEntry, minute *mixMinuteCounts, in, trees bool, wrote int64, load *requestLoad) bool {
+	if !in || !load.sends.record(wrote) {
+		return false
+	}
+	if c := mr.counts[entry.Name]; c != nil {
+		c.sent.Add(1)
+		if trees {
+			c.trees.Add(1)
+		}
+	}
+	if minute != nil {
+		minute.sent.Add(1)
+	}
+	return true
+}
+
+func (mr *mixRun) recordTopUpSend(entry *mixEntry, minute *mixMinuteCounts) {
+	if c := mr.counts[entry.Name]; c != nil {
+		c.topUpSent.Add(1)
+	}
+	if minute != nil {
+		minute.topUpSent.Add(1)
+	}
 }
 
 func searchItemsFound(body []byte) (found, listed bool) {
@@ -635,7 +770,7 @@ func (in *effectsInput) readMissedEventRows(ctx context.Context, pgURL string) {
 	}
 	rows, err := readEventRows(ctx, pgURL, ids)
 	if err != nil {
-		in.MissedEventsReadError = err.Error()
+		in.MissedEventsReadError = recordedError(err)
 		return
 	}
 	for i := range listed {
@@ -685,7 +820,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 
 const mixLiveOpenStream = 0x6c6976
 
-func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
+func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestLoad) <-chan struct{} {
 	mr := st.mix
 	mr.live = d.sockets
 	go mr.readHeldSockets(ctx, st)
@@ -709,23 +844,18 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 					minute.offered.Add(1)
 				}
 			}
-			d.sockets.replace(ctx, &d.done, func() {
-				if in {
-					c.sent.Add(1)
-				}
-				if minute != nil {
-					minute.sent.Add(1)
-				}
+			d.sockets.replace(ctx, &d.done, func(wrote int64) {
+				mr.recordSend(e, minute, in, false, wrote, load)
 			}, func(start, end int64, status int, err error) {
 				if !in {
 					return
 				}
-				rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
+				rec := reqRec{route: e.Name, status: status, at: start, latency: time.Duration(end - start),
 					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
 				if rec.transport {
 					rec.connFailure = connFailureOf(err, nil, false)
 				}
-				recs.add(rec)
+				load.recs.add(rec)
 			}, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
@@ -875,7 +1005,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
-		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
+		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": messageDelivery}
 		wg.Go(func() {
 			if !wait(ctx, at) {
 				return
@@ -914,6 +1044,7 @@ type mixRecord struct {
 	CreatesByProject  map[string]int64      `json:"creates_by_project"`
 	MixSHA256         string                `json:"mix_sha256"`
 	CopySHA256        string                `json:"copy_sha256"`
+	PlanSHA256        string                `json:"plan_sha256"`
 	MixHour           string                `json:"mix_hour"`
 	RateMultiple      float64               `json:"rate_multiple"`
 	Share             float64               `json:"share,omitempty"`
@@ -924,6 +1055,7 @@ type mixRecord struct {
 	OneProject        *mixOneProject        `json:"one_project,omitempty"`
 	Only              string                `json:"only,omitempty"`
 	Entries           []mixEntryRecord      `json:"entries"`
+	AnswerSizes       []routeAnswerSize     `json:"answer_sizes"`
 	Sockets           []mixSocketPlan       `json:"sockets,omitempty"`
 	Unmeasured        bool                  `json:"unmeasured"`
 	UnmeasuredEntries []string              `json:"unmeasured_entries,omitempty"`
@@ -943,6 +1075,8 @@ type mixRecord struct {
 	LeftOut           []mixLeftOut          `json:"left_out,omitempty"`
 	Frames            mixFrames             `json:"frames"`
 	Schedule          *mixScheduleRecord    `json:"schedule,omitempty"`
+	Documents         []mixDocReport        `json:"documents,omitempty"`
+	Callers           *mixCallers           `json:"callers,omitempty"`
 	SessionTraffic    *sessionTrafficRecord `json:"session_traffic,omitempty"`
 	TopUp             *mixTopUpRecord       `json:"top_up,omitempty"`
 	Search            *searchRecord         `json:"search_text"`
@@ -950,6 +1084,27 @@ type mixRecord struct {
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
+
+	TargetRecordFailures int64  `json:"target_record_failures,omitempty"`
+	TargetRecordError    string `json:"target_record_error,omitempty"`
+}
+
+type mixCallers struct {
+	Sessions mixSessionsDrawn `json:"sessions"`
+	People   mixPeopleDrawn   `json:"people"`
+}
+
+type mixSessionsDrawn struct {
+	Roster      bool      `json:"roster,omitempty"`
+	From        time.Time `json:"from,omitzero"`
+	To          time.Time `json:"to,omitzero"`
+	PerReplica  int       `json:"per_replica"`
+	Replicas    int       `json:"replicas"`
+	RunSessions int       `json:"run_sessions"`
+}
+
+type mixPeopleDrawn struct {
+	Logins int `json:"logins"`
 }
 
 type mixFrames struct {
@@ -959,8 +1114,29 @@ type mixFrames struct {
 	Missed           int                  `json:"missed"`
 	OutOfOrder       int                  `json:"out_of_order"`
 	ReadAfterWindowS float64              `json:"read_after_window_s"`
+	Client           liveClientFrames     `json:"client"`
 	LastAt           time.Time            `json:"-"`
 	MissedEvents     []effectsMissedEvent `json:"-"`
+}
+
+type liveClientFrames struct {
+	MsFromCreatedAt stat          `json:"ms_from_created_at"`
+	PGClock         pgClockOffset `json:"pg_clock"`
+}
+
+type pgClockOffset struct {
+	AheadS *float64 `json:"ahead_s,omitempty"`
+	BoundS *float64 `json:"bound_s,omitempty"`
+	Error  string   `json:"error,omitempty"`
+}
+
+func readPGClockOffset(ctx context.Context, pgURL string) pgClockOffset {
+	r := readPGClock(ctx, pgURL)
+	if r.Error != "" {
+		return pgClockOffset{Error: r.Error}
+	}
+	ahead, bound := *r.OffsetMs/1000, *r.RTTMsMin/2000
+	return pgClockOffset{AheadS: &ahead, BoundS: &bound}
 }
 
 type mixEntryRecord struct {
@@ -975,6 +1151,7 @@ type mixEntryRecord struct {
 	Offered             int64       `json:"offered"`
 	Sent                int64       `json:"sent"`
 	Answered            int64       `json:"answered"`
+	FiveXX              int64       `json:"5xx"`
 	Dropped             int64       `json:"dropped"`
 	Unsent              int64       `json:"unsent"`
 	OK                  int64       `json:"ok"`
@@ -998,7 +1175,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	if reads := float64(mr.heldReads.Load()); reads > 0 {
 		live.MeanOpen, docs.MeanOpen = float64(mr.liveHeld.Load())/reads, float64(mr.docHeld.Load())/reads
 	}
-	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
+	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, PlanSHA256: s.opt.planSHA256, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
@@ -1012,6 +1189,11 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
+	out.AnswerSizes = s.answerSizes(recs)
+	mr.targetRecordMu.Lock()
+	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
+	mr.targetRecordMu.Unlock()
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
 	out.Search = mr.search.record(s.pools.search)
@@ -1021,8 +1203,8 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 	}
 	type tally struct {
-		answered, ok, notModified int64
-		ms                        []float64
+		answered, fives, ok, notModified int64
+		ms                               []float64
 	}
 	by := map[string]*tally{}
 	for _, r := range recs {
@@ -1033,6 +1215,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 		if r.status != 0 {
 			t.answered++
+		}
+		if r.status/100 == 5 {
+			t.fives++
 		}
 		if !r.transport && mixSuccess(r.status) {
 			t.ok++
@@ -1054,7 +1239,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 			rec.TreesShare = float64(c.trees.Load()) / float64(rec.Sent)
 		}
 		if t := by[e.Name]; t != nil {
-			rec.Answered, rec.OK = t.answered, t.ok
+			rec.Answered, rec.FiveXX, rec.OK = t.answered, t.fives, t.ok
 			if t.answered > 0 {
 				rec.NotModifiedShare = float64(t.notModified) / float64(t.answered)
 			}
@@ -1169,7 +1354,31 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	if last != 0 {
 		out.LastAt = time.Unix(0, last).UTC()
 	}
+	out.Client = liveClientFrames{MsFromCreatedAt: owed.msFromCreatedAt(frames), PGClock: mr.pgClock}
 	return out
+}
+
+func (o liveOwed) msFromCreatedAt(frames []liveFrame) stat {
+	type arrival struct {
+		id     int64
+		socket int
+		ms     float64
+	}
+	var arrivals []arrival
+	for _, f := range frames {
+		if f.created != 0 && f.at < o.end && f.created >= o.life(f.socket).subscribed {
+			arrivals = append(arrivals, arrival{f.id, f.socket, float64(f.at-f.created) / 1e6})
+		}
+	}
+	slices.SortFunc(arrivals, func(a, b arrival) int {
+		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.socket, b.socket), cmp.Compare(a.ms, b.ms))
+	})
+	arrivals = slices.CompactFunc(arrivals, func(a, b arrival) bool { return a.id == b.id && a.socket == b.socket })
+	ms := make([]float64, len(arrivals))
+	for i, a := range arrivals {
+		ms[i] = a.ms
+	}
+	return mkStat(ms)
 }
 
 type liveOwed struct {

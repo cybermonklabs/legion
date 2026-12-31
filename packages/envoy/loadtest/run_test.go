@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -11,19 +12,26 @@ import (
 
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/google/pprof/profile"
+	"github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -818,17 +826,25 @@ func TestTheWindowRunsItsDurationWithoutItsEndFile(t *testing.T) {
 
 func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 	t.Parallel()
+	type requestCounts struct{ sent, answered, recorded, latencies, reset, refused int }
+	countsOf := func(sum requestsSummary) requestCounts {
+		return requestCounts{
+			sent: sum.Sent, answered: sum.Answered, recorded: sum.Routes["POST /api/v1/issues"].Count, latencies: sum.LatencyMs.N,
+			reset: sum.Refusals.ConnectionFailures[connReset], refused: sum.Refusals.ConnectionFailures[connectRefused],
+		}
+	}
 	synctest.Test(t, func(t *testing.T) {
 		t0 := time.Now().UTC()
 		mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
 		entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
-		sendWith := func(recs *collector[reqRec], rt apiTestTransport) {
+		sendWith := func(load *requestLoad, rt apiTestTransport) {
 			a := &api{base: "http://dispatch.example", token: "tok", client: &http.Client{Transport: rt}}
-			mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+			mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, load)
 		}
-		lastSentOf := func(t *testing.T, recs []reqRec) (*time.Time, string) {
+		summarized := func(t *testing.T, load *requestLoad) (requestsSummary, *time.Time, string) {
 			t.Helper()
-			b, err := json.Marshal(summarizeRequests(recs, 0, nil, 1, 120))
+			sum := summarizeRequests(load.recs.snapshot(), load.sends.snapshot(), 0, nil, 1, 120)
+			b, err := json.Marshal(sum)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -838,27 +854,27 @@ func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 			if err := json.Unmarshal(b, &got); err != nil {
 				t.Fatal(err)
 			}
-			return got.LastSent, string(b)
+			return sum, got.LastSent, string(b)
 		}
 
-		recs := newCollector[reqRec](8)
-		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+		load := &requestLoad{recs: newCollector[reqRec](8)}
+		sendWith(load, func(r *http.Request) (*http.Response, error) {
 			time.Sleep(2 * time.Second)
 			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
 				tr.WroteRequest(httptrace.WroteRequestInfo{})
 			}
 			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
 		})
-		first := recs.snapshot()
+		first := load.recs.snapshot()
 		if len(first) != 1 || first[0].at != t0.UnixNano() {
 			t.Fatalf("first record start = %v, want %d", first, t0.UnixNano())
 		}
-		if got, _ := lastSentOf(t, first); got == nil || !got.Equal(t0.Add(2*time.Second)) {
+		if _, got, _ := summarized(t, load); got == nil || !got.Equal(t0.Add(2*time.Second)) {
 			t.Errorf("after answered write at +2s (started at +0s), requests.last_sent = %v, want %s", got, t0.Add(2*time.Second).Format(time.RFC3339Nano))
 		}
 
 		time.Sleep(3 * time.Second)
-		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+		sendWith(load, func(r *http.Request) (*http.Response, error) {
 			time.Sleep(time.Second)
 			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
 				tr.WroteRequest(httptrace.WroteRequestInfo{})
@@ -866,22 +882,26 @@ func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 			return nil, io.ErrUnexpectedEOF
 		})
 		time.Sleep(4 * time.Second)
-		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+		sendWith(load, func(r *http.Request) (*http.Response, error) {
 			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
 				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
 			}
 			return nil, errors.New("broken pipe")
 		})
 		time.Sleep(time.Second)
-		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, load)
+		sum, _, _ := summarized(t, load)
+		if got, want := countsOf(sum), (requestCounts{sent: 2, answered: 1, recorded: 4, latencies: 4, reset: 2, refused: 1}); got != want {
+			t.Errorf("an answered write, a written-but-reset write, a failed write and a refused dial summarize as %+v, want %+v", got, want)
+		}
 
-		recs.add(reqRec{route: "GET /ws/live", status: http.StatusSwitchingProtocols, at: t0.Add(20 * time.Second).UnixNano()})
+		load.recs.add(reqRec{route: "GET /ws/live", status: http.StatusSwitchingProtocols, at: t0.Add(20 * time.Second).UnixNano()})
 		want := t0.Add(6 * time.Second)
-		if got, _ := lastSentOf(t, recs.snapshot()); got == nil || !got.Equal(want) {
+		if _, got, _ := summarized(t, load); got == nil || !got.Equal(want) {
 			t.Errorf("after written-but-unanswered at +6s, unsent at +10s/+11s, and websocket open at +20s, requests.last_sent = %v, want %s", got, want.Format(time.RFC3339Nano))
 		}
 
-		unsent := newCollector[reqRec](4)
+		unsent := &requestLoad{recs: newCollector[reqRec](4)}
 		sendWith(unsent, func(r *http.Request) (*http.Response, error) {
 			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
 				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
@@ -889,8 +909,26 @@ func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 			return nil, errors.New("broken pipe")
 		})
 		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, unsent)
-		if _, raw := lastSentOf(t, unsent.snapshot()); strings.Contains(raw, `"last_sent"`) {
+		sum, _, raw := summarized(t, unsent)
+		if strings.Contains(raw, `"last_sent"`) {
 			t.Errorf("a run that wrote no request gives a last send: %s", raw)
+		}
+		if got, want := countsOf(sum), (requestCounts{recorded: 2, latencies: 2, reset: 1, refused: 1}); got != want {
+			t.Errorf("a failed write and a refused dial summarize as %+v, want no send and both outcomes kept, %+v", got, want)
+		}
+
+		retried := &requestLoad{recs: newCollector[reqRec](1)}
+		sendWith(retried, func(r *http.Request) (*http.Response, error) {
+			tr := httptrace.ContextClientTrace(r.Context())
+			tr.WroteRequest(httptrace.WroteRequestInfo{})
+			time.Sleep(time.Second)
+			tr.WroteRequest(httptrace.WroteRequestInfo{})
+			time.Sleep(time.Second)
+			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+		})
+		sum, last, _ := summarized(t, retried)
+		if sum.Sent != 1 || last == nil || !last.Equal(t0.Add(12*time.Second)) {
+			t.Errorf("two successful writes of one logical call summarize %+v with last send %v, want one send at +12s", sum, last)
 		}
 	})
 
@@ -908,20 +946,24 @@ func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
 	entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
 	a := newAPI(srv.URL, "tok", 4)
-	recs := newCollector[reqRec](4)
-	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok"}, true, recs)
+	load := &requestLoad{recs: newCollector[reqRec](4)}
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok"}, true, load)
 	beforeReset := time.Unix(0, time.Now().UnixNano()).UTC()
-	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/reset"}, true, recs)
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/reset"}, true, load)
 	afterReset := time.Unix(0, time.Now().UnixNano()).UTC()
-	mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/refused"}, true, recs)
-	snap := recs.snapshot()
-	if len(snap) != 3 || snap[1].status != 0 || snap[1].wrote == 0 || snap[2].wrote != 0 {
-		t.Fatalf("real transport records = %+v, want answered, written-but-reset (status 0, wrote > 0), and refused (wrote 0)", snap)
+	mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/refused"}, true, load)
+	snap := load.recs.snapshot()
+	if len(snap) != 3 || snap[0].status != http.StatusCreated || snap[1].status != 0 || snap[1].connFailure != connReset ||
+		snap[2].connFailure != connectRefused {
+		t.Fatalf("real transport records = %+v, want answered, written-but-reset and refused", snap)
 	}
-	sum := summarizeRequests(snap, 0, nil, 1, 120)
-	wantReset := time.Unix(0, snap[1].wrote).UTC()
-	if sum.LastSent == nil || !sum.LastSent.Equal(wantReset) || sum.LastSent.Before(beforeReset) || sum.LastSent.After(afterReset) {
-		t.Errorf("real transport requests.last_sent = %v, want %s in [%s, %s]", sum.LastSent, wantReset.Format(time.RFC3339Nano), beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
+	sent := load.sends.snapshot()
+	sum := summarizeRequests(snap, sent, 0, nil, 1, 120)
+	if sum.LastSent == nil || sum.LastSent.UnixNano() != sent.latest || sum.LastSent.Before(beforeReset) || sum.LastSent.After(afterReset) {
+		t.Errorf("real transport requests.last_sent = %v, want the reset request's write in [%s, %s]", sum.LastSent, beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
+	}
+	if got, want := countsOf(sum), (requestCounts{sent: 2, answered: 1, recorded: 3, latencies: 3, reset: 1, refused: 1}); got != want {
+		t.Errorf("real transport answered, written-but-reset and refused requests summarize as %+v, want %+v", got, want)
 	}
 }
 
@@ -1017,5 +1059,467 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRunRecordsTheHarnessCommitApartFromDispatch(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LOADTEST_ROOT", root)
+	t.Setenv("LOADTEST_SERVER_CPUS", "0")
+	t.Setenv("LOADTEST_SERVER_CPU_COUNT", "1")
+	isolatePG(t)
+	const token = "fixture-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if r.URL.Path == "/api/v1/dashboard/builds" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path != "/api/v1/projects" && r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+	seed, err := json.Marshal(planFixtureSeed(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "seed.json"), seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := credentialFileAt(t, "token", token)
+	out := filepath.Join(root, "step")
+	err = runLoad([]string{
+		"-allow-foreign", "-url", srv.URL, "-listener", srv.URL,
+		"-nats", "nats://127.0.0.1:1", "-nats-mon", srv.URL, "-pprof", srv.URL,
+		"-pg", "postgres://127.0.0.1:1/none?sslmode=disable&connect_timeout=1",
+		"-token-file", tokenFile, "-listener-token-file", tokenFile,
+		"-events", "0", "-sessions", "1", "-requests", "0", "-out", out,
+		"-build-commit", "dispatch-revision", "-harness-commit", "loadgen-revision",
+		"-box-busy-before", "0",
+	})
+	if err == nil || !strings.Contains(err.Error(), "GOMAXPROCS") {
+		t.Fatalf("run stopped with %v, want the deliberate missing-process refusal after writing meta.json", err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(b, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["harness_commit"] != "loadgen-revision" || meta["build_commit"] != "dispatch-revision" {
+		t.Errorf("recorded commits %+v, want the flag's distinct harness and Dispatch revisions", meta)
+	}
+	if _, ok := meta["harness_dirty"]; ok {
+		t.Errorf("explicit harness revision inherited an unrelated dirty flag: %s", b)
+	}
+	cfg := runConfig{buildCommit: "not-the-harness", buildDirty: true, boxBusyBefore: 0,
+		ep: endpoints{pg: "postgres://127.0.0.1:1/none?sslmode=disable&connect_timeout=1"}}
+	direct := collectMeta(context.Background(), cfg, newLogger("test", io.Discard))
+	var want string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				want = setting.Value
+			}
+		}
+	}
+	if direct.HarnessCommit != want || direct.HarnessCommit == cfg.buildCommit {
+		t.Errorf("direct harness revision %q, want the running binary's %q, never Dispatch's %q", direct.HarnessCommit, want, cfg.buildCommit)
+	}
+	for _, tc := range []struct {
+		name, input, revision, modified, want string
+		dirty                                 *bool
+	}{
+		{name: "clean running binary", revision: "running", modified: "false", want: "running", dirty: new(false)},
+		{name: "dirty running binary", revision: "running", modified: "true", want: "running", dirty: new(true)},
+		{name: "explicit revision", input: "explicit", revision: "running", modified: "true", want: "explicit"},
+		{name: "matching explicit revision", input: "running", revision: "running", modified: "true", want: "running", dirty: new(true)},
+		{name: "unknown revision", modified: "false"},
+		{name: "unknown dirty state", revision: "running", modified: "unknown", want: "running"},
+	} {
+		info := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: tc.revision}, {Key: "vcs.modified", Value: tc.modified}}}
+		commit, dirty := harnessBuild(tc.input, info)
+		if commit != tc.want || !reflect.DeepEqual(dirty, tc.dirty) {
+			t.Errorf("%s: commit %q dirty %v, want %q dirty %v", tc.name, commit, dirty, tc.want, tc.dirty)
+		}
+	}
+	if commit, dirty := harnessBuild("", nil); commit != "" || dirty != nil {
+		t.Errorf("unavailable build info produced commit %q dirty %v", commit, dirty)
+	}
+}
+
+func TestRequestPopulationSummariesUseTheirSettledSends(t *testing.T) {
+	t.Parallel()
+	routes, err := parseRouteMix("fixture", "1 cli agent GET /api/v1/projects\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &step{cfg: runConfig{rngSeed: 1, warmup: 500 * time.Millisecond, duration: time.Second,
+		requests: 80, routes: routes, out: t.TempDir()}, lg: newLogger("test", io.Discard)}
+	sf := planFixtureSeed(1)
+	for i, name := range []string{populationBaseline, populationLoop} {
+		p := newPopulation(name, "", sf, nil, eventMix{}, routes, 0, 40, uint64(i+1), uint64(i+10), 1)
+		p.writes = newCollector[writeRec](1)
+		st.pops = append(st.pops, p)
+	}
+	st.openWindow(time.Now())
+	var served atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.Add(1)
+		sleepUntil(r.Context(), st.winEnd)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "", 64)
+	defer a.client.CloseIdleConnections()
+	var done []<-chan struct{}
+	for i, p := range st.pops {
+		p.eventPace = newPacer(st.start, st.winStart, st.winEnd)
+		client := a
+		if i == 1 {
+			client = refusedTestDial()
+			defer client.client.CloseIdleConnections()
+		}
+		load, closed := st.runRequests(t.Context(), client, p)
+		p.reqs = load
+		done = append(done, closed)
+	}
+	for _, closed := range done {
+		<-closed
+	}
+	written, refused := len(st.pops[0].reqs.recs.snapshot()), len(st.pops[1].reqs.recs.snapshot())
+	totalServed := int(served.Load())
+	if written == 0 || refused == 0 || totalServed <= written {
+		t.Fatalf("fixture wrote %d in-window requests, refused %d and served %d including warm-up; need all three populations", written, refused, totalServed)
+	}
+	ns := &natsSessions{receipts: newCollector[receipt](1)}
+	live := &dashboard{sockets: &liveSockets{}, frames: newCollector[liveFrame](1)}
+	pr := &probes{smp: newSampler(st.cfg.ep), lp: &lockProbe{}, ls: &lockSampler{}, acc: newAcceptSampler(""), xs: &xactSampler{tr: newXactTracker(0)}}
+	pr.smp.samples = []sample{
+		{At: st.winStart, InWindow: true, CPUTicks: map[string]float64{"dispatch": 0}},
+		{At: st.winEnd, InWindow: true, CPUTicks: map[string]float64{"dispatch": clkTck}},
+	}
+	sum := st.buildSummary(ns, nil, &registrar{}, live, nil, pr, 0)
+	if sum.Requests.Sent != written || sum.Requests.Answered != written || sum.Requests.LatencyMs.N != written+refused ||
+		sum.Requests.SentPerS != float64(written) || sum.Requests.LastSent == nil {
+		t.Errorf("aggregate requests %+v, want %d written/answered and all %d outcomes", sum.Requests, written, written+refused)
+	}
+	if len(sum.Populations) != 2 {
+		t.Fatalf("summary populations %+v, want both producers", sum.Populations)
+	}
+	base, loop := sum.Populations[0].Requests, sum.Populations[1].Requests
+	if base.Sent != written || loop.Sent != 0 || loop.LastSent != nil || loop.LatencyMs.N != refused ||
+		base.Sent+loop.Sent != sum.Requests.Sent || !reflect.DeepEqual(base.LastSent, sum.Requests.LastSent) {
+		t.Errorf("population sends baseline %+v, loop %+v, aggregate %+v", base, loop, sum.Requests)
+	}
+	if sum.Resources == nil || sum.Resources.DispatchCPUSPerOp == nil || *sum.Resources.DispatchCPUSPerOp != 1/float64(written) {
+		t.Errorf("resources %+v, want one Dispatch CPU-second divided by %d written requests, not all %d outcomes", sum.Resources, written, written+refused)
+	}
+}
+
+type fakeDispatchPod struct {
+	address, name  string
+	goroutines     int
+	heapBytes      int64
+	appendBatches  uint64
+	failHeap       bool
+	failGoroutines bool
+}
+
+func podProfile(t *testing.T, inUse int64) []byte {
+	t.Helper()
+	f := &profile.Function{ID: 1, Name: "work"}
+	loc := &profile.Location{ID: 1, Line: []profile.Line{{Function: f}}}
+	p := &profile.Profile{SampleType: []*profile.ValueType{{Type: "inuse_objects", Unit: "count"}, {Type: "inuse_space", Unit: "bytes"}},
+		PeriodType: &profile.ValueType{Type: "space", Unit: "bytes"}, Period: 1, Function: []*profile.Function{f}, Location: []*profile.Location{loc},
+		Sample: []*profile.Sample{{Location: []*profile.Location{loc}, Value: []int64{1, inUse}}}}
+	var b bytes.Buffer
+	if err := p.Write(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func serveDispatchPods(t *testing.T, pods []fakeDispatchPod) (*dispatchPods, endpoints) {
+	t.Helper()
+	servePort := func(port string, handler func(fakeDispatchPod) http.Handler) string {
+		for _, p := range pods {
+			ln, err := net.Listen("tcp", net.JoinHostPort(p.address, port))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, port, _ = net.SplitHostPort(ln.Addr().String())
+			srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler(p)}}
+			srv.Start()
+			t.Cleanup(srv.Close)
+		}
+		return port
+	}
+	api := servePort("0", func(p fakeDispatchPod) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Dispatch-Process", p.name)
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
+	pprof := servePort("0", func(p fakeDispatchPod) http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/debug/pprof/profile", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(podProfile(t, p.heapBytes)) })
+		mux.HandleFunc("/debug/pprof/heap", func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case p.failHeap:
+				http.Error(w, "heap refused", http.StatusInternalServerError)
+			case r.URL.Query().Get("debug") == "1":
+				_, _ = io.WriteString(w, "heap of "+p.name)
+			default:
+				_, _ = w.Write(podProfile(t, p.heapBytes))
+			}
+		})
+		mux.HandleFunc("/debug/pprof/goroutine", func(w http.ResponseWriter, r *http.Request) {
+			if p.failGoroutines {
+				http.Error(w, "goroutines refused", http.StatusInternalServerError)
+				return
+			}
+			if r.URL.Query().Get("debug") == "2" {
+				_, _ = io.WriteString(w, "goroutines of "+p.name)
+				return
+			}
+			_, _ = fmt.Fprintf(w, "goroutine profile: total %d\n%d @ 0x1\n#\tgithub.com/jackc/puddle/v2.(*Pool[...]).Acquire+0x1\n\n", p.goroutines, p.goroutines/10)
+		})
+		mux.HandleFunc("/debug/vars", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"dispatch_rooms":{"append_batches":%d,"batch_sizes":{"1":%d},"hold_ms":{"released":{"5":%d}}}}`, p.appendBatches, p.appendBatches, p.appendBatches)
+		})
+		return mux
+	})
+	var addresses []string
+	for _, p := range pods {
+		addresses = append(addresses, p.address)
+	}
+	ep := endpoints{pprof: "http://" + net.JoinHostPort(pods[0].address, pprof), dispatchPods: "http://dispatch-pods.test:" + api,
+		pg: "postgres://127.0.0.1:1/none?sslmode=disable&connect_timeout=1"}
+	found := newDispatchPods(ep)
+	found.lookup = func(_ context.Context, host string) ([]string, error) {
+		if host != "dispatch-pods.test" {
+			return nil, fmt.Errorf("looked up %q", host)
+		}
+		return addresses, nil
+	}
+	return found, ep
+}
+
+func fourDispatchPods() []fakeDispatchPod {
+	return []fakeDispatchPod{
+		{address: "127.0.0.2", name: "dispatch-a", goroutines: 100, heapBytes: 1 << 20, appendBatches: 5},
+		{address: "127.0.0.3", name: "dispatch-b", goroutines: 200, heapBytes: 2 << 20, appendBatches: 7},
+		{address: "127.0.0.4", name: "worker-a", goroutines: 4000, heapBytes: 40 << 20},
+		{address: "127.0.0.5", name: "worker-b", goroutines: 30, heapBytes: 3 << 20},
+	}
+}
+
+func inuseBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Error(err)
+		return 0
+	}
+	p, err := profile.ParseData(b)
+	if err != nil {
+		t.Errorf("%s: %v", path, err)
+		return 0
+	}
+	var total int64
+	for _, s := range p.Sample {
+		total += s.Value[1]
+	}
+	return total
+}
+
+// TestProfilesAreOfEachDispatchPodByName: two API pods and two workers each leave a CPU profile, a
+// heap and a goroutine dump under their own names. The unnamed .pprof files hold all four, and no
+// text file holds one pod's reading without its name.
+func TestProfilesAreOfEachDispatchPodByName(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	out := t.TempDir()
+	now := time.Now()
+	st := &step{cfg: runConfig{ep: ep, out: out}, lg: log.New(io.Discard, "", 0), pods: pods, winStart: now, winEnd: now.Add(time.Second)}
+	st.profile(t.Context())
+	for _, p := range fourDispatchPods() {
+		for _, kind := range []string{"cpu", "heap"} {
+			if got := inuseBytes(t, filepath.Join(out, kind+"-"+p.name+".pprof")); got != p.heapBytes {
+				t.Errorf("%s-%s.pprof holds %d, want %d", kind, p.name, got, p.heapBytes)
+			}
+		}
+		for file, want := range map[string]string{"goroutines-" + p.name + ".txt": "goroutines of " + p.name, "heap-" + p.name + ".txt": "heap of " + p.name} {
+			if b, err := os.ReadFile(filepath.Join(out, file)); err != nil || string(b) != want {
+				t.Errorf("%s holds %q (%v), want %q", file, b, err, want)
+			}
+		}
+	}
+	for _, file := range []string{"cpu.pprof", "heap.pprof"} {
+		if got := inuseBytes(t, filepath.Join(out, file)); got != 46<<20 {
+			t.Errorf("%s holds %d, want the four pods' %d", file, got, 46<<20)
+		}
+	}
+	for _, file := range []string{"goroutines.txt", "heap.txt"} {
+		if b, err := os.ReadFile(filepath.Join(out, file)); err == nil {
+			t.Errorf("%s says %q for four pods, with no pod's name", file, b)
+		}
+	}
+}
+
+// TestALookupThatFindsOnePodOfFourKeepsTheFour: a Service that names one ready pod, or none, as the
+// profiles are taken does not make that pod's files stand for the run's four.
+func TestALookupThatFindsOnePodOfFourKeepsTheFour(t *testing.T) {
+	pods, _ := serveDispatchPods(t, fourDispatchPods())
+	four, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	st := &step{lg: log.New(&lines, "", 0), pods: pods, podsAtStart: four}
+	for _, found := range []func(context.Context, string) ([]string, error){
+		func(context.Context, string) ([]string, error) { return []string{"127.0.0.2"}, nil },
+		func(context.Context, string) ([]string, error) { return nil, errors.New("no such host") },
+	} {
+		pods.lookup = found
+		if got := st.podsNow(t.Context()); !slices.Equal(got, four) {
+			t.Errorf("the run reads %+v, want the four pods it began with", got)
+		}
+	}
+	wantLines(t, lines.String(), "found 1 of the 4 Dispatch pods", "no such host")
+}
+
+// TestAMergedProfileIsNeverShortOfAPod: a worker that refuses its heap leaves no heap.pprof, and
+// run.log names it; the other pods' own files stay.
+func TestAMergedProfileIsNeverShortOfAPod(t *testing.T) {
+	four := fourDispatchPods()
+	four[2].failHeap = true
+	pods, ep := serveDispatchPods(t, four)
+	found, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	path := filepath.Join(t.TempDir(), "heap.pprof")
+	fetchProfiles(found, ep.pprof, "/debug/pprof/heap", path, time.Second, log.New(&lines, "", 0))
+	if _, err := os.Stat(path); err == nil {
+		t.Error("heap.pprof is written without worker-a's heap")
+	}
+	wantLines(t, lines.String(), "heap.pprof: not written, since it would lack a pod", "heap-worker-a.pprof")
+	if got := inuseBytes(t, podFile(path, "worker-b")); got != 3<<20 {
+		t.Errorf("worker-b's own heap holds %d, want %d", got, 3<<20)
+	}
+}
+
+// TestSamplesReadEachDispatchPodByName: a sample's goroutines and heap are the four pods' sum, with
+// each pod's own beside it, and the busy worker is the one named.
+func TestSamplesReadEachDispatchPodByName(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	s := newSampler(ep)
+	s.pods = pods
+	var ss []sample
+	for i := range 2 {
+		sm := sample{At: winStart.Add(time.Duration(i) * sampleInterval), InWindow: true, HeapInWindow: true}
+		if err := s.readGoroutines(t.Context(), &sm); err != nil {
+			t.Fatal(err)
+		}
+		h := s.readHeap(t.Context())
+		if h.err != nil {
+			t.Fatal(h.err)
+		}
+		sm.HeapLiveBytes, sm.HeapPods = h.LiveBytes, h.pods
+		ss = append(ss, sm)
+	}
+	res := summarizeResources(ss, 1, 5)
+	if res.Goroutines.Max != 4330 || res.PoolAcquireGoroutines.Max != 433 || res.HeapLiveMiB.Max != 46 {
+		t.Errorf("goroutines %v, waiting for a connection %v, heap %v MiB; want the four pods' 4330, 433 and 46",
+			res.Goroutines.Max, res.PoolAcquireGoroutines.Max, res.HeapLiveMiB.Max)
+	}
+	if w := res.Pods["worker-a"]; len(res.Pods) != 4 || w.Goroutines.Max != 4000 || w.HeapLiveMiB.Max != 40 {
+		t.Errorf("pods %+v; want four, worker-a with 4000 goroutines and 40 MiB", res.Pods)
+	}
+
+	thin := newSampler(ep)
+	thin.pods, thin.goroutines.every = pods, time.Minute
+	var minutes []sample
+	for i := range 25 {
+		sm := sample{At: winStart.Add(time.Duration(i)*sampleInterval - time.Duration(i%2)*time.Second), InWindow: true}
+		if err := thin.readGoroutines(t.Context(), &sm); err != nil {
+			t.Fatal(err)
+		}
+		minutes = append(minutes, sm)
+	}
+	if res := summarizeResources(minutes, 1, 5); res.Goroutines.N != 3 || res.Goroutines.P50 != 4330 || res.Pods["worker-a"].Goroutines.N != 3 || res.PprofReadErrors != 0 {
+		t.Errorf("two minutes read each minute hold %d goroutine reads, %d of worker-a, p50 %v, %d read errors; want 3, 3, 4330 and none",
+			res.Goroutines.N, res.Pods["worker-a"].Goroutines.N, res.Goroutines.P50, res.PprofReadErrors)
+	}
+
+	refused := fourDispatchPods()
+	refused[2].failGoroutines = true
+	s.pods, ep = serveDispatchPods(t, refused)
+	s.pprof = ep.pprof
+	partial := sample{}
+	if err := s.readGoroutines(t.Context(), &partial); err == nil || !strings.Contains(err.Error(), "worker-a") || partial.Goroutines != 0 || partial.Pods != nil {
+		t.Errorf("a sample worker-a refused holds %d goroutines of %d pods (%v); want none and its name", partial.Goroutines, len(partial.Pods), err)
+	}
+
+	short := ss[1]
+	short.Pods = map[string]podSample{"dispatch-a": {Goroutines: 100}}
+	short.Goroutines = 100
+	if res := summarizeResources([]sample{ss[0], short, ss[1]}, 1, 5); res.Goroutines.N != 2 || res.PprofReadErrors != 1 {
+		t.Errorf("a sample of one pod of four entered the sum: %d samples, %d read errors; want 2 and 1", res.Goroutines.N, res.PprofReadErrors)
+	}
+}
+
+// TestRoomCountsAreOfEveryDispatchPod: the rooms' counters are the pods' sum, and a pod that was
+// replaced in the window leaves them unread, since the new one counts from 0.
+func TestRoomCountsAreOfEveryDispatchPod(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods())
+	found, err := pods.find(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := windowReading{}, readWindow(t.Context(), ep, found)
+	if end.rooms == nil || end.rooms.AppendBatches != 12 || end.rooms.BatchSizes["1"] != 12 || end.rooms.HoldMs["released"]["5"] != 12 {
+		t.Fatalf("rooms %+v (%s), want the four pods' 12 append batches", end.rooms, end.roomsErr)
+	}
+	start.rooms, start.roomPods = &docs.RoomFigures{AppendBatches: 2}, end.roomPods
+	if got := summarizeRooms(start, end, nil, 0); got.Batches == nil || got.Batches.AppendBatches != 10 {
+		t.Errorf("batches %+v (%s), want 10", got.Batches, got.BatchesNote)
+	}
+	start.roomPods = []string{"dispatch-a", "dispatch-old", "worker-a", "worker-b"}
+	if got := summarizeRooms(start, end, nil, 0); got.Batches != nil || !strings.Contains(got.BatchesNote, "dispatch-old") {
+		t.Errorf("batches %+v (%q) across a replaced pod, want none and its name", got.Batches, got.BatchesNote)
+	}
+}
+
+// TestOneDispatchPodKeepsItsFiles: a run whose Service names one pod writes the files it always did.
+func TestOneDispatchPodKeepsItsFiles(t *testing.T) {
+	pods, ep := serveDispatchPods(t, fourDispatchPods()[:1])
+	out := t.TempDir()
+	now := time.Now()
+	st := &step{cfg: runConfig{ep: ep, out: out}, lg: log.New(io.Discard, "", 0), pods: pods, winStart: now, winEnd: now.Add(time.Second)}
+	st.profile(t.Context())
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"cpu.pprof", "goroutines.txt", "heap.pprof", "heap.txt"}; !slices.Equal(names, want) {
+		t.Errorf("files %q, want %q", names, want)
 	}
 }

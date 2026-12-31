@@ -25,19 +25,33 @@ const replayDrainMax = 300 * time.Second
 
 const cgroupMaxGap = 30 * time.Second
 
+// cgroupSpan is the least span of the intervals that give a role's peak and its saturated share:
+// samples taken every second join until they span it, so both stay 5 s readings at either rate,
+// while a 5 s sample that its stream brought a little early still makes an interval of its own.
+const cgroupSpan = 4500 * time.Millisecond
+
 type cgroupSample struct {
-	At            time.Time `json:"at"`
-	Role          string    `json:"role"`
-	Pod           string    `json:"pod"`
-	Container     string    `json:"container"`
-	Deployment    string    `json:"deployment,omitempty"`
-	UsageUsec     *int64    `json:"usage_usec"`
-	ThrottledUsec *int64    `json:"throttled_usec"`
-	CPUMax        string    `json:"cpu_max"`
-	MemoryCurrent *int64    `json:"memory_current"`
-	InactiveFile  *int64    `json:"inactive_file"`
-	MemoryMax     string    `json:"memory_max,omitempty"`
-	Error         string    `json:"error"`
+	At            time.Time  `json:"at"`
+	Role          string     `json:"role"`
+	Pod           string     `json:"pod"`
+	Container     string     `json:"container"`
+	Deployment    string     `json:"deployment,omitempty"`
+	UsageUsec     *int64     `json:"usage_usec"`
+	ThrottledUsec *int64     `json:"throttled_usec"`
+	Periods       *int64     `json:"nr_periods,omitempty"`
+	Throttled     *int64     `json:"nr_throttled,omitempty"`
+	CPUMax        string     `json:"cpu_max"`
+	MemoryCurrent *int64     `json:"memory_current"`
+	InactiveFile  *int64     `json:"inactive_file"`
+	MemoryMax     string     `json:"memory_max,omitempty"`
+	DiskStats     []diskStat `json:"diskstats,omitempty"`
+	Error         string     `json:"error"`
+}
+
+type diskStat struct {
+	Device         string `json:"device"`
+	Writes         uint64 `json:"writes"`
+	SectorsWritten uint64 `json:"sectors_written"`
 }
 
 func (s *cgroupSample) good() bool {
@@ -46,8 +60,10 @@ func (s *cgroupSample) good() bool {
 
 func (s *cgroupSample) workingSet() int64 { return max(0, *s.MemoryCurrent-*s.InactiveFile) }
 
-func usageUsec(s *cgroupSample) int64     { return *s.UsageUsec }
-func throttledUsec(s *cgroupSample) int64 { return *s.ThrottledUsec }
+func usageUsec(s *cgroupSample) int64        { return *s.UsageUsec }
+func throttledUsec(s *cgroupSample) int64    { return *s.ThrottledUsec }
+func cpuPeriods(s *cgroupSample) int64       { return *s.Periods }
+func throttledPeriods(s *cgroupSample) int64 { return *s.Throttled }
 
 type roleSamples struct {
 	seen          bool
@@ -181,6 +197,103 @@ type cgroupMinute struct {
 	WorkingSetBytesMean float64 `json:"working_set_bytes_mean"`
 }
 
+func podKey(s *cgroupSample) string {
+	return strings.Join([]string{s.Role, s.Deployment, s.Pod}, "\x00")
+}
+
+// splitConcurrentPods gives pods that run at once a series each, and keeps a pod and its replacement
+// in one, which restartCuts splits where the second takes over.
+func splitConcurrentPods(pods map[string]*roleSamples, ws, we time.Time) map[string]*roleSamples {
+	type series struct {
+		deployment, pod string
+		ended           time.Time
+		samples         *roleSamples
+	}
+	type podSpan struct {
+		role, deployment, pod string
+		from, to              time.Time
+		samples               *roleSamples
+	}
+	var spans []podSpan
+	for _, key := range sortedKeys(pods) {
+		part := strings.SplitN(key, "\x00", 3)
+		span := podSpan{role: part[0], deployment: part[1], pod: part[2], samples: pods[key]}
+		for _, s := range span.samples.in {
+			if s.At.Before(ws) || s.At.After(we) {
+				continue
+			}
+			if span.from.IsZero() || s.At.Before(span.from) {
+				span.from = s.At
+			}
+			if s.At.After(span.to) {
+				span.to = s.At
+			}
+		}
+		spans = append(spans, span)
+	}
+	slices.SortStableFunc(spans, func(a, b podSpan) int { return a.from.Compare(b.from) })
+	byRole := map[string][]*series{}
+	for _, span := range spans {
+		i := slices.IndexFunc(byRole[span.role], func(s *series) bool {
+			return s.deployment == span.deployment && (span.from.IsZero() || !span.from.Before(s.ended))
+		})
+		if i < 0 {
+			byRole[span.role] = append(byRole[span.role], &series{deployment: span.deployment, pod: span.pod, ended: span.to, samples: span.samples})
+			continue
+		}
+		s := byRole[span.role][i]
+		s.samples = s.samples.joined(span.samples)
+		if !span.from.IsZero() {
+			s.pod, s.ended = span.pod, span.to
+		}
+	}
+	out := map[string]*roleSamples{}
+	for role, all := range byRole {
+		ran := slices.DeleteFunc(slices.Clone(all), func(s *series) bool { return s.ended.IsZero() })
+		if len(ran) < 2 {
+			one := &roleSamples{}
+			for _, s := range all {
+				one = one.joined(s.samples)
+			}
+			out[role] = one
+			continue
+		}
+		for _, s := range ran {
+			out[podRoleName(role, s.deployment, s.pod)] = s.samples
+		}
+	}
+	return out
+}
+
+func podRoleName(role, deployment, pod string) string {
+	if deployment == "" {
+		return role + "/" + pod
+	}
+	return role + "/" + deployment + "/" + pod
+}
+
+func (cf *cgroupFile) podRoleNames(role string) []string {
+	var names []string
+	for name := range cf.Roles {
+		if strings.HasPrefix(name, role+"/") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (rs *roleSamples) joined(other *roleSamples) *roleSamples {
+	out := &roleSamples{seen: rs.seen || other.seen, before: rs.before, after: rs.after, in: slices.Concat(rs.in, other.in)}
+	if out.before == nil || (other.before != nil && other.before.At.After(out.before.At)) {
+		out.before = other.before
+	}
+	if out.after == nil || (other.after != nil && other.after.At.Before(out.after.At)) {
+		out.after = other.after
+	}
+	return out
+}
+
 func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile, dispatch *roleSeries) {
 	cf = cgroupFile{WindowStart: ws, WindowEnd: we, WindowS: we.Sub(ws).Seconds(), Roles: map[string]cgroupRole{}}
 	names := make([]string, 0, len(roles))
@@ -280,13 +393,21 @@ func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroup
 
 func intervalCores(good []cgroupSample, cut []bool, ws, we time.Time) []float64 {
 	var out []float64
+	from := 0
 	for i := 1; i < len(good); i++ {
-		a, b := &good[i-1], &good[i]
-		dt := b.At.Sub(a.At).Seconds()
-		if cut[i] || dt <= 0 || a.At.Before(ws) || b.At.After(we) {
+		if cut[i] {
+			from = i
 			continue
 		}
-		out = append(out, float64(*b.UsageUsec-*a.UsageUsec)/1e6/dt)
+		a, b := &good[from], &good[i]
+		dt := b.At.Sub(a.At)
+		if dt < cgroupSpan {
+			continue
+		}
+		if !a.At.Before(ws) && !b.At.After(we) {
+			out = append(out, float64(*b.UsageUsec-*a.UsageUsec)/1e6/dt.Seconds())
+		}
+		from = i
 	}
 	return out
 }
@@ -403,10 +524,12 @@ func runCgroupMerge(args []string) error {
 cgroup.json fields:
   window_start, window_end, window_s, failed, failures and roles.
   Each failures entry has role and reason. The list is omitted when empty.
+  A role whose pods ran at once has no entry of its own: each of them has one, named
+  <role>/<deployment>/<pod>, with its own limits.
   Each entry under roles has pods, container, samples, failed_reads, restarts,
   cpu_max, limit_cores, cores_mean, cores_peak_5s, cpu_s, throttled_s,
   working_set_bytes_mean, working_set_bytes_max, max_gap_s and minutes.
-  Each minutes entry has cores, throttled_s and working_set_bytes_mean, or is null.
+  Each minutes entry has cores and working_set_bytes_mean, or is null.
   Figures the samples cannot provide are null.`)
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -430,11 +553,11 @@ cgroup.json fields:
 		}
 		to = drainEnd
 	}
-	roles, err := readCgroupSamples(samplesPath, ws.Add(-cgroupIdleBefore), we, to)
+	pods, err := readCgroupSamplesBy(samplesPath, ws.Add(-cgroupIdleBefore), we, to, podKey)
 	if err != nil {
 		return err
 	}
-	cf, dispatch := mergeCgroup(roles, ws, we)
+	cf, dispatch := mergeCgroup(splitConcurrentPods(pods, ws, we), ws, we)
 	b, err := json.MarshalIndent(cf, "", "  ")
 	if err != nil {
 		return err

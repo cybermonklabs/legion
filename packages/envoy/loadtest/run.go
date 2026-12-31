@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,8 +27,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -104,6 +107,7 @@ type runConfig struct {
 	boxBusyBefore                    float64
 	busyGate                         busyGate
 	xactInterval                     time.Duration
+	goroutineInterval                time.Duration
 	editors                          editorConfig
 	probe                            string
 	githubFake                       string
@@ -197,6 +201,8 @@ Workloads:
     day and a different hour are refused. -phase-copies cannot use -schedule.
     -mean-rate sends a step after the measured hour, which has no schedule, at the mean
     rate of -mix-hour, also from a load by agents that names the measured hour's schedule.
+    -plan FILE, printed by replay-plan -source mix, refuses a run of any other load
+    before it sends anything, and names each input and entry that differs.
   Replay and mix both require -events 0 and -requests 0 and set their own sessions.
     Bundle replay refuses -schedule. Use loadgen replay-plan to count offline.
 
@@ -276,6 +282,10 @@ Files under -out:
   Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
   also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
   sampling during the window is off unless -heap-samples is set.
+  When -dispatch-pods names several pods, each of these has a file of its own,
+  as in cpu-<pod>.pprof and heap-<pod>.txt. A .pprof file without a pod's name
+  is then the merge of every pod's, left out when it would lack one, and no
+  .txt file is without a pod's name.
   In the step directory, run this to see bytes allocated by function during
   the replay window. Check the binary's SHA-256 in meta.json's dispatch_build.
   Save the binary before the next stack.sh setup rebuilds it.
@@ -336,8 +346,10 @@ Other environment:
 	scheduleFlag := fs.String("schedule", "", "with -source mix: schema-1 per-minute schedule file; otherwise load factors <factor>x:<duration>,... that multiply -events and -requests and set the window to their total")
 	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, fmt.Sprintf("with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last %d recovery windows of %s)", recoveryRefWindows, recoveryWindow))
 	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
+	planPath := fs.String("plan", "", "with -source mix: the JSON that loadgen replay-plan -source mix printed for this run's flags. A run that would send another load is refused before it reaches a target, and the record names the file's SHA-256 (plan_sha256)")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
+	goroutineInterval := fs.Duration("goroutine-interval", sampleInterval, fmt.Sprintf("read Dispatch's goroutines (/debug/pprof/goroutine?debug=1) this often, at least %s; the read's cost grows with the goroutines and is charged to the CPU this harness measures", sampleInterval))
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name: at most 184 ASCII letters, digits, '.', '_' or '-' (default: the -out directory's name)")
 	phaseProbe := fs.String("phase-probe", "", "unix socket for causal send snapshots in a -phase-copies run; wait for the coordinator's first snapshot before starting")
@@ -422,7 +434,7 @@ Other environment:
 		return fmt.Errorf("-schedule-start-minute applies only to -source mix")
 	}
 	var mixOnly []string
-	for _, name := range mixFlagNames() {
+	for _, name := range append(mixFlagNames(), "plan") {
 		if given[name] {
 			mixOnly = append(mixOnly, "-"+name)
 		}
@@ -576,6 +588,8 @@ Other environment:
 		return fmt.Errorf("-live must be 0 or more")
 	case *boxBusyBefore > 1 || !finite(*boxBusyBefore):
 		return fmt.Errorf("-box-busy-before must be a fraction between 0 and 1")
+	case *goroutineInterval < sampleInterval:
+		return fmt.Errorf("-goroutine-interval must be %s or more, the interval of the samples it is read with", sampleInterval)
 	case *xactInterval < 0:
 		return fmt.Errorf("-xact-interval must be 0 or more")
 	case *restartAt < 0 || *restartAt >= *duration:
@@ -665,6 +679,15 @@ Other environment:
 		o, err = mf.scheduleOptions(o, *scheduleFlag, *duration)
 		if err != nil {
 			return err
+		}
+		if given["plan"] {
+			plan, err := dryMixPlan(o, *duration)
+			if err != nil {
+				return err
+			}
+			if o.planSHA256, err = checkMixPlan(*planPath, plan); err != nil {
+				return err
+			}
 		}
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
@@ -833,7 +856,7 @@ Other environment:
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		harnessCommit: *harnessCommit, harnessImageRef: *harnessImage,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
-		xactInterval:     *xactInterval,
+		xactInterval: *xactInterval, goroutineInterval: *goroutineInterval,
 		editors:          editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
 		args:             recordedArgs(fs),
 		copyMeta:         copyMeta,
@@ -933,21 +956,22 @@ type session struct {
 }
 
 type reqRec struct {
-	route       string
-	value       string
-	seq         uint64
-	status      int
-	code        string
-	tolerated   bool
-	transport   bool
-	connFailure string
-	cut         bool
-	cursor      string
-	at          int64
-	wrote       int64
-	latency     time.Duration
-	connWait    time.Duration
-	whole       *wholeRead
+	route        string
+	value        string
+	seq          uint64
+	status       int
+	code         string
+	tolerated    bool
+	transport    bool
+	connFailure  string
+	cut          bool
+	cursor       string
+	at           int64
+	latency      time.Duration
+	connWait     time.Duration
+	answerBytes  int64
+	decodedBytes int64
+	whole        *wholeRead
 }
 
 type routeSummary struct {
@@ -1107,6 +1131,7 @@ type metaFile struct {
 	BuildCommit          string            `json:"build_commit"`
 	BuildDirty           bool              `json:"build_dirty"`
 	HarnessCommit        string            `json:"harness_commit"`
+	HarnessDirty         *bool             `json:"harness_dirty,omitempty"`
 	HarnessImageRef      string            `json:"harness_image_ref"`
 	DispatchCommit       string            `json:"dispatch_commit"`
 	DispatchBinarySHA256 string            `json:"dispatch_binary_sha256"`
@@ -1149,12 +1174,15 @@ func execute(cfg runConfig, sf seedFile) error {
 	if len(cfg.schedule) > 0 {
 		schedText = cfg.schedule.String()
 	}
-	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
+	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s goroutine-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
 		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.writeMix().Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
-		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval,
+		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval, cfg.goroutineInterval,
 		cfg.editors.editors, cfg.editors.rate, cfg.editors.docs, cfg.heapSamples, formatNonce(nonce))
 	if cfg.loop != nil {
 		lg.Printf("loop seed %s: %d proposals of project %s, plan %s", cfg.loopSeedPath, len(cfg.loop.Proposals), cfg.loop.Project, cfg.loop.PlanID)
+	}
+	if cfg.mixReplay != nil && cfg.mixReplay.opt.planSHA256 != "" {
+		lg.Printf("mix: the run sends the load of the plan file of SHA-256 %s", cfg.mixReplay.opt.planSHA256)
 	}
 
 	if err := checkStack(ctx, cfg.ep); err != nil {
@@ -1193,6 +1221,13 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
+	st.pods = newDispatchPods(cfg.ep)
+	if st.podsAtStart, err = st.pods.find(ctx); err != nil {
+		return err
+	}
+	for _, p := range st.podsAtStart {
+		lg.Printf("Dispatch pod %s: profiles from %s", p.name, redactURL(p.pprof))
+	}
 	for _, p := range st.pops {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
@@ -1205,6 +1240,12 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		if err := st.prepareMix(ctx); err != nil {
+			return err
+		}
+		if err := st.prepareMixCallers(ctx); err != nil {
+			return err
+		}
+		if err := st.mix.setup.measureRedraws(ctx, a, lg); err != nil {
 			return err
 		}
 	}
@@ -1337,7 +1378,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
-		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
+		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs))
 		mixSockets = st.startDocSockets(ctx)
 	}
 	if ed != nil {
@@ -1615,6 +1656,8 @@ type step struct {
 	restart                 *restarter
 	replay                  *replayRun
 	mix                     *mixRun
+	pods                    *dispatchPods
+	podsAtStart             []dispatchPod
 }
 
 const (
@@ -1655,6 +1698,7 @@ type population struct {
 	reqs                       *requestLoad
 	ws                         []writeRec
 	rs                         []reqRec
+	sent                       requestSendSnapshot
 }
 
 func newPopulation(name, seedPath string, sf seedFile, loop *loopSeed, mix eventMix, routes routeMix,
@@ -2275,9 +2319,42 @@ type routeSchedule struct {
 
 type requestLoad struct {
 	recs    *collector[reqRec]
+	sends   requestSendTally
 	dropped atomic.Int64
 	routes  map[string]routeSchedule
 	pace    *pacer
+}
+
+func (l *requestLoad) settle(rec reqRec, wrote int64) {
+	l.sends.record(wrote)
+	l.recs.add(rec)
+}
+
+type requestSendSnapshot struct {
+	count  int
+	latest int64
+}
+
+type requestSendTally struct {
+	mu sync.Mutex
+	requestSendSnapshot
+}
+
+func (t *requestSendTally) record(wrote int64) bool {
+	if wrote == 0 {
+		return false
+	}
+	t.mu.Lock()
+	t.count++
+	t.latest = max(t.latest, wrote)
+	t.mu.Unlock()
+	return true
+}
+
+func (t *requestSendTally) snapshot() requestSendSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.requestSendSnapshot
 }
 
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
@@ -2321,7 +2398,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 				}
 				rec := requestRecord(rt, res, cursor)
 				rec.seq = seq
-				load.recs.add(rec)
+				load.settle(rec, res.wrote)
 			})
 		})
 	}()
@@ -2344,7 +2421,7 @@ func (st *step) startSlowReaders(ctx context.Context, a *api, p *population, loa
 					res, _ := rt.send(ctx, a, path, id, agentPrefix+strconv.FormatUint(seq, 10))
 					rec := requestRecord(rt, res, "")
 					rec.seq = seq
-					load.recs.add(rec)
+					load.settle(rec, res.wrote)
 					more = res.ok() || sleepUntil(ctx, time.Now().Add(time.Second))
 				}
 			})
@@ -2355,7 +2432,7 @@ func (st *step) startSlowReaders(ctx context.Context, a *api, p *population, loa
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
 	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
 		tolerated: rt.Conditional && res.err == nil && !res.cut && res.status == http.StatusNotModified,
-		code:      res.code, connFailure: res.connFailure, at: res.start, wrote: res.wrote,
+		code:      res.code, connFailure: res.connFailure, at: res.start,
 		latency: time.Duration(res.end - res.arrival()), connWait: res.connWait, whole: res.whole}
 }
 
@@ -2479,6 +2556,8 @@ func (st *step) startProbes(ctx, winCtx context.Context, pulls *pullSpy) *probes
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
+	p.smp.goroutines.every = st.cfg.goroutineInterval
+	p.smp.pods = st.pods
 	go func() {
 		defer close(p.accDone)
 		p.acc.loop(winCtx, st.start, st.warm.bound(st.warm.start).Add(st.cfg.duration), st.windowAt, st.lg)
@@ -2508,12 +2587,12 @@ func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 			return
 		}
 		p.throttleStart = readCPUThrottle(cgroupCPURoot)
-		p.roomsStart = readWindow(ctx, st.cfg.ep)
+		p.roomsStart = readWindow(ctx, st.cfg.ep, st.podsNow(ctx))
 		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
-		p.roomsEnd = readWindow(ctx, st.cfg.ep)
+		p.roomsEnd = readWindow(ctx, st.cfg.ep, st.podsNow(ctx))
 	})
 	if st.cfg.editors.editors > 0 {
 		p.rs = &roomSampler{}
@@ -2535,7 +2614,9 @@ func (st *step) profile(ctx context.Context) {
 	if !sleepUntil(ctx, st.winStart) {
 		return
 	}
-	pprof, out := st.cfg.ep.pprof, st.cfg.out
+	fetch := func(pods []dispatchPod, query, name string, timeout time.Duration) {
+		fetchProfiles(pods, st.cfg.ep.pprof, "/debug/pprof/"+query, filepath.Join(st.cfg.out, name), timeout, st.lg)
+	}
 	if st.cfg.windowEndFile != "" {
 		st.lg.Printf("cpu profile: none under -window-end-file, whose end a request fixed at the window's length would run past")
 		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
@@ -2552,7 +2633,7 @@ func (st *step) profile(ctx context.Context) {
 			from = time.Now()
 		}
 		if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
-			fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
+			fetch(st.podsNow(ctx), "profile?seconds="+strconv.Itoa(secs), "cpu.pprof", st.winEnd.Sub(from)+60*time.Second)
 		} else {
 			st.lg.Printf("cpu profile: none, the restart ended after the window")
 		}
@@ -2564,14 +2645,73 @@ func (st *step) profile(ctx context.Context) {
 			return
 		}
 	}
-	fetchTo(pprof+"/debug/pprof/goroutine?debug=2", filepath.Join(out, "goroutines.txt"), 120*time.Second, st.lg)
-	fetchTo(pprof+"/debug/pprof/heap", filepath.Join(out, "heap.pprof"), 60*time.Second, st.lg)
-	fetchTo(pprof+"/debug/pprof/heap?debug=1", filepath.Join(out, "heap.txt"), 10*time.Minute, st.lg)
+	pods := st.podsNow(ctx)
+	fetch(pods, "goroutine?debug=2", "goroutines.txt", 120*time.Second)
+	fetch(pods, "heap", "heap.pprof", 60*time.Second)
+	fetch(pods, "heap?debug=1", "heap.txt", 10*time.Minute)
+}
+
+// podsNow keeps the pods found as the run began when a later read fails or finds fewer than two of
+// several, since the Service's one pod would then stand for all of them.
+func (st *step) podsNow(ctx context.Context) []dispatchPod {
+	pods, err := st.pods.find(ctx)
+	if err == nil && (len(pods) > 1 || len(st.podsAtStart) < 2) {
+		return pods
+	}
+	st.lg.Printf("found %d of the %d Dispatch pods the run began with, so those are read by name: %v", len(pods), len(st.podsAtStart), err)
+	return st.podsAtStart
+}
+
+func podFile(path, pod string) string {
+	ext := filepath.Ext(path)
+	return strings.TrimSuffix(path, ext) + "-" + pod + ext
+}
+
+func fetchProfiles(pods []dispatchPod, pprof, query, path string, timeout time.Duration, lg *log.Logger) {
+	if len(pods) < 2 {
+		fetchTo(pprof+query, path, timeout, lg)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, p := range pods {
+		wg.Go(func() { fetchTo(p.pprof+query, podFile(path, p.name), timeout, lg) })
+	}
+	wg.Wait()
+	if filepath.Ext(path) != ".pprof" {
+		return
+	}
+	if err := mergeProfiles(pods, path); err != nil {
+		lg.Printf("%s: not written, since it would lack a pod: %v", filepath.Base(path), err)
+	}
+}
+
+func mergeProfiles(pods []dispatchPod, path string) error {
+	var each []*profile.Profile
+	for _, pod := range pods {
+		b, err := os.ReadFile(podFile(path, pod.name))
+		if err != nil {
+			return err
+		}
+		p, err := profile.ParseData(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(podFile(path, pod.name)), err)
+		}
+		each = append(each, p)
+	}
+	merged, err := profile.Merge(each)
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	if err := merged.Write(&b); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b.Bytes(), 0o644)
 }
 
 func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes, liveSocketsOpen int64) summary {
 	cfg := st.cfg
-	ws, reqs, dropped := st.sent()
+	ws, reqs, sent, dropped := st.sent()
 	frames := live.frames.snapshot()
 	pr.ls.resolveRelations(cfg.ep.pg)
 
@@ -2607,7 +2747,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		Warmup:   st.warm.record(),
 		Window:   st.windowEnd.window(),
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: summarizeRequests(reqs, sent, dropped, st.routeSchedules(), st.requestTarget(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -2647,8 +2787,8 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Sessions.Delivery = &d
 	}
 	if commitsErr != nil {
-		sum.Events.CommitsError = commitsErr.Error()
-		st.lg.Printf("commits: %v", commitsErr)
+		sum.Events.CommitsError = recordedError(commitsErr)
+		st.lg.Printf("commits: %s", sum.Events.CommitsError)
 	}
 	xh := pr.xs.tr.summary(pr.xs.errors, sum.Events.Committed)
 	sum.XIDHolds = &xh
@@ -2754,19 +2894,22 @@ func (st *step) paceTargets() paceTargets {
 	return t
 }
 
-func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped int) {
+func (st *step) sent() (writes []writeRec, reqs []reqRec, sent requestSendSnapshot, dropped int) {
 	for _, p := range st.pops {
 		p.ws, p.rs = p.writes.snapshot(), p.reqs.recs.snapshot()
+		p.sent = p.reqs.sends.snapshot()
+		sent.count += p.sent.count
+		sent.latest = max(sent.latest, p.sent.latest)
 		dropped += int(p.reqs.dropped.Load())
 	}
 	if len(st.pops) == 1 {
-		return st.pops[0].ws, st.pops[0].rs, dropped
+		return st.pops[0].ws, st.pops[0].rs, sent, dropped
 	}
 	for _, p := range st.pops {
 		writes = append(writes, p.ws...)
 		reqs = append(reqs, p.rs...)
 	}
-	return writes, reqs, dropped
+	return writes, reqs, sent, dropped
 }
 
 func (st *step) routeSchedules() map[string]routeSchedule {
@@ -2799,10 +2942,19 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.judgedShare(p)*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, p.sent, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.judgedShare(p)*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
+}
+
+// A step's files go to the Job's log, and the message of a Postgres error can quote a stored value.
+func recordedError(err error) string {
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) {
+		return "SQLSTATE " + refused.Code
+	}
+	return err.Error()
 }
 
 func stepFailure(sum summary) error {
@@ -2816,6 +2968,10 @@ func stepFailure(sum summary) error {
 	}
 	if err := errStreamConsumers(sum.Sessions); err != nil {
 		why = append(why, err.Error())
+	}
+	if sum.Mix != nil && sum.Mix.TargetRecordFailures > 0 {
+		why = append(why, fmt.Sprintf("%d successful mix writes failed to record their replay target families (summary.json mix.target_record_error: %s)",
+			sum.Mix.TargetRecordFailures, sum.Mix.TargetRecordError))
 	}
 	if len(why) == 0 {
 		return nil
@@ -2850,8 +3006,12 @@ func errStreamConsumers(s sessionsSummary) error {
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
 }
 
-func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
-	out := requestsSummary{TargetPerS: target, Sent: len(reqs), DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
+func summarizeRequests(reqs []reqRec, sent requestSendSnapshot, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
+	out := requestsSummary{TargetPerS: target, Sent: sent.count, DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
+	if sent.latest != 0 {
+		at := time.Unix(0, sent.latest).UTC()
+		out.LastSent = &at
+	}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
 	var all, wait []float64
@@ -2869,11 +3029,6 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		if r.status != 0 {
 			out.Answered++
 			rs.Answered++
-		}
-		if r.wrote != 0 {
-			if sent := time.Unix(0, r.wrote).UTC(); out.LastSent == nil || sent.After(*out.LastSent) {
-				out.LastSent = &sent
-			}
 		}
 		if rs.Status == nil {
 			rs.Status = map[string]int{}
@@ -2943,7 +3098,7 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		rs := out.Routes[name]
 		rs.Values = make(map[string]routeSummary, len(values))
 		for value, records := range values {
-			rs.Values[value] = summarizeRequests(records, 0, nil, 0, 0).Routes[name]
+			rs.Values[value] = summarizeRequests(records, requestSendSnapshot{}, 0, nil, 0, 0).Routes[name]
 		}
 		out.Routes[name] = rs
 	}
@@ -3012,11 +3167,10 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		Step: cfg.name, Args: cfg.args, Nproc: runtime.NumCPU(), BuildCommit: cfg.buildCommit, BuildDirty: cfg.buildDirty,
 		Stack: cfg.ep.stack, PGDirect: cfg.ep.pgDirect, EnvoyRTT: cfg.ep.envoyRTT, AllowForeign: cfg.allowForeign, PIDs: cfg.ep.pids,
 		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
-		HarnessCommit: cfg.harnessCommit, HarnessImageRef: cfg.harnessImageRef,
+		HarnessImageRef: cfg.harnessImageRef,
 	}
-	if m.HarnessCommit == "" {
-		m.HarnessCommit = builtCommit()
-	}
+	info, _ := debug.ReadBuildInfo()
+	m.HarnessCommit, m.HarnessDirty = harnessBuild(cmp.Or(cfg.harnessCommit, builtCommit()), info)
 	if m.HarnessImageRef == "" {
 		m.HarnessImageRef = os.Getenv("LOADTEST_IMAGE_REF")
 	}
@@ -3081,6 +3235,28 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch.json"))
 	}
 	return m
+}
+
+func harnessBuild(commit string, info *debug.BuildInfo) (string, *bool) {
+	if info == nil {
+		return commit, nil
+	}
+	var revision string
+	var dirty *bool
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			if modified, err := strconv.ParseBool(setting.Value); err == nil {
+				dirty = &modified
+			}
+		}
+	}
+	if revision == "" || (commit != "" && commit != revision) {
+		return commit, nil
+	}
+	return revision, dirty
 }
 
 func readDispatchGOMAXPROCS(pid int) (value, why string) {

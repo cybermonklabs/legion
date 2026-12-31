@@ -134,6 +134,8 @@ func hourSeries(s *curveStep) []trendSeries {
 	switch {
 	case s.cgroup == nil:
 		cores.why = "no cgroup.json"
+	case r == nil && s.sampledDispatch():
+		cores.why = fmt.Sprintf("cgroup.json holds %d Dispatch pods that ran at once, each with its own minutes", len(s.dispatchRoles()))
 	case r == nil:
 		cores.why = "cgroup.json has no dispatch role"
 	case r.Minutes == nil:

@@ -266,7 +266,7 @@ func (p *probe) resolveProbeADoc(ctx context.Context, reader string) string {
 
 func (p *probe) runSocket(ctx context.Context) {
 	res := p.results.get(familyWebsockets)
-	wsURL, err := liveSocketURL(p.base)
+	wsURL, err := servedLiveSocketURL(ctx, p.base, p.mode.reader())
 	if err != nil {
 		if p.lg != nil {
 			p.lg.Printf("probe: %v", err)

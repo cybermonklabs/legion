@@ -547,8 +547,18 @@ func (sc *stepCheck) componentClause(label, role string) stepClause {
 	if sc.step.cgroup == nil {
 		return failClause(name, "the step has no cgroup.json")
 	}
-	reading, ok := cgroupReading(sc.step.role(role))
-	return recordedClause(name, ok, role+": "+reading)
+	names := sc.step.cgroup.podRoleNames(role)
+	if len(names) == 0 {
+		names = []string{role}
+	}
+	var readings []string
+	all := true
+	for _, name := range names {
+		reading, ok := cgroupReading(sc.step.role(name))
+		readings = append(readings, name+": "+reading)
+		all = all && ok
+	}
+	return recordedClause(name, all, strings.Join(readings, "; "))
 }
 
 func cgroupReading(r *cgroupRole) (string, bool) {

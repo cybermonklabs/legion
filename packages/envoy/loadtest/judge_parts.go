@@ -32,7 +32,7 @@ const (
 )
 
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane, partOutbox}
 
 const (
 	podsWindowStartFile = "pods-window-start.json"
@@ -61,12 +61,13 @@ var stepPartFiles = map[string][]string{
 	partLayout:        {layoutFileName},
 	partRollout:       {rolloutFileName},
 	partBackground:    {backgroundStartFile, backgroundEndFile},
-	partPhase:         {prewindowFile, prewindowRoomsFile},
+	partPhase:         {prewindowFile},
 	partWebhooks:      {webhooksFile},
 	partStandIns:      {standInsFileName},
 	partAttribution:   {attributionPassesFile},
 	partBusStream:     {busStreamFile},
 	partCILane:        {ciLaneFile},
+	partOutbox:        {outboxHealthzFile, outboxWatchFile},
 }
 
 const measurePartFormat = "part.%s"
@@ -121,8 +122,12 @@ func readListenerSessions(base string) (*int64, error) {
 }
 
 func unwrittenFiles(step, part string) []string {
+	files := stepPartFiles[part]
+	if part == partPhase && prewindowStepStopRan(step) {
+		files = append(slices.Clip(files), prewindowRoomsFile)
+	}
 	var missing []string
-	for _, f := range stepPartFiles[part] {
+	for _, f := range files {
 		if _, err := os.Stat(filepath.Join(step, f)); err != nil {
 			missing = append(missing, f)
 		}
@@ -130,10 +135,20 @@ func unwrittenFiles(step, part string) []string {
 	return missing
 }
 
+func prewindowStepStopRan(step string) bool {
+	rec, found, err := readStepFile[prewindowRecord](filepath.Join(step, prewindowFile), "pre-window phase", "a pre-window phase file", true)
+	return err == nil && found && prewindowStopRan(rec.Cutoff, len(rec.Pods))
+}
+
 func unwrittenPartLines(part, reason string) []measure {
 	gated := func(id, unit string, limit float64) measure {
 		l := limit
 		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
+	}
+	reported := func(id, unit string, limit float64) measure {
+		m := gated(id, unit, limit)
+		m.Gated = false
+		return m
 	}
 	switch part {
 	case partProbe:
@@ -143,8 +158,8 @@ func unwrittenPartLines(part, reason string) []measure {
 		}
 		return r.measures()
 	case partMerges:
-		return []measure{gated(measureHubDirtyAgeP99, unitSeconds, hubDirtyAgeLimit), gated(measureHubRecomputeP95, unitSeconds, hubRecomputeP95Limit),
-			gated(measureHubRecomputeP99, unitSeconds, hubRecomputeP99Limit), gated(measureHubMergesUnacked, unitCount, 0)}
+		return []measure{reported(measureHubDirtyAgeP99, unitSeconds, hubDirtyAgeLimit), reported(measureHubRecomputeP95, unitSeconds, hubRecomputeP95Limit),
+			reported(measureHubRecomputeP99, unitSeconds, hubRecomputeP99Limit), reported(measureHubMergesUnacked, unitCount, 0)}
 	case partEffects:
 		return effectsUnwritten(reason)
 	case partPodRestarts:
@@ -166,6 +181,14 @@ func unwrittenPartLines(part, reason string) []measure {
 		return []measure{{ID: measureBusStream, State: measureUnmeasured, Reason: reason}}
 	case partCILane:
 		return []measure{{ID: measureCILaneMode, State: measureUnmeasured, Reason: reason}}
+	case partOutbox:
+		out := []measure{{ID: measureOutboxHealthz, State: measureUnmeasured, Reason: reason}}
+		for _, outcome := range outboxWindowOutcomes {
+			out = append(out, measure{ID: fmt.Sprintf(measureOutboxWindowsFormat, outcome), Unit: unitCount, State: measureUnmeasured, Reason: reason})
+		}
+		return append(out, measure{ID: measureOutboxUnsentRunMax, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
+			measure{ID: measureOutboxUnsentOverLine, Unit: unitCount, State: measureUnmeasured, Reason: reason},
+			measure{ID: measureOutboxDump, Unit: unitCount, State: measureUnmeasured, Reason: reason})
 	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
@@ -174,12 +197,21 @@ func unwrittenPartLines(part, reason string) []measure {
 
 const busStreamGenerationKey = "dispatch.stream-generation"
 
+const outboxLaneWindowSetting = "DISPATCH_OUTBOX_LANE_WINDOW"
+
 type busStreamReading struct {
-	Name                string  `json:"name"`
-	AllowBatched        *bool   `json:"allow_batched,omitempty"`
-	AllowBatchedBySetup bool    `json:"allow_batched_set_by_setup,omitempty"`
-	AllowAtomic         *bool   `json:"allow_atomic,omitempty"`
-	Generation          *string `json:"stream_generation,omitempty"`
+	Name                    string         `json:"name"`
+	AllowBatched            *bool          `json:"allow_batched,omitempty"`
+	AllowBatchedBySetup     bool           `json:"allow_batched_set_by_setup,omitempty"`
+	AllowAtomic             *bool          `json:"allow_atomic,omitempty"`
+	Generation              *string        `json:"stream_generation,omitempty"`
+	OutboxLaneWindowBySetup *int           `json:"outbox_lane_window_set_by_setup,omitempty"`
+	DispatchPods            []busStreamPod `json:"dispatch_pods,omitempty"`
+}
+
+type busStreamPod struct {
+	Pod              string  `json:"pod"`
+	OutboxLaneWindow *string `json:"outbox_lane_window,omitempty"`
 }
 
 func readStepBusStream(step string) (*busStreamReading, error) {
@@ -190,7 +222,9 @@ func readStepBusStream(step string) (*busStreamReading, error) {
 			AllowAtomic  *bool             `json:"allow_atomic"`
 			Metadata     map[string]string `json:"metadata"`
 		} `json:"config"`
-		AllowBatchedBySetup bool `json:"allow_batched_set_by_setup"`
+		AllowBatchedBySetup     bool           `json:"allow_batched_set_by_setup"`
+		OutboxLaneWindowBySetup *int           `json:"outbox_lane_window_set_by_setup"`
+		DispatchPods            []busStreamPod `json:"dispatch_pods"`
 	}](filepath.Join(step, busStreamFile), "bus stream info", "a stream info", true)
 	if err != nil || !found {
 		return nil, err
@@ -199,7 +233,8 @@ func readStepBusStream(step string) (*busStreamReading, error) {
 		return nil, fmt.Errorf("%s holds no stream configuration", busStreamFile)
 	}
 	r := &busStreamReading{Name: info.Config.Name, AllowBatched: info.Config.AllowBatched,
-		AllowBatchedBySetup: info.AllowBatchedBySetup, AllowAtomic: info.Config.AllowAtomic}
+		AllowBatchedBySetup: info.AllowBatchedBySetup, AllowAtomic: info.Config.AllowAtomic,
+		OutboxLaneWindowBySetup: info.OutboxLaneWindowBySetup, DispatchPods: info.DispatchPods}
 	if g, ok := info.Config.Metadata[busStreamGenerationKey]; ok {
 		r.Generation = &g
 	}
@@ -220,9 +255,25 @@ func busStreamMeasure(r busStreamReading) measure {
 	if r.Generation != nil {
 		generation = *r.Generation
 	}
+	window := "no " + outboxLaneWindowSetting
+	if r.OutboxLaneWindowBySetup != nil {
+		window = fmt.Sprintf("%s %d", outboxLaneWindowSetting, *r.OutboxLaneWindowBySetup)
+	}
+	pods := "no pod read"
+	if len(r.DispatchPods) > 0 {
+		each := make([]string, 0, len(r.DispatchPods))
+		for _, p := range r.DispatchPods {
+			value := "unset"
+			if p.OutboxLaneWindow != nil {
+				value = *p.OutboxLaneWindow
+			}
+			each = append(each, p.Pod+" "+value)
+		}
+		pods = strings.Join(each, ", ")
+	}
 	return measure{ID: measureBusStream, State: measurePass,
-		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_batched %s, %s; allow_atomic %s; %s %s",
-			r.Name, flag(r.AllowBatched), how, flag(r.AllowAtomic), busStreamGenerationKey, generation)}
+		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_batched %s, %s; allow_atomic %s; %s %s; the run's setup set %s, and each Dispatch pod has: %s",
+			r.Name, flag(r.AllowBatched), how, flag(r.AllowAtomic), busStreamGenerationKey, generation, window, pods)}
 }
 
 type ciLaneRecord struct {
