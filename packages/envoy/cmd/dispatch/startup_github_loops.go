@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"os"
 	"slices"
 	"time"
 
@@ -210,7 +209,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	if boot.DaemonProofCensus != "" {
 		reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), appCtx.ConflictWorker())
 		go runDaemonProofCensus(ctx, boot.DaemonProofCensus, cmp.Or(buildCommit, buildversion.String()), boot.MergeWindowRepos,
-			slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+			slog.Default(),
 			func(ctx context.Context) apiMoveDelivery.DaemonProofCensusReport {
 				return reader.DaemonProofCensus(ctx, boot.MergeWindowRepos, census.await(ctx, readDirectInventory))
 			})
