@@ -1860,10 +1860,7 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 				return nil, fmt.Errorf("seed room of %s: %w", x.id, err)
 			}
 		}
-		if kept.Documents == 0 {
-			return nil, nil
-		}
-		return json.Marshal(kept)
+		return nil, nil
 	})
 	return err
 }
