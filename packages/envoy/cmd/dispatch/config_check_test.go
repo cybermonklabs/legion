@@ -223,6 +223,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
