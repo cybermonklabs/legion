@@ -133,6 +133,7 @@ type statusRecorder struct {
 	planErr          error
 	taskPlans        map[string]*dispatch.WorkflowPlan
 	workflows        map[string]dispatch.WorkflowSnapshot
+	credited         map[string][]dispatch.IssuePullRequest
 	reads            []string
 	t                testing.TB
 	events           map[string][]statusEvent

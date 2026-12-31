@@ -20,11 +20,12 @@ type DefectReport struct {
 func (f DefectReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type DefectWithdrawal struct {
-	Issue  string
-	Defect int64
-	Reason string
-	By     claim.Token
-	Work   *dispatch.WorkflowSnapshot
+	Issue    string
+	Defect   int64
+	Reason   string
+	By       claim.Token
+	Work     *dispatch.WorkflowSnapshot
+	Credited []dispatch.IssuePullRequest
 }
 
 func (f DefectWithdrawal) namedIssue() (string, bool) { return f.Issue, true }

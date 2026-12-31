@@ -274,6 +274,12 @@ func dispatchPull(number int, state, head string) dispatch.WorkflowPull {
 	return dispatch.WorkflowPull{Repository: "acme/widgets", Number: number, Head: head, State: state, Base: "main"}
 }
 
+func renamedPull(repo string, number int, state, head string) dispatch.WorkflowPull {
+	pull := dispatchPull(number, state, head)
+	pull.Repository, pull.RepositoryID, pull.PullID = repo, 7, 9
+	return pull
+}
+
 func reportedAttempt(task string, number int, commit string) dispatch.WorkflowAttempt {
 	return dispatch.WorkflowAttempt{ID: fmt.Sprintf("attempt-%s-%d", task, number), Task: task, TaskKey: task,
 		Report: &report.Receipt{Facts: report.Facts{Commit: commit, PullRequest: &report.ResultPullRequest{Repository: "acme/widgets", Number: number}}}}
@@ -694,10 +700,11 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 		return h, statuses, seedCarriedUnmergedHead(t, h)
 	}
-	closedOnTheCommit := func(t *testing.T, h *harness, _ *statusRecorder) {
+	closedOnTheCommit := func(t *testing.T, h *harness, statuses *statusRecorder) {
 		t.Helper()
 		seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
 		seedRunEndedAt(t, h, 51, unmergedHead)
+		showDispatchPulls(statuses, nil, dispatchPull(51, "closed", movedHead))
 	}
 	stillLive := func(t *testing.T, h *harness) {
 		t.Helper()
@@ -712,8 +719,9 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		name string
 		seed func(t *testing.T, h *harness, statuses *statusRecorder)
 	}{
-		{"whose head in Legion's record is the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+		{"whose head in Legion's record is the commit, and which Dispatch shows", func(t *testing.T, h *harness, statuses *statusRecorder) {
 			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, unmergedHead)
+			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", movedHead))
 		}},
 		{"that a run of the reason's task named as it ended at the commit, its head moved on past it", closedOnTheCommit},
 		{"whose head in Dispatch's record is the commit", func(t *testing.T, _ *harness, statuses *statusRecorder) {
@@ -726,6 +734,10 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			seedHeadPullRequest(t, h, 51, record.PullRequestOpen, movedHead)
 			seedRunEndedAt(t, h, 51, unmergedHead)
 			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", movedHead))
+		}},
+		{"that a run named at the commit under its old name, which Dispatch shows under that name and its new one, each", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			seedRunEndedAt(t, h, 51, unmergedHead)
+			showDispatchPulls(statuses, nil, renamedPull("acme/widgets", 51, "closed", unmergedHead), renamedPull("acme/gadgets", 51, "closed", movedHead))
 		}},
 	} {
 		t.Run("the owning architect withdraws an unmerged_head reason whose pull request "+tc.name+" closed without a merge", func(t *testing.T) {
@@ -762,21 +774,37 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		seed func(t *testing.T, h *harness, statuses *statusRecorder)
 		says string
 	}{
-		{"whose pull request is still open, so it can still merge the commit", func(t *testing.T, h *harness, _ *statusRecorder) {
+		{"whose pull request is still open, so it can still merge the commit", func(t *testing.T, h *harness, statuses *statusRecorder) {
 			seedHeadPullRequest(t, h, 52, record.PullRequestOpen, unmergedHead)
+			showDispatchPulls(statuses, nil, dispatchPull(52, "open", unmergedHead))
 		}, "Pull request acme/widgets#52 holds it and is open."},
 		{"whose commit one pull request closed and another holds open", func(t *testing.T, h *harness, statuses *statusRecorder) {
-			closedOnTheCommit(t, h, statuses)
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
+			seedRunEndedAt(t, h, 51, unmergedHead)
 			seedHeadPullRequest(t, h, 52, record.PullRequestOpen, unmergedHead)
+			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", movedHead), dispatchPull(52, "open", unmergedHead))
 		}, "Pull request acme/widgets#52 holds it and is open."},
 		{"whose pull request Dispatch shows open while Legion's record shows it closed", func(t *testing.T, h *harness, statuses *statusRecorder) {
 			closedOnTheCommit(t, h, statuses)
 			showDispatchPulls(statuses, nil, dispatchPull(51, "open", movedHead))
 		}, "Pull request acme/widgets#51 holds it and is open."},
-		{"whose commit a run named a pull request at that no record shows the state of, beside a closed one", func(t *testing.T, h *harness, _ *statusRecorder) {
+		{"whose commit a run named a pull request at that Dispatch does not show, beside a closed one", func(t *testing.T, h *harness, statuses *statusRecorder) {
 			seedHeadPullRequest(t, h, 52, record.PullRequestClosed, unmergedHead)
 			seedRunEndedAt(t, h, 55, unmergedHead)
-		}, "A run named pull request acme/widgets#55 at the commit, and neither Dispatch nor Legion records its state"},
+			showDispatchPulls(statuses, nil, dispatchPull(52, "closed", unmergedHead))
+		}, "Pull request acme/widgets#55 holds it, and Dispatch records no state for it"},
+		{"whose pull request only Legion's record shows closed, which Dispatch does not show", func(t *testing.T, h *harness, _ *statusRecorder) {
+			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, unmergedHead)
+		}, "Pull request acme/widgets#51 holds it, and Dispatch records no state for it"},
+		{"whose pull request Dispatch shows open under its new name, closed under the old name a run named at the commit", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			seedRunEndedAt(t, h, 51, unmergedHead)
+			showDispatchPulls(statuses, nil, renamedPull("acme/widgets", 51, "closed", unmergedHead), renamedPull("acme/gadgets", 51, "open", movedHead))
+		}, "Pull request acme/gadgets#51 holds it and is open."},
+		{"whose closed pull request has beside it an open one of the issue that no task names, which the workflow snapshot leaves out", func(t *testing.T, _ *harness, statuses *statusRecorder) {
+			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", unmergedHead))
+			statuses.credited = map[string][]dispatch.IssuePullRequest{statusRoot: {
+				{Repo: "acme/widgets", Number: 51, State: "closed"}, {Repo: "acme/widgets", Number: 52, State: "open"}}}
+		}, "Pull request acme/widgets#52 of " + statusRoot + " is open, and Dispatch shows no commit for it"},
 		{"whose commit no recorded pull request holds, a closed one of another commit beside it", func(t *testing.T, h *harness, _ *statusRecorder) {
 			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
 		}, noPullRequest},
@@ -791,8 +819,9 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		{"whose closed pull request only an attempt of another task reported with the commit in Dispatch's record", func(t *testing.T, _ *harness, statuses *statusRecorder) {
 			showDispatchPulls(statuses, []dispatch.WorkflowAttempt{reportedAttempt("other-work", 53, unmergedHead)}, dispatchPull(53, "closed", movedHead))
 		}, noPullRequest},
-		{"whose pull request merged other commits in its place, a squash or a rebase, the case the reason records", func(t *testing.T, h *harness, _ *statusRecorder) {
+		{"whose pull request merged other commits in its place, a squash or a rebase, the case the reason records", func(t *testing.T, h *harness, statuses *statusRecorder) {
 			seedHeadPullRequest(t, h, 51, record.PullRequestMerged, unmergedHead)
+			showDispatchPulls(statuses, nil, dispatchPull(51, "merged", unmergedHead))
 		}, "Pull request acme/widgets#51 merged other commits in its place."},
 	} {
 		t.Run("an unmerged_head reason "+tc.name+" is refused DEFECT_HEAD_NOT_MERGED", func(t *testing.T) {
@@ -808,17 +837,38 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	t.Run("an unmerged_head reason whose withdrawal cannot read Dispatch is refused DISPATCH_READ_FAILED", func(t *testing.T) {
-		t.Parallel()
-		h, statuses, id := verifyingWithReason(t, func(statuses *statusRecorder) dispatch.Client { return unreadWorkflow{statuses} })
-		closedOnTheCommit(t, h, statuses)
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusBadGateway, "DISPATCH_READ_FAILED")
-		if !strings.Contains(says, "nothing was withdrawn") {
-			t.Errorf("the refusal says %q, want it to say that nothing was withdrawn", says)
-		}
-		stillLive(t, h)
-	})
+	for _, tc := range []struct {
+		read string
+		over func(*statusRecorder) dispatch.Client
+	}{
+		{"its workflow", func(statuses *statusRecorder) dispatch.Client { return unreadWorkflow{statuses} }},
+		{"its pull requests", func(statuses *statusRecorder) dispatch.Client { return unreadPulls{statuses} }},
+	} {
+		t.Run("an unmerged_head reason whose withdrawal cannot read "+tc.read+" in Dispatch is refused DISPATCH_READ_FAILED", func(t *testing.T) {
+			t.Parallel()
+			h, statuses, id := verifyingWithReason(t, tc.over)
+			closedOnTheCommit(t, h, statuses)
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusBadGateway, "DISPATCH_READ_FAILED")
+			if !strings.Contains(says, "nothing was withdrawn") {
+				t.Errorf("the refusal says %q, want it to say that nothing was withdrawn", says)
+			}
+			stillLive(t, h)
+		})
+	}
+
+	for _, named := range []string{"999999", "list"} {
+		t.Run("the id "+named+" of no defect is refused DEFECT_NOT_FOUND, which names the issue's live unmerged_head reason", func(t *testing.T) {
+			t.Parallel()
+			h, _, id := verifyingWithReason(t, nil)
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, named, "not wanted"), http.StatusNotFound, "DEFECT_NOT_FOUND")
+			if want := id + " (unmerged_head, task default, commit " + unmergedHead + ")"; !strings.Contains(says, want) {
+				t.Errorf("the refusal says %q, want it to name %q", says, want)
+			}
+			stillLive(t, h)
+		})
+	}
 
 	t.Run("the child's architect is refused DEFECT_WITHDRAW_NOT_OWNER an unmerged_head reason whose pull request closed without a merge", func(t *testing.T) {
 		t.Parallel()
@@ -849,6 +899,12 @@ type unreadWorkflow struct{ *statusRecorder }
 
 func (unreadWorkflow) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 	return dispatch.WorkflowSnapshot{}, errors.New("dispatch.test did not answer")
+}
+
+type unreadPulls struct{ *statusRecorder }
+
+func (unreadPulls) IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error) {
+	return nil, errors.New("dispatch.test did not answer")
 }
 
 func TestWithdrawnDefectReasonsSurviveLaterReports(t *testing.T) {

@@ -555,6 +555,23 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 	return snapshot, nil
 }
 
+// IssuePullRequest is one pull request Dispatch credits to an issue, under one spelling of its
+// name, with that spelling's state: open, closed or merged.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// IssuePullRequests reads every pull request Dispatch credits to the issue, closed ones included.
+// It names a pull request attributed to the issue that no task names yet, which the workflow
+// snapshot leaves out.
+func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]IssuePullRequest, error) {
+	return wholeList(ctx, c, workflowIssuePath(issue)+"/pull-requests", func(pull IssuePullRequest) string {
+		return fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
+	})
+}
+
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
 	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
