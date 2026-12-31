@@ -3,9 +3,9 @@
 # must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/daemon
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -149,7 +149,7 @@
- 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
- 		return grant
+@@ -173,7 +173,7 @@
+ 	case config.NATSBrokerWake:
+ 		return natsgrant.BrokerWake()
  	case config.NATSDaemon:
 -		return natsgrant.Daemon()
 +		return withPublish(natsgrant.Daemon(), []string{native.RolePassSubject})

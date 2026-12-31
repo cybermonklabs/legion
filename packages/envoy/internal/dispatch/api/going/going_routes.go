@@ -94,25 +94,24 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if project != "" {
 		viewer, err := s.ViewerAt(r.Context(), caller)
-		if err == nil {
+		if err == nil && covers.Tied() {
+			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			err = readErr
+			if err == nil && (!found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)) {
+				err = core.ErrProjectNotFound()
+			}
+		} else if err == nil {
 			err = goingrun.RequireSeen(r.Context(), s.Deps.Store.Pool, viewer, project, "")
 		}
 		if errors.Is(err, goingrun.ErrProjectUnseen) {
 			err = core.ErrProjectNotFound()
-		}
-		if err == nil && scoped {
-			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			err = readErr
-			if err == nil && (!found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private)) {
-				err = core.ErrProjectNotFound()
-			}
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
