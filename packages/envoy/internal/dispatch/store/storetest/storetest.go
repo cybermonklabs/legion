@@ -205,6 +205,25 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
+// OpenSnapshotTemplate makes a private clone of a named database in the service archive.
+func OpenSnapshotTemplate(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
+}
+
+// SaveSnapshotTemplate copies a finished fixture database into the build service's archive.
+// The caller closes the server and its connections before saving.
+func SaveSnapshotTemplate(t testing.TB, database *store.Store, template string) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	database.Pool.Close()
+	end, bounded := testdb.ConnectEnd(t)
+	if err := adminExecUntil(end, bounded, cloneStatement(template, name)+" allow_connections false"); err != nil {
+		t.Fatalf("save snapshot template %q from %q: %v", template, name, err)
+	}
+}
+
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
 // search indexes (store.Store.BuildSearchIndexesOn), drops the indexes this release retires

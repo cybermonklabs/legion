@@ -31,18 +31,24 @@ func NewLegionStatusRig(t *testing.T) *LegionStatusRig {
 
 func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatusRig {
 	t.Helper()
-	issuer := apitest.NewServiceTokenIssuer(t)
+	return legionStatusRigOn(t, serving, apitest.NewServiceTokenIssuer(t), apitest.CleanupsOf(t), false)
+}
+
+func legionStatusRigOn(t *testing.T, serving TestServerOptions, issuer *apitest.ServiceTokenIssuer, atEnd func(func()), existing bool) *LegionStatusRig {
+	t.Helper()
 	serving.Oidc = issuer.Verifier(t)
 	rig := &LegionStatusRig{
-		BrokerTokenRig: NewBrokerTokenRigOn(t, serving, func(options *ciphertoken.Options) {
+		BrokerTokenRig: newBrokerTokenRigOn(t, serving, atEnd, func(options *ciphertoken.Options) {
 			options.AddressLimit = ciphertoken.DefaultAddressLimit
 			options.AddressLimit.Burst = 1000
 		}),
 	}
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
-		"key": apitest.BrokerTestProject, "name": "Broker",
-	}); created.Code != http.StatusCreated {
-		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	if !existing {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+			"key": apitest.BrokerTestProject, "name": "Broker",
+		}); created.Code != http.StatusCreated {
+			t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+		}
 	}
 	caller := NewBrokerCaller(t)
 	broker := func(token string, answer ciphertoken.Introspection) func(*testing.T, string, string, map[string]any) *httptest.ResponseRecorder {
@@ -50,6 +56,16 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 		return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return rig.Serve(caller.Presenting(t, method, path, token, body))
 		}
+	}
+	browser := apitest.LegionCredential{Name: apitest.LegionBrowserSignIn, Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson)
+	}}
+	if existing {
+		rig.Credentials = []apitest.LegionCredential{
+			browser,
+			{Name: apitest.LegionDaemonToken, Send: broker("the-daemon-token", LiveDaemonToken(caller.Jkt))},
+		}
+		return rig
 	}
 	bearer := rig.Bearer
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
@@ -62,9 +78,7 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 		{Name: "a job's named broker token", Send: broker("a-job-named-token", apitest.LiveJobNamedToken(caller.Jkt))},
 		{Name: "a job's public broker token", Send: broker("a-job-public-token", apitest.LiveJobPublicToken(caller.Jkt))},
 		{Name: "a pod's Kubernetes token", Send: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience), apitest.SessionActor())},
-		{Name: apitest.LegionBrowserSignIn, Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson)
-		}},
+		browser,
 		{Name: "a personal token holding person", Send: bearer(PersonalTokenHolding(t, rig.Database, model.ScopePerson), apitest.SessionActor())},
 		{Name: apitest.LegionPersonScopedToken, Send: broker("a-person-scoped-token", personScoped)},
 		{Name: apitest.LegionDaemonToken, Send: broker("the-daemon-token", LiveDaemonToken(caller.Jkt))},

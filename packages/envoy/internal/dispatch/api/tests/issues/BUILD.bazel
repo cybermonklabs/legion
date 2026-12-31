@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/postgres:snapshot.bzl", "postgres_snapshot")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -166,6 +167,7 @@ go_test(
         "issue_tree_work_test.go",
         "issues_test.go",
         "main_test.go",
+        "managing_stop_fixture_test.go",
         "new_issue_settings_privacy_test.go",
         "new_issue_settings_test.go",
         "parent_status_concurrent_writes_test.go",
@@ -410,6 +412,25 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
     ],
+)
+
+config_setting(
+    name = "managing_stop_without_owable_indexes",
+    define_values = {"managing_stop_without_owable_indexes": "1"},
+)
+
+postgres_snapshot(
+    name = "managing_stop_snapshot",
+    testonly = True,
+    base = "//bazel/postgres:dispatch_snapshot",
+    builder = ":issues_test_inner",
+    manifest = "managing_stop_manifest.jsonl",
+    runner = "managing-stop-build.sh",
+    runner_env = select({
+        ":managing_stop_without_owable_indexes": {"DISPATCH_TEST_WITHOUT_OWABLE_INDEXES": "1"},
+        "//conditions:default": {},
+    }),
+    visibility = ["//bazel/postgres:__pkg__"],
 )
 
 test_parts(

@@ -171,6 +171,7 @@ cc_binary(
 postgres_snapshot(
     name = "dispatch_snapshot",
     builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/issues:__pkg__"],
 )
 
 postgres_snapshot(
@@ -243,6 +244,13 @@ postgres_server(
     name = "server_dispatch_disk",
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_managing_stop",
+    shm_mib = 2048,
+    snapshot = "//packages/envoy/internal/dispatch/api/tests/issues:managing_stop_snapshot",
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/issues:__pkg__"],
 )
 
 postgres_server(
