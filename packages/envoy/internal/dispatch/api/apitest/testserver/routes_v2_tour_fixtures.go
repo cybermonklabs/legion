@@ -41,6 +41,9 @@ type RouteTour struct {
 	fixtureNearCopy             bool
 	fixtureNearCopyRuns         atomic.Int64
 	fixtureNearCopyFast         atomic.Int64
+	fixtureSettleReads          atomic.Int64
+	fixtureSettleWakes          atomic.Int64
+	fixtureSettleNS             atomic.Int64
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
@@ -139,6 +142,8 @@ func NewRouteTourServingWithGenericPlans(t *testing.T, register RegisterServer, 
 	tour.fixtureNearCopy = true
 	t.Cleanup(func() {
 		t.Logf("TOUR_NEAR_COPY %s runs=%d empty=%d", t.Name(), tour.fixtureNearCopyRuns.Load(), tour.fixtureNearCopyFast.Load())
+		t.Logf("TOUR_FIXTURE_SETTLE %s reads=%d wakes=%d ns=%d", t.Name(),
+			tour.fixtureSettleReads.Load(), tour.fixtureSettleWakes.Load(), tour.fixtureSettleNS.Load())
 	})
 	return tour
 }
@@ -273,7 +278,19 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	var started time.Time
+	if tour.fixtureNearCopy {
+		started = time.Now()
+		if apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
+			RoutedDocuments(t, tour.Served).SettleNow(issue.Document)
+			tour.fixtureSettleWakes.Add(1)
+		}
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
+	if !started.IsZero() {
+		tour.fixtureSettleReads.Add(1)
+		tour.fixtureSettleNS.Add(time.Since(started).Nanoseconds())
+	}
 	return issue
 }
 
