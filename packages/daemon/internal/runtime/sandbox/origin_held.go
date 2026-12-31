@@ -90,7 +90,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 // originHoldsWhole says whether a read's answer is all work origin holds with no read again: the
 // answer affirms it read the side heads or every head, the working copy is unchanged, the list is
 // whole (its count is its length), and every listed commit is a tip that origin names. A pod made
-// before 64-digit merged heads refuses the read again in a SHA-256 repository; this keeps its clean
+// before SHA-256 merged heads refuses the read again in a SHA-256 repository; this keeps its clean
 // case clean and leaves every other answer as the pod read it.
 func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 	if !work.SideHeadsRead || work.Changed || len(work.Commits) == 0 || work.Count != len(work.Commits) {
@@ -162,12 +162,12 @@ func withoutSHA256Heads(heads []string) []string {
 	return kept
 }
 
-// olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary
-// read with when a side head of the workspace has 64 digits (workspace ownSideHeads, at
+// olderSideHeadRefusal is the text a reader built before SHA-256 commit ids answers an ordinary
+// read with when a side head of the workspace is a SHA-256 id (workspace ownSideHeads, at
 // legion-v34.1.0 work.go:78 and :92).
 var olderSideHeadRefusal = regexp.MustCompile(`jj answered "([0-9a-f]+)( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
 
-// refusedSideHeadWidth says whether an ordinary read was refused for a 64-digit side head; the
+// refusedSideHeadWidth says whether an ordinary read was refused for a SHA-256 side head; the
 // reader's all-head read reads no side head and can still answer.
 func refusedSideHeadWidth(refusal string) bool {
 	refused := olderSideHeadRefusal.FindStringSubmatch(refusal)

@@ -88,8 +88,8 @@ func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.Dri
 }
 
 // SHA256ReviewHeadsGap says whether a pod's role-init refuses a review of a SHA-256 repository's
-// 64-digit head: a pod made below the sha256-review-heads entry runs a role-init that takes a
-// 40-digit head alone, for every review role, the built-in reviewer included.
+// head: a pod made below the sha256-review-heads entry runs a role-init that takes a SHA-1 head
+// alone, for every review role, the built-in reviewer included.
 func (c Contracts) SHA256ReviewHeadsGap(pod PodContract) (runtime.DriftReason, bool) {
 	if !c.belowCapability(pod, c.SHA256ReviewHeads) {
 		return runtime.DriftReason{}, false
@@ -143,7 +143,7 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 }
 
 // PodLacksSHA256ReviewHeads names the issue's live pod where it was made below the
-// sha256-review-heads entry, so its role-init refuses a review launch at a 64-digit head.
+// sha256-review-heads entry, so its role-init refuses a review launch at a SHA-256 head.
 func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.DriftReason, bool) {
 	if r.contracts.SHA256ReviewHeads <= 0 {
 		return "", runtime.DriftReason{}, false
