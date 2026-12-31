@@ -36,7 +36,7 @@ func TestRetirementVerdict(t *testing.T) {
 		seedSandbox, seedFinal  string
 		want                    string
 		wantPhase, wantCursor   string
-		wantLog                 string
+		wantLog                 []string
 		wantNative, wantSandbox []string
 	}{
 		{name: "R143-v20g-684-single-reader-time-cap", route: "microvm", sandbox: firstCap, want: "yield", wantCursor: "first-4", wantSandbox: []string{"microvm:"}},
@@ -47,7 +47,7 @@ func TestRetirementVerdict(t *testing.T) {
 		{name: "R189-4-native-first-cannot-return-a-final-match", route: "combined", first: ready + `"contentCheck":"match",` + paths + pub + `}`, sandbox: match, final: match, want: "pending", wantNative: []string{"native-runc:"}},
 		{name: "R189-5-microvm-cannot-delegate", route: "microvm", sandbox: first, want: "contract-fault", wantSandbox: []string{"microvm:"}},
 		{name: "R189-1-sandbox-cannot-delegate", route: "sandbox", sandbox: first, want: "contract-fault", wantSandbox: []string{"sandbox:"}},
-		{name: "R189a-1-native-final-cannot-delegate", route: "combined", first: first, sandbox: match, final: first, want: "pending", wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
+		{name: "R189a-1-native-final-cannot-delegate", route: "combined", first: first, sandbox: match, final: first, want: "pending", wantLog: []string{"contract fault", retirementLogDigest("linked/outside.go")}, wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
 		{name: "R189a-3-uncovered-scope", route: "combined", first: ready + `"contentCheck":"sandbox-required",` + paths + widerPub + `}`, sandbox: match, final: match, want: "pending", wantNative: []string{"native-runc:"}},
 		{name: "R189a-3-changed-sandbox-publication", route: "combined", first: first, sandbox: match8, final: match, want: "pending", wantNative: []string{"native-runc:"}, wantSandbox: []string{"sandbox:"}},
 		{name: "R189b-2-microvm-match", route: "microvm", sandbox: match, want: "retire", wantSandbox: []string{"microvm:"}},
@@ -58,7 +58,7 @@ func TestRetirementVerdict(t *testing.T) {
 		{name: "R189d-3-mixed-publications-despite-sandbox-mismatch", route: "combined", first: first, sandbox: mismatch, final: match8, want: "pending", wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
 		{name: "R189d-3-overlapping-scope-despite-mismatch", route: "combined", first: ready + `"contentCheck":"sandbox-required","sandboxOnly":["indexed.go"],"records":[{"path":"indexed.go"}],` + overlapPub + `}`, sandbox: ready + `"contentCheck":"mismatch",` + overlapPub + `}`, final: ready + `"contentCheck":"match",` + overlapPub + `}`, want: "pending", wantNative: []string{"native-runc:"}},
 		{name: "v20g-668-unreadable-mismatch-is-unverified", route: "microvm", sandbox: ready + `"contentCheck":"mismatch","unreadable":["indexed.go"]}`, want: "pending", wantSandbox: []string{"microvm:"}},
-		{name: "v20g-357-668-677-missing-required-digest", route: "sandbox", sandbox: ready + `"contentCheck":"unknown","unreadable":["."],"publication":null}`, want: "pending", wantLog: "retirement coverage failure", wantSandbox: []string{"sandbox:"}},
+		{name: "v20g-357-668-677-missing-required-digest", route: "sandbox", sandbox: ready + `"contentCheck":"unknown","unreadable":["."],"publication":null}`, want: "pending", wantLog: []string{"retirement coverage failure"}, wantSandbox: []string{"sandbox:"}},
 		{name: "v20g-668-684-match-with-checkpoint-is-unverified", route: "microvm", sandbox: ready + `"contentCheck":"match","verificationCheckpoint":{"cursor":"unfinished","checkedFiles":1,"reason":"time-cap"}}`, want: "pending", wantSandbox: []string{"microvm:"}},
 		{name: "B2-v20g-357-668-ready-shared-mismatch", route: "sandbox", sandbox: mismatch, want: "cancel", wantSandbox: []string{"sandbox:"}},
 		{name: "B2-v20g-357-668-unready-shared-mismatch", route: "sandbox", sandbox: `{"mode":"shared","state":"base-missing","contentCheck":"mismatch"}`, want: "pending", wantSandbox: []string{"sandbox:"}},
@@ -145,9 +145,9 @@ done
 			if got != tc.want {
 				t.Errorf("verdict = %q, want %q\n%s", got, tc.want, retirementRouteLog(t, evidence))
 			}
-			if tc.wantLog != "" {
-				if log := retirementRouteLog(t, evidence); !strings.Contains(log, tc.wantLog) {
-					t.Errorf("owner log lacks %q: %s", tc.wantLog, log)
+			for _, want := range tc.wantLog {
+				if log := retirementRouteLog(t, evidence); !strings.Contains(log, want) {
+					t.Errorf("owner log lacks %q: %s", want, log)
 				}
 			}
 			if cp := record.VerificationCheckpoint; tc.want == "yield" && (cp == nil || cp.Phase != tc.wantPhase || cp.Cursor != tc.wantCursor) {

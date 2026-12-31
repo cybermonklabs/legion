@@ -572,6 +572,8 @@ type verifierProcess struct {
 	stderr    retirementOutputDigest
 }
 
+var retirementVerifierArgs = []string{"retirement-verifier", "--native-root-fd", "3"}
+
 type verifierPool struct {
 	ctx       context.Context
 	consumer  Consumer
@@ -634,7 +636,7 @@ func (p *verifierPool) start(checkout string, binding *retirementCheckoutBinding
 			root.Close()
 		}
 	}()
-	cmd := p.consumer.command(p.ctx, "retirement-verifier", "--native-root-fd", "3")
+	cmd := p.consumer.command(p.ctx, retirementVerifierArgs...)
 	cmd.ExtraFiles = []*os.File{root}
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(p.consumer.Root, "shared.json"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}

@@ -152,9 +152,6 @@ func verifyIndependentRetirementTarget(checkout string, checkoutDir int, name st
 	}
 	for _, sibling := range slices.Sorted(maps.Keys(hidden)) {
 		record := hidden[sibling]
-		if record.DirectoryToken == removal.DirectoryToken && validRetirementDirectoryToken(record.DirectoryToken) {
-			return fmt.Errorf("%w: duplicate directory token for marked index %q and scoped index %q", errRetirementUnknown, record.DirectoryPath, removal.DirectoryPath)
-		}
 		if !completeRetirementDirectoryIdentity(record) || !retirementIndexInvisible(checkout, checkoutDir, sibling, record) {
 			return fmt.Errorf("%w: marked index %q cannot be ruled out as a scoped retirement target for %q", errRetirementUnknown, sibling, name)
 		}
