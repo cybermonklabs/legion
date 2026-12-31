@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const lateReceipt = "historical"
@@ -25,6 +28,8 @@ type savedRequest struct {
 	request  launcherwire.SavedRequest
 	savedAt  time.Time
 	answered bool
+	refused  bool
+	answer   launcherwire.SavedAnswer
 	receipt  string
 }
 
@@ -54,10 +59,17 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			r.log.Error("a saved request cannot be read", "key", key, "error", err)
+		if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM) {
+			r.log.Error("a saved request cannot be read now", "key", key, "error", err)
 			all = false
 			continue
+		}
+		if err != nil {
+			if request, err = r.unreadable(key, err); err != nil {
+				r.log.Error("nobody can hear of a saved request that cannot be read", "key", key, "error", err)
+				all = false
+				continue
+			}
 		}
 		requests = append(requests, request)
 	}
@@ -81,14 +93,33 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	case launcherwire.SavedWait:
 		saved.savedAt = request.SavedAt
 	}
-	answer, err := r.savedAnswer(key)
-	saved.answered = err == nil
+	r.readAnswer(&saved)
+	return saved, nil
+}
+
+func (r *runner) unreadable(key string, cause error) (savedRequest, error) {
+	saved := savedRequest{key: key, path: filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)}
+	var err error
+	saved.content, err = json.Marshal(shimwire.UnreadableReport{File: saved.path, Error: cause.Error()})
+	r.readAnswer(&saved)
+	if !saved.answered {
+		r.log.Error("a saved request cannot be read", "key", key, "error", cause)
+	}
+	return saved, err
+}
+
+func (r *runner) readAnswer(saved *savedRequest) {
+	answer, err := r.savedAnswer(saved.key)
+	if err != nil {
+		return
+	}
+	_, wait := saved.request.(launcherwire.SavedWait)
+	saved.answered, saved.answer, saved.refused = true, answer, !wait && answer.Status/100 != 2
 	if answer.Status == http.StatusOK {
 		var receipt struct{ Status string }
 		_ = json.Unmarshal([]byte(answer.Body), &receipt)
 		saved.receipt = receipt.Status
 	}
-	return saved, nil
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
@@ -159,46 +190,71 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	}
 	var status int
 	var body string
-	switch saved := request.request.(type) {
-	case launcherwire.SavedReport:
-		status, body, err = r.daemon.SendReport(ctx, request.content)
-	case launcherwire.SavedWait:
+	saved, wait := request.request.(launcherwire.SavedWait)
+	if wait {
 		status, body, err = r.daemon.DeclareWait(ctx, saved)
 		if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
 			r.mu.Lock()
 			r.untaken[request.key] = untaken
 			r.mu.Unlock()
 		}
+	} else {
+		status, body, err = r.daemon.SendReport(ctx, request.content)
+	}
+	refused := err == nil && !wait && status/100 != 2
+	if refused {
+		if answer, err := r.savedAnswer(request.key); err == nil {
+			return answer, nil
+		}
+		err = r.failure(r.journal.Owe(refusalMessage(request.key)))
 	}
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err
 	}
 	answer = launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}
-	return answer, r.saveAnswer(request.key, answer)
+	first, err := r.saveAnswer(request.key, answer)
+	if err == nil && !first {
+		return r.savedAnswer(request.key)
+	}
+	if refused {
+		r.mu.Lock()
+		r.gotAt[request.key] = answer.At
+		r.notify()
+		r.mu.Unlock()
+	}
+	return answer, err
 }
 
-func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) error {
+func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first bool, err error) {
 	data, err := json.Marshal(answer)
 	if err != nil {
-		return err
+		return false, err
 	}
 	file, err := os.CreateTemp(r.settings.Saved, key+".*.tmp")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = os.Remove(file.Name()) }()
 	_, err = file.Write(data)
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return err
+		return false, err
 	}
-	if err := os.Rename(file.Name(), filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)); err != nil {
-		return err
+	name := filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)
+	err = os.Link(file.Name(), name)
+	if errors.Is(err, fs.ErrExist) {
+		if _, unread := r.savedAnswer(key); unread == nil {
+			return false, nil
+		}
+		err = os.Rename(file.Name(), name)
+	}
+	if err != nil {
+		return false, err
 	}
 	directory, err := os.Open(r.settings.Saved)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return errors.Join(directory.Sync(), directory.Close())
+	return true, errors.Join(directory.Sync(), directory.Close())
 }
 
 func (r *runner) lateReport(launch journal.Launch) (path string) {
@@ -216,16 +272,13 @@ func (r *runner) lateReport(launch journal.Launch) (path string) {
 func (r *runner) dropSaved() {
 	requests, _ := r.savedRequests()
 	launch, _ := r.journal.Launch()
-	counts := map[string]bool{}
-	for _, request := range requests {
-		if report, _ := request.request.(launcherwire.SavedReport); request.receipt != "" && request.receipt != lateReceipt {
-			counts[report.Attempt] = true
-		}
-	}
+	counts := counted(requests)
+	counts[""] = len(counts) > 0
 	for _, request := range requests {
 		report, _ := request.request.(launcherwire.SavedReport)
-		stays := request.receipt == lateReceipt && !counts[report.Attempt] && (launch.Attempt == "" || launch.Attempt == report.Attempt)
-		if stays || !request.answered || !r.journal.Given(request.key) {
+		stays := (request.receipt == lateReceipt || request.refused) && !counts[report.Attempt] &&
+			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
+		if stays || !request.answered || r.unheard(request) || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix
