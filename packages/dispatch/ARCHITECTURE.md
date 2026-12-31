@@ -112,6 +112,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
+- A long list on a page that scrolls: `components/RowWindow.tsx`, which mounts the rows on the screen and a few beyond them, reads the next page as the reader nears the end, and keeps mounted each row that its list names in `kept`.
+  A Board column names the card that has or last had the focus, so the keys go on from it far off the screen, and the dragged card, so it stays under the pointer while the page scrolls.
+  Lists that share one scroll, as the Board's columns do, set `sharedScroll`: none of them then moves the page, and the browser keeps the reader's place.
+
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.

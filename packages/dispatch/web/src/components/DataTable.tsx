@@ -38,9 +38,9 @@ import {
   HAND_OFF_CONTAINER_ATTRIBUTE,
   ListFrame,
   useFrameWindow,
-  WINDOW_OVERSCAN,
   WindowRows,
 } from "./list/ListFrame";
+import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";

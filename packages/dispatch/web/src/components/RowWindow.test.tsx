@@ -10,7 +10,13 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { type Continuation, RowWindow, useRowWindow, useWindowRow } from "./RowWindow";
+import {
+  type Continuation,
+  RowWindow,
+  type RowWindowProps,
+  useRowWindow,
+  useWindowRow,
+} from "./RowWindow";
 import type { PagingQuery } from "./row-paging";
 import { ONE_POPULATION, queryContinuation } from "./row-paging";
 
@@ -115,9 +121,15 @@ function Row({ name }: { name: string }): ReactNode {
   return <li {...useWindowRow()}>{name}</li>;
 }
 
-function List({ after, rows }: { after: Continuation; rows: readonly string[] }): ReactNode {
+function List({
+  rows,
+  ...options
+}: Pick<
+  RowWindowProps<string>,
+  "after" | "gap" | "kept" | "mounts" | "reads" | "rows" | "sharedScroll"
+>): ReactNode {
   return (
-    <RowWindow after={after} estimate={() => ROW_PX} label="Rows" rowKey={(row) => row} rows={rows}>
+    <RowWindow {...options} estimate={() => ROW_PX} label="Rows" rowKey={(row) => row} rows={rows}>
       {(row) => <Row name={row} />}
     </RowWindow>
   );
@@ -674,5 +686,84 @@ test("a live prepend stays in the cache while a pressed older page is retried", 
   } finally {
     view.unmount();
     client.clear();
+  }
+});
+
+function drawnList() {
+  const list = screen.getByRole("list", { name: "Rows" });
+  const px = (length: string) => Number.parseFloat(length) || 0;
+  const rows = [...list.querySelectorAll<HTMLElement>(":scope > li")];
+  return {
+    names: rows.map((row) => row.textContent),
+    padding: px(list.style.paddingTop) + px(list.style.paddingBottom),
+    space: rows.map((row) => px(row.style.marginTop) + px(row.style.marginBottom)),
+  };
+}
+
+test("RowWindow mounts a kept row outside its window at that row's own place", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List gap={4} kept={["row 150", "gone"]} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const { names, padding, space } = drawnList();
+    const windowed = names.slice(0, -1);
+    expect(windowed).toEqual(rowsOf(0, windowed.length));
+    expect(names.at(-1)).toBe("row 150");
+    expect(windowed.length).toBeLessThan(100);
+    expect(space.at(-1)).toBe((150 - windowed.length) * (ROW_PX + 4));
+    expect(padding).toBe(49 * (ROW_PX + 4));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow that mounts no window keeps its kept row and its height, and requests no page", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const after = fixed("c1", "idle", (asked) => load.push(asked));
+  const view = render(<List after={after} mounts={false} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: [], padding: 10 * ROW_PX, space: [] });
+    view.rerender(<List after={after} kept={["row 9"]} mounts={false} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: ["row 9"], padding: 9 * ROW_PX, space: [0] });
+    expect(load).toEqual([]);
+    view.rerender(<List after={after} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow that may not read mounts its rows and requests no page until it may", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const after = fixed("c1", "idle", (asked) => load.push(asked));
+  const view = render(<List after={after} reads={false} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList().names).toEqual(rowsOf(0, 10));
+    expect(load).toEqual([]);
+    view.rerender(<List after={after} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow in a scroll it shares holds the space of its unmounted rows in its rows, not in its own box", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List rows={rowsOf(0, 200)} sharedScroll />);
+  try {
+    await afterFrameAndTasks();
+    const { names, padding, space } = drawnList();
+    expect(names.length).toBeLessThan(200);
+    expect(padding).toBe(0);
+    expect(space.at(-1)).toBe((200 - names.length) * ROW_PX);
+  } finally {
+    view.unmount();
   }
 });
