@@ -60,7 +60,7 @@ import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
-import { everyRow as wholeList } from "./every-row-by-key";
+import { everyRow as everyRowByKey } from "./every-row-by-key";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -2585,7 +2585,7 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return wholeList(
+    return everyRowByKey(
       (page) => this.read("/api/v2/machine-logins", {}, page),
       (login) => login.credential_id
     );
@@ -2596,7 +2596,7 @@ export class DispatchApiClient {
   }
 
   getSignIns() {
-    return wholeList(
+    return everyRowByKey(
       (page) => this.read("/api/v2/me/signins", {}, page),
       (signIn) => signIn.signin_id
     );
