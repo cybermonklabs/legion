@@ -1285,69 +1285,225 @@ func TestT8526AChangeDuringTheReadsAndEveryScheduleAfterItKeepsTheTodo(t *testin
 	}
 }
 
+func (r *stepRig) startHeld(serving uint64, last int64) string {
+	r.t.Helper()
+	issue := r.issue()
+	if !r.slotted() || issue.StoppedBy != "" || issue.Readmitted() == nil || last > 0 && issue.ReadmittedSeq == last {
+		return ""
+	}
+	if err := r.startReadmittedArchitect(serving); !errors.Is(err, supervise.ErrLaunchWaits) {
+		return fmt.Sprintf(" the start of the readmission at %d answers %v while a later stop is in the log;", issue.ReadmittedSeq, err)
+	}
+	return ""
+}
+
+func (r *stepRig) progressWrites() int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and payload->>'status' = 'in_progress'`, xpRoot).Scan(&count); err != nil {
+		r.t.Fatal(err)
+	}
+	return count
+}
+
 func TestT8526EveryScheduleWithALaterStopKeepsTheStop(t *testing.T) {
 	t.Parallel()
+	unlabel, relabel := rootStep{unlabels: true}, rootStep{labels: true}
+	sessions := rootStep{status: "todo", session: "ses_other"}
+	type later struct {
+		name  string
+		steps []rootStep
+		runs  bool
+	}
+	laters := []later{
+		{"park, a session's todo", []rootStep{todoRoot, parkRoot, sessions}, false},
+		{"label removed, label", []rootStep{todoRoot, unlabel, relabel}, false},
+		{"park, a person's todo", []rootStep{todoRoot, parkRoot, todoRoot}, true},
+		{"a verified close, a person's todo", []rootStep{todoRoot, verifiedClose, todoRoot}, true},
+	}
+	for name, stop := range map[string]rootStep{"park": parkRoot, "label removed": unlabel, "a verified close": verifiedClose} {
+		laters = append(laters, later{name, []rootStep{todoRoot, stop}, false}, later{"edit, " + name, []rootStep{todoRoot, editRoot, stop}, false},
+			later{name + ", edit", []rootStep{todoRoot, stop, editRoot}, false})
+	}
+	for name, stop := range map[string]rootStep{"a person's close": {status: record.DoneStatus, closes: true, unverified: true}, "icebox": {status: "icebox"}, "triage": {status: "triage"}} {
+		laters = append(laters, later{name, []rootStep{todoRoot, stop}, false})
+	}
 	for _, known := range []struct {
 		name string
 		step rootStep
 	}{{"a park is known", parkRoot}, {"a verified close is known", verifiedClose}} {
-		for _, stop := range []struct {
-			name string
-			step rootStep
-			long bool
-		}{
-			{"park", parkRoot, true}, {"label removed", rootStep{unlabels: true}, true}, {"a verified close", verifiedClose, true},
-			{"a person's close", rootStep{status: record.DoneStatus, closes: true, unverified: true}, false},
-			{"icebox", rootStep{status: "icebox"}, false}, {"triage", rootStep{status: "triage"}, false},
-		} {
-			for shape, steps := range map[string][]rootStep{"todo, stop": {todoRoot, stop.step}, "todo, edit, stop": {todoRoot, editRoot, stop.step}, "todo, stop, edit": {todoRoot, stop.step, editRoot}} {
-				if len(steps) == 3 && !stop.long {
-					continue
-				}
-				for _, edit := range []rootEdit{renameOfAFreeRoot, stepLink, stepUnlink, stepMove} {
-					for _, order := range scheduleOrders(len(steps)) {
-						t.Run(fmt.Sprintf("%s/%s/%s/%s/%v", known.name, shape, stop.name, edit.name, order), func(t *testing.T) {
-							t.Parallel()
-							var want rootEnd
-							t.Run("in order", func(t *testing.T) {
-								r := newStepRig(t, edit)
-								r.knows(known.step)
-								r.knows(steps...)
-								want = r.finish()
-								if want.Ends == "runs" || want.Failing != "" || want.Slotted {
-									t.Fatalf("T8526|LATERSTOP|%s|%s|%s|%s|premise: read in order the root ends at %+v", known.name, shape, stop.name, edit.name, want)
-								}
-							})
-							kinds := []int{0, 1, 2, 3}
-							if len(order) == 3 {
-								kinds = []int{1, 3}
-							}
-							total := 1
-							for range order {
-								total *= len(kinds)
-							}
-							for n := range total {
-								t.Run(fmt.Sprint(n), func(t *testing.T) {
-									r := newStepRig(t, edit)
-									r.knows(known.step)
-									hints := r.storeAll(steps)
-									var said []string
-									for at, k := range order {
-										gap := n
-										for range at {
-											gap /= len(kinds)
-										}
-										said = append(said, r.gap(kinds[gap%len(kinds)]), fmt.Sprintf("event %d", hints[k].Revision))
-										r.owed = append(r.owed, r.once(hints[k])...)
-									}
-									got := r.finish()
-									if got.Ends != want.Ends || got.Slotted || got.Failing != "" || got.ClosedOnChecks != want.ClosedOnChecks || got.DispatchStatus != want.DispatchStatus {
-										t.Errorf("T8526|LATERSTOP|%s|%s|%s|%s|%s|starts %d|%+v|in order it ends at %+v", known.name, shape, stop.name, edit.name, strings.Join(said, ", "), r.starts(), got, want)
-									}
-								})
+		for _, after := range laters {
+			for _, edit := range []rootEdit{renameOfAFreeRoot, stepLink, stepUnlink, stepMove} {
+				for _, order := range scheduleOrders(len(after.steps)) {
+					head := fmt.Sprintf("%s|todo, %s|%s", known.name, after.name, edit.name)
+					t.Run(fmt.Sprintf("%s/%v", strings.ReplaceAll(head, "|", "/"), order), func(t *testing.T) {
+						t.Parallel()
+						var want rootEnd
+						t.Run("in order", func(t *testing.T) {
+							r := newStepRig(t, edit)
+							r.knows(known.step)
+							r.knows(after.steps...)
+							want = r.finish()
+							if (want.Ends == "runs") != after.runs || want.Failing != "" || want.Slotted != after.runs {
+								t.Fatalf("T8526|LATERSTOP|%s|premise: read in order the root ends at %+v", head, want)
 							}
 						})
-					}
+						if want.Ends == "" {
+							return
+						}
+						kinds := []int{0, 1, 2, 3}
+						if len(order) == 3 {
+							kinds = []int{1, 3}
+						}
+						total := 1
+						for range order {
+							total *= len(kinds)
+						}
+						for n := range total {
+							t.Run(fmt.Sprint(n), func(t *testing.T) {
+								r := newStepRig(t, edit)
+								r.knows(known.step)
+								serving, wrote := r.issue().Generation, r.progressWrites()
+								hints := r.storeAll(after.steps)
+								var last int64
+								if after.runs {
+									last = hints[len(hints)-1].Revision
+								}
+								var said []string
+								early, peak := "", wrote
+								for at, k := range order {
+									gap := n
+									for range at {
+										gap /= len(kinds)
+									}
+									said = append(said, r.gap(kinds[gap%len(kinds)]))
+									early += r.startHeld(serving, last)
+									r.owed = append(r.owed, r.once(hints[k])...)
+									said = append(said, fmt.Sprintf("event %d", hints[k].Revision))
+									early += r.startHeld(serving, last)
+									peak = max(peak, r.progressWrites())
+								}
+								r.admit()
+								peak = max(peak, r.progressWrites())
+								early += r.startHeld(serving, last)
+								got := r.finish()
+								line := fmt.Sprintf("%s|%s|starts %d|%+v|in order it ends at %+v", head, strings.Join(said, ", "), r.starts(), got, want)
+								if early != "" {
+									t.Errorf("T8526|EARLYSTART|%s|%s", early, line)
+								}
+								bad := got.Ends != want.Ends || got.Slotted != after.runs || after.runs && (got.ReadmittedSeq != want.ReadmittedSeq || got.Failing != "")
+								if got.Failing != "" || got.ClosedOnChecks != want.ClosedOnChecks || got.DispatchStatus != want.DispatchStatus {
+									t.Logf("T8526|LATERNOTE|%s", line)
+								}
+								if after.runs && !bad {
+									if err := r.startReadmittedArchitect(serving); err != nil {
+										bad, line = true, line+"|the start answers "+err.Error()
+									}
+								}
+								if bad {
+									t.Errorf("T8526|LATERSTOP|%s", line)
+								}
+								if left := r.progressWrites(); r.status == "todo" && !after.runs && peak > wrote {
+									t.Logf("T8526|PROGRESSWRITE|%s|queued %d left %d|%s", known.name+", then todo, "+after.name, peak-wrote, left-wrote, line)
+								}
+							})
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestT8526AnAdmissionPassInsideAWorkerPassStartsNothingBeforeALaterStop(t *testing.T) {
+	t.Parallel()
+	unlabel, relabel := rootStep{unlabels: true}, rootStep{labels: true}
+	for _, known := range []struct {
+		name string
+		step rootStep
+	}{{"a park is known", parkRoot}, {"a verified close is known", verifiedClose}} {
+		for _, after := range []struct {
+			name  string
+			steps []rootStep
+		}{
+			{"park", []rootStep{todoRoot, parkRoot}},
+			{"park, edit", []rootStep{todoRoot, parkRoot, editRoot}},
+			{"park, a session's todo", []rootStep{todoRoot, parkRoot, {status: "todo", session: "ses_other"}}},
+			{"label removed", []rootStep{todoRoot, unlabel}},
+			{"label removed, label", []rootStep{todoRoot, unlabel, relabel}},
+			{"a verified close", []rootStep{todoRoot, verifiedClose}},
+			{"a person's close", []rootStep{todoRoot, {status: record.DoneStatus, closes: true, unverified: true}}},
+			{"triage", []rootStep{todoRoot, {status: "triage"}}},
+		} {
+			for _, edit := range []rootEdit{renameOfAFreeRoot, stepLink, stepUnlink, stepMove} {
+				for _, variant := range []string{"in order", "a listing, in order", "a listing, newest first", "a listing and a pass, in order"} {
+					head := fmt.Sprintf("%s, then todo, %s|%s|%s", known.name, after.name, edit.name, variant)
+					t.Run(strings.ReplaceAll(head, "|", "/"), func(t *testing.T) {
+						t.Parallel()
+						for n := 1; ; n++ {
+							acted := false
+							t.Run(fmt.Sprint(n), func(t *testing.T) {
+								r := newStepRig(t, edit)
+								r.knows(known.step)
+								serving, wrote := r.issue().Generation, r.progressWrites()
+								hints := r.storeAll(after.steps)
+								if strings.HasPrefix(variant, "a listing") {
+									r.list(false)
+								}
+								if strings.Contains(variant, "a pass") {
+									r.admit()
+								}
+								if strings.HasSuffix(variant, "newest first") {
+									slices.Reverse(hints)
+								}
+								where, early, open, queued := "", "", false, 0
+								r.b.after = func(k int, name string) {
+									if k != n || acted {
+										return
+									}
+									acted, where = true, name
+									r.b.arm(false)
+									passed := make(chan struct{})
+									go func() {
+										defer close(passed)
+										if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("inside-%d", n), intake.OwedPass{Since: time.Now()}); err != nil {
+											t.Logf("T8526|INSIDEPASS|%s|%d|%s|%v", head, n, name, err)
+										}
+										drainFixtureRank(t, r.pool, r.w.admission, r.served, r.w.handlers...)
+										issue := r.issue()
+										open = r.slotted() && issue.StoppedBy == "" && issue.Readmitted() != nil
+										early = r.startHeld(serving, 0)
+										queued = r.progressWrites() - wrote
+									}()
+									select {
+									case <-passed:
+									case <-time.After(20 * time.Second):
+										t.Errorf("T8526|INSIDEBLOCKED|%s|%d|%s", head, n, name)
+									}
+								}
+								r.b.arm(true)
+								r.owed = append(r.owed, r.once(hints...)...)
+								r.b.arm(false)
+								if !acted {
+									return
+								}
+								got := r.finish()
+								left := r.progressWrites() - wrote
+								if open {
+									t.Logf("T8526|INSIDE|%s|%d|%s|Dispatch shows %s|queued %d left %d", head, n, where, r.status, queued, left)
+								}
+								if early != "" {
+									t.Errorf("T8526|INSIDESTART|%s|%d|%s|%s", head, n, where, early)
+								}
+								if got.Ends == "runs" || got.Slotted {
+									t.Errorf("T8526|INSIDEBAD|%s|%d|%s|slot inside %t|%+v", head, n, where, open, got)
+								}
+							})
+							if !acted {
+								return
+							}
+						}
+					})
 				}
 			}
 		}
