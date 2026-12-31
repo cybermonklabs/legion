@@ -782,6 +782,18 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
 	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+	if !historical && current && !retainedOutside {
+		teamIssue := a.TeamIssue
+		if teamIssue == "" {
+			teamIssue = write.Issue
+		}
+		switch err := core.RequireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, teamIssue); {
+		case errors.Is(err, core.ErrReportStale):
+			historical = true
+		case err != nil:
+			return nil, err
+		}
+	}
 	if !historical && !current {
 		return nil, core.ErrReportStale
 	}
