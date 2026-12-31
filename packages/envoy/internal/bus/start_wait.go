@@ -317,7 +317,7 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 	defer close(over)
 	open := 0
 	answeredWithin := func(ctx context.Context, newest int) (sentRead[T], bool) {
-		got, answered := firstAnswer(ctx, logger, answers, newest, &open)
+		got, answered := firstUsableAnswer(ctx, logger, answers, newest, &open)
 		if answered && !unanswered(got.err) && !refusedInReconnect(got.err) {
 			limit.answered(limit.clock.Now().Sub(got.sent))
 		}
@@ -432,7 +432,7 @@ func refusedInReconnect(err error) bool {
 	return errors.Is(Reconnecting(err), ErrReconnecting)
 }
 
-func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan sentRead[T], newest int, open *int) (sentRead[T], bool) {
+func firstUsableAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan sentRead[T], newest int, open *int) (sentRead[T], bool) {
 	for {
 		var got sentRead[T]
 		select {
