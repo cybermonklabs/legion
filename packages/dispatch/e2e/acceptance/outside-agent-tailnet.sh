@@ -92,13 +92,23 @@ fi
 work=''
 background=''
 peer_tmux=''
+added_person=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
+  local left='' listed=''
+  if [ -n "$added_person" ]; then
+    owner OUTSIDE_OWNER_REMOVE_COMMAND "$work/owner-remove" "$added_person" "$project" >/dev/null
+    listed=$(owner_lists "$added_person")
+    [ "$listed" = false ] || left=$added_person
+  fi
   [ -z "${control_credential:-}" ] ||
     browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
+  [ -n "$left" ] || return 0
+  say "REMOVE $left FROM $project'S ACCESS LIST BY HAND: this run added them, and after its removal the list does not read without them ($listed)"
+  exit 1
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -450,11 +460,11 @@ owner_by_browser() {
     return
     ;;
   esac
-  path="/api/v1/projects/$key/access"
+  path="/api/v2/projects/$key/access"
   printf '{}\n' >"$work/owner-body.json"
   case $name in
-    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/people/$address" "$out.json" "$work/owner-body.json") ;;
-    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/people/$address" "$out.json") ;;
+    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/persons/$address" "$out.json" "$work/owner-body.json") ;;
+    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/persons/$address" "$out.json") ;;
     OUTSIDE_OWNER_INVITE_COMMAND) status=$(browser POST "$path/people/$address/invitations" "$out.json" "$work/owner-body.json") ;;
     OUTSIDE_OWNER_LIST_COMMAND) status=$(browser GET "$path" "$out.json") ;;
     *)
@@ -536,6 +546,14 @@ if [ "$outside_gate" = browser ]; then
     [ -z "$problem" ] || link_problem="${link_problem:+$link_problem; }$problem"
   done
   [ -n "$link_problem" ] || [ -n "$work" ] || link_problem='mktemp -d made no scratch directory'
+  if [ -z "$link_problem" ]; then
+    listed=$(owner_lists "$person")
+    case $listed in
+      true) ;;
+      false) added_person=$person ;;
+      *) link_problem="$project's access list was not read before the add, so nobody was added ($listed)" ;;
+    esac
+  fi
   if [ -z "$link_problem" ]; then
     say "the owner puts $person on $project's access list and makes their link"
     added=$(owner OUTSIDE_OWNER_ADD_COMMAND "$work/owner-add" "$person" "$project")
@@ -875,7 +893,7 @@ listed_now() {
     printf 'the full member'"'"'s browser session was not read: %s' "$browser_problem"
     return
   fi
-  status=$(browser GET "/api/v1/projects/$project/access" "$work/access.json")
+  status=$(browser GET "/api/v2/projects/$project/access" "$work/access.json")
   answer=$(tr -d ' \n' <"$work/access.json" 2>/dev/null)
   case $status:$answer in
     200:*'"people":['*)
@@ -886,7 +904,7 @@ listed_now() {
         *) printf false ;;
       esac
       ;;
-    *) printf 'GET /api/v1/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
+    *) printf 'GET /api/v2/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
   esac
 }
 window_read() {
@@ -964,7 +982,11 @@ if [ -z "$t5_problem" ]; then
     removal_from=$(now)
     if [ "$outside_gate" = browser ]; then
       removed=$(owner OUTSIDE_OWNER_REMOVE_COMMAND "$work/t5.remove" "$person" "$project")
-      [ "$removed" = 0 ] || say "T5: the owner remove command exited $removed"
+      if [ "$removed" = 0 ]; then
+        added_person=''
+      else
+        say "T5: the owner remove command exited $removed"
+      fi
     elif [ -n "${OUTSIDE_OWNER_REMOVE_COMMAND:-}" ]; then
       set -f
       # shellcheck disable=SC2086 # a command line, split on blanks on purpose
