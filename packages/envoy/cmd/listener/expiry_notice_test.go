@@ -1148,6 +1148,7 @@ func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn,
 	url, clock := expiryURL(t), &stateClock{}
 	rig = expiryRigOn(t, newRelayRigUnownedOnAs(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax, nil,
 		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now)))
+	budgetsUntilTheDeadline(t, rig.deps)
 	rig.join(t, "ses_front_one_key")
 	standIn = rig.attach(t, answerDone)
 	var finished uint64
@@ -1167,7 +1168,6 @@ func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn,
 		}
 		return true
 	})
-	// By a clock that stays ahead the session's next entry has lapsed when it is written, and its relay ends at once.
 	clock.advance(-3 * session.GoneHorizon)
 	if _, err := rig.consumers.Info(testwait.Context(t), rig.sessionID); err != nil {
 		t.Fatalf("UNKNOWN: the consumer of %s after its entry lapsed: %v, want it standing", rig.sessionID, err)
@@ -1177,7 +1177,6 @@ func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn,
 
 func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
 	t.Helper()
-	// A purge would move the session's consumer with it.
 	info, err := r.harness.client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream's front: %v", err)
@@ -1187,6 +1186,13 @@ func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
 			t.Fatalf("remove the message at %d from the stream's front: %v", sequence, err)
 		}
 	}
+}
+
+func (r *expiryRig) comeBackBeforeItsRelay(t *testing.T, back expiryReturn) expiryAnswer {
+	t.Helper()
+	r.relays.setOwned(false)
+	defer r.relays.setOwned(true)
+	return r.comeBack(t, back)
 }
 
 func (r *expiryRig) comeBackBehindItsRelay(t *testing.T, back expiryReturn, held, reported func()) expiryAnswer {
@@ -1232,12 +1238,11 @@ func TestAFrontGapHasOneKeyOnTheAnswerAndOnTheFrameThatTellIt(t *testing.T) {
 	}{
 		{"a message waits at the registration", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (expiryAnswer, relayedFrame) {
 			rig.store(t, rig.inbox())
-			answer := rig.comeBack(t, back)
+			answer := rig.comeBackBeforeItsRelay(t, back)
 			return answer, standIn.receive(t, 1)[0]
 		}},
 		{"the next message comes after the answer", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (expiryAnswer, relayedFrame) {
-			answer := rig.comeBack(t, back)
-			rig.awaitStartJudged(t)
+			answer := rig.comeBackBeforeItsRelay(t, back)
 			rig.store(t, rig.inbox())
 			return answer, standIn.receive(t, 1)[0]
 		}},

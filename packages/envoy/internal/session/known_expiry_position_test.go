@@ -449,6 +449,11 @@ func TestAFrontGapIsToldUnderItsOwnKeyWithEachLossBehindIt(t *testing.T) {
 	if early.ConfirmedPosition(positionStream) != 9 || len(early.Reports) != 0 {
 		t.Fatalf("a front gap that was confirmed before its write is told again: %+v", early)
 	}
+	waits := KnownExpiry{Notices: []ExpiryKey{gone}}
+	waits.Confirm(gone)
+	if len(waits.Notices) != 0 {
+		t.Fatalf("a front gap that was confirmed while it waited still waits: %+v", waits)
+	}
 }
 
 func TestALossIsToldWhereTheRelayRestartsDuringTheJudgement(t *testing.T) {
@@ -544,9 +549,27 @@ func TestAFrontGapIsToldUnderTheKeyThatItsFrameHas(t *testing.T) {
 	}{
 		{"alone", func(*KnownExpiry) {}, gone},
 		{"with a loss behind it", func(e *KnownExpiry) { e.Lose(positionMail(3, positionAge)) }, gone},
+		{"with a loss after it", func(e *KnownExpiry) { e.Lose(positionMail(11, positionAge)) }, ExpiryReportKey(7)},
+		{"with a loss behind it that stands for one after it", func(e *KnownExpiry) {
+			e.Judged = ExpiryKey{StreamID: positionStream, Sequence: 11}
+			e.Lose(positionMail(3, positionAge))
+		}, ExpiryReportKey(7)},
 		{"beside the notice of a record that was replaced unread", func(e *KnownExpiry) {
 			e.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: 3})
 		}, ExpiryReportKey(7)},
+		{"after the session confirmed that notice alone", func(e *KnownExpiry) {
+			e.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: 3})
+			e.Report(anyExpiryAccess, ExpiryReportKey(4), time.Time{})
+			e.Confirm(ExpiryReportKey(4))
+			e.Answer(ExpiryKey{})
+		}, ExpiryReportKey(7)},
+		{"after the session confirmed that notice and a front gap beside it", func(e *KnownExpiry) {
+			e.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: 3})
+			e.Notice(ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: 5})
+			e.Report(anyExpiryAccess, ExpiryReportKey(4), time.Time{})
+			e.Confirm(ExpiryReportKey(4))
+			e.Answer(ExpiryKey{})
+		}, gone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -925,5 +948,75 @@ func TestOneNoticeEndsWhatLiesBeforeTheConsumersStart(t *testing.T) {
 				t.Fatalf("the record owes %+v, want the message after the consumer's start", e.Owed)
 			}
 		})
+	}
+}
+
+func TestALaterLossHasNoKeyThatTheSessionHasConfirmed(t *testing.T) {
+	t.Parallel()
+	front := func(sequence uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+	}
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T) *KnownExpiry
+	}{
+		{"the session confirmed the front gap of a frame whose report the record never got", func(t *testing.T) *KnownExpiry {
+			e := &KnownExpiry{StreamID: positionStream}
+			e.Notice(front(5))
+			told, _ := e.Report(anyExpiryAccess, ExpiryReportKey(1), time.Time{})
+			if told == nil {
+				t.Fatal("UNKNOWN: the first front gap is not told")
+			}
+			e.Confirm(told.Key)
+			e.Notice(front(9))
+			if waits, _ := e.Report(anyExpiryAccess, ExpiryReportKey(2), time.Time{}); waits != nil {
+				t.Fatalf("UNKNOWN: the second front gap is told at once: %+v", waits)
+			}
+			e.Confirm(front(9))
+			return e
+		}},
+		{"the session confirmed the front gap before its record was replaced unread", func(t *testing.T) *KnownExpiry {
+			e := (&KnownExpiry{StreamID: positionStream}).replacedUnread(3)
+			told, _ := e.Report(anyExpiryAccess, ExpiryReportKey(4), time.Time{})
+			if told == nil {
+				t.Fatal("UNKNOWN: the replaced record is not told")
+			}
+			e.Confirm(told.Key)
+			e.Notice(front(9))
+			if waits, _ := e.Report(anyExpiryAccess, ExpiryReportKey(5), time.Time{}); waits != nil {
+				t.Fatalf("UNKNOWN: the front gap is told at once: %+v", waits)
+			}
+			return e
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := row.start(t)
+			e.Answer(ExpiryKey{})
+			e.Lose(positionMail(11, positionAge))
+			report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(7), time.Time{})
+			if report == nil || !fresh || !slices.Contains(report.Losses, positionMail(11, positionAge).Key()) {
+				t.Fatalf("UNKNOWN: the later loss of 11 is told by %+v (new: %t)", report, fresh)
+			}
+			if report.Key == front(9) {
+				t.Errorf("the later loss of 11 is told under %+v, which the session has confirmed: its client shows nothing, and its next confirmation clears the loss", report.Key)
+			}
+		})
+	}
+}
+
+func TestAFrameStandsForItsGapAloneWhereTheRecordWasReplacedUnread(t *testing.T) {
+	t.Parallel()
+	gone := ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: 9}
+	e := (&KnownExpiry{StreamID: positionStream}).replacedUnread(3)
+	e.Lose(positionMail(4, positionAge))
+	e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+	if report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(7), time.Time{}); report == nil || fresh || report.Key != gone {
+		t.Fatalf("beside the frame that carries the front gap the session is told %+v (new: %t), want the notice under %+v", report, fresh, gone)
+	}
+	e.Confirm(gone)
+	report, _ := e.Report(anyExpiryAccess, ExpiryReportKey(8), time.Time{})
+	if report == nil || report.Key == gone || !slices.Equal(report.Notices, []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 3}}) || len(report.Losses) != 1 {
+		t.Fatalf("the session can have seen the front gap before its record was replaced, and is then told %+v, want the replaced record and the loss under another key", report)
 	}
 }
