@@ -367,7 +367,7 @@ func TestPullFreeTesterCannotSettleOnAnUnattestedPrerequisite(t *testing.T) {
 	}
 }
 
-func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string) (testserver.TaskSettlementFixture, report.Receipt) {
+func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string, localPull bool) (testserver.TaskSettlementFixture, report.Receipt) {
 	t.Helper()
 	const otherRepository = "acme/other"
 	f := testserver.NewTaskSettlementFixture(t)
@@ -386,9 +386,16 @@ func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string) (te
 			TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
 			Repository: input.repository, Revision: input.head, ReadinessRevision: f.LaunchRevision(t, attempt),
 		}
+		if localPull && input.task == "local" {
+			binding.PullRequest = apitest.SettlementPull
+		}
 		apitest.WantStatus(t, "confirm "+input.task+" in its own repository",
 			f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding), http.StatusOK)
-		f.ReportFor(t, attempt, binding.BindingID, worker, report.Facts{Summary: "Produced " + input.task, Commit: input.head, Body: "{}"})
+		facts := report.Facts{Summary: "Produced " + input.task, Commit: input.head, Body: "{}"}
+		if localPull && input.task == "local" {
+			facts.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+		}
+		f.ReportFor(t, attempt, binding.BindingID, worker, facts)
 	}
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-scoped-tester")
@@ -406,20 +413,37 @@ func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string) (te
 	}
 	receipt := f.ReportFor(t, attempt, binding, worker,
 		report.Facts{Summary: "Tested the local revision", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *delivery.NewCheckStateAtForTest(
-		delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+	proof := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	if localPull {
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	} else {
+		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+			Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, Checks: []string{"proof"},
+			States: []delivery.CheckStateAtForTest{proof},
+		})
+		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
+				Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set},
+			})); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return f, receipt
 }
 
 func TestPullFreeTesterSettlesWithinTheBoundRepository(t *testing.T) {
-	for _, priorPass := range []bool{false, true} {
-		name := "pending receipt"
-		if priorPass {
-			name = "previously saved pass"
-		}
-		t.Run(name, func(t *testing.T) {
-			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"local", "remote"})
-			if priorPass {
+	for _, tc := range []struct {
+		name                 string
+		localPull, priorPass bool
+	}{
+		{name: "pull checks settle the pending receipt", localPull: true},
+		{name: "pull checks keep the previously saved pass", localPull: true, priorPass: true},
+		{name: "revision checks settle the pending receipt"},
+		{name: "revision checks keep the previously saved pass", priorPass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"local", "remote"}, tc.localPull)
+			if tc.priorPass {
 				apitest.SeedExec(t, f.Database, "restore the original tester receipt already passed before deployment", `
 					update workflow_run_reports set task_decision = 'pass',
 						check_serial = (select serial from check_state_serials where issue_key = $1)
@@ -436,7 +460,7 @@ func TestPullFreeTesterSettlesWithinTheBoundRepository(t *testing.T) {
 }
 
 func TestPullFreeTesterNeedsAnAttestedProducerInTheBoundRepository(t *testing.T) {
-	f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"remote"})
+	f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"remote"}, false)
 	got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
 	if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands {
 		t.Fatalf("receipt %s has decision %q and pass standing %t, want waiting for an attested producer here",
