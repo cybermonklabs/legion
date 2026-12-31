@@ -207,7 +207,8 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
   const page = await context.newPage();
   const traffic = watchApiRequests(page);
   const architecture = "/projects/CORE/architecture";
-  const treePath = `/api/v1${architecture}`;
+  const treePath = `/api/v2${architecture}`;
+  const sourcesPath = `/api/v1${architecture}-sources`;
   const architectureReads = () =>
     traffic.requests
       .filter(({ method, path }) => method === "GET" && /\/architecture(?:[-/?]|$)/.test(path))
@@ -229,7 +230,7 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     const openingReads = architectureReads();
     expect(openingReads, "the page fetches the Architecture tree").toContain(treePath);
     expect(
-      openingReads.filter((path) => path !== treePath && path !== `${treePath}-sources`),
+      openingReads.filter((path) => path !== treePath && path !== sourcesPath),
       "opening the diagram needs only existing Architecture reads"
     ).toEqual([]);
 

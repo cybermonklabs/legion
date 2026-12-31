@@ -3617,6 +3617,7 @@ test.each(["answered", "cancelled while it is out"] as const)(
     const view = renderIssuePage("/issues/CORE-1/spec");
     const opener = () =>
       within(screen.getByTestId("issue-tabs")).getByRole<HTMLButtonElement>("button", {
+        hidden: true,
         name: /^(?:Name version|Naming version…)$/,
       });
     try {
