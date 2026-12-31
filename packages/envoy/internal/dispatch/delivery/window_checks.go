@@ -583,17 +583,29 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 
 // commitWindowObservation commits tx, an observation's transaction, which holds the head's checks
 // row locked, after then, where one is given, runs in it, so a row then locks is locked after the
-// checks row. A then that fails ends the whole write uncommitted: then drops a stored readiness
-// observation that the write makes stale (invalidateBehindReadiness), so the write must not commit
-// without it.
+// checks row. A then that fails ends the whole write uncommitted, unless its error is a
+// windowObservationKept: then drops a stored readiness observation that the write makes stale
+// (invalidateBehindReadiness), and the write must not commit without that drop, but a later step
+// of then that fails (answerWindowChecks clearing the reasons the checks were left unread) leaves
+// the observation in place, so the write commits and answers that step's error.
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
 	if then != nil {
 		if err := then(tx); err != nil {
-			return err
+			if !errors.As(err, new(windowObservationKept)) {
+				return err
+			}
+			return errors.Join(err, tx.Commit(ctx))
 		}
 	}
 	return tx.Commit(ctx)
 }
+
+// windowObservationKept is the error of a step of an observation's then that the write commits
+// without (commitWindowObservation).
+type windowObservationKept struct{ err error }
+
+func (k windowObservationKept) Error() string { return k.err.Error() }
+func (k windowObservationKept) Unwrap() error { return k.err }
 
 func windowViewsEqual(a, b windowSettlement) bool {
 	left, errA := json.Marshal(a)

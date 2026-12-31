@@ -7,9 +7,9 @@ body: |-
   until a later readiness read. Such a route now writes its record only together with that
   removal: where the removal fails, it writes nothing, and it waits for a readiness census that
   is storing an observation of the same pull request.
-  A facts row that a checks route, a review delivery or the readiness census adds for a pull
-  request the window has not read yet now holds the pull request's state unread, and it no longer
-  stops a read that began before it from writing.
+  A facts row that such a checks route or the readiness census adds for a pull request the window
+  has not read yet now holds the pull request's state unread, and it no longer stops a read that
+  began before it from writing.
   GitHub's error at one pull request's stack in the readiness census now leaves only that pull
   request's stack unread. Before, it stopped the census, so the pull requests on that page and on
   later pages got no new observation from it. An error path whose node index is not a whole

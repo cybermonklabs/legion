@@ -428,8 +428,8 @@ type windowCheckRecords struct {
 // or a newer one, and the newest required status of each context that records hold, or a newer
 // one. A required run of an App the rules pin to another App, and a status of a context the rules
 // pin to an App, count for nothing. Where both records hold a status of a context that GitHub
-// created at the same time, GitHub orders the two by an id that the records drop, so checks may
-// show the state of either.
+// created at the same time, the event view's status is the newest: the event store orders such
+// statuses by GitHub's id (cievidence), which the legacy record does not keep.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, records windowCheckRecords) bool {
 	if checks == nil || rules == nil {
 		return true
@@ -453,32 +453,24 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			return false
 		}
 	}
-	type newest struct {
-		at     time.Time
-		states []string
-	}
-	required := map[string]*newest{}
+	required := map[string]windowRecordStatus{}
 	for _, s := range statuses {
 		if !slices.Contains(rules.Required, s.context) || len(rules.Checks.CheckApps[s.context]) > 0 {
 			continue
 		}
-		switch held := required[s.context]; {
-		case held == nil || s.at.After(held.at):
-			required[s.context] = &newest{at: s.at, states: []string{s.state}}
-		case s.at.Equal(held.at):
-			held.states = append(held.states, s.state)
+		if held, ok := required[s.context]; !ok || s.at.After(held.at) || s.at.Equal(held.at) && s.view && !held.view {
+			required[s.context] = s
 		}
 	}
-	for name, s := range required {
+	for _, s := range required {
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			if g.Name != name || g.Run != 0 {
+			if g.Name != s.context || g.Run != 0 {
 				return false
 			}
-			shown := slices.ContainsFunc(s.states, func(state string) bool { return strings.EqualFold(g.State, state) })
 			if s.at.IsZero() {
-				return shown
+				return strings.EqualFold(g.State, s.state)
 			}
-			return g.At.After(s.at) || g.At.Equal(s.at) && shown
+			return g.At.After(s.at) || g.At.Equal(s.at) && strings.EqualFold(g.State, s.state)
 		}) {
 			return false
 		}
@@ -487,10 +479,12 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 }
 
 // windowRecordStatus is a commit status that a stored record of a head's checks holds: its
-// context, its state and the time GitHub created it (zero where the record holds none).
+// context, its state, the time GitHub created it (zero where the record holds none) and whether
+// the event view holds it (else the legacy record does).
 type windowRecordStatus struct {
 	context, state string
 	at             time.Time
+	view           bool
 }
 
 func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordStatus, error) {
@@ -520,7 +514,7 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 			runs = append(runs, ref)
 		}
 		for _, status := range held.Statuses {
-			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt})
+			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt, view: true})
 		}
 	}
 	return runs, statuses, nil

@@ -1694,13 +1694,22 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 }
 
 // answerWindowChecks finishes a read of the window's checks of repo's pull request number at head:
-// it clears the reasons the checks were left unread and drops a stored GitHub readiness
-// observation's head checks that the read shows are behind (invalidateBehindReadiness).
+// it drops a stored GitHub readiness observation's head checks that the read shows are behind
+// (invalidateBehindReadiness), which the read's write needs, and then, in a savepoint, clears the
+// reasons the checks were left unread. Where the clearing fails, the read's observation stays and
+// the read answers the failure (windowObservationKept).
 func answerWindowChecks(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, head string, legacy bool) error {
-	if _, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil); err != nil {
+	if err := invalidateBehindReadiness(ctx, tx, repo.full, number, head); err != nil {
 		return err
 	}
-	return invalidateBehindReadiness(ctx, tx, repo.full, number, head)
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := savepoint.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil); err != nil {
+		return windowObservationKept{errors.Join(err, savepoint.Rollback(ctx))}
+	}
+	return savepoint.Commit(ctx)
 }
 
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) (bool, error) {
