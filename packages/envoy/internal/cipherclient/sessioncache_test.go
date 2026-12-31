@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -336,6 +337,79 @@ func TestSessionCredentialTokenFileIsReadOnEveryRequestAndNeverCached(t *testing
 	}
 	if len(directoryNames(t, runDir)) != 0 {
 		t.Error("the runtime cache was used for a token file")
+	}
+}
+
+//nolint:paralleltest // the fixture uses HTTPClient.
+func TestSessionCacheAuditRuntimeTokenFileReplaysOnce(t *testing.T) {
+	const target = "https://example.test"
+	const inactive = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
+	for _, tc := range []struct {
+		name, mediaType, answer string
+		wantRequests            int
+	}{
+		{"inactive", "application/json", inactive, 2},
+		{"wrong media type", "text/plain", inactive, 1},
+		{"duplicate code", "application/json", `{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}`, 1},
+		{"duplicate nested member", "application/json", `{"code":"BROKER_TOKEN_NOT_ACTIVE","details":{"x":1,"x":2}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTradeFixture(t, filepath.Join(dir, "key.pem"), credentialPEM(t, testKey(t)))
+			path := filepath.Join(dir, "credential.json")
+			env := map[string]string{
+				"AGENT_SECRETS_MACHINE_IDENTITY": "token-file", "AGENT_SECRETS_SESSION": "token-file-session",
+				"AGENT_SECRETS_KEY_DIR": dir, "CIPHER_TOKEN_FILE": path, "XDG_RUNTIME_DIR": privateRuntimeFixture(t),
+			}
+			writeToken := func(value string) {
+				t.Helper()
+				data, err := json.Marshal(map[string]any{
+					"access_token": value, "token_type": "DPoP", "expires_at": time.Now().Add(time.Hour), "session": "token-file-session",
+				})
+				if err != nil {
+					t.Fatal("marshal token-file fixture")
+				}
+				writeTradeFixture(t, path, data)
+			}
+			writeToken("file-example-one")
+			c, err := NewSessionCredential(SessionCredentialConfig{Getenv: getenvOf(env), Origin: target})
+			if err != nil {
+				t.Fatal("construct token-file credential")
+			}
+			var presented []string
+			rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				presented = append(presented, r.Header.Get("Authorization"))
+				if len(presented) == 1 {
+					writeToken("file-example-two")
+				}
+				return &http.Response{
+					StatusCode: 401, Header: http.Header{"Content-Type": {tc.mediaType}},
+					Body: io.NopCloser(strings.NewReader(tc.answer)),
+				}, nil
+			}))
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target+"/service", nil)
+			if err != nil {
+				t.Fatal("construct service request")
+			}
+			resp, err := rt.RoundTrip(r)
+			if err != nil {
+				t.Fatal("send token-file request")
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != 401 || string(body) != tc.answer {
+				t.Error("service's final response was not preserved")
+			}
+			if len(presented) != tc.wantRequests {
+				t.Errorf("got %d sends, want %d", len(presented), tc.wantRequests)
+			}
+			if len(presented) == 0 || presented[0] != "DPoP file-example-one" || len(presented) == 2 && presented[1] != "DPoP file-example-two" {
+				t.Error("the send did not use the token currently in the file")
+			}
+			if got := directoryNames(t, env["XDG_RUNTIME_DIR"]); len(got) != 0 {
+				t.Error("the runtime token-file path wrote to the shared cache")
+			}
+		})
 	}
 }
 

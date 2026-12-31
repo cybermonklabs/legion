@@ -27,6 +27,7 @@ go_test(
     size = "small",
     srcs = [
         "main_test.go",
+        "session_cache_rig_test.go",
         "session_command_test.go",
         "session_rig_test.go",
     ],
