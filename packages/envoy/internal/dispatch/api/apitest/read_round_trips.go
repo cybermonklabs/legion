@@ -36,6 +36,7 @@ type ReadStage []string
 
 var (
 	SightGateStages = []ReadStage{{"access.VisibleProjectsSQL"}}
+	SeenAgentsStage = ReadStage{"access.RosterSessionsSQL"}
 )
 
 var (

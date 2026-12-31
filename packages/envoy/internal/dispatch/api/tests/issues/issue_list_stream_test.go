@@ -208,7 +208,7 @@ func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
 		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_issue_list_stream_test, " +
-			"api_norace_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
+			"issue_list_scale_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
 }
 
@@ -3167,6 +3167,9 @@ func issueStreamSizesOver(issues int) []issueStreamSizes {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make AccessTree's projects public, as main's text answers every issue: %v", err)
+	}
 	attachStreamCorpusComponents(t, database)
 	fillStreamedIssueFields(t, database)
 

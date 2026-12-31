@@ -9,57 +9,67 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestBeforeCommitHooksKeepOnlyReleasedSavepoints(t *testing.T) {
+func TestSetBeforeCommitSeesTheFinalStateAfterSavepoints(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_before_commit")
 	failed := errors.New("rollback the savepoint")
-	var order []string
-	hook := func(name string) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			order = append(order, name)
-			_, err := tx.Exec(ctx, "insert into statement_probe values ($1)", len(order))
+	insert := func(ctx context.Context, tx Tx, id int) error {
+		_, err := tx.Exec(ctx, Write("insert into statement_probe values ($1)", id))
+		return err
+	}
+	var seen [][]int
+	pool.SetBeforeCommit(func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "select id from statement_probe order by id")
+		if err != nil {
 			return err
 		}
-	}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			return err
+		}
+		seen = append(seen, ids)
+		_, err = tx.Exec(ctx, "insert into statement_probe values (5)")
+		return err
+	})
 	err := pool.Write(t.Context(), func(ctx context.Context, tx Tx) error {
-		BeforeCommit(ctx, hook("first"))
-		if err := tx.Savepoint(ctx, func(ctx context.Context, _ Tx) error {
-			BeforeCommit(ctx, hook("rolled back"))
+		if err := insert(ctx, tx, 1); err != nil {
+			return err
+		}
+		if err := tx.Savepoint(ctx, func(ctx context.Context, tx Tx) error {
+			if err := insert(ctx, tx, 2); err != nil {
+				return err
+			}
 			return failed
 		}); !errors.Is(err, failed) {
 			return errors.New("the savepoint did not return its rollback")
 		}
-		if err := tx.Savepoint(ctx, func(ctx context.Context, _ Tx) error {
-			BeforeCommit(ctx, hook("released"))
-			return nil
-		}); err != nil {
+		if err := tx.Savepoint(ctx, func(ctx context.Context, tx Tx) error { return insert(ctx, tx, 3) }); err != nil {
 			return err
 		}
-		BeforeCommit(ctx, hook("last"))
-		return nil
+		return insert(ctx, tx, 4)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(order, []string{"first", "released", "last"}) {
-		t.Fatalf("before-commit hooks = %v", order)
+	if len(seen) != 1 || !slices.Equal(seen[0], []int{1, 3, 4}) {
+		t.Fatalf("the before-commit hook's runs saw the rows %v, want one run that saw [1 3 4]", seen)
 	}
-	if got := probeRows(t, pool); got != 3 {
-		t.Fatalf("committed rows = %d, want 3", got)
+	if got := probeRows(t, pool); got != 4 {
+		t.Fatalf("committed rows = %d, want the 3 the hook saw and its own", got)
 	}
 }
 
-func TestBeforeCommitFailureRollsBackTheBodyAndCommitHooks(t *testing.T) {
+func TestSetBeforeCommitFailureRollsBackTheBodyAndCommitHooks(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_before_failure")
 	failed := errors.New("refuse final publication")
 	committed := false
+	pool.SetBeforeCommit(func(context.Context, pgx.Tx) error { return failed })
 	err := pool.Write(t.Context(), func(ctx context.Context, tx Tx) error {
 		if _, err := tx.Exec(ctx, Write("insert into statement_probe values (1)")); err != nil {
 			return err
 		}
 		OnCommit(ctx, func() { committed = true })
-		BeforeCommit(ctx, func(context.Context, pgx.Tx) error { return failed })
 		return nil
 	})
 	if !errors.Is(err, failed) || committed {

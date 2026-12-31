@@ -2089,8 +2089,16 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		token  continuation.Token
 		total  int
 	}
+	// unchanged is the fingerprint the last refusal ended on, in the subtest unchangedIn. The next
+	// refusal of that subtest starts from it, so the stretch from one refusal to the next must write
+	// nothing too, and a refusal takes one fingerprint where it took two. Each step that writes, or
+	// sends a request that may write, sets it to nil, and the next refusal then takes a fingerprint of
+	// its own first.
+	var unchanged map[string]string
+	var unchangedIn string
 	firstPage := func(t *testing.T, login, path, query string) continued {
 		t.Helper()
+		unchanged = nil
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?"+query+"&continuation=true", nil, login)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("the first page of %s?%s: status=%d body=%s", path, query, resp.Code, resp.Body.String())
@@ -2105,10 +2113,14 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	refused := func(t *testing.T, row int, label, login, target string, status int, code apicode.Code) {
 		t.Helper()
 		label = fmt.Sprintf("row %d, %s", row, label)
-		before := apitest.DatabaseFingerprint(t, database)
+		before := unchanged
+		if before == nil || unchangedIn != t.Name() {
+			before = apitest.DatabaseFingerprint(t, database)
+		}
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 		requireListRefusal(t, label, resp, status, code)
-		apitest.AssertUnchanged(t, label, before, apitest.DatabaseFingerprint(t, database))
+		unchanged, unchangedIn = apitest.DatabaseFingerprint(t, database), t.Name()
+		apitest.AssertUnchanged(t, label, before, unchanged)
 		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, apitest.ResponseCode(t, resp))
 	}
 	lists := map[string]continued{}
@@ -2151,6 +2163,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	})
 
 	t.Run("row 4: changed_after with continuation=false reads its cursor page", func(t *testing.T) {
+		unchanged = nil
 		read := apitest.UnderTheSharedWait(t, "a changed_after read beside continuation=false", handler)
 		for _, route := range routes {
 			before := continuationTablesDigest(t, database)
@@ -2213,6 +2226,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
 			apitest.ExpireContinuation(t, database, list.token.ID)
 			api.MaintenancePassForTest(ctx, database.Pool)
+			unchanged = nil
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issue_continuations where id = $1::uuid),
@@ -2334,6 +2348,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 				{"one key too many", strings.Join(named, "&"), apicode.InvalidQuery},
 			} {
 				first := apitest.DispatchRequest(t, handler, http.MethodGet, route.path+"?"+filter.query, nil, member)
+				unchanged = nil
 				if code := apitest.ResponseCode(t, first); first.Code != http.StatusBadRequest || code != filter.code.Name() {
 					t.Errorf("control: %s on %s without a token answers %d %s, want 400 %s", filter.label, route.name, first.Code, code, filter.code.Name())
 				}
@@ -2345,6 +2360,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	})
 
 	t.Run("row 17: continuation=true beside a page_token reads as the same page without it", func(t *testing.T) {
+		unchanged = nil
 		for _, route := range routes {
 			list := lists[route.path]
 			before := continuationTablesDigest(t, database)
@@ -2406,6 +2422,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("take %s off %s's access list: %v (%d rows)", member, corpus.PrivateProject, err, tag.RowsAffected())
 		}
+		unchanged = nil
 		lost, lostTarget = token, thirdTarget
 		refused(t, 15, "the page the reader reads next", member, thirdTarget, http.StatusGone, apicode.PageTokenExpired)
 		refused(t, 15, fmt.Sprintf("a page at place %d that holds none of %s's issues", elsewhere, corpus.PrivateProject), member,
@@ -2417,6 +2434,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	}
 
 	t.Run("row 16: after a 410 a new first page keeps a new continuation", func(t *testing.T) {
+		unchanged = nil
 		for _, route := range routes {
 			gone, goneTarget := lost, lostTarget
 			if route.path != issuesPath {

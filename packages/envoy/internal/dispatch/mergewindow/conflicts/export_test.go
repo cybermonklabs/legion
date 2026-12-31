@@ -2,7 +2,10 @@ package conflicts
 
 import (
 	"context"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"syscall"
 	"testing"
@@ -11,7 +14,45 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-var StartRelayWithin = startRelay
+type RelaySettings struct {
+	Hello, Connect, Answer time.Duration
+	Dial                   func(ctx context.Context, network, address string) (net.Conn, error)
+	Log                    *slog.Logger
+}
+
+func (s RelaySettings) settings() relaySettings {
+	settings := relaySettings{helloBound: s.Hello, connectBound: s.Connect, answerBound: s.Answer, dial: s.Dial, log: s.Log}
+	if settings.dial == nil {
+		settings.dial = new(net.Dialer).DialContext
+	}
+	if settings.log == nil {
+		settings.log = slog.New(slog.DiscardHandler)
+	}
+	return settings
+}
+
+type TestRelay struct {
+	URL     string
+	Stopped <-chan error
+	Close   func() error
+	Break   func() error
+}
+
+func StartRelayWithin(origin string, s RelaySettings) (TestRelay, error) {
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return TestRelay{}, err
+	}
+	r, err := startRelay(parsed, s.settings())
+	if err != nil {
+		return TestRelay{}, err
+	}
+	return TestRelay{URL: r.url, Stopped: r.stopped, Close: r.close, Break: r.listener.Close}, nil
+}
+
+func ReachOriginThroughRelayWithin(h http.Handler, s RelaySettings) (stop func() error, stopped <-chan error, err error) {
+	return reachOriginThroughRelay(h, s.settings())
+}
 
 func SetGitVolumeStat(h http.Handler, statfs func(string, *syscall.Statfs_t) error) {
 	worker := h.(*handler)

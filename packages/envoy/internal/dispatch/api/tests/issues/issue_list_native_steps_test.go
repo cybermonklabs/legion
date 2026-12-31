@@ -5,6 +5,7 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -666,6 +667,113 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 	}
 }
 
+// For each reader, the steps that an issue list gives of an issue are the ones that the issue's own
+// page gives the same reader. A positional record that a daemon of a project the reader does not see
+// wrote neither hides the native run that shares its id nor counts, and a record that the reader
+// sees still stands in for its native twin.
+func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, apitest.GraphTask("work"), apitest.GraphTask("check"))
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	const (
+		hiddenTwinWorker  = "native-worker-beside-a-private-record"
+		visibleTwinWorker = "native-worker-beside-a-visible-record"
+		privateRecord     = "private-record-of-the-work-run"
+		privateSibling    = "private-sibling-record"
+		ownRecord         = "own-record-of-the-check-run"
+		publicSibling     = "public-sibling-record"
+	)
+	workTeam, checkTeam := uuid.NewString(), uuid.NewString()
+	work := rig.Take(t, "work", workTeam)
+	rig.Confirm(t, work, workTeam, rig.Worker(t, hiddenTwinWorker))
+	check := rig.Take(t, "check", checkTeam)
+	rig.Confirm(t, check, checkTeam, rig.Worker(t, visibleTwinWorker))
+	privateSiblingRun, publicSiblingRun := uuid.NewString(), uuid.NewString()
+	for _, step := range []struct{ id, task, session string }{
+		{work, "work", privateRecord},
+		{privateSiblingRun, "work", privateSibling},
+		{check, "check", ownRecord},
+		{publicSiblingRun, "check", publicSibling},
+	} {
+		apitest.WantStatus(t, "store "+step.session, rig.Call(t, http.MethodPut, "/steps/"+step.id, rig.Daemon, map[string]any{
+			"task": step.task, "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+			"started_at": apitest.StepStart, "session": step.session,
+		}), http.StatusOK)
+	}
+	apitest.SeedExec(t, rig.Database, "retain the records of the foreign daemon",
+		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
+		[]string{work, privateSiblingRun})
+	apitest.SeedExec(t, rig.Database, "make the foreign project private", `update projects set visibility = 'private' where key = 'HID'`)
+
+	normalized := func(t *testing.T, raw json.RawMessage) (string, model.StepRecord) {
+		t.Helper()
+		var fields any
+		var record model.StepRecord
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &record); err != nil {
+			t.Fatal(err)
+		}
+		return apitest.AsJSON(t, fields), record
+	}
+	lists := []string{"/api/v2/issues", "/api/v2/projects/" + core.LegionProjectOfForTest(rig.Issue.Key) + "/issues"}
+	for _, reader := range []struct {
+		login string
+		want  map[string]string
+	}{
+		{"alice", map[string]string{work: privateRecord, privateSiblingRun: privateSibling, check: ownRecord, publicSiblingRun: publicSibling}},
+		{"bob", map[string]string{work: hiddenTwinWorker, check: ownRecord, publicSiblingRun: publicSibling}},
+	} {
+		t.Run(reader.login, func(t *testing.T) {
+			read := apitest.WantStatus(t, "read the issue's steps as "+reader.login, apitest.DispatchRequest(t, rig.Handler,
+				http.MethodGet, "/api/v1/issues/"+rig.Issue.Key+"/steps", nil, reader.login), http.StatusOK)
+			var issuePage struct {
+				Tasks []struct {
+					Steps []json.RawMessage `json:"steps"`
+				} `json:"tasks"`
+			}
+			if err := json.Unmarshal(read.Body.Bytes(), &issuePage); err != nil {
+				t.Fatal(err)
+			}
+			var page []string
+			sessions := map[string]string{}
+			for _, task := range issuePage.Tasks {
+				for _, raw := range task.Steps {
+					fields, record := normalized(t, raw)
+					page = append(page, fields)
+					sessions[record.ID] = record.Session
+				}
+			}
+			if !maps.Equal(sessions, reader.want) {
+				t.Errorf("the issue page gives %s the runs and sessions %v, want %v", reader.login, sessions, reader.want)
+			}
+			for _, path := range lists {
+				target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()
+				response := apitest.WantStatus(t, reader.login+" "+target, apitest.DispatchRequest(t, rig.Handler,
+					http.MethodGet, target, nil, reader.login), http.StatusOK)
+				listed := apitest.DecodeBody[core.LogPage[includedStepsRow]](t, response)
+				if len(listed.Items) != 1 || listed.Items[0].Key != rig.Issue.Key || listed.Items[0].Steps == nil || listed.Items[0].StepCount == nil {
+					t.Fatalf("%s %s did not return the issue with steps and step_count: %s", reader.login, path, response.Body)
+				}
+				var steps []string
+				for _, raw := range *listed.Items[0].Steps {
+					fields, _ := normalized(t, raw)
+					steps = append(steps, fields)
+				}
+				if count := *listed.Items[0].StepCount; count != len(page) {
+					t.Errorf("%s %s counts %d steps, want the issue page's %d", reader.login, path, count, len(page))
+				}
+				if !slices.Equal(steps, page) {
+					t.Errorf("%s %s lists the steps\n%s\nwant the issue page's\n%s", reader.login, path,
+						strings.Join(steps, "\n"), strings.Join(page, "\n"))
+				}
+			}
+		})
+	}
+}
+
 type nativeStepViewerReadKey struct{}
 
 type nativeStepViewerRead struct{ apitest.AfterTheViewerRead }
@@ -680,6 +788,46 @@ func (h *nativeStepViewerRead) TraceQueryStart(ctx context.Context, conn *pgx.Co
 func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T) {
 	t.Parallel()
 	checkNativeStepGrantRevocation(t, false)
+}
+
+func TestIssueStepsKeepNativeRunWhenItsPositionalRecordBecomesPrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	team := uuid.NewString()
+	run := rig.Take(t, "work", team)
+	const nativeSession = "visible-native-worker"
+	const positionalSession = "private-positional-worker"
+	rig.Confirm(t, run, team, rig.Worker(t, nativeSession))
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	apitest.SeedExec(t, rig.Database, "make the foreign project's records private",
+		`update projects set visibility = 'private' where key = 'HID'`)
+	apitest.WantStatus(t, "store the positional record", rig.Call(t, http.MethodPut, "/steps/"+run, rig.Daemon, map[string]any{
+		"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+		"started_at": apitest.StepStart, "session": positionalSession,
+	}), http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "retain a positional record made by the foreign daemon",
+		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, run)
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/issues/" + rig.Issue.Key + "/steps"
+			for _, test := range []struct{ login, session string }{{"alice", positionalSession}, {"bob", nativeSession}} {
+				response := apitest.WantStatus(t, "read steps as "+test.login, apitest.DispatchRequest(t, rig.Handler,
+					http.MethodGet, path, nil, test.login), http.StatusOK)
+				var records []model.StepRecord
+				if version == "v1" {
+					records = core.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
+				} else {
+					page := apitest.DecodeBody[core.LogPage[model.StepRecord]](t, response)
+					records = page.Items
+				}
+				if len(records) != 1 || records[0].ID != run || records[0].Session != test.session {
+					t.Errorf("%s should see one run with session %s, got %s", test.login, test.session, response.Body)
+				}
+			}
+		})
+	}
 }
 
 func TestNativeStepsHideLaunchAfterSourceProjectGrantRevocation(t *testing.T) {
