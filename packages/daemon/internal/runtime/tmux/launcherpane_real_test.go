@@ -407,6 +407,57 @@ func holdLauncher(t *testing.T, pid int) (release func()) {
 	return func() { t.Helper(); limit("1024") }
 }
 
+// Plain `tmux` starts the job in a server, not below the agent. That server must be the agent's own: the one
+// of its pane outlives the stop, and one that agents share ends with the first of them.
+func TestRealTmuxAStopEndsTheJobsThatTheAgentStartedWithTmux(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := filepath.Join(l.dir, "job")
+	for path, script := range map[string]string{
+		job: "#!/bin/sh\ntrap '' HUP TERM\nwhile :; do echo \"$$\" >>\"$1\"; sleep 0.05; done\n",
+		l.launch.Adapter[0]: "#!/bin/sh\n" + shellprefix.Word(tmux) + " -f /dev/null new-session -d " + shellprefix.Word(job) +
+			` "$LEGION_WORKSPACE/writes-$LEGION_ROLE"` + "\nexec " + shellprefix.Word(self) + " " + agentProgramArgument + "\n",
+	} {
+		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type agent struct {
+		loc   runtime.Locator
+		job   int
+		lines func() int
+	}
+	var agents []agent
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		spec := l.agentSpecOf("LEGION-30", role)
+		loc, err := l.rt.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, lines := l.writer(t, spec)
+		agents = append(agents, agent{loc, pid, lines})
+	}
+	for i, stopped := range agents {
+		if err := l.rt.Stop(ctx, stopped.loc); err != nil {
+			t.Fatal(err)
+		}
+		l.wantNoWork(t, stopped.loc, stopped.job, stopped.lines)
+		for _, other := range agents[i+1:] {
+			before := other.lines()
+			testwait.Eventually(t, "the other agent's job to write on", func() bool { return other.lines() > before })
+		}
+	}
+}
+
 // The daemon asks for the end of another team's task also after the agent has stopped. The launcher that
 // could answer has then ended, and it ends only when nothing is left below it.
 func TestRealTmuxTheEndOfATaskIsProvedWithAndWithoutItsLauncher(t *testing.T) {
