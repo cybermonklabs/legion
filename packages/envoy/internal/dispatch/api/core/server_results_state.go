@@ -12,26 +12,19 @@ import (
 )
 
 type ServerResultsState struct {
-	SpecReads              specresults.Reads                                               `json:"-" dispatch:"private"`
-	ResultRolesNamed       *metrics.Counter                                                `json:"-" dispatch:"private"`
-	ProcessLiveWindow      time.Duration                                                   `json:"-" dispatch:"private"`
-	ResultsClock           func() time.Time                                                `json:"-" dispatch:"private"`
-	CiReadHold             func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
-	ResultsPrefetched      func()                                                          `json:"-" dispatch:"private"`
-	ResultsReadingThrough  func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
-	ResultsClaiming        func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
-	ResultsClaimed         func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
-	ResultsStored          func(ctx context.Context, repo, sha string)                     `json:"-" dispatch:"private"`
-	StoredHeadsReadContext func(ctx context.Context, repo, sha string) context.Context     `json:"-" dispatch:"private"`
-	ResultsLearningWait    func(ctx context.Context, issue string)                         `json:"-" dispatch:"private"`
-	Branches               delivery.Branches                                               `json:"-" dispatch:"private"`
-	CommitPulls            delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
-	CheckStatesSchedule    CheckStatesSchedule                                             `json:"-" dispatch:"private"`
-	CheckStatesHooks       CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	resultsReads           resultsReadLimit
-	checkReads             resultsReadLimit
-	resultsLearningMu      sync.Mutex
-	resultsLearning        map[string]chan struct{}
+	SpecReads           specresults.Reads                                               `json:"-" dispatch:"private"`
+	ResultRolesNamed    *metrics.Counter                                                `json:"-" dispatch:"private"`
+	ProcessLiveWindow   time.Duration                                                   `json:"-" dispatch:"private"`
+	ResultsClock        func() time.Time                                                `json:"-" dispatch:"private"`
+	CiReadHold          func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
+	Branches            delivery.Branches                                               `json:"-" dispatch:"private"`
+	CommitPulls         delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
+	CheckStatesSchedule CheckStatesSchedule                                             `json:"-" dispatch:"private"`
+	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
+	resultsReads        resultsReadLimit
+	checkReads          resultsReadLimit
+	resultsLearningMu   sync.Mutex
+	resultsLearning     map[string]chan struct{}
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
@@ -95,20 +88,11 @@ func (s *Server) takeResultsReadForWriter(ctx context.Context, issue string, lim
 		s.resultsLearningMu.Unlock()
 		// Return the slot before waiting for this issue to finish discovery.
 		release()
-		if s.ResultsLearningWait != nil {
-			s.ResultsLearningWait(ctx, issue)
-		}
+		s.Hooks.beforeResultsLearningWait(ctx, issue)
 		select {
 		case <-learning:
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
 		}
 	}
-}
-
-func (s *Server) storedHeadsReadOn(ctx context.Context, repo, sha string) context.Context {
-	if s.StoredHeadsReadContext == nil {
-		return ctx
-	}
-	return s.StoredHeadsReadContext(ctx, repo, sha)
 }

@@ -676,7 +676,7 @@ func TestCheckOnlyReadCanPassResultsCapacityWaiter(t *testing.T) {
 			waitingForSlot()
 		}
 	})
-	r.served.ResultsLearningWait = func(ctx context.Context, issue string) {
+	r.served.Hooks.ResultsLearningWait = func(ctx context.Context, issue string) {
 		if issue == r.issue && ctx.Value(raceReadKey{}) == raceB {
 			waitingForTurn()
 		}
