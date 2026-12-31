@@ -152,6 +152,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if readmitted {
 		child.ReadmittedGeneration = generation
 		child.ReadmittedSeq, _ = fact.ReadmissionSeq()
+		child.NextChange, child.NextChanges = generation, 1 // PLANT: a re-entered child takes a next change, merged or not
 	}
 	return e.WriteIssue(ctx, tx, child)
 }
