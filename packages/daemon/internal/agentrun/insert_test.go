@@ -264,6 +264,27 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 	})
 }
 
+func TestAQuietJobThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		v := r.view("watch")
+		r.stoppedTurn()
+		pass(time.Minute)
+		v.wantStates("job:One")
+		r.agent.Unshown = true
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-2", "Go on.")
+		pass(time.Minute)
+		wantHeld(t, r)
+		v.wantStates("job:One", "saved")
+	})
+}
+
 func TestAQuietJobIsForgottenWhenNoPersonStoppedTheTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
