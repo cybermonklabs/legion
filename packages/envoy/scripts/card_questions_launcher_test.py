@@ -22,10 +22,10 @@ ACCESSOR_READ = (
     "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
     "is not null)::text"
 )
-ONE_SOURCE_TABLES = (
-    "refs_one_source_owed",
-    "refs_one_source_seed_owed",
-    "refs_one_source_seed_cursor",
+ONE_SOURCE_READ = (
+    "select t.name from unnest(array['refs_one_source_owed', "
+    "'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)\n"
+    "       where to_regclass('public.' || t.name) is not null"
 )
 UNKNOWN_SETTINGS = (
     'envoy-dispatch: unknown subcommand "settings"; the subcommands are census, migrate, '
@@ -275,9 +275,7 @@ class SuppliedBinaryTest(unittest.TestCase):
         self.assertIn("the corpus could not be loaded", launched.stdout)
         one_source, accessor, prepared, removed = launched.statements
         self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
-        self.assertEqual(one_source[-2], "-c")
-        for table in ONE_SOURCE_TABLES:
-            self.assertIn(f"'{table}'", one_source[-1])
+        self.assertEqual(one_source[-2:], ["-c", ONE_SOURCE_READ])
         self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
         self.assertEqual(prepared[-2], "-f")
         self.assertTrue(prepared[-1].endswith(FACTS), prepared)
