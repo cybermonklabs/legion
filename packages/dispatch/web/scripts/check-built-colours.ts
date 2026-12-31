@@ -38,6 +38,8 @@ function declarations(
 const ROOT = /^(:root|:root,:host)$/;
 const PAGE_PALETTE: Readonly<Record<string, string>> = {
   accent: "page-ink",
+  "attention-text": "page-waiting-text",
+  "attention-tint": "page-waiting-tint",
   "badge-danger-ink": "page-paper",
   "badge-danger-raised": "page-failed",
   bg: "page-paper",
@@ -58,6 +60,7 @@ const PAGE_PALETTE: Readonly<Record<string, string>> = {
   text: "page-ink",
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
+  "warning-line": "page-waiting",
 };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 const PALETTE_RULES: Readonly<
