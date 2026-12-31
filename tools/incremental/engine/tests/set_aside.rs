@@ -20,7 +20,7 @@ use incremental::place::Below;
 use incremental::plugin::Program;
 use incremental::start::{PLUG_IN, Watch, recorder};
 use incremental::store::{Maker, Store};
-use incremental::world::World;
+use incremental::world::{self, World};
 use std::cell::Cell;
 use std::ffi::{CStr, OsStr, c_char, c_int, c_long, c_uint};
 use std::fmt::Write as _;
@@ -708,7 +708,11 @@ fn faults(scratch: &Scratch, place: &Place, texts: &[&str]) -> Vec<String> {
             let line = told.iter().find(is_said);
             match line {
                 None => faults.push(format!("SILENT: {text:?} lies at {shown}, and no line says it")),
-                Some(line) if place.is_output && line.matches(place.area).count() < 2 => {
+                // A name of the engine's own has nothing of the output's.
+                Some(line)
+                    if place.is_output
+                        && line.matches(place.area).count() < if shown.contains(OWN) { 1 } else { 2 } =>
+                {
                     faults.push(format!("HALF A LINE: it does not name {} and {shown}: {line}", place.area));
                 }
                 Some(_) => {}
@@ -1011,6 +1015,28 @@ fn what_is_saved_is_found_in_the_next_run_where_the_engine_was_killed() {
             tells(place, *save, how, faults(&scratch, place, &[MINE]), &format!("{ended:?}"), &[])
         })
     }));
+}
+
+/// What a killed engine left can be an output of another result, which comes to the place where that is free. No decision takes it for the
+/// right one.
+#[test]
+fn an_output_of_another_result_that_comes_back_after_a_kill_is_not_taken_for_the_right_one() {
+    let _alone = lock(&ONE_AT_A_TIME);
+    for (left, ends) in [(EARLIER, "u restored"), (MADE, "u kept")] {
+        let scratch = Scratch::new();
+        made(&scratch, &[("u", "out/p")]);
+        fs::remove_file(scratch.path("out/p")).unwrap();
+        scratch.write("out/.incremental-1-2-3", left);
+        let (private, at) = (scratch.path("out/.incremental-1-2-3"), scratch.path("out/p"));
+        let says = [private.as_os_str().as_bytes(), b"\0", at.as_os_str().as_bytes(), b"\0\0"].concat();
+        fs::write(scratch.store().halves().join(world::digest(private.as_os_str().as_bytes())), says).unwrap();
+        lock(&TOLD).clear();
+        assert_eq!(settle(&scratch, &[("u", "out/p")], &[], false).unwrap(), ends, "{left}");
+        assert_eq!(fs::read_to_string(&at).unwrap(), MADE, "{left}");
+        assert_eq!(names(&scratch.path("out")), ["p"], "{left}");
+        let told = lock(&TOLD).clone();
+        assert!(told.len() == 1 && told[0].starts_with("out/p: a run was stopped while "), "{left}: {told:?}");
+    }
 }
 
 /// Twice in a row somebody saves over an output as it comes back. Each text has a name of its own.

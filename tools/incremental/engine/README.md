@@ -293,7 +293,26 @@ An edit of an output while its own unit runs, before the line, is taken as the u
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
 Nothing that units write on such a file system is kept, and the engine says so once in each run.
 
-An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+An output that is put back replaces what the engine found at its path as it decided that, so what you had added by then to a directory that is an output is lost.
+What somebody saves there after that is not lost.
+The output and what is there change places in one step, and only then the engine compares what came out with what it had found.
+Anything else stays beside the output as `<name>.saved-1`, or with the next number that is free, a directory with all that is in it.
+The engine says so, never removes it, and says that you can:
+`<path>: somebody saved something here as the engine replaced this or took it away, or it can't be removed. What was here is <path>.saved-1 now; delete it if you don't need it`.
+A unit that lists the directory sees the new name, so it runs once more, and then it is kept.
+
+What the engine takes away, as a file that an older result left, or changes for a check, leaves its place in the same way before it is compared.
+Anything else than it had found comes back there, or lies beside as `<name>.saved-1` where something new came to its place by then.
+
+If an engine is killed in the middle of such a step, nobody can tell whose the thing is that it had moved.
+The next engine in the project puts it back where its place is free, and else gives it the name `<name>.saved-1`, and says which: `<path>: a run was stopped while it replaced this or took it away. ...`.
+An output that had not come to its place yet goes.
+
+Two writes go unnoticed:
+- A program that has the file open since before the engine moved it, or works in the directory that was moved, and writes after the engine compared it, writes into a file that goes.
+- A program that writes as many bytes as were there and then sets the time of the last write back is noticed by the time of the last change, which it can't set back.
+  The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step.
+
 Where a symbolic link is on the way to its place, the engine looks at that link first:
 - A link that somebody made leads on, as where `out` is a link to a directory on another disk.
   What is at its end is the place of the output then, as without a link.

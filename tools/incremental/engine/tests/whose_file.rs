@@ -671,21 +671,30 @@ fn a_unit_is_put_back_whose_outputs_lie_in_one_another() {
         ("out/d/: x y, out/d/x", "out/d/x"),
         ("way/a, out/a", "out/a"),
         ("out/a, way/a", "out/a"),
+        ("way/d/: x y, out/d/x", "out/d"),
+        ("out/d/x, way/d/: x y", "out/d/x"),
     ] {
-        let scratch = Scratch::new();
-        fs::create_dir_all(scratch.path("out")).unwrap();
-        symlink("out", scratch.path("way")).unwrap();
-        let says = Says::new(&scratch);
-        says.drive(&[("make", make)], &[]);
-        let (at, was) = (scratch.path(gone), tree(&scratch.path("out")));
-        if at.is_dir() {
-            fs::remove_dir_all(at).unwrap()
-        } else {
-            fs::remove_file(at).unwrap()
+        // One that comes back after another one of the unit finds that one there, which is nobody's. Through a link that is newer than
+        // the result nothing is replaced that no result had there.
+        let edited: &[bool] = if make.contains("way") { &[false] } else { &[false, true] };
+        for is_edited in edited.iter().copied() {
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            symlink("out", scratch.path("way")).unwrap();
+            let says = Says::new(&scratch);
+            says.drive(&[("make", make)], &[]);
+            let (at, was) = (scratch.path(gone), tree(&scratch.path("out")));
+            if is_edited {
+                fs::write(if at.is_dir() { at.join("x") } else { at }, "edited").unwrap()
+            } else if at.is_dir() {
+                fs::remove_dir_all(at).unwrap()
+            } else {
+                fs::remove_file(at).unwrap()
+            }
+            let ends = [(); 2].map(|()| words(&says.drive(&[("make", make)], &[])));
+            assert_eq!(ends, ["make restored", "make kept"], "{make}, {gone}, edited: {is_edited}");
+            assert_eq!(tree(&scratch.path("out")), was, "{make}, {gone}, edited: {is_edited}");
         }
-        let ends = [(); 2].map(|()| words(&says.drive(&[("make", make)], &[])));
-        assert_eq!(ends, ["make restored", "make kept"], "{make}, without {gone}");
-        assert_eq!(tree(&scratch.path("out")), was, "{make}, without {gone}");
     }
 }
 

@@ -66,6 +66,8 @@ struct Put {
     chmod: Option<PathBuf>,
     /// Whether a directory that stands at its place may be removed for it ([`Engine::dir_is_its_own`]).
     dir_goes: bool,
+    /// What was at its place as this was decided, which may go. Anything else that is there later is somebody's.
+    there: away::Expect,
 }
 
 /// What a status foresees of a unit whose result holds and is not all in place ([`Engine::foresee`]).
@@ -3330,6 +3332,9 @@ impl<'a> Engine<'a> {
     /// system is asked whether they can be: one that it refuses puts nothing of the unit back, and one that it leaves is
     /// not put back, with its note said once ([`Engine::is_kept_as_is`]). Where it has no word for them, a link in the place
     /// of one runs the unit ([`Engine::link_in_place`]).
+    ///
+    /// Who `puts` them right after this gets what is at each place now ([`Put::there`]). That is looked at before the plug-in is
+    /// asked, so that what somebody saves while it answers is not taken for it.
     fn placing(
         &mut self,
         unit: &str,
@@ -3337,6 +3342,7 @@ impl<'a> Engine<'a> {
         ats: &[Option<At>],
         writable: &mut BTreeSet<PathBuf>,
         left: &Leftovers,
+        puts: bool,
     ) -> Result<Placing> {
         self.left.remove(unit);
         self.refused.remove(unit);
@@ -3370,31 +3376,31 @@ impl<'a> Engine<'a> {
             if !self.store.has_object(content) {
                 return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             }
-            found.push((name, path, content, at));
+            let there = if puts { self.world.stands(&at) } else { away::Expect::default() };
+            found.push((name, path, content, at, there));
         }
-        let said = match self.plugin.as_deref_mut() {
-            Some(plugin) if !found.is_empty() => {
-                let to_put = |(name, _, content, at): &(&String, &Below, &String, PathBuf)| ToPut {
-                    name: (*name).clone(),
-                    at: at.clone(),
-                    file: self.store.file_of(content),
-                };
-                let asked: Vec<ToPut> = found.iter().map(to_put).collect();
-                let answers = plugin.before_put(unit, &asked)?;
-                if let Some(said) = answers.as_ref().map(Vec::len).filter(|said| *said != asked.len()) {
-                    let of = asked.len();
-                    return Err(Error::new(format!("the plug-in said {said} answers for {of} outputs of {unit}")));
+        let said =
+            match self.plugin.as_deref_mut() {
+                Some(plugin) if !found.is_empty() => {
+                    let to_put = |(name, _, content, at, _): &(&String, &Below, &String, PathBuf, away::Expect)| {
+                        ToPut { name: (*name).clone(), at: at.clone(), file: self.store.file_of(content) }
+                    };
+                    let asked: Vec<ToPut> = found.iter().map(to_put).collect();
+                    let answers = plugin.before_put(unit, &asked)?;
+                    if let Some(said) = answers.as_ref().map(Vec::len).filter(|said| *said != asked.len()) {
+                        let of = asked.len();
+                        return Err(Error::new(format!("the plug-in said {said} answers for {of} outputs of {unit}")));
+                    }
+                    answers
                 }
-                answers
-            }
-            _ => None,
-        };
+                _ => None,
+            };
         let answers = match (said, link) {
             (Some(answers), _) => answers,
             (None, Some(why)) => return Ok(Placing::Runs(Why::Excluded(why))),
             (None, None) => vec![PutAnswer::Put; found.len()],
         };
-        let refused = found.iter().zip(&answers).find_map(|((name, _, _, at), answer)| match answer {
+        let refused = found.iter().zip(&answers).find_map(|((name, _, _, at, _), answer)| match answer {
             PutAnswer::Refuse(words) => Some(Unplaced::refused(name, at, words)),
             _ => None,
         });
@@ -3403,7 +3409,7 @@ impl<'a> Engine<'a> {
             return Ok(Placing::Unplaced(refused));
         }
         let mut puts = Vec::with_capacity(found.len());
-        for ((name, path, content, at), answer) in found.into_iter().zip(answers) {
+        for ((name, path, content, at, there), answer) in found.into_iter().zip(answers) {
             if let PutAnswer::Leave(note) = answer {
                 if self.left_told.insert(note.clone()) {
                     crate::aside::tell(&note);
@@ -3421,7 +3427,7 @@ impl<'a> Engine<'a> {
                         return Ok(Placing::Unplaced(why));
                     }
                     writable.extend(chmod.clone());
-                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes });
+                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes, there });
                 }
                 Err((path, error)) => {
                     let mut unplaced = Unplaced::put(name, &path, &error);
@@ -3453,7 +3459,7 @@ impl<'a> Engine<'a> {
     pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>, left: &Leftovers) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
         let ats = self.ats_of(outputs);
-        let puts = match self.placing(unit, outputs, &ats, &mut writable, left)? {
+        let puts = match self.placing(unit, outputs, &ats, &mut writable, left, false)? {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
             Placing::Keeps => return Ok(Foresight::Keeps),
@@ -3749,7 +3755,7 @@ impl<'a> Engine<'a> {
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new(), &Leftovers::default())? {
+        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new(), &Leftovers::default(), true)? {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Keeps => return Ok(Ok(Vec::new())),
@@ -3763,7 +3769,8 @@ impl<'a> Engine<'a> {
             plugin.outputs_come_back(unit)?;
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
-        for Put { name, at, content, chmod, dir_goes } in puts {
+        let mut before: Vec<(PathBuf, String)> = Vec::new();
+        for Put { name, at, content, chmod, dir_goes, mut there } in self.the_outer_first(puts) {
             // What was put back before can be a link on the way to it.
             if let Some(Kept::Path(path, _)) = outputs.get(&name)
                 && let Some(why) = self.stopped_by_a_link(unit, outputs, (&name, path), &at, |_| false)
@@ -3781,13 +3788,21 @@ impl<'a> Engine<'a> {
                     return Ok(Err(Err(Unplaced::put(&name, &dir, &error))));
                 }
             }
-            match self.store.restore(&content, &at, dir_goes)? {
-                Ok(true) => {
+            if !before.is_empty()
+                && !there.is_at(&at)
+                && let Some(put) = self.just_put(&before, &at).on(at.display())?
+            {
+                there = away::Expect { look: None, content: Some(put) };
+            }
+            match self.store.restore(&content, &at, dir_goes, &there)? {
+                Ok(Some(outcome)) => {
                     self.world.wrote(write);
+                    outcome.beside.iter().for_each(|beside| tell_beside(self.world.root(), &at, beside));
+                    before.push((at.clone(), content));
                     back.push((name.clone(), at, self.store.stamps_put()));
                     names.push(name);
                 }
-                Ok(false) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
+                Ok(None) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
                 Err(refused) => return Ok(Err(Err(Unplaced::put(&name, &refused.path, &refused.error)))),
             }
         }
@@ -3795,6 +3810,54 @@ impl<'a> Engine<'a> {
         let wrote: Vec<_> = back.iter().flat_map(|(_, _, put)| put.iter().flatten().map(|(_, stamp)| *stamp)).collect();
         back.into_iter().for_each(|(name, at, put)| self.back.note(unit, &name, &at, put, &wrote));
         Ok(Ok(names))
+    }
+
+    /// These outputs of one unit, each after the directory in which it lies, where that is one of them: else the directory would
+    /// come over it.
+    fn the_outer_first(&self, puts: Vec<Put>) -> Vec<Put> {
+        let is_tree = |put: &Put| world::kind_of(&put.content).0 == world::Kind::Tree;
+        if puts.len() < 2 || !puts.iter().any(is_tree) {
+            return puts;
+        }
+        let mut puts: Vec<(PathBuf, Put)> = puts.into_iter().map(|put| (self.end_of(&put.at), put)).collect();
+        let mut number = 0;
+        while number < puts.len() {
+            let end = &puts[number].0;
+            let is_around = |other: &(PathBuf, Put)| other.0 != *end && end.starts_with(&other.0);
+            match puts[number + 1..].iter().position(is_around) {
+                Some(after) => {
+                    let outer = puts.remove(number + 1 + after);
+                    puts.insert(number, outer);
+                }
+                None => number += 1,
+            }
+        }
+        puts.into_iter().map(|(_, put)| put).collect()
+    }
+
+    /// Where this path leads, with each link on the way to it followed, whether something is there or not.
+    fn end_of(&self, at: &Path) -> PathBuf {
+        // Of a path below the root the way before the root is the same for all.
+        let from = Some(self.world.root()).filter(|root| at.starts_with(root)).or(at.ancestors().last());
+        from.and_then(|from| links::on_the_way(from, at).ok()).map_or_else(|| at.to_owned(), |(_, end)| end)
+    }
+
+    /// The content that is at this place since one of these outputs of the same unit was put back, each at its place: one can lie
+    /// in another one, or at its place by another path. That is nobody's.
+    fn just_put(&self, before: &[(PathBuf, String)], at: &Path) -> std::io::Result<Option<String>> {
+        let end = self.end_of(at);
+        for (other, content) in before.iter().rev() {
+            let other = self.end_of(other);
+            let Ok(below) = end.strip_prefix(&other) else { continue };
+            let parts = self.store.entries(content)?.unwrap_or_default();
+            let part = parts.into_iter().find(|(part, _)| part == below).map(|(_, entry)| entry);
+            return Ok(part.and_then(|part| match part {
+                foreseen::Entry::File(content) | foreseen::Entry::Tree(content, _) => Some(content),
+                foreseen::Entry::Link(to) => Some(world::link_content(&to)),
+                foreseen::Entry::Gone => None,
+            }));
+        }
+        Ok(None)
     }
 
     /// What other results left of those of these units whose results are put back: files that are as such a result had them, at
@@ -3820,7 +3883,7 @@ impl<'a> Engine<'a> {
             for unit in units.iter().filter(|unit| left.concerns(unit)) {
                 let Some((_, outputs)) = self.held.get(*unit).and_then(|held| held.kept.clone()) else { continue };
                 let (ats, mut writable) = (self.ats_of(&outputs), self.world.foreseen_writable());
-                if let Placing::Puts(puts) = self.placing(unit, &outputs, &ats, &mut writable, &left)? {
+                if let Placing::Puts(puts) = self.placing(unit, &outputs, &ats, &mut writable, &left, false)? {
                     comes_back.insert(unit);
                     let is_tree = |put: &Put| world::kind_of(&put.content).0 == world::Kind::Tree;
                     whole.extend(puts.into_iter().filter(|put| put.dir_goes && !is_tree(put)).map(|put| put.at));
