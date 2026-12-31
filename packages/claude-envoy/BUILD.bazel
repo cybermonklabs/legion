@@ -242,6 +242,7 @@ _ANSWERS_TESTS = [
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
     "tests/dist-fresh.test.ts",
+    "tests/lattice-save-hook.test.ts",
     "tests/legion-plugin-fresh.test.ts",
     "tests/packed-skills.test.ts",
 ]

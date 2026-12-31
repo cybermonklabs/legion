@@ -23,7 +23,10 @@ go_library(
 go_test(
     name = "claudecode_test",
     size = "small",
-    srcs = ["claudecode_test.go"],
+    srcs = [
+        "claudecode_test.go",
+        "lattice_save_test.go",
+    ],
     deps = [
         ":claudecode",
         "//packages/daemon/internal/agentrun",
