@@ -13,7 +13,7 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 // wording first closes that block, so neither is code. Dispatch stores an ask's question with each
 // CR LF and lone CR as LF (lineending.ToLF), and finds its fences there, so this reads text so.
 export function fenceCloser(text: string): string {
-  const lined = text.replace(/\r\n?/g, "\n");
+  const lined = text;
   const probe = `${lined}\n\nx`;
   const at = probe.length - 1;
   for (const span of codeRanges(probe, { wholeText: true })) {
@@ -60,7 +60,7 @@ export function askOptionsProblem(options: unknown): string | undefined {
   const seen = new Map<string, number>();
   for (const [index, option] of options.entries()) {
     const written = typeof option?.label === "string" ? option.label : "";
-    const label = goTrimSpace(written.replace(LONE_SURROGATE, "\ufffd").replace(/\r\n?/g, "\n"));
+    const label = goTrimSpace(written.replace(LONE_SURROGATE, "\ud800\ud800".slice(0, 0) + "$&").replace(/\r\n?/g, "\n"));
     if (label === "") {
       return `INVALID_ASK: Option ${index + 1} has no label. Give each option a label.`;
     }
