@@ -3027,12 +3027,6 @@ esac
              '#!/usr/bin/env bash\n'
              'printf "injected stat failure\\n" >&2\n'
              'exit 1\n'),
-            ("readlink", "readlink failed",
-             '#!/usr/bin/env bash\n'
-             'for a in "$@"; do\n'
-             '  [ "$a" = "-z" ] && { printf "injected readlink failure\\n" >&2; exit 1; }\n'
-             'done\n'
-             f'exec {shlex.quote(shutil.which("readlink"))} "$@"\n'),
         ):
             with self.subTest(f"forced_{tool}_failure"):
                 shim = shims / tool
@@ -3053,6 +3047,32 @@ esac
                                       f"digest leaked to stdout despite {tool} failure: {result.stdout!r}")
                 finally:
                     shim.unlink()
+        with self.subTest("forced_readlink_failure"):
+            shim = shims / "readlink-fail"
+            shim.write_text('#!/usr/bin/env bash\nprintf "injected readlink failure\\n" >&2\nexit 1\n')
+            shim.chmod(0o755)
+            wrapper = shims / "readlink-wrapper"
+            wrapper.write_text(
+                '#!/usr/bin/env bash\n'
+                f'readlink() {{ {shlex.quote(str(shim))} "$@"; }}\n'
+                'export -f readlink\n'
+                'exec bash "$@"\n')
+            wrapper.chmod(0o755)
+            try:
+                result = subprocess.run(
+                    [str(wrapper), str(SCRIPTS / "release-pack-decision.sh"),
+                     "--previous-tarball", str(tgz),
+                     str(pkg), "@test/hash-err"],
+                    capture_output=True, text=True, env=os.environ.copy())
+                self.assertNotEqual(result.returncode, 0,
+                                     f"readlink failure not propagated: {result.stdout!r}")
+                self.assertIn("readlink failed", result.stderr,
+                              f"expected 'readlink failed' in stderr, got: {result.stderr!r}")
+                self.assertIsNone(hex_digest.search(result.stdout),
+                                  f"digest leaked to stdout despite readlink failure: {result.stdout!r}")
+            finally:
+                shim.unlink()
+                wrapper.unlink()
 
 
 class DispatchHostManifestTest(unittest.TestCase):
