@@ -115,7 +115,7 @@ function answerFor(
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const rest = segments.slice(4).join("/");
   switch (route) {
-    case "POST /api/v1/markdown/round-trip": {
+    case "POST /api/v2/markdown-round-trips": {
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
@@ -186,7 +186,7 @@ function answerFor(
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
-    case "GET /api/v1/lenses":
+    case "GET /api/v2/lenses":
       return response(lensesBody());
     case "GET /api/v2/me/inbox":
       return response({
@@ -326,6 +326,8 @@ function answerFor(
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "" && method === "GET")
+      return response({ ...artifactBody("spec.md"), blocks: [] });
     if (rest === "" && method === "GET")
       return response(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
@@ -341,7 +343,6 @@ function answerFor(
       });
     }
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
-    if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
     if (rest === "spec-form") {
       return response({
@@ -373,7 +374,7 @@ function answerFor(
     if (rest === "asks" && method === "POST")
       return response({ ...askBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
-    if (rest === "versions/2/reviews" && method === "POST") return response(reviewBody(), 201);
+    if (rest === "reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
       return response({ ...commentBody(), artifact_id: ARTIFACT_ID }, 201);
     }
@@ -389,7 +390,6 @@ function answerFor(
       );
     }
     if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
-    if (rest === "references") return response({ artifact_id: ARTIFACT_ID, items: [] });
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
@@ -428,7 +428,7 @@ function answerFor(
     if (rest === "") return response(messageBody());
   }
   if (segments[2] === "projects" && segments.length >= 4) {
-    if (segments[1] === "v2" && rest === "artifacts") {
+    if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
       return response({ items: [], limit: 200, offset: 0, total: 0 });
     }
     if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
@@ -697,7 +697,7 @@ test("every write reports recipients", async () => {
         const answer = answerFor(method, pathname, init?.body, target.searchParams);
         const records =
           method !== "GET" &&
-          !pathname.includes("/markdown/") &&
+          !pathname.includes("/markdown-") &&
           !pathname.endsWith("/related") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");

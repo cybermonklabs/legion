@@ -81,7 +81,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { newestVersion, readUploadedFile } from "./uploaded-file";
+import { newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -329,10 +329,10 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (artifact.versions === undefined && kind === "doc" && version !== undefined) {
+  if (versionsOf(artifact) === undefined && kind === "doc" && version !== undefined) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
-  const versions = artifact.versions ?? [];
+  const versions = versionsOf(artifact) ?? [];
   const probed =
     version !== undefined
       ? versions.find((entry) => entry.number === version)
@@ -343,7 +343,7 @@ export async function docReadCommand(
   if (kind === "file" || kind === "image" || storedAsBytes) {
     return readUploadedFile(
       client,
-      artifact.versions === undefined ? await client.getArtifact(artifact.id, cut) : artifact,
+      "versions" in artifact ? artifact : await client.getArtifact(artifact.id, cut),
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -744,7 +744,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
-        held.versions === undefined ? await client.getArtifact(held.id) : held,
+        "versions" in held ? held : await client.getArtifact(held.id),
         artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
         kind
       ),
@@ -783,7 +783,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       text: [
         path === undefined && content === undefined
           ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
-          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
+          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind as Artifact["kind"]]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
         ...reordered,
         ...adviceLines,
       ].join("\n"),
