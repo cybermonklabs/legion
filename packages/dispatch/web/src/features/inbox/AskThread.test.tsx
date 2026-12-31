@@ -1,13 +1,15 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
+<<<<<<< c3f135b02668f4e4dab81909588c19cdfe36a5dd
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
@@ -15,6 +17,11 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
+=======
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+>>>>>>> db417f052e6bc2602f222996ae9b2f25f58ebffa
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
   answerStoppedRolePicker,
@@ -25,14 +32,25 @@ import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusal
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type {
   Ask,
   AskRead,
   Comment,
+  CommentDelivery,
   CreateCommentInput,
   IssueAskRow,
   MyReplyRow,
 } from "../../api/types";
+import {
+  deliveryEvent,
+  GATE_REFUSAL,
+  MARLIN,
+  MARLIN_MENTION,
+  MARLIN_TARGET,
+  mentionAttempt,
+  refusedMention,
+} from "../conversation/mention-attempt-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -302,6 +320,84 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     getAsk.mockRestore();
   }
 });
+
+for (const framed of [false, true]) {
+  test(`a reply to a question in ${framed ? "the framed card" : "a plain thread"} says under itself that its mention failed, and Retry sends it once more`, async () => {
+    const user = userEvent.setup();
+    const mentioning = (deliveries: CommentDelivery[]): AskRead => ({
+      ...read,
+      replies: [{ ...reply, body: `Is this settled? ${MARLIN_MENTION}`, deliveries }],
+    });
+    let served = mentioning([mentionAttempt(reply.id, { state: "pending" })]);
+    answerRequests(
+      http.get("/api/v1/agents/known", () =>
+        Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+      )
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation(async () => served);
+    const taken = mentionAttempt(reply.id, { attempt: 2 });
+    const failed = refusedMention(reply.id);
+    const retry = spyOn(api, "createCommentDelivery").mockImplementation(async () => {
+      served = mentioning([failed, taken]);
+      return taken;
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+    const feed = correctionFeed(client);
+    function Page(): ReactNode {
+      useEventFeed();
+      const thread = useQuery(askThreadQuery(answeredAsk.id));
+      return (
+        <AskThread
+          ask={answeredAsk}
+          framed={framed}
+          order="oldest"
+          showComposer={false}
+          thread={thread}
+        />
+      );
+    }
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Page />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const row = () => {
+      const found = view.container.querySelector<HTMLElement>("[data-reply]");
+      if (found === null) throw new Error("the thread drew no reply");
+      return found;
+    };
+    const failures = () => within(row()).queryByRole("list", { name: "Mention deliveries" });
+
+    try {
+      await waitFor(() => expect(row().textContent).toContain("Is this settled?"));
+      expect(failures()).toBeNull();
+      feed.start();
+
+      served = mentioning([failed]);
+      setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+      feed.receive(deliveryEvent(failed, answeredAsk.id));
+      await waitFor(() =>
+        expect(failures()?.textContent).toContain(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+      );
+
+      await user.click(within(row()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(failures()).toBeNull());
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(retry).toHaveBeenCalledWith(reply.id, MARLIN_TARGET, "steer", keyedAttempt);
+    } finally {
+      view.unmount();
+      feed.restore();
+      client.clear();
+      retry.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 test("a resolved ask's thread takes a reply on that ask, whichever way it was resolved", async () => {
   const user = userEvent.setup();
