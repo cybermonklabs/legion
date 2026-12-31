@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -211,5 +212,80 @@ func TestMergeBotReadsTheRulesForALandingAfterItsMergeGrant(t *testing.T) {
 	r.landSteps(t, g, 4)
 	if want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}; !slices.Equal(g.merges(), want) || !landed(t, r) {
 		t.Fatalf("under the judged rules the bot merged %v, want %v: logs=%s", g.merges(), want, r.logs.String())
+	}
+}
+
+// The bot reads the rules again at each guard of a landing, before each merge-bot post and before
+// the merge: rules that change after its first success post (a cutover rolled back) stop the merge,
+// the success it posted is taken back, and the passed staging stays in flight. Once the read answers
+// the judged rules again, the staging lands.
+//
+// Fails where the guards of a landing reuse the first read of its step, so a change after the first
+// post reaches GitHub's merge.
+func TestMergeBotReadsTheRulesAgainBeforeEachLandingWrite(t *testing.T) {
+	r, g := newLandingRig(t)
+	r.readiness.Snapshot.Rules = rulesAt("v1")
+	live := &liveRules{rules: rulesAt("v1")}
+	r.b.Rules = live
+	var rolledBack sync.Once
+	g.mu.Lock()
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.Conclusion == "success" {
+			rolledBack.Do(func() { live.answer(rulesAt("v2"), nil) })
+		}
+	}
+	g.mu.Unlock()
+	r.step(t)
+	r.step(t)
+	if posts, merges := g.posts(), g.merges(); len(posts) == 0 || posts[0] != "post #1 head-1 success" || len(merges) != 0 {
+		t.Fatalf("under rules that changed after its first post the bot posted %v and merged %v; want the first success and no merge", posts, merges)
+	}
+	if check := g.check("head-1"); check == "success" {
+		t.Fatalf("the success on head-1, which did not merge, stands after the rules changed: posts=%v", g.posts())
+	}
+	if s := r.first(t); s.Verdict != mergebot.StagingPassed || !s.EndedAt.IsZero() {
+		t.Fatalf("the passed staging left flight: staging=%+v logs=%s", s, r.logs.String())
+	}
+	g.mu.Lock()
+	g.onPost = nil
+	g.mu.Unlock()
+	live.answer(rulesAt("v1"), nil)
+	r.landSteps(t, g, 4)
+	if want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}; !slices.Equal(g.merges(), want) || !landed(t, r) {
+		t.Fatalf("under the judged rules the bot merged %v, want %v: logs=%s", g.merges(), want, r.logs.String())
+	}
+}
+
+// The bot starts a staging only while it holds the window's current judgment. A later judgment that
+// chose the same group keeps the group's row, recorded by an earlier judgment, so the row's judgment
+// is no newer than the one the bot holds; yet the later judgment, judged under rules the bot did not
+// compare with the rules GitHub applies now, is the one the store's start answers to. A bot that
+// holds an older judgment starts nothing; once it holds the current one, it starts the group.
+//
+// Fails where the store starts a reused group for a bot that holds an older judgment than the
+// current one.
+func TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement(t *testing.T) {
+	r := newStagingRig(t)
+	r.readiness.Snapshot.Rules = rulesAt("v1")
+	live := &liveRules{rules: rulesAt("v1")}
+	r.b.Rules = live
+	held := r.readiness.Evaluation.Judgement
+	recorded, err := r.s.RecordGroup(t.Context(), r.nextGroup(t))
+	if err != nil || recorded {
+		t.Fatalf("setup: the later judgement's unchanged group = %t, %v; want the earlier row kept", recorded, err)
+	}
+	current := r.readiness.Evaluation.Judgement
+	if latest, err := r.s.LatestJudgement(t.Context(), stagingRepo); err != nil || latest != current || current <= held {
+		t.Fatalf("setup: the store's latest judgement = %d, %v; want %d, after the held %d", latest, err, current, held)
+	}
+	r.readiness.Evaluation.Judgement = held
+	r.step(t)
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("holding judgement %d, older than the current %d, the bot started %+v: logs=%s", held, current, all, r.logs.String())
+	}
+	r.readiness.Evaluation.Judgement = current
+	r.step(t)
+	if all := r.all(t); len(all) != 1 || len(all[0].Members) != 4 {
+		t.Fatalf("holding the current judgement the bot started %+v, want one staging of four: logs=%s", all, r.logs.String())
 	}
 }

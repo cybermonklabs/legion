@@ -79,16 +79,19 @@ func requireRulesUnread(t *testing.T, h *mergewindowtest.Harness, before windowD
 
 // requireReadinessOwedSince holds that a writer invalidated #1's GitHub facts at or after since, a
 // time of the database's clock, which owes their readiness read: the readiness repair reads each
-// row invalidated at or after its read.
+// row invalidated at or after its read. The writer also dropped the rules the facts were read
+// under, so no reader of the facts (a workflow task's readiness among them) takes them as current.
 func requireReadinessOwedSince(t *testing.T, h *mergewindowtest.Harness, since time.Time) {
 	t.Helper()
 	var invalidated *time.Time
-	if err := h.Store.Pool.QueryRow(t.Context(), `select github_readiness_invalidated_at from pull_request_window_facts
-		where repo = $1 and number = 1`, mergewindowtest.Repo).Scan(&invalidated); err != nil {
+	var rulesKept bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select github_readiness_invalidated_at,
+			coalesce(github_readiness->'rules', 'null'::jsonb) <> 'null'::jsonb
+		from pull_request_window_facts where repo = $1 and number = 1`, mergewindowtest.Repo).Scan(&invalidated, &rulesKept); err != nil {
 		t.Fatal(err)
 	}
-	if invalidated == nil || invalidated.Before(since) {
-		t.Fatalf("#1's GitHub facts were last invalidated at %v, want at or after %s", invalidated, since)
+	if invalidated == nil || invalidated.Before(since) || rulesKept {
+		t.Fatalf("#1's GitHub facts were last invalidated at %v and keep their rules: %t; want at or after %s, with no rules", invalidated, rulesKept, since)
 	}
 }
 
@@ -180,9 +183,10 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		requireNewCheckMissing(t, h, head, before)
 	})
 	// A read of the rules that fails judges no pull request: #1's decision is unread, which admits
-	// no group, and the pass stores when to read again. The pass at that time reads the rules again
-	// and decides under them. #1's facts are read under the new rules first, so the failed read is
-	// the one reason the pass cannot judge it.
+	// no group, and the pass stores when to read again. A pass before that time, as a wake starts,
+	// reads no rules and keeps #1 unread. The pass at that time reads the rules again and decides
+	// under them. #1's facts are read under the new rules first, so the failed read is the one
+	// reason the pass cannot judge it.
 	t.Run("failed_read_admits_nothing_and_is_read_again_at_the_stored_time", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -193,6 +197,7 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		h.ReadGitHub(1)
 		h.GitHub.FailRulesReads(1, http.StatusServiceUnavailable)
 		reads, _ := h.GitHub.RulesReads()
+		start := h.Clock.Now()
 		h.Pass()
 		failed, _ := h.GitHub.RulesReads()
 		if failed-reads != 1 {
@@ -207,6 +212,16 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		}
 		if now := h.Clock.Now(); retryAt == nil || !retryAt.After(now) || retryAt.After(now.Add(time.Minute)) {
 			t.Fatalf("after a failed read of the rules the pass stored the next try %v; want within a minute after %s", retryAt, now)
+		}
+		// The harness's clock runs with the wall clock: the early pass starts from the time the
+		// failed pass started, so it runs before the stored time however long the failed pass took.
+		h.Clock.Set(start)
+		h.Pass()
+		if early, _ := h.GitHub.RulesReads(); early != failed {
+			t.Fatalf("a pass before the stored time read the rules %d times, want none", early-failed)
+		}
+		if got := lastDecision(t, h); got.verdict != "unread" {
+			t.Fatalf("after a pass before the stored time #1's decision is %+v, want unread", got)
 		}
 		h.Clock.Set(*retryAt)
 		h.Pass()

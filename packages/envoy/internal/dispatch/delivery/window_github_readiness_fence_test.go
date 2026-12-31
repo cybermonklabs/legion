@@ -120,6 +120,68 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	}
 }
 
+// A readiness pass reads a branch's rules once and keeps them for each later batch of the pass. A
+// ruleset wake after that read invalidates each pull request's facts; a later batch that reads a
+// pull request after the wake still holds the rules read before it, so it stores nothing: the
+// facts stay owed to the readiness repair, which reads them under the rules GitHub applies now.
+//
+// Fails where the store compares the invalidation only with when the batch read the pull request,
+// so facts under rules read before the wake replace the owed facts and the repair passes them over.
+func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	raw, err := json.Marshal(fake.pulls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p windowGitHubPull
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+	cost := &windowPassCost{}
+	first, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := r.githubReadiness(ctx, scope, p, first, cost)
+	if read == nil || read.Rules == nil {
+		t.Fatalf("setup: the first batch read no rules: %+v", read)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	if _, err := in.route(ctx, nil, wake); err != nil {
+		t.Fatal(err)
+	}
+	later, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.githubReadiness(ctx, scope, p, later, cost)
+	if o == nil || o.Rules == nil || !o.Rules.ReadAt.Equal(read.Rules.ReadAt) || !o.Rules.ReadAt.Before(later) {
+		t.Fatalf("setup: the later batch at %s did not keep the rules the first batch read at %s: %+v", later, read.Rules.ReadAt, o)
+	}
+	if _, err := r.storeReadinessSubject(ctx, scope, p, later, o, nil); err != nil {
+		t.Fatal(err)
+	}
+	var owed bool
+	if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at >=
+			coalesce((github_readiness->>'read_at')::timestamptz, '-infinity'), false)
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&owed); err != nil || !owed {
+		t.Fatalf("facts read under rules read before the ruleset wake were stored as current: owed=%t, %v", owed, err)
+	}
+}
+
 func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
