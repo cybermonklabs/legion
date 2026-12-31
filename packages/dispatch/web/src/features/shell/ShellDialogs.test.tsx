@@ -1,42 +1,56 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import * as loader from "../../components/panel-parts-loader";
-import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
+import type { Issue, Project } from "../../api/types";
+import * as loader from "./dialog-parts-loader";
+import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs } from "./ShellDialogs";
+import { useDialog } from "./useDialog";
 
-let code: ReturnType<typeof Promise.withResolvers<loader.PanelParts>>;
-let parts: loader.PanelParts;
-let load: Mock<typeof loader.importPanelParts>;
+let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
+let parts: loader.DialogParts;
+let load: Mock<typeof loader.importDialogParts>;
 let projects: Mock<typeof api.listProjects>;
+let create: Mock<typeof api.createIssue>;
 
 beforeEach(async () => {
-  parts = await loader.importPanelParts();
-  resetPanelParts();
+  parts = await loader.importDialogParts();
+  resetDialogParts();
   code = Promise.withResolvers();
-  load = spyOn(loader, "importPanelParts").mockImplementation(() => code.promise);
+  load = spyOn(loader, "importDialogParts").mockImplementation(() => code.promise);
   projects = spyOn(api, "listProjects").mockResolvedValue([]);
+  create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
 });
 
-afterEach(async () => {
+afterEach(() => {
   cleanup();
   load.mockRestore();
   projects.mockRestore();
-  resetPanelParts();
-  await loadPanelParts();
+  create.mockRestore();
+  resetDialogParts();
 });
 
 const arrives = () =>
   act(async () => {
     code.resolve(parts);
     await code.promise;
+    await loadDialogParts();
+  });
+
+const settled = () =>
+  act(() => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done, 0))));
+
+const fails = () =>
+  act(async () => {
+    code.reject(new Error("the script is gone"));
+    await code.promise.catch(() => {});
   });
 
 function Shell({ onOne }: { onOne: () => void }): ReactNode {
@@ -73,10 +87,40 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
   );
 }
 
+const LOST = "Reload loses what you typed here.";
+const WAITS_TO_CREATE = "Creates the issue as soon as the form has loaded…";
+
 const dialogs = [
-  { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts", role: "searchbox" },
-  { field: "Title", key: "c", name: "Create issue", role: "textbox" },
+  {
+    field: "Filter shortcuts",
+    kept: "ab",
+    key: "?",
+    name: "Keyboard shortcuts",
+    role: "searchbox",
+  },
+  { field: "Title", kept: "", key: "c", name: "Create issue", role: "textbox" },
 ] as const;
+
+function Drawer(): ReactNode {
+  const [open, setOpen] = useState(false);
+  const first = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: first,
+    onClose: () => setOpen(false),
+    open,
+  });
+  return open ? (
+    <div aria-label="Inbox" ref={dialog.containerRef} role="dialog">
+      <button onClick={() => setOpen(false)} ref={first} type="button">
+        Close the Inbox
+      </button>
+    </div>
+  ) : (
+    <button onClick={() => setOpen(true)} type="button">
+      Land the Inbox
+    </button>
+  );
+}
 
 function openPage(name: string) {
   const user = userEvent.setup();
@@ -86,6 +130,7 @@ function openPage(name: string) {
       <QueryClientProvider client={new QueryClient()}>
         <KeymapProvider>
           <Shell onOne={() => (ones += 1)} />
+          <Drawer />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -95,7 +140,7 @@ function openPage(name: string) {
   return { dialog: () => screen.queryByRole("dialog", { name }), ones: () => ones, row, user };
 }
 
-for (const { field, key, name, role } of dialogs) {
+for (const { field, kept, key, name, role } of dialogs) {
   test(`${name}: ${key} pressed before its code has come opens it once, with what was typed until then in its field`, async () => {
     const { dialog, ones, row, user } = openPage(name);
     const box = () => screen.getByRole(role, { name: field });
@@ -117,18 +162,64 @@ for (const { field, key, name, role } of dialogs) {
     expect(ones(), "the page's keys did not come back").toBe(1);
   });
 
-  test(`${name}: closed before its code has come, it opens nothing as the code comes, and is empty at the next press`, async () => {
+  test(`${name}: closed before its code has come, it opens nothing as the code comes, and the next press shows ${kept === "" ? "an empty field" : "the words again, as a close after the code does"}`, async () => {
     const { dialog, row, user } = openPage(name);
+    const box = () => screen.getByRole(role, { name: field });
     await user.keyboard(`${key}ab{Escape}`);
     expect(dialog()).toBeNull();
     expect(row, "the focus did not come back").toHaveFocus();
+    await user.keyboard(key);
+    expect(box(), "opened again before its code came").toHaveValue(kept);
+    await user.keyboard("{Escape}");
     await arrives();
     expect(dialog(), "opened after it was closed").toBeNull();
-    for (const each of dialogs) {
-      await user.keyboard(each.key);
-      expect(screen.getByRole(each.role, { name: each.field })).toHaveValue("");
-      await user.keyboard("{Escape}");
-    }
+    await user.keyboard(key);
+    expect(box(), "opened again after its code came").toHaveValue(kept);
+    await user.keyboard("{Escape}");
+    await user.keyboard(key);
+    expect(box(), "closed after its code came").toHaveValue(kept);
+  });
+
+  test(`${name}: the caret and a selection stay where they were as its code comes`, async () => {
+    const { user } = openPage(name);
+    const box = () => screen.getByRole(role, { name: field });
+    await user.keyboard(`${key}ac{ArrowLeft}`);
+    await arrives();
+    await user.keyboard("b");
+    expect(box()).toHaveValue("abc");
+  });
+
+  test(`${name}: words selected before its code comes are the ones the next key replaces`, async () => {
+    const { user } = openPage(name);
+    const box = () => screen.getByRole<HTMLInputElement>(role, { name: field });
+    await user.keyboard(`${key}abc def`);
+    act(() => box().setSelectionRange(0, 3, "backward"));
+    await arrives();
+    expect(box().selectionDirection).toBe("backward");
+    await user.keyboard("x");
+    expect(box()).toHaveValue("x def");
+  });
+
+  test(`${name}: the Inbox drawer that lands under it in the meantime leaves it the focus as its code comes, and gets it when it closes`, async () => {
+    const { dialog, ones, user } = openPage(name);
+    const box = () => screen.getByRole(role, { name: field });
+    await user.keyboard(`${key}ab`);
+    await act(async () => {
+      screen.getByText("Land the Inbox").click();
+      await Promise.resolve();
+    });
+    await settled();
+    const inbox = screen.getByRole("button", { name: "Close the Inbox" });
+    await arrives();
+    await settled();
+    expect(box(), "the dialog on top lost the focus").toHaveFocus();
+    await user.keyboard("1");
+    expect(box()).toHaveValue("ab1");
+
+    await user.keyboard("{Escape}");
+    expect(dialog()).toBeNull();
+    expect(inbox, "the dialog under it did not get the focus").toHaveFocus();
+    expect(ones(), "a key reached the page").toBe(0);
   });
 
   test(`${name}: what was typed in it does not come back in the other dialog`, async () => {
@@ -142,26 +233,127 @@ for (const { field, key, name, role } of dialogs) {
     }
   });
 
-  test(`${name}: says that it could not open, holds the focus, and asks again at the next press`, async () => {
-    const { dialog, row, user } = openPage(name);
+  test(`${name}: its code fails while a person types in it, and the words stay whole, with the focus after them`, async () => {
+    const { dialog, ones, row, user } = openPage(name);
+    const box = () => screen.getByRole(role, { name: field });
     await user.keyboard(key);
-    await act(async () => {
-      code.reject(new Error("the script is gone"));
-      await code.promise.catch(() => {});
-    });
+    expect(box()).toHaveAttribute("maxlength", "1000");
+    await user.keyboard("ab");
+    const typedIn = box();
+    await fails();
     expect(screen.getByRole("alert")).toHaveTextContent(`Could not open ${name}.`);
-    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
-    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Reload" })).toHaveAccessibleDescription(LOST);
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(box(), "another field took the place of the one in use").toBe(typedIn);
+
+    await user.keyboard(" 1c{Enter} ?");
+    expect(box()).toHaveValue("ab 1c ?");
+    expect(box()).toHaveFocus();
+    expect(ones(), "a key reached the page").toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
     expect(dialog()).toBeNull();
-    expect(row).toHaveFocus();
+    expect(row, "the focus did not come back").toHaveFocus();
+  });
+
+  test(`${name}: pressed again after its code failed, it asks for the code again, and keeps the words through a second failure and the code's coming`, async () => {
+    const { ones, user } = openPage(name);
+    await user.keyboard(key);
+    await fails();
+    expect(screen.queryByText(LOST), "nothing is typed").toBeNull();
+    await user.keyboard("{Escape}");
+    code = Promise.withResolvers();
+    await user.keyboard(`${key}de`);
+    expect(screen.getByText("Loading…")).toBeVisible();
+    await fails();
+    await user.keyboard(" 1");
+    expect(screen.getByRole(role, { name: field })).toHaveValue("de 1");
 
     code = Promise.withResolvers();
-    await user.keyboard(key);
+    const asked = loadDialogParts();
     await arrives();
+    await act(() => asked);
     expect(screen.getByRole(role, { name: field })).toHaveFocus();
+    await user.keyboard("f");
+    expect(screen.getByRole(role, { name: field })).toHaveValue("de 1f");
+    expect(ones(), "a key reached the page").toBe(0);
   });
 }
+
+const CORE: Project = {
+  created_at: "2026-09-10T00:00:00Z",
+  gated_steps: [],
+  key: "CORE",
+  name: "Core",
+  open_asks: 0,
+  proven_sessions: false,
+};
+const titlesSent = () => create.mock.calls.map(([input]) => input.title);
+
+test("Enter in the title before the dialog's code has come creates the issue once as it comes, however often it is pressed", async () => {
+  projects.mockResolvedValue([CORE]);
+  const { dialog, user } = openPage("Create issue");
+  await user.keyboard("cA title{Enter}");
+  expect(screen.getByRole("status")).toHaveTextContent(WAITS_TO_CREATE);
+  await user.keyboard("x{Enter}");
+  expect(titlesSent()).toEqual([]);
+  await arrives();
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(titlesSent()).toEqual(["A title"]);
+});
+
+test("Enter in the title before the dialog's code has come waits for the projects too, and a second Enter there sends nothing more", async () => {
+  const read = Promise.withResolvers<Project[]>();
+  projects.mockImplementation(() => read.promise);
+  const { dialog, user } = openPage("Create issue");
+  await user.keyboard("cA title{Enter}");
+  await arrives();
+  await user.keyboard("x{Enter}");
+  expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("A title");
+  expect(titlesSent()).toEqual([]);
+  await act(async () => read.resolve([CORE]));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(titlesSent()).toEqual(["A title"]);
+});
+
+test("Enter before the dialog's code has come sends nothing without a title, after a close, or without a project, and the field stays open to type in", async () => {
+  projects.mockResolvedValue([CORE]);
+  const { user } = openPage("Create issue");
+  const title = () => screen.getByRole("textbox", { name: "Title" });
+  await user.keyboard("c {Enter}A title{Enter}{Escape}c {Enter}");
+  projects.mockResolvedValue([]);
+  await arrives();
+  await settled();
+  await user.keyboard("b");
+  expect(title()).toHaveValue(" b");
+  await user.keyboard("{Escape}");
+  expect(titlesSent()).toEqual([]);
+});
+
+test("Enter before the dialog's code has come is given up when the code fails, and the title can be typed on", async () => {
+  projects.mockResolvedValue([CORE]);
+  const { user } = openPage("Create issue");
+  const title = () => screen.getByRole("textbox", { name: "Title" });
+  await user.keyboard("cA title{Enter}");
+  await fails();
+  await user.keyboard(" 1{Enter}2");
+  expect(title()).toHaveValue("A title 12");
+  code = Promise.withResolvers();
+  const asked = loadDialogParts();
+  await arrives();
+  await act(() => asked);
+  await settled();
+  expect(title()).toHaveValue("A title 12");
+  expect(titlesSent()).toEqual([]);
+});
+
+test("Enter in the filter before the list's code has come does nothing", async () => {
+  const { user } = openPage("Keyboard shortcuts");
+  await user.keyboard("?ab{Enter}c");
+  expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+  await arrives();
+  expect(screen.getByRole("searchbox", { name: "Filter shortcuts" })).toHaveValue("abc");
+});
 
 test("a dialog on its way closes as the page moves on, and its code opens nothing", async () => {
   const { dialog, user } = openPage("Create issue");

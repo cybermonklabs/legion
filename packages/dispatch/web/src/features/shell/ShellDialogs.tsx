@@ -1,7 +1,10 @@
-import { type ReactNode, useState } from "react";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import type { ReactNode } from "react";
 
-import { usePanelParts } from "../../components/panel-parts-store";
+import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
+import { useEarlyWords } from "./early-words";
 import type { KeyBindingDescription } from "./keymap";
 
 export function ShellDialogs({
@@ -15,38 +18,53 @@ export function ShellDialogs({
   onHelpClose: () => void;
   shortcuts: readonly KeyBindingDescription[] | null;
 }): ReactNode {
-  const parts = usePanelParts();
-  const [typed, setTyped] = useState("");
-  const closeCreate = () => {
-    setTyped("");
-    onCreateClose();
-  };
-  const closeHelp = () => {
-    setTyped("");
-    onHelpClose();
-  };
+  return (
+    <>
+      <Shortcuts onClose={onHelpClose} snapshot={shortcuts} />
+      {creating ? <NewIssue onClose={onCreateClose} /> : null}
+    </>
+  );
+}
+
+function Shortcuts({
+  onClose,
+  snapshot,
+}: {
+  onClose: () => void;
+  snapshot: readonly KeyBindingDescription[] | null;
+}): ReactNode {
+  const parts = useDialogParts();
+  const [words, say] = useEarlyWords();
   if (parts !== undefined) {
-    return (
-      <>
-        <parts.ShortcutHelp
-          initialFilter={shortcuts === null ? "" : typed}
-          onClose={closeHelp}
-          snapshot={shortcuts}
-        />
-        {creating ? <parts.CreateIssueDialog initialTitle={typed} onClose={closeCreate} /> : null}
-      </>
-    );
+    return <parts.ShortcutHelp early={words} onClose={onClose} snapshot={snapshot} />;
   }
-  const early = { onType: setTyped, typed };
-  if (creating) {
-    return <EarlyDialog {...early} field="Title" name="Create issue" onClose={closeCreate} />;
-  }
-  return shortcuts === null ? null : (
+  return snapshot === null ? null : (
     <EarlyDialog
-      {...early}
       field="Filter shortcuts"
+      maxLength={SEARCH_QUERY_MAX}
       name="Keyboard shortcuts"
-      onClose={closeHelp}
+      onClose={onClose}
+      say={say}
+      type="search"
+      words={words}
+    />
+  );
+}
+
+function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
+  const parts = useDialogParts();
+  const [words, say] = useEarlyWords();
+  if (parts !== undefined) return <parts.CreateIssueDialog early={words} onClose={onClose} />;
+  return (
+    <EarlyDialog
+      field="Title"
+      maxLength={ISSUE_TITLE_MAX}
+      name="Create issue"
+      onClose={onClose}
+      say={say}
+      submits
+      type="text"
+      words={words}
     />
   );
 }
