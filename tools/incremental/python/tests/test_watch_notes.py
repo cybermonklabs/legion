@@ -35,6 +35,8 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
+    # As where this process had notes before, which the kernel knew of: these have no process.
+    monkeypatch.setitem(_library._knows_mapped, str(tmp_path.parent), True)
     return tmp_path
 
 

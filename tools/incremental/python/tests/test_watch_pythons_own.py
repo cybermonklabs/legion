@@ -269,6 +269,14 @@ CASES = {
         "import curses; os.environ['TERMINFO'] = os.path.abspath('terms')",
         ("terms/o/own-term", "terms/6f/own-term"),
     ),
+    "tkinter, a script of Tcl": Case(
+        "_tkinter",
+        "tried(lambda: tkinter.Tcl().evalfile('words.txt'))",
+        ["tcl/init.tcl", "words.txt"],
+        "os.mkdir('tcl'); open('tcl/init.tcl', 'w').close()",
+        "import tkinter; os.environ['TCL_LIBRARY'] = os.path.abspath('tcl')",
+        ("tcl",),
+    ),
     "dbm": Case(
         "_dbm",
         "_dbm.open('data', 'r').close()",
@@ -450,7 +458,8 @@ NO_FILE = (
     "_elementtree _functools _hashlib _heapq _interpchannels _interpqueues _interpreters _json "
     "_lsprof _lzma _md5 _multibytecodec _opcode _operator _pickle _queue _random _sha1 _sha2 "
     "_sha3 _signal _sre _stat _statistics _string _struct _suggestions _symtable _sysconfig "
-    "_testinternalcapi _thread _tokenize _tracemalloc _typing _warnings _weakref _xxtestfuzz "
+    "_ctypes_test _testbuffer _testexternalinspection _testimportmultiple _testinternalcapi "
+    "_testmultiphase _testsinglephase _thread _tokenize _tracemalloc _typing _warnings _weakref _xxtestfuzz "
     "_zoneinfo array atexit binascii builtins cmath errno faulthandler fcntl gc itertools marshal "
     "math pyexpat resource termios unicodedata xxsubtype zlib "
 ).split()
@@ -651,9 +660,9 @@ def test_a_python_whose_calls_cannot_be_led_to_the_library_says_so(
 
 
 LOADED = {
-    "ctypes, of the process": "import ctypes; os.close(ctypes.CDLL(None).open(b'words.txt', 0))",
-    "ctypes, of the C library": "import ctypes; os.close(ctypes.CDLL('libc.so.6').open(b'words.txt', 0))",
-    "ctypes, a library of one's own": "import ctypes; ctypes.CDLL('./mine.so').reads(b'words.txt')",
+    "ctypes, of the process": "os.close(ctypes.CDLL(None).open(b'words.txt', 0))",
+    "ctypes, of the C library": "os.close(ctypes.CDLL('libc.so.6').open(b'words.txt', 0))",
+    "ctypes, a library of one's own": "ctypes.CDLL('./mine.so').reads(b'words.txt')",
     "one that was there before": "earlier.reads(b'words.txt')",
 }
 MINE = """
@@ -673,7 +682,7 @@ def test_a_file_that_a_loaded_library_reads_is_in_the_record(
     way: str, root: pathlib.Path, library: str
 ) -> None:
     imports = "import ctypes; earlier = ctypes.CDLL('./earlier.so')"
-    record = record_of(Case("", LOADED[way], [], MINE, imports), root, library)
+    record = record_of(Case("ctypes", LOADED[way], [], MINE, imports), root, library)
     assert "words.txt" in record["files"]
     assert record["unheard"] == []
 
@@ -683,7 +692,7 @@ def test_where_a_function_that_is_asked_for_by_its_name_is_not_heard_each_stage_
     hears: bool, root: pathlib.Path, library: str
 ) -> None:
     says = "from incremental_watch import _library; _library.Library._is_ours = property(lambda self: lambda function: 0, lambda *_: None)"
-    record = record_of(Case("", "1", [], imports="" if hears else says), root, library)
+    record = record_of(Case("ctypes", "1", [], imports="" if hears else says), root, library)
     assert record["unheard"] == ([] if hears else [_library.BY_NAME])
 
 

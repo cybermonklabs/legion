@@ -1446,7 +1446,7 @@ def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
         (os.stat, b"d"), (os.lstat, "d/no"), (os.stat, "n", here),
     ):
         try:
-            tells(look, *path) if path[1:] != [here] else tells(look, path[0], dir_fd=here)
+            tells(look, *path) if path[0] != "n" else tells(look, path[0], dir_fd=here)
         except FileNotFoundError:
             pass
     """
