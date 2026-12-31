@@ -3,17 +3,85 @@
 package docs
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
+	t.Helper()
+	kept, ok := service.ResidentRoomHead(artifactID)
+	if !ok {
+		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
+	}
+	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
+}
+
+func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
+	t.Helper()
+	service.catchUps.mu.Lock()
+	lane := service.catchUps.lane
+	service.catchUps.mu.Unlock()
+	if lane == nil {
+		t.Fatal("the process runs no catch-up lane")
+	}
+	held, reached := make(chan struct{}), make(chan struct{})
+	lane.push(func(context.Context) {
+		close(reached)
+		<-held
+	})
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	testcleanup.Add(t, release)
+	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
+	return release
+}
+
+func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
+	t.Helper()
+	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
+		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
+			what, kept.Generation, kept.Head, row.Generation, row.Head)
+	}
+}
+
+type readerStatements struct {
+	reader atomic.Uint64
+	count  atomic.Int64
+}
+
+func (c *readerStatements) started(statements int) {
+	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
+		c.count.Add(int64(statements))
+	}
+}
+
+func (c *readerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.started(1)
+	return ctx
+}
+
+func (c *readerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *readerStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.started(data.Batch.Len())
+	return ctx
+}
+
+func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
 // resident room keeps is the stored row or a pair that row held before
@@ -22,27 +90,26 @@ import (
 //
 // Each state of the contract is a step of one of the subtests below: the load; A's batch held
 // between its writes and its commit, where neither the kept value nor the row has moved; that
-// batch committed and its own notification heard; B's write with A's notification not yet
-// decided, where the kept value stands behind the row; that notification decided; B's prune,
-// which leaves a lower head at a higher generation; A's notifications dropped across B's write,
-// the one state where the kept value stays behind for good; A's room evicted, where there is no
-// value at all; and the room loaded again.
+// batch committed; B's write whose signal A has not heard, where the kept value stands behind the
+// row; that signal heard; B's prune, which leaves a lower head at a higher generation; A's signals
+// dropped across B's write, the one state where the kept value stays behind until a reread; A's
+// room evicted, where there is no value at all; and the room loaded again.
 func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 
-	resident := func(t *testing.T) (processPair, *heldDecisions) {
+	resident := func(t *testing.T) (pair processPair, decided chan string) {
 		t.Helper()
-		pair := newSeededProcessPair(t, "Base line.\n")
+		pair = newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
-		decisions := watchDecisions(t, pair.taskA)
+		notes := watchCatchUps(t, pair.taskA)
 		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)
-		return pair, decisions
+		return pair, notes.decided
 	}
 	writeOnB := func(t *testing.T, pair processPair, paragraph string) {
 		t.Helper()
@@ -52,7 +119,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	}
 
 	t.Run("a load, a held batch, the other process's write and its prune", func(t *testing.T) {
-		pair, decisions := resident(t)
+		pair, decided := resident(t)
 		loaded := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the load")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head, "after the load")
 
@@ -65,51 +132,46 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head,
 			"while the room's batch waits in its commit")
 
-		reached, resume := decisions.hold(t, pair.artifactID)
 		held.freeLock(t)
-		testwait.Receive(t, "this process's own head notification to be decided on its lane", reached)
+		testwait.Eventually(t, "the room to keep the head of its own committed batch", func() bool {
+			kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+			return ok && kept.Head > loaded.Head
+		})
+		waitForLandedAppends(t, pair.taskA, pair.artifactID)
 		appended := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room's own batch committed")
 		if !appended.Recorded || appended.Removed || appended.Head <= loaded.Head {
 			t.Fatalf("the room's own batch left the room head at %+v, want a recorded, present row with a head past %d", appended, loaded.Head)
 		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, appended.Generation, appended.Head,
 			"after the room's own batch committed")
-		resume()
-		waitNote(t, decisions.decided, pair.artifactID, "this process's own head notification to go on once let go")
-		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of this process's own head notification to be decided")
-		waitForLandedAppends(t, pair.taskA, pair.artifactID)
 		pair.taskA.removeConnection(pair.artifactID, 11)
 
 		awaitCatchUpLane(t, pair.taskA)
-		reached, resume = decisions.hold(t, pair.artifactID)
-		release := holdCatchUpLane(t, pair.taskA)
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{Hold: []roombus.Kind{roombus.KindSignal}})
 		writeOnB(t, pair, "Bob writes through the API.")
 		written := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "the other process's write")
 		if !written.Recorded || written.Removed || written.Head <= appended.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
 		}
-		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
-			t.Fatal("process A holds no room of the document while the other process's notification waits")
+			t.Fatal("process A holds no room of the document while the other process's signal waits")
 		}
 		requireRoomHead(t, kept, RoomHead{Generation: appended.Generation, Head: appended.Head},
-			"while the other process's notification waits on the lane")
-		requireKeptNotAheadOfRow(t, kept, written, "while the other process's notification waits on the lane")
+			"while the other process's signal waits")
+		requireKeptNotAheadOfRow(t, kept, written, "while the other process's signal waits")
 
-		release()
-		testwait.Receive(t, "the other process's head notification to be decided", reached)
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{})
+		waitNote(t, decided, pair.artifactID, "the other process's head signal to be decided")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, written.Generation, written.Head,
-			"once the other process's notification was decided")
-		resume()
-		waitNote(t, decisions.decided, pair.artifactID, "the other process's head notification to go on once let go")
-		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of the other process's head notification to be decided")
+			"once the other process's signal was decided")
 
 		awaitCatchUpLane(t, pair.taskA)
-		reached, resume = decisions.hold(t, pair.artifactID)
+		release := holdCatchUpLane(t, pair.taskA)
 		if err := takeFromAnyOwner(pair.taskB.persistence.pgVersioned()).PruneAfter(ctx, pair.artifactID, persistence.Version(written.Head-1), nil); err != nil {
 			t.Fatalf("prune the document's history as process B: %v", err)
 		}
-		testwait.Receive(t, "the prune's head notification to be decided on process A's lane", reached)
+		waitNote(t, decided, pair.artifactID, "the prune's head signal to be decided")
 		pruned := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the other process's prune")
 		if !pruned.Recorded || pruned.Removed || pruned.Generation <= written.Generation || pruned.Head >= written.Head {
 			t.Fatalf("the prune left the room head at %+v, want a recorded, present row with a generation past %d at a head below %d",
@@ -117,10 +179,10 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, pruned.Generation, pruned.Head,
 			"after the other process's prune was heard")
-		resume()
+		release()
 	})
 
-	t.Run("the other process's write with this process's notifications dropped", func(t *testing.T) {
+	t.Run("the other process's write with this process's signals dropped", func(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
 		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
@@ -136,13 +198,13 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
 		}
-		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
-			t.Fatal("process A holds no room of the document after its notifications were dropped")
+			t.Fatal("process A holds no room of the document after its signals were dropped")
 		}
 		requireRoomHead(t, kept, RoomHead{Generation: loaded.Generation, Head: loaded.Head},
-			"while this process's notifications are dropped")
-		requireKeptNotAheadOfRow(t, kept, row, "while this process's notifications are dropped")
+			"while this process's signals are dropped")
+		requireKeptNotAheadOfRow(t, kept, row, "while this process's signals are dropped")
 	})
 
 	t.Run("an evicted room and the room that loads again", func(t *testing.T) {
@@ -155,7 +217,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if evicted != nil {
 			t.Fatalf("evict the document's room: %v", evicted)
 		}
-		if kept, ok := residentRoomHead(pair.taskA, pair.artifactID); ok {
+		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
 		}
 
@@ -165,47 +227,4 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		again := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room loaded again")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, again.Generation, again.Head, "after the room loaded again")
 	})
-}
-
-type heldDecisions struct {
-	mu      sync.Mutex
-	armed   string
-	reached chan struct{}
-	release chan struct{}
-	decided chan string
-}
-
-func watchDecisions(t *testing.T, service *Service) *heldDecisions {
-	t.Helper()
-	decisions := &heldDecisions{decided: make(chan string, 256)}
-	service.catchUps.decided = func(room string) {
-		decisions.mu.Lock()
-		held := decisions.armed == room
-		reached, release := decisions.reached, decisions.release
-		if held {
-			decisions.armed = ""
-		}
-		decisions.mu.Unlock()
-		if held {
-			close(reached)
-			<-release
-		}
-		select {
-		case decisions.decided <- room:
-		default:
-			t.Errorf("the test read no decision note for %s", room)
-		}
-	}
-	return decisions
-}
-
-func (d *heldDecisions) hold(t *testing.T, room string) (reached <-chan struct{}, release func()) {
-	t.Helper()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.armed, d.reached, d.release = room, make(chan struct{}), make(chan struct{})
-	held, once := d.release, sync.Once{}
-	release = func() { once.Do(func() { close(held) }) }
-	testcleanup.Add(t, release)
-	return d.reached, release
 }

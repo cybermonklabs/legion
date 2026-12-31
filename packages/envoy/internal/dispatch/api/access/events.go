@@ -35,6 +35,12 @@ var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL +
 
 const notControllerFeedSQL = `e.type <> '` + model.ControllerFeedEventType + `'`
 
+var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
+	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
+
+var ownAgentMarkSQL = `(e.type = '` + model.UserAgentStateUpdatedEventType + `' and user_threads_login(e.payload->>'login') = ` +
+	access.ViewerPerson(`(select arg from record_visibility)`) + `)`
+
 func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
@@ -89,6 +95,13 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		args = append(args, credential)
 		prefix = workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args)))
 		condition += ` and ` + workflowRecordVisibleSQL
+		if core.ViewerHidesRows(ctx) {
+			sight := eventLogSightSQL
+			if access.AtOwnSignIn(caller) {
+				sight = `(` + sight + ` or ` + ownAgentMarkSQL + `)`
+			}
+			condition += ` and ` + sight
+		}
 	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person
