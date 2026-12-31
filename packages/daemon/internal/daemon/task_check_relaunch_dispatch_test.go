@@ -292,40 +292,69 @@ func (rig *dispatchRelaunchRig) taskKey(id string) string {
 	return ""
 }
 
+// Dispatch settles a write in the background and then moves the readiness revision of the slots the write
+// touched, so a slot the rig read at one revision can stand at the next when the rig's take or confirm
+// arrives. Dispatch refuses that take or confirm as stale, and the daemon reads the slot again on its next
+// reconcile. So the rig takes and confirms again from a new read while the slot's revision moves, for at most
+// relaunchSettle.
+const (
+	relaunchSettle = 30 * time.Second
+	relaunchPoll   = 50 * time.Millisecond
+)
+
 // take has the daemon take the ready task through its own take path (launchSelectedTask) and answers the
 // attempt Dispatch granted.
 func (rig *dispatchRelaunchRig) take(key string) string {
 	rig.t.Helper()
-	snapshot := rig.snapshot()
-	slot, found := relaunchSlot(snapshot, key)
-	if !found || !slot.Ready {
-		rig.t.Fatalf("setup: task %s is not ready to take:\n%s", key, relaunchShow(snapshot))
+	deadline := time.Now().Add(testwait.Bounded(rig.t, relaunchSettle, testwait.Margin()))
+	for {
+		snapshot := rig.snapshot()
+		slot, found := relaunchSlot(snapshot, key)
+		if !found || !slot.Ready {
+			rig.t.Fatalf("setup: task %s is not ready to take:\n%s", key, relaunchShow(snapshot))
+		}
+		if err := rig.w.launchSelectedTask(rig.ctx, snapshot, slot); err != nil {
+			rig.t.Fatalf("setup: the daemon's take of task %s: %v", key, err)
+		}
+		team, err := rig.st.TaskTeamRun(rig.ctx, rig.issue)
+		if err != nil {
+			rig.t.Fatal(err)
+		}
+		held, _ := relaunchSlot(rig.snapshot(), key)
+		if held.Attempt != "" && team != "" && held.TeamRun == team {
+			rig.team = team
+			return held.Attempt
+		}
+		if held.Attempt != "" || held.ReadinessRevision == slot.ReadinessRevision || time.Now().After(deadline) {
+			rig.t.Fatalf("setup: after the daemon's take at readiness revision %d, task %s is %+v in Dispatch and the daemon's team is %q",
+				slot.ReadinessRevision, key, held, team)
+		}
+		time.Sleep(relaunchPoll)
 	}
-	if err := rig.w.launchSelectedTask(rig.ctx, snapshot, slot); err != nil {
-		rig.t.Fatalf("setup: the daemon's take of task %s: %v", key, err)
-	}
-	team, err := rig.st.TaskTeamRun(rig.ctx, rig.issue)
-	if err != nil {
-		rig.t.Fatal(err)
-	}
-	held, _ := relaunchSlot(rig.snapshot(), key)
-	if held.Attempt == "" || team == "" || held.TeamRun != team {
-		rig.t.Fatalf("setup: after the daemon's take, task %s is %+v in Dispatch and the daemon's team is %q", key, held, team)
-	}
-	rig.team = team
-	return held.Attempt
 }
 
 // confirm confirms launch 1 of a task the daemon took, for the worker session that runs it, as the daemon does.
 func (rig *dispatchRelaunchRig) confirm(key, attempt, session, agent string, binding report.Binding) string {
 	rig.t.Helper()
-	slot, _ := relaunchSlot(rig.snapshot(), key)
-	binding.TeamRun, binding.BindingID, binding.Session, binding.AgentKey = rig.team, uuid.NewString(), session, agent
-	binding.ReadinessRevision = slot.ReadinessRevision
-	if _, err := rig.client.ConfirmTaskLaunch(rig.ctx, rig.issue, attempt, 1, binding); err != nil {
-		rig.t.Fatalf("setup: confirm launch 1 of task %s: %v", key, err)
+	binding.TeamRun, binding.Session, binding.AgentKey = rig.team, session, agent
+	deadline := time.Now().Add(testwait.Bounded(rig.t, relaunchSettle, testwait.Margin()))
+	for {
+		slot, _ := relaunchSlot(rig.snapshot(), key)
+		binding.BindingID, binding.ReadinessRevision = uuid.NewString(), slot.ReadinessRevision
+		_, err := rig.client.ConfirmTaskLaunch(rig.ctx, rig.issue, attempt, 1, binding)
+		if err == nil {
+			return binding.BindingID
+		}
+		now := rig.snapshot()
+		after, _ := relaunchSlot(now, key)
+		var refused *dispatch.Error
+		if !errors.As(err, &refused) || refused.Code != "RUN_REPORT_CONFLICT" || after.ReadinessRevision == slot.ReadinessRevision ||
+			time.Now().After(deadline) {
+			rig.t.Fatalf("setup: confirm launch 1 of task %s at readiness revision %d (the slot now %+v): %v\n%s",
+				key, slot.ReadinessRevision, after, err, relaunchShow(now))
+		}
+		time.Sleep(relaunchPoll)
 	}
-	return binding.BindingID
 }
 
 // submit forwards the worker session's report of launch 1, as the daemon forwards a worker's report.
