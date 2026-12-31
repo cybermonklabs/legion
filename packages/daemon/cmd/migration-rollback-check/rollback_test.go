@@ -3274,7 +3274,12 @@ func unreadFunction(c, function, why string) string {
 // and another column name pass. A body that runs EXECUTE, does not parse or is in another language
 // refuses for any new column, with a finding that a record can accept, and so does a body of any form
 // that runs an EXECUTE of a prepared statement or a DO block, whose SQL PostgreSQL reads only when it
-// runs it.
+// runs it. The previous release's functions are those PostgreSQL keeps by schema, name and argument
+// types: a DROP of a function of that name and those types in another schema, or a DROP without
+// argument types of the one function of that name there, leaves the function, and a RENAME, SET
+// SCHEMA or schema RENAME keeps its body under its new name, also when a new function takes the old
+// one. A replacement under another spelling of the argument types replaces the function, and a DROP
+// SCHEMA with CASCADE drops the functions in it.
 func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;"
 	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
@@ -3308,6 +3313,30 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "its body runs a DO block")},
 		{"an SQL function that runs a DO block", "create function probe_run() returns void language sql as $$ do $do$ begin end $do$ $$;",
 			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs a DO block")},
+		{"a function that a DROP of a function of its name and argument types in another schema leaves",
+			plpgsqlMark + " create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$; drop function probe_other.probe_mark(text);",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a function that a DROP without argument types of the one function of its name in another schema leaves",
+			plpgsqlMark + " create schema probe_other; create function probe_other.probe_mark() returns void language plpgsql as $$ begin end $$; drop function probe_other.probe_mark;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a function renamed, with a new function under its old name",
+			plpgsqlMark + " alter function probe_mark(text) rename to probe_mark_old; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark_old(text)")},
+		{"a function moved to another schema, with a new function under its old name",
+			plpgsqlMark + " create schema probe_other; alter function probe_mark(text) set schema probe_other; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_other.probe_mark(text)")},
+		{"a function of a schema renamed, with a new function under its old name",
+			"create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from public.issues i where i.key = issue_key; end $$; " +
+				"alter schema probe_other rename to probe_kept; create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_kept.probe_mark(text)")},
+		{"control: a function replaced under another spelling of its argument types",
+			"create function probe_mark(issue_key integer[]) returns void language plpgsql as $$ begin perform 1 from issues i where i.id = any(issue_key); end $$; " +
+				"create or replace function probe_mark(issue_key int4[][]) returns void language plpgsql as $$ begin perform 1 from issues i where i.id = any(probe_mark.issue_key); end $$;",
+			issueKey, ""},
+		{"control: a function dropped by its name alone", plpgsqlMark + " drop function probe_mark;", issueKey, ""},
+		{"control: a function of a schema dropped with CASCADE",
+			"create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from public.issues i where i.key = issue_key; end $$; drop schema probe_other cascade;",
+			issueKey, ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
