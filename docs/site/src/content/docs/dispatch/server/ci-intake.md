@@ -74,7 +74,7 @@ The intake creates `dispatch-ci-notifications` to deliver every repair answer th
 If it is missing after Dispatch has recorded its position on the same stream epoch, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
 With no recorded position, or on a stream created later than the recorded epoch, it starts with every repair answer the stream holds.
 An answer of NATS whose last sequence is before the position, or whose stream was created earlier than the recorded epoch, can be an old one, and the intake settles it as [the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) does.
-For a stream with an earlier creation time, the time of the stream's own last message decides.
+For a stream with an earlier creation time, the time of the last message that the answer itself names decides, since a read of that message would answer from the stream that exists now.
 While it asks again, the intake keeps its hold, because no other process knows of that answer.
 Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
 An ERROR line names the old position and the new start.
@@ -83,7 +83,9 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
-On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+On the two dedicated streams the intake refuses an answer that names no leader and asks again.
+An old answer of their leader still reads as a re-created stream there because Dispatch's NATS user may not read their messages by number to tell the two apart.
+Only the check of `ENVOY_CI_COPIES` then writes a row.
 A gap is a row of `ci_event_gaps`, one row for each observation:
 a writer inserts a row and never changes the evidence of a stored row, and each decision is a read over the rows.
 A row keeps the reason it was recorded for (`reason`: `metadata_prefix`, `consumer_recreated`, `consumer_recreated_unguarded`, `stream_recreated`, `oldest_uncommitted` or `operator_purge`), and a row written before this release has none.
@@ -102,6 +104,7 @@ It counts possible loss, not proved loss: a row of a lost prefix says the copies
 `envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, and a re-created stream.
 The two replace `envoy_dispatch_ci_intake_gap_messages_total`, which counted rows; a dashboard or monitor that read it reads the two instead.
 Each counted row that adds a copy or has an unknown extent logs one ERROR line, `dispatch ci intake: messages left the stream before Dispatch read them`, with `durable`, `stream_epoch`, `reason`, `first_seq`, `last_seq`, `copies` (the copies the row added), `unknown_extent`, `proved` (whether a durable proof of the copy durable names its copies), `gap_from` and `gap_to`.
+The `start_seq` field names the next sequence the intake will fetch.
 Its `reason` keeps the values of the release before: `retention_prefix` for a lost prefix, `consumer_recreated` for either kind of replacement, `stream_recreated`, `oldest_uncommitted`, and `recorded_outside_the_intake` for a row another writer wrote, as an operator purge's.
 A row whose copies a counted row named before logs no line.
 The copy position records the stream epoch and the time of the last publish time an apply wrote (`last_applied_published_epoch`, `last_applied_published_bound`).
