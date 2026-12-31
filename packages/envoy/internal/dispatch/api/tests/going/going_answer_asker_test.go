@@ -62,6 +62,7 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 		{name: "with an agent that lists only the public project, of every project", asker: w.agents[1], before: only(w.agents[1]), after: only(w.agents[1]), left: only(w.agents[1])},
 		{name: "with a token, of the private project", asker: w.hidden, project: hidden, before: tokens, after: only(w.hidden)},
 		{name: "with a token, of the public project", asker: w.open, project: public, before: tokens, after: only(w.open), left: only(w.open)},
+		{name: "with the private project's token, of the public project", asker: w.hidden, project: public, before: tokens, after: only(w.hidden), left: only(w.hidden)},
 		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
 		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
 		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},

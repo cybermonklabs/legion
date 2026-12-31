@@ -240,6 +240,8 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 		}
 		w.stop(t, w.start(t, w.open, nil, run))
 	})
+	early := w.start(t, w.open, inHidden, "")
+	w.answer(t, early)
 	w.rig.MakePrivate(t)
 
 	for _, asked := range []struct {
@@ -248,7 +250,9 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 		about   map[string]string
 		readers []goingCaller
 		unnamed bool
+		run     string
 	}{
+		{name: "with the public project's token, in the private project while it was public", asker: w.open, readers: []goingCaller{w.member}, run: early},
 		{name: "at the sign-in, about no project", asker: w.member, readers: []goingCaller{w.member}},
 		{name: "at the sign-in, in the public project", asker: w.member, about: inPublic, readers: []goingCaller{w.member}},
 		{name: "at the sign-in, in the private project", asker: w.member, about: inHidden, readers: []goingCaller{w.member}},
@@ -257,15 +261,17 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 		{name: "with the private project's token, in it", asker: w.hidden, about: inHidden, readers: []goingCaller{w.member, w.hidden}},
 		{name: "with the public project's token, in it", asker: w.open, about: inPublic, readers: []goingCaller{w.member, w.open}},
 		{name: "with a token that lists none, about no project", asker: w.unlisted, readers: []goingCaller{w.member, w.unlisted}},
-		{name: "with the public project's token, in the private project", asker: w.open, about: inHidden, readers: []goingCaller{w.member}},
 		{name: "with a token that the run doesn't name", asker: w.hidden, readers: []goingCaller{w.member}, unnamed: true},
 	} {
 		t.Run(asked.name, func(t *testing.T) {
-			run := w.start(t, asked.asker, asked.about, "")
+			run := asked.run
+			if run == "" {
+				run = w.start(t, asked.asker, asked.about, "")
+				w.answer(t, run)
+			}
 			if asked.unnamed {
 				apitest.SeedExec(t, w.rig.Database, "the run's row names no token", `update going_runs set asked_by = null where id = $1::uuid`, run)
 			}
-			w.answer(t, run)
 			mayRead := func(caller goingCaller) bool {
 				return slices.ContainsFunc(asked.readers, func(reader goingCaller) bool { return reader.name == caller.name })
 			}
@@ -510,7 +516,6 @@ func TestAConversationNamesTheProjectsOfItsEarlierRuns(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{})
 	handler := w.rig.Handler
-	w.rig.MakePrivate(t)
 	inPublic, inHidden := map[string]string{"project": apitest.BrokerTestProject}, map[string]string{"project": apitest.PrivateTestProject}
 	type run struct {
 		id, what       string
@@ -528,11 +533,12 @@ func TestAConversationNamesTheProjectsOfItsEarlierRuns(t *testing.T) {
 		}
 		return runs
 	}
-	runs := slices.Concat(
+	nobodys := conversation("a project that nobody made", map[string]string{"project": "NOWHERE"})
+	w.rig.MakePrivate(t)
+	runs := slices.Concat(nobodys,
 		conversation("the private project, nothing, the public one", inHidden, nil, inPublic),
 		conversation("the public project, an issue of the private one, nothing", inPublic, map[string]string{"issue": w.hiddenIssue}, nil),
 		conversation("an issue of the private project in the public one", map[string]string{"project": apitest.BrokerTestProject, "issue": w.hiddenIssue}),
-		conversation("a project that nobody made", map[string]string{"project": "NOWHERE"}),
 	)
 	versions := map[string]string{}
 	for _, run := range runs {
@@ -643,6 +649,15 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	counted := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.rig.Handler.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), apitest.CountedRead{}, true)))
 	})
+	// The sign-in's own statements are not counted, so that a change of the sign-in leaves this test alone.
+	sentStatements := func() []apitest.ListReadStatement {
+		t.Helper()
+		testserver.AwaitBackgroundWrites(t, w.rig.Served)
+		return slices.DeleteFunc(trace.Take(), func(statement apitest.ListReadStatement) bool {
+			return !strings.Contains(statement.Sql, "going_") && !strings.Contains(statement.Sql, "graph_nodes") &&
+				!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
+		})
+	}
 	restricted := atSignIn("a restricted member who doesn't see the run's project", "dave@example.com")
 	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
 	for _, reader := range []struct {
@@ -668,19 +683,15 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 8},
 			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 2},
 			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated, 4},
+			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, ""), http.StatusCreated, 3},
+			{http.MethodPost, apitest.CommandBarRuns, runInput(map[string]string{"project": "NOWHERE", "issue": "NOWHERE-1"}, ""), http.StatusCreated, 3},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
 			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)
-			testserver.AwaitBackgroundWrites(t, w.rig.Served)
-			// The sign-in's own statements are not counted, so that a change of the sign-in leaves this test alone.
-			sent := slices.DeleteFunc(trace.Take(), func(statement apitest.ListReadStatement) bool {
-				return !strings.Contains(statement.Sql, "going_") && !strings.Contains(statement.Sql, "graph_nodes") &&
-					!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
-			})
-			if answer.Code != route.status || len(sent) != route.statements {
+			if sent := sentStatements(); answer.Code != route.status || len(sent) != route.statements {
 				t.Errorf("%s, %s %s: %d with %d statements, want %d with %d", caller.name, route.method,
 					strings.NewReplacer(run, "{run}", question, "{question}").Replace(route.path), answer.Code, len(sent), route.status, route.statements)
 			}
@@ -688,5 +699,15 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 				w.count(t, `with ended as (update going_runs set state = 'stopped' where state = 'queued' returning 1) select count(*) from ended`)
 			}
 		}
+		key, input := uuid.NewString(), runInput(map[string]string{"project": apitest.PrivateTestProject}, "")
+		apitest.RequireTaken(t, caller.name+" starts a run under a key", w.keyed(t, caller, http.MethodPost, apitest.CommandBarRuns, key, input), http.StatusCreated)
+		request, again := caller.request(t, http.MethodPost, apitest.CommandBarRuns, input), httptest.NewRecorder()
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		trace.Take()
+		counted.ServeHTTP(again, request)
+		if sent := sentStatements(); again.Code != http.StatusCreated || !apitest.Replayed(again) || len(sent) != 1 {
+			t.Errorf("%s repeats a start: %d (replayed %t) with %d statements, want 201 again with 1", caller.name, again.Code, apitest.Replayed(again), len(sent))
+		}
+		w.count(t, `with ended as (update going_runs set state = 'stopped' where state = 'queued' returning 1) select count(*) from ended`)
 	}
 }

@@ -159,6 +159,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.Is(err, goingrun.ErrProjectUnseen):
+		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	case errors.Is(err, goingrun.ErrIssueUnseen):
+		s.WriteHandlerError(w, r, core.IssueNotFoundV2(chip.Issue))
 	case errors.Is(err, goingrun.ErrQueueFull):
 		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
 	case errors.Is(err, goingrun.ErrNotLatest):
