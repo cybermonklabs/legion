@@ -1069,21 +1069,39 @@ func (r *pgDiskRig) apartFrom(t *testing.T, rival string) func(*testing.T) {
 
 func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
+	previous := start
+	mark := func(phase string) {
+		now := time.Now()
+		t.Logf("pg socket timing: phase=%q elapsed=%s total=%s", phase, now.Sub(previous), now.Sub(start))
+		previous = now
+	}
+	t.Cleanup(func() { mark("cleanup") })
+	defer mark("body complete")
 	r := newStoppedPGDiskRig(t)
+	mark("configure stopped rig")
 	cluster := t.TempDir()
 	r.unpackCluster(t, cluster)
+	mark("unpack and admit template")
 	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, cluster)
+	mark("start loopback competitor")
 	copyPGDiskCluster(t, cluster, r.dir)
+	mark("copy template to Unix-socket rig")
 	r.start(t, port)
+	mark("ensure Unix-socket rig")
 	apart := r.apartFrom(t, rival)
+	mark("seed rival witness database")
 	t.Run("after the rig's ensure", apart)
+	mark("verify separation after ensure")
 	data := filepath.Join(r.dir, "data")
 	old := filepath.Join(data, "written-before-the-reset")
 	if err := os.WriteFile(old, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.initdbTakes(t, cluster)
+	mark("prepare reset")
 	r.check(pgDiskUnder)
+	mark("check and reset")
 	server := r.serverLog(t)
 	if strings.Contains(server, pgDiskInitdbRefuses) {
 		t.Fatalf("the reset made no cluster: %s", server)
@@ -1095,7 +1113,9 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 		t.Errorf("after the reset %s is still there, want a new cluster without the test's file", old)
 	}
 	r.assertReset(t)
+	mark("verify replacement and its database")
 	t.Run("after the rig's reset", apart)
+	mark("verify separation after reset")
 }
 
 func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string) (int, string) {
@@ -1134,8 +1154,13 @@ func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string)
 				t.Errorf("stopping the other server in %s: %v", dir, err)
 			}
 		})
+		phase := time.Now()
 		copyPGDiskCluster(t, cluster, dir)
+		copied := time.Now()
 		err = run("ensure")
+		if t.Name() == "TestPGDiskUnixSocketIgnoresCompetingLoopbackServer" {
+			t.Logf("pg socket timing: competitor attempt=%d copy=%s ensure=%s", try, copied.Sub(phase), time.Since(copied))
+		}
 		if err == nil {
 			return port, dsn
 		}
