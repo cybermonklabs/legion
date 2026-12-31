@@ -668,7 +668,7 @@ func (m *manager) agentSettings(
 		}
 		// The command runs as the role and can change the files of the start, so its check comes after Prepare.
 		if gateway.CommandFile != "" {
-			if err := claudelaunch.CheckModelKeyCommand(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
+			if err := claudelaunch.CheckModelKeyCommandOfRole(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
 				return agentrun.Settings{}, nil, err
 			}
 		}

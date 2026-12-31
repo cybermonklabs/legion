@@ -1,11 +1,13 @@
 package claudelaunch
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -147,10 +148,10 @@ const providerManagedByHost = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
 const fetchDebugEnv = "BUN_CONFIG_VERBOSE_FETCH"
 const environmentKeySettings = `{"env":{"` + fetchDebugEnv + `":"0"}}`
 
-// holdModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
+// HoldModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
 // role's key: Claude Code then takes the address, a proxy and the key from env and from no settings file.
 // It runs no apiKeyHelper then, so an env without a key stays as it is: the role may have only the helper.
-func holdModelRoute(env []string) []string {
+func HoldModelRoute(env []string) []string {
 	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") == "" {
 		return env
 	}
@@ -172,7 +173,7 @@ type ModelRouteSettings struct {
 // The helper subprocess receives the original host proxy and trust environment.
 func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
 	dir := shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable)
-	return prepareModelRoute(ctx, env, dir, runInBridge, systemCAFiles, systemCADirectories)
+	return prepareModelRoute(ctx, env, dir, checkModelKeyCommand, systemCAFiles, systemCADirectories)
 }
 
 // PrepareModelRouteOfRole is PrepareModelRoute for a launcher, which is outside the role. The settings file goes
@@ -181,7 +182,10 @@ func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, [
 func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
-	return prepareModelRoute(ctx, env, dir, run, systemCAFiles, systemCADirectories)
+	check := func(ctx context.Context, path string, env []string) error {
+		return CheckModelKeyCommandOfRole(ctx, path, env, run)
+	}
+	return prepareModelRoute(ctx, env, dir, check, systemCAFiles, systemCADirectories)
 }
 
 var (
@@ -194,7 +198,7 @@ var (
 )
 
 func prepareModelRoute(
-	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
+	ctx context.Context, env []string, dir string, check func(ctx context.Context, path string, env []string) error,
 	caFiles, caDirectories []string,
 ) (ModelRouteSettings, []string, error) {
 	path := shimwire.EnvValue(env, runtime.ClaudeModelKeyCommandFileVariable)
@@ -202,12 +206,12 @@ func prepareModelRoute(
 		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
 	}
 	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") != "" {
-		return ModelRouteSettings{Inline: environmentKeySettings}, holdModelRoute(env), nil
+		return ModelRouteSettings{Inline: environmentKeySettings}, HoldModelRoute(env), nil
 	}
 	if path == "" {
 		return ModelRouteSettings{}, env, nil
 	}
-	if err := CheckModelKeyCommand(ctx, path, env, run); err != nil {
+	if err := check(ctx, path, env); err != nil {
 		return ModelRouteSettings{}, nil, err
 	}
 	routeEnv := map[string]string{fetchDebugEnv: "0"}
@@ -293,37 +297,42 @@ func firstSystemCAPath(directory bool, paths ...string) string {
 const modelKeyCheckTimeout = 30 * time.Second
 
 // The first line keeps a shell that traces its commands from writing the key to standard error.
-const modelKeyCheck = `exec 2>/dev/null
+const roleModelKeyCheck = `exec 2>/dev/null
 key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
-// CheckModelKeyCommand runs the command in the file at path through run, and refuses one that fails or prints
-// nothing. What the command prints stays in the shell that run starts, so a launcher whose run is a command of the
-// role never holds it.
-func CheckModelKeyCommand(
+// CheckModelKeyCommandOfRole runs the command in the file at path through run, as a command of the role, and
+// refuses one that fails or prints nothing. What the command prints stays in the role.
+func CheckModelKeyCommandOfRole(
 	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
 	defer cancel()
-	err := run(ctx, []string{"/bin/sh", "-c", modelKeyCheck, "model_key_command", path}, runtime.WithoutNATSSeeds(env))
-	if end := ctx.Err(); err != nil && end != nil {
-		if !errors.Is(err, end) {
-			end = fmt.Errorf("%w, and %w", end, err)
-		}
-		return fmt.Errorf("model_key_command did not finish: %w", end)
+	err := run(ctx, []string{"/bin/sh", "-c", roleModelKeyCheck, "model_key_command", path}, runtime.WithoutNATSSeeds(env))
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
 	}
 	return err
 }
 
-func runInBridge(ctx context.Context, argv, env []string) error {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	procgroup.Configure(cmd)
-	cmd.Env = env
-	said, err := cmd.Output()
-	if len(said) > 0 {
-		return errors.New(strings.TrimSpace(string(said)))
+func checkModelKeyCommand(ctx context.Context, path string, env []string) error {
+	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", path)
+	cmd.Env = runtime.WithoutNATSSeeds(env)
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
+		}
+		return fmt.Errorf("model_key_command failed (%v)", err)
 	}
-	return err
+	if len(bytes.TrimSpace(output)) == 0 {
+		return errors.New("model_key_command produced empty output")
+	}
+	return nil
 }
 
 const SessionVariable = "LEGION_CLAUDE_SESSION_ID"

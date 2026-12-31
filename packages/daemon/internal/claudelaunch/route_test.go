@@ -188,7 +188,7 @@ func TestTheRepositorysSettingsDoNotMoveARolesModelCalls(t *testing.T) {
 				writeJSON(t, filepath.Join(r.checkout, ".claude", tc.file), map[string]any{"env": tc.route(r.elsewhere.URL)})
 				env := r.environment("ANTHROPIC_API_KEY=" + key)
 				if held {
-					env = holdModelRoute(env)
+					env = HoldModelRoute(env)
 				}
 				r.takesOneTurn(t, env)
 
@@ -220,7 +220,7 @@ func TestARoleWhoseOwnSettingsPrintItsKeyStillSignsIn(t *testing.T) {
 	t.Parallel()
 	r := newRole(t)
 	writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
-	r.takesOneTurn(t, holdModelRoute(r.environment()))
+	r.takesOneTurn(t, HoldModelRoute(r.environment()))
 	if keys, _ := r.gateway.received(); !slices.Contains(keys, "the-roles-own-key") {
 		t.Errorf("the deployment's address got the keys %q, want the one the role's own settings print", keys)
 	}
@@ -236,7 +236,7 @@ func TestTheRefusalNamesAModelKeyCommandThatOutlivedItsEnd(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(testwait.Context(t))
-			err := CheckModelKeyCommand(ctx, "/private/command", nil, func(context.Context, []string, []string) error {
+			err := CheckModelKeyCommandOfRole(ctx, "/private/command", nil, func(context.Context, []string, []string) error {
 				cancel()
 				return tc.err
 			})
@@ -310,7 +310,7 @@ func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 			}
 
 			missing := []string{filepath.Join(r.root, "no-system-ca")}
-			settings, env, err := prepareModelRoute(testwait.Context(t), env, r.root, runInBridge, missing, missing)
+			settings, env, err := prepareModelRoute(testwait.Context(t), env, r.root, checkModelKeyCommand, missing, missing)
 			if err != nil {
 				t.Fatal(err)
 			}
