@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,5 +217,65 @@ func requireNoFirstTry(t *testing.T, database *Store, name string) {
 	err := database.Pool.QueryRow(context.Background(), "select version from index_build_declarations where schema = 'public' and index_name = $1 and version = 0", name).Scan(&version)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("the first try of %s = %d (%v), want no row", name, version, err)
+	}
+}
+
+func TestReviewProbeASwapBetweenTheReadAndTheFirstTryLeavesNoRow(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	withTheEarlierWordIndex(t, database)
+	index := searchIndexNamed(t, wordIndex)
+	next := searchIndexNext(wordIndex)
+	gate := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "insert into public.index_build_declarations") && strings.Contains(data.SQL, "'search_items'")
+	})
+	defer gate.open()
+	late := owedStoreAtBoundary(t, database, gate)
+	type outcome struct {
+		built []SearchIndexBuildResult
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		built, err := late.buildSearchIndexes(context.Background(), []SearchIndex{index})
+		done <- outcome{built, err}
+	}()
+	testwait.Receive(t, "the late worker's insert, after its read of the names", gate.arrived)
+	built, err := database.buildSearchIndexes(context.Background(), []SearchIndex{index})
+	if err != nil || len(built) != 1 {
+		t.Fatalf("the first worker's pass = %+v, %v; want one index built", built, err)
+	}
+	requireNoFirstTry(t, database, next)
+	gate.open()
+	got := testwait.Receive(t, "the late worker's pass", done)
+	if got.err != nil || len(got.built) != 0 {
+		t.Fatalf("the late worker's pass = %+v, %v; want nothing built and no error", got.built, got.err)
+	}
+	ready, err := database.SearchIndexesReady(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), "update index_build_declarations set owed_since = now() - interval '7 hours' where version = 0"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.DeclaredIndexes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	for _, row := range rows {
+		t.Logf("DeclaredIndexes answers version %d, %s, age %s", row.Version, row.Index, row.Age)
+		if row.Index == next {
+			left++
+		}
+	}
+	t.Logf("SearchIndexesReady = %v, so the build loop ends here", ready)
+	if err := database.ClearSearchIndexFirstTries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, database, next)
+	t.Logf("ClearSearchIndexFirstTries leaves no row of %s", next)
+	if left != 0 {
+		t.Errorf("a first try of %s stands after both passes ended with no error; want none", next)
 	}
 }
