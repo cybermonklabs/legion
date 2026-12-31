@@ -18,8 +18,9 @@ import (
 
 // composedNestedJoin runs a parent issue whose task f is bound to its existing child issue, whose
 // task h needs f, and whose task g is independent. In the child, under the child's own team,
-// independent tasks f1 and f2 start at once, each input has its own review, and f3 joins both on
-// the child's own pull request only after both inputs report.
+// independent tasks f1 and f2 start at once, and f3 joins both on the child's own pull request only
+// after both inputs report. One review needs f3 and attests f1 and f2: it launches at f3's joined
+// head, the one head that holds both inputs.
 // g runs while f waits. h waits through f3's protected merge until the child's verified close,
 // and then starts in a worktree whose launch placement is the protected head that holds f3's
 // joined head and both input changes.
@@ -55,12 +56,10 @@ func composedNestedJoin(t *testing.T) {
 	join["merges"], join["repository"], join["pull_request"] = true, composedSourceRepo, pull.number
 	check := composedTaskAs("f3-check", "tester", "f3")
 	check["attests"] = []string{"f3"}
-	firstReview := composedTaskAs("f1-review", "reviewer", "f1")
-	firstReview["attests"] = []string{"f1"}
-	secondReview := composedTaskAs("f2-review", "reviewer", "f2")
-	secondReview["attests"] = []string{"f2"}
-	f.ownerPlan("child-plan", child.Key, f.document(child.Key, "f1", "f2", "f3", "f3-check", "f1-review", "f2-review"), 1,
-		composedOutsideTask("f1"), composedOutsideTask("f2"), join, check, firstReview, secondReview)
+	review := composedTaskAs("inputs-review", "reviewer", "f3")
+	review["attests"] = []string{"f1", "f2"}
+	f.ownerPlan("child-plan", child.Key, f.document(child.Key, "f1", "f2", "f3", "f3-check", "inputs-review"), 1,
+		composedOutsideTask("f1"), composedOutsideTask("f2"), join, check, review)
 
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, parent)
@@ -107,26 +106,16 @@ func composedNestedJoin(t *testing.T) {
 	}
 	receipts = append(receipts, f.report(inputs["f2"], report.Facts{Summary: "Input f2 is ready", Commit: second, Body: `{}`}))
 
-	firstReviewer := f.worker(f.home, child.Key, claim.RoleReviewer)
-	secondReviewer := f.worker(f.home, child.Key, claim.RoleReviewer, firstReviewer.start.Claim)
-	reviewing := f.workflow("child-input-reviews-start", child.Key)
-	reviewed := 0
-	for _, w := range []composedWorker{firstReviewer, secondReviewer} {
-		for _, id := range []string{"f1", "f2"} {
-			if slot := reviewing.slot(t, id+"-review"); w.start.Attempt == slot.Attempt {
-				f.assertStart(w, child.Key, slot)
-				receipts = append(receipts, f.report(w, report.Facts{Summary: "Input " + id + " passes", Verdict: "pass", Commit: commits[id], Body: `{}`}))
-				reviewed++
-			}
-		}
-	}
-	if reviewed != 2 {
-		t.Fatalf("the child's reviewers run %+v and %+v, want f1-review and f2-review", firstReviewer.start, secondReviewer.start)
-	}
-
 	joiner := f.worker(f.home, child.Key, claim.RoleImplementer, one.start.Claim, two.start.Claim)
 	f.assertStart(joiner, child.Key, f.workflow("child-join-start", child.Key).slot(t, "f3"))
 	receipts = append(receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: joined, PullRequest: pull.result(), Body: `{}`}))
+	reviewer := f.worker(f.home, child.Key, claim.RoleReviewer)
+	reviewing := f.workflow("child-inputs-review-start", child.Key)
+	f.assertStart(reviewer, child.Key, reviewing.slot(t, "inputs-review"))
+	if bound := composedLaunchPlacement(t, reviewing, reviewer); bound.Revision != joined {
+		t.Fatalf("the review of f1 and f2 launched at %+v, want f3's joined head %s, the one head that holds both inputs", bound, joined)
+	}
+	receipts = append(receipts, f.report(reviewer, report.Facts{Summary: "Both inputs pass at the joined head", Verdict: "pass", Commit: joined, Body: `{}`}))
 	checkStart, checked := f.passDeliveryCheck(pull, "f3-check")
 	receipts = append(receipts, checked)
 
@@ -167,7 +156,7 @@ func composedNestedJoin(t *testing.T) {
 		"parent": parent.Key, "child": child.Key, "f1": first, "f2": second, "join": joined,
 		"protected_head": landed.Merge, "h_placement": placement, "verified_close": evidence,
 	})
-	f.finish([]composedWorkerStart{independent.start, one.start, two.start, firstReviewer.start, secondReviewer.start, joiner.start, checkStart, consumer.start}, receipts)
+	f.finish([]composedWorkerStart{independent.start, one.start, two.start, joiner.start, reviewer.start, checkStart, consumer.start}, receipts)
 }
 
 // assertChildWaiting fails if task of issue has left its wait while child is still open. It reads
