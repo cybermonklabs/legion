@@ -1543,8 +1543,12 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	timedTemplate := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	t.Logf("TIMED %s s=%.3f at=%s", "open-template", time.Since(timedTemplate).Seconds(), time.Now().Format("15:04:05.000"))
+	timedCopy := time.Now()
 	store := openTemplateCopy(t, admin, template)
+	t.Logf("TIMED %s s=%.3f at=%s", "open-copy", time.Since(timedCopy).Seconds(), time.Now().Format("15:04:05.000"))
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }

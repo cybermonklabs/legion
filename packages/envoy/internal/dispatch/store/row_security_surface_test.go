@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -164,8 +165,10 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")
 	}
+	timedCatalog := time.Now()
 	catalog := openTestStore(t)
 	requireInstalledRowSecurity(t, catalog)
+	t.Logf("TIMED %s s=%.3f at=%s", "catalog", time.Since(timedCatalog).Seconds(), time.Now().Format("15:04:05.000"))
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -178,7 +181,10 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
 				t.Parallel()
+				timedCase := time.Now()
 				database := openTestStore(t)
+				t.Logf("TIMED %s s=%.3f at=%s", "case-open", time.Since(timedCase).Seconds(), time.Now().Format("15:04:05.000"))
+				timedSeed := time.Now()
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
 				if at < 0 || !slices.Equal(fixtures[at].Tables, declaration.Tables) {
@@ -194,7 +200,11 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 				if t.Failed() {
 					t.FailNow()
 				}
+				t.Logf("TIMED %s s=%.3f at=%s", "case-seed", time.Since(timedSeed).Seconds(), time.Now().Format("15:04:05.000"))
+				timedProve := time.Now()
 				prove(t, database, fixture)
+				t.Logf("TIMED %s s=%.3f at=%s", "case-prove", time.Since(timedProve).Seconds(), time.Now().Format("15:04:05.000"))
+				t.Logf("TIMED %s s=%.3f at=%s", "case-total", time.Since(timedCase).Seconds(), time.Now().Format("15:04:05.000"))
 			})
 		}
 	}
@@ -407,9 +417,11 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 func fillRowSecurityKeys(t *testing.T, database *Store) {
 	t.Helper()
 	ctx := context.Background()
+	timedFill := time.Now()
 	if err := database.FillKeys(ctx, discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
+	t.Logf("TIMED %s s=%.3f at=%s", "case-fill", time.Since(timedFill).Seconds(), time.Now().Format("15:04:05.000"))
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
 		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
 	}

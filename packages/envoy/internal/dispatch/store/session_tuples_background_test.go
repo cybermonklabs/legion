@@ -90,12 +90,16 @@ func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRange(t *testing.T) {
 	for _, size := range []int{1000, 14000} {
 		for _, list := range []string{"to", "from"} {
 			t.Run(fmt.Sprintf("%d/%s", size, list), func(t *testing.T) {
+				timedPart := time.Now()
 				database, _ := openSessionTuplesStore(t)
+				t.Logf("TIMED %s s=%.3f at=%s", "part-open-and-install", time.Since(timedPart).Seconds(), time.Now().Format("15:04:05.000"))
+				timedSeed := time.Now()
 				incoming, outgoing := size, 0
 				if list == "from" {
 					incoming, outgoing = 0, size
 				}
 				sessionTupleSeed(t, database, "cost", incoming, outgoing, 0)
+				t.Logf("TIMED %s s=%.3f at=%s", "part-seed", time.Since(timedSeed).Seconds(), time.Now().Format("15:04:05.000"))
 				changeRow(t, database, `analyze graph_tuples`)
 				var kind string
 				var at time.Time
@@ -121,6 +125,7 @@ func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRange(t *testing.T) {
 				if reads := sessionTuplePlanReads(t, plans[0].Plan, index); reads > 14 {
 					t.Fatalf("step of 7 read %.0f rows among %d tuples", reads, size)
 				}
+				t.Logf("TIMED %s s=%.3f at=%s", "part-total", time.Since(timedPart).Seconds(), time.Now().Format("15:04:05.000"))
 			})
 		}
 	}
