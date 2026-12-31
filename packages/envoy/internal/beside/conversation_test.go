@@ -730,6 +730,24 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	r.wantSettled("m1")
 }
 
+// The second can say that the first is over.
+func TestQuietMessagesKeepTheirOrderAlsoAfterARefusal(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	h.refuses["loss"] = true
+	r := join(t, h)
+	for _, id := range []string{"loss", "again"} {
+		r.Put(Message{ID: id, Blocks: textBlocks("text of " + id), Quiet: true}, func(string) {})
+	}
+	r.put("m1")
+	h.waitFor("m1")
+	h.mu.Lock()
+	delete(h.refuses, "loss")
+	h.mu.Unlock()
+	h.waitFor("m1", "loss", "again")
+}
+
 func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
 	for _, when := range []string{"before the steer", "before the prompt"} {
 		t.Run(when, func(t *testing.T) {

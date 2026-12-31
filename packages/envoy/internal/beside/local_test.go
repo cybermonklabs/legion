@@ -367,13 +367,13 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 func TestTheNewsOfALostRoleDoesNotOutliveTheLoss(t *testing.T) {
 	t.Parallel()
 	var told *[]Message
-	free, asked := false, 0
+	free, tries := false, 0
 	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
 		switch {
 		case path == "/v1/roles/lead":
 			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-2"}
 		case path == "/v1/roles/set":
-			asked++
+			tries++
 			require.Empty(t, *told, "the agent can read the news while its role comes back")
 			if !free {
 				return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: "session-2"}
@@ -401,7 +401,46 @@ func TestTheNewsOfALostRoleDoesNotOutliveTheLoss(t *testing.T) {
 		require.Empty(t, l.wants().News)
 		require.Empty(t, l.wants().Lost)
 	}
-	require.GreaterOrEqual(t, asked, 4)
+	require.GreaterOrEqual(t, tries, 4)
+}
+
+// The agent asks for its role itself while the news of the loss is still on its way into the turn.
+func TestTheAgentTakesALostRoleBackItself(t *testing.T) {
+	t.Parallel()
+	for _, waits := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the news waits=%t", waits), func(t *testing.T) {
+			t.Parallel()
+			l, told := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+				switch {
+				case path == "/v1/roles/lead":
+					return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-2"}
+				case path == "/v1/roles/set" && body["soft"] == true:
+					return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: "session-2"}
+				}
+				return http.StatusOK, registeredAnswer()
+			})
+			l.Role = "lead"
+			l.takeBack = func(id string) bool {
+				if waits {
+					*told = slices.DeleteFunc(*told, func(m Message) bool { return m.ID == id })
+				}
+				return waits
+			}
+			require.NoError(t, l.change(func(a *asked) { a.Session = ownSession }))
+			require.NoError(t, l.register(t.Context()))
+			require.Len(t, *told, 1)
+			_, err := l.takeRole(t.Context(), "lead")
+			require.NoError(t, err)
+			require.Empty(t, l.wants().Lost)
+			if waits {
+				require.Empty(t, *told)
+				require.Empty(t, l.wants().News)
+				return
+			}
+			require.Len(t, *told, 2)
+			require.Contains(t, text((*told)[1]), "This session has the role lead again")
+		})
+	}
 }
 
 // The role's own mail starts the turn after the loss.
