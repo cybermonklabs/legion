@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -130,7 +131,7 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	comment := core.CommentInput{Body: rendered, Actor: input.Actor}
+	comment := core.CommentInput{CommentCreate: posts.CommentCreate{Body: rendered}, Actor: input.Actor}
 	delivery, parties, err := core.ValidateCommentMentions(comment, bodyParties)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
