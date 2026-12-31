@@ -1,6 +1,6 @@
 // Package visible judges whether a session may see a copy of a message now, and what has to be cut out
 // of the text first. The listener asks it before it relays a copy to a session that the rule for private
-// projects limits.
+// projects limits, and the role service before it gives a holder a page of its messages.
 //
 // Every fact comes in as a value: the package reads no store and no clock. A fact that its caller could
 // not read has a value of its own, and the answer is then NotNow wherever that fact decides. It is never

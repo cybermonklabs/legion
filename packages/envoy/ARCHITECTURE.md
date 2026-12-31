@@ -2006,6 +2006,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
   The lease keeps the word beside the holder's projects (`rolelease.Visibility`), since the service also judges a push and a wake, which the holder does not ask for.
+  The projects that a message names are judged by `rolelease.MaySee`, and the text of a page by `internal/visible`, as the listener judges it.
+  A page reads the text on the subject of the role's mailbox and not on the role's topic, because a text on a role's topic may not name a role and one in a mailbox may.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.

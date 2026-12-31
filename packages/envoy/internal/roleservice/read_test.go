@@ -56,6 +56,21 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 	}
 }
 
+func TestAHolderReadsAMessageWhoseTextNamesItsRole(t *testing.T) {
+	for _, by := range []rolelease.Caller{daemon, dispatch} {
+		t.Run(string(by.Kind), func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			s.holds(a)
+			s.send(by, "m-1", func(ask *roleservice.SendRequest) {
+				ask.Envelope = append([]byte(`{"role":"ACME.reviewer",`), ask.Envelope[1:]...)
+			})
+			if page := s.page(a, 0); len(page.Copies) != 1 || page.Next != 1 {
+				t.Errorf("the page = %+v, want the message", page)
+			}
+		})
+	}
+}
+
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {
