@@ -263,7 +263,9 @@ closed, except for `envoy_known_sessions`, which it serves without:
   own, stops that `create` with exit 1, a `differs:` line naming each difference, and nothing is
   created, the missing buckets included: run it again with a `--bucket` for each bucket the restore
   did not bring, which leaves the restored ones as they are.
-  Start the writers after the command succeeds.
+  If the restore brought `envoy_roles`, run `envoy-listener raise-holder-epochs` next, while every
+  listener is still at zero ([Raise the role claims' epochs](#raise-the-role-claims-epochs-after-a-restore)).
+  Start the writers after both commands succeed.
   Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
   Nothing holds the checked state through the restore.
   That is the "unheld restore" the command warns of.
@@ -285,3 +287,18 @@ closed, except for `envoy_known_sessions`, which it serves without:
   1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
+
+### Raise the role claims' epochs after a restore
+
+A restored `envoy_roles` holds each claim with the holder epoch that it had at the backup.
+A role that changed its holder since then has already been answered with a higher one, and its restored claim stands below that.
+So raise every claim after the restore and before any listener starts on the restored store:
+
+```sh
+NATS_URLS=<the restored hub> ENVOY_MACHINE_ID=<a listener's machine id> envoy-listener raise-holder-epochs
+```
+
+Run it with the settings and the NATS credential of a listener of that hub, and for an edge listener with its `ENVOY_EDGE_PROJECTS`.
+It opens the role bucket alone, and creates no bucket and no stream.
+It prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when every claim was raised.
+At any other exit keep the listeners at zero, remove the cause that it names, and run it again: a second run raises every claim once more, which is safe.
