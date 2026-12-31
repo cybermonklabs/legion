@@ -111,16 +111,16 @@ func TestOnlyTheWebhookListenersAndDispatchsGrantsReachTheRedeliveryBucket(t *te
 	refused := map[string]natsgrant.Permissions{"SessionPattern()": natsgrant.SessionPattern(), "Session(ses_a)": session}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		for name, grant := range map[string]natsgrant.Permissions{
-			"WebhookListener":     natsgrant.WebhookListener(id),
-			"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
-			"Dispatch":            natsgrant.Dispatch(id),
+			"WebhookListener":     natsgrant.WebhookListener(id, storeWords),
+			"WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
+			"Dispatch":            natsgrant.Dispatch(id, storeWords),
 		} {
 			for _, call := range redeliveryCalls {
 				require.True(t, publishes(grant, call), "%s(%q) does not publish %s", name, id, call)
 			}
 		}
-		refused["Listener("+id+")"] = natsgrant.Listener(id)
-		refused["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
+		refused["Listener("+id+")"] = natsgrant.Listener(id, storeWords)
+		refused["ListenerHost("+id+")"] = natsgrant.ListenerHost(id, storeWords)
 		refused["Host("+id+")"] = natsgrant.Host(id)
 		refused["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
 	}
