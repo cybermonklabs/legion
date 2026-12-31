@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -111,21 +111,13 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 		got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), counted, steps)
 }
 
-type filteredMarks struct {
-	form  string
-	first bool
-	of    filteredSearchOf
-	marks string
+type filteredMarkForm struct {
+	name string
+	of   filteredSearchOf
 }
 
-func (w *filteredWorld) forgetSearches(t *testing.T) {
-	t.Helper()
-	apitest.SeedExec(t, w.database, "forget the searches of the form before", `delete from search_records`)
-}
-
-func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
-	t.Helper()
-	var each []filteredMarks
+func filteredMarkForms() []filteredMarkForm {
+	var forms []filteredMarkForm
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
@@ -133,44 +125,96 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				filter.set(p)
 				(*core.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
 			}
-			for _, scope := range []struct {
-				name   string
-				filter filteredFilter
-			}{{"in every project", filter}, {"in two projects named", named}} {
-				w.forgetSearches(t)
-				form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
-				of := filteredSearchOf{kind: kind, filter: scope.filter}
-				first := true
-				mark := func() {
-					each = append(each, filteredMarks{form: form, first: first, of: of, marks: w.marksOf(t, of, login)})
-					first = false
-				}
-				for _, of.exact = range []int64{1, 4} {
-					mark()
-				}
-				completes := sort.Search(filteredRowsBound, func(rows int) bool {
-					bounded := of
-					bounded.rows = 1 + int64(rows)
-					got := w.search(t, bounded)
-					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredCompleteForTest
-				})
-				if completes == 0 || completes == filteredRowsBound {
-					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
-				}
-				for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
-					mark()
-				}
-			}
+			forms = append(forms,
+				filteredMarkForm{fmt.Sprintf("a %s search with %s in every project", kind, filter.name), filteredSearchOf{kind: kind, filter: filter}},
+				filteredMarkForm{fmt.Sprintf("a %s search with %s in two projects named", kind, filter.name), filteredSearchOf{kind: kind, filter: named}})
 		}
 	}
+	return forms
+}
+
+type filteredMarks struct {
+	of    filteredSearchOf
+	marks string
+}
+
+func (w *filteredWorld) forgetSearches(t *testing.T) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "forget the searches of the form before", `delete from search_records where words = any($1)`, w.asked)
+	w.asked = nil
+}
+
+const (
+	filteredMarkServers    = 3
+	filteredServerSearches = 1000
+)
+
+func (w *filteredWorld) eachMarkForm(t *testing.T, rows string, marks func(t *testing.T, w *filteredWorld, form int) []filteredMarks) [][]filteredMarks {
+	t.Helper()
+	servers := make(chan *filteredWorld, filteredMarkServers)
+	servers <- w
+	for number := 1; number < filteredMarkServers; number++ {
+		beside := filteredWorldOn(t, w.database)
+		beside.rows, beside.searches = w.rows, number*filteredServerSearches
+		servers <- beside
+	}
+	forms := filteredMarkForms()
+	each := make([][]filteredMarks, len(forms))
+	run, wait := apitest.SideBySide(t)
+	for index, form := range forms {
+		run(form.name+" "+rows, func(t *testing.T) {
+			w := <-servers
+			defer func() { servers <- w }()
+			w.forgetSearches(t)
+			each[index] = marks(t, w, index)
+		})
+	}
+	wait()
 	return each
+}
+
+func (w *filteredWorld) marksOfEach(t *testing.T, login string) [][]filteredMarks {
+	t.Helper()
+	forms := filteredMarkForms()
+	return w.eachMarkForm(t, "without the added rows", func(t *testing.T, w *filteredWorld, form int) (marks []filteredMarks) {
+		of := forms[form].of
+		mark := func() { marks = append(marks, filteredMarks{of, w.marksOf(t, of, login)}) }
+		for _, of.exact = range []int64{1, 4} {
+			mark()
+		}
+		completes := w.leastRowsPastTheFirst(t, of)
+		for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
+			mark()
+		}
+		return marks
+	})
+}
+
+func (w *filteredWorld) leastRowsPastTheFirst(t *testing.T, of filteredSearchOf) int {
+	t.Helper()
+	completes := func(rows int) bool {
+		of.rows = 1 + int64(rows)
+		got := w.search(t, of)
+		return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredCompleteForTest
+	}
+	rows := int(w.count(of.kind, filteredFar, of.filter) + w.count(of.kind, filteredNear, of.filter))
+	for rows < filteredRowsBound && !completes(rows) {
+		rows++
+	}
+	for rows > 0 && completes(rows-1) {
+		rows--
+	}
+	if rows == 0 || rows >= filteredRowsBound {
+		t.Fatalf("the count completes at R %d, want an R from 2 to %d", 1+rows, filteredRowsBound)
+	}
+	return rows
 }
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	untouched := newFilteredWorld(t)
-	untouched.takeAdded(t)
-	untouchedMarks := untouched.marksOfEach(t, filteredAuthor)
+	forms := filteredMarkForms()
+	var readUntouched sync.Once
+	var untouchedMarks [][]filteredMarks
 	for _, row := range []struct {
 		name      string
 		add, twin func(t *testing.T, w *filteredWorld)
@@ -206,7 +250,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			subject := newFilteredWorld(t)
 			row.add(t, subject)
 			subject.takeAdded(t)
-			without := untouchedMarks
+			var without [][]filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
 				if row.twin != nil {
@@ -214,23 +258,41 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
+			} else {
+				readUntouched.Do(func() {
+					untouched := newFilteredWorld(t)
+					untouched.takeAdded(t)
+					untouchedMarks = untouched.marksOfEach(t, filteredAuthor)
+				})
+				without = untouchedMarks
+			}
+			if len(without) != len(forms) || slices.ContainsFunc(without, func(marks []filteredMarks) bool { return len(marks) == 0 }) {
+				t.Fatal("the marks without the added rows were not all read")
+			}
+			with := subject.eachMarkForm(t, "with the added rows", func(t *testing.T, w *filteredWorld, form int) (marks []filteredMarks) {
+				for _, want := range without[form] {
+					marks = append(marks, filteredMarks{want.of, w.marksOf(t, want.of, row.login)})
+				}
+				return marks
+			})
+			if t.Failed() {
+				return
 			}
 			compared, marked, differed := 0, 0, 0
-			for _, want := range without {
-				if want.first {
-					subject.forgetSearches(t)
-				}
-				got := subject.marksOf(t, want.of, row.login)
-				compared++
-				if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
-					marked++
-				}
-				if got == want.marks {
-					continue
-				}
-				differed++
-				if !row.seen {
-					t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", want.form, want.of.exact, want.of.rows, got, want.marks)
+			for form, wants := range without {
+				for at, want := range wants {
+					compared++
+					if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
+						marked++
+					}
+					got := with[form][at].marks
+					if got == want.marks {
+						continue
+					}
+					differed++
+					if !row.seen {
+						t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", forms[form].name, want.of.exact, want.of.rows, got, want.marks)
+					}
 				}
 			}
 			if marked == 0 || marked == compared {

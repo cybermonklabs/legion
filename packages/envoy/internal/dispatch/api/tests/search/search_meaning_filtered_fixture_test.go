@@ -480,12 +480,20 @@ type filteredWorld struct {
 	passRows int64
 	events   []core.MeaningFilteredEventForTest
 	searches int
+	asked    []string
 }
 
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, filteredBaseFilled(t))
 	markMeaningVectorGraphsResident(t, database)
+	w := filteredWorldOn(t, database)
+	w.readRows(t)
+	return w
+}
+
+func filteredWorldOn(t *testing.T, database *store.Store) *filteredWorld {
+	t.Helper()
 	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
@@ -509,7 +517,6 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 		defer w.mu.Unlock()
 		w.events = append(w.events, event)
 	}
-	w.readRows(t)
 	return w
 }
 
@@ -725,7 +732,8 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	w.mu.Lock()
 	w.searches++
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
-	searches := w.searches
+	text := fmt.Sprintf("%s fqrun%d", filteredQuery, w.searches)
+	w.asked = append(w.asked, text)
 	w.mu.Unlock()
 	kinds, known := apiMoveSearch.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
@@ -735,7 +743,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	if of.reader != nil {
 		reader = *of.reader
 	}
-	parameters := core.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
+	parameters := core.SearchParameters{Text: text, Project: of.project, Kinds: kinds,
 		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
