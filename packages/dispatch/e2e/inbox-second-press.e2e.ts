@@ -17,6 +17,9 @@ import { expect, test } from "./test";
 const PROJECT = "TWICE";
 const AFTER_THE_HOLD_MS = 1_100;
 
+const readback = (what: string, value: unknown) =>
+  console.log(`READBACK ${JSON.stringify({ test: test.info().title, what, value })}`);
+
 const stateOf = async (askId: string) => (await getAsk(askId)).ask.state;
 
 async function question(title: string): Promise<string> {
@@ -387,6 +390,7 @@ test.describe("on a phone", () => {
     const pressBeside = await pressTwice(page, POINTERS.click, opening, approve(page, next), spot);
     await POINTERS.click(page, back);
     await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    readback("after the third press", { cancelled: { id: first, state: await stateOf(first) }, opened: { id: next, state: await stateOf(next) } });
     expect(await stateOf(first)).toBe("open");
     expect(await stateOf(next)).toBe("open");
 
