@@ -1943,15 +1943,20 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if latest.holds(rendered.markdown) {
+	otherRenderer := pmdoc.OtherRenderer(latest.rendererVersion)
+	reads := func(cause string) bool {
+		return storedVersionReadsAs(ctx, artifactID, latest.stored(), rendered.markdown, cause, pmdoc.ServedSchema())
+	}
+	if latest.markdown == rendered.markdown ||
+		otherRenderer && pmdoc.MayHold(latest.rendererVersion, latest.markdown, rendered.markdown) && reads(wholeCauseOtherRenderer) {
 		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 	}
-	if !pmdoc.OtherRenderer(latest.rendererVersion) {
+	if !otherRenderer {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
+		if !changed && reads(wholeCauseRespelledVersion) {
 			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 		}
 	}

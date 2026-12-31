@@ -374,6 +374,7 @@ go_test(
         "adapter_verdict_test.go",
         "agent_edit_log_test.go",
         "agent_edit_rows_test.go",
+        "agent_edit_stored_version_test.go",
         "agent_edit_work_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",

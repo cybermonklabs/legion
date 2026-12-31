@@ -66,6 +66,86 @@ func TestEachAgentEditRendersWholeForItsCauseAlone(t *testing.T) {
 	}
 }
 
+func TestAnAgentEditRendersAStoredVersionForItsCauseAndARoomKeepsIt(t *testing.T) {
+	t.Parallel()
+	service := newTestServiceOnTo(t, storetest.Open(t), nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	number := 0
+	for _, room := range []string{"warm", "cold"} {
+		for _, row := range storedVersionRows() {
+			number++
+			artifactID := row.document().seed(t, service, number)
+			row.store(t, service, artifactID)
+			var want []string
+			if row.cause != "" {
+				want = append(want, row.cause)
+			}
+			if room == "cold" {
+				closeDocumentRoom(t, service, artifactID)
+				want = append(want, wholeCauseLoad)
+			}
+			slices.Sort(want)
+			wholes := func() (causes []string) {
+				service.startBlockWork()
+				if answer := row.document().edit(service, artifactID); answer.err != nil {
+					t.Fatalf("%s room, %s: %v", room, row.name, answer.err)
+				}
+				work, _ := editWork(t, service)
+				for _, whole := range work.Whole {
+					causes = append(causes, whole.Cause)
+				}
+				slices.Sort(causes)
+				return causes
+			}
+			if got := wholes(); !slices.Equal(got, want) {
+				t.Errorf("%s room, %s: the edit rendered whole for %q, want %q", room, row.name, got, want)
+			}
+			if room == "warm" && !row.wrote {
+				if got := wholes(); len(got) != 0 {
+					t.Errorf("warm room, %s: the same edit again rendered whole for %q, want no whole render", row.name, got)
+				}
+			}
+		}
+	}
+}
+
+// TestARoomRendersItsLatestAndItsApprovedVersionOnceEach edits a document whose approved version and
+// whose later latest version another renderer stored, so that an edit compares its text with both.
+func TestARoomRendersItsLatestAndItsApprovedVersionOnceEach(t *testing.T) {
+	t.Parallel()
+	service := newTestServiceOnTo(t, storetest.Open(t), nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	rows := storedVersionRows()
+	changes, respells := rows[0], rows[2]
+	artifactID := changes.document().seed(t, service, 1)
+	changes.store(t, service, artifactID)
+	approveStoredVersion(t, service.store, artifactID, latestVersionNumber(t, service, artifactID), "alice")
+	service.startBlockWork()
+	for _, edit := range []struct {
+		what    string
+		row     storedVersionRow
+		respell bool
+		renders int
+	}{
+		{what: "an edit under an approved version", row: changes, renders: 1},
+		{what: "an edit that changes nothing of a later version", row: respells, respell: true, renders: 2},
+		{what: "an edit that writes a version", row: changes, renders: 2},
+	} {
+		if edit.respell {
+			edit.row.store(t, service, artifactID)
+		}
+		if answer := edit.row.document().edit(service, artifactID); answer.err != nil || answer.wrote != edit.row.wrote {
+			t.Fatalf("%s answered %v and wrote a version: %t, want %t", edit.what, answer.err, answer.wrote, edit.row.wrote)
+		}
+		work, causes := editWork(t, service)
+		if len(work.Whole) != edit.renders || !slices.Equal(causes, []string{wholeCauseOtherRenderer}) {
+			t.Fatalf("after %s the room rendered whole %+v, want %d renders for %q", edit.what, work.Whole, edit.renders, wholeCauseOtherRenderer)
+		}
+	}
+}
+
 func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T) {
 	t.Parallel()
 	service := newTestServiceOnTo(t, storetest.Open(t), nil)

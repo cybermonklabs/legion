@@ -527,7 +527,9 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if stored == nil {
 		return false, nil
 	}
-	return *stored == markdown || pmdoc.OtherRenderer(stamp) && approvedCarryReadsAs(ctx, artifactID, earlier, *stored, markdown, stamp, declared, schema), nil
+	approved := versions.Stored{Number: earlier, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}
+	return *stored == markdown || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, *stored, markdown) &&
+		storedVersionReadsAs(ctx, artifactID, approved, markdown, wholeCauseOtherRenderer, schema), nil
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {

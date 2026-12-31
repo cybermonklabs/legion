@@ -368,7 +368,8 @@ The four share one module, which pins their dependency versions, and one image; 
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
 - An agent edit's approval carry reads the immutable carry facts that the render or splice of its layout recorded for each block, and compares exact byte streams composed from them; it reads and renders no block the edit left alone.
-  The room keeps the approved version's one whole rendering, keyed by version number, schema identity and stored-text hash, and a write step keeps it only once its schema check succeeds.
+  An edit that compares its text with the latest or the approved version, where another renderer or no renderer stamped that version, or this renderer stored it in another spelling, renders the version whole once, and the block-work count records that render with its cause.
+  The room keeps that rendering for the last two versions it read so, which are the latest and the approved one, keyed by version number, schema identity and stored-text hash, and a write step keeps it only once its schema check succeeds.
   A blank empty code block, table spans past their budget, or a layout made under another schema take the whole-tree carry, and the block-work count records each render that carry makes, with its cause; an approved version rendered again after an install's retry is recorded with the cause schema install.
 
 - A document edit's block read-back takes unchanged blocks' measurements from the rendering that wrote their bytes.

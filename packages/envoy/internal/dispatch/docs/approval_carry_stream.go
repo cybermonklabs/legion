@@ -19,6 +19,8 @@ const wholeCauseApprovedVersion = "approved version"
 
 const wholeCauseOtherRenderer = "other renderer"
 
+const wholeCauseRespelledVersion = "respelled version"
+
 const wholeCauseSchemaInstall = "schema install"
 
 type approvedCarry struct {
@@ -35,8 +37,8 @@ type approvedCarry struct {
 }
 
 type approvedCarryCache struct {
-	mu    sync.Mutex
-	entry *approvedCarry
+	mu   sync.Mutex
+	kept [2]*approvedCarry
 }
 
 func (c *approvedCarryCache) get(number int, schema pmdoc.Schema) *approvedCarry {
@@ -45,10 +47,13 @@ func (c *approvedCarryCache) get(number int, schema pmdoc.Schema) *approvedCarry
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entry == nil || c.entry.number != number || c.entry.schema != schema {
-		return nil
+	for i, entry := range c.kept {
+		if entry != nil && entry.number == number && entry.schema == schema {
+			c.kept[0], c.kept[i] = entry, c.kept[0]
+			return entry
+		}
 	}
-	return c.entry
+	return nil
 }
 
 func (c *approvedCarryCache) keep(entry *approvedCarry) {
@@ -56,8 +61,11 @@ func (c *approvedCarryCache) keep(entry *approvedCarry) {
 		return
 	}
 	c.mu.Lock()
-	c.entry = entry
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if last := c.kept[0]; last != nil && last.number != entry.number {
+		c.kept[1] = last
+	}
+	c.kept[0] = entry
 }
 
 func (c *approvedCarryCache) causeFor(number int, schema pmdoc.Schema, cause string) string {
@@ -66,8 +74,10 @@ func (c *approvedCarryCache) causeFor(number int, schema pmdoc.Schema, cause str
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entry != nil && c.entry.number == number && c.entry.schema != schema {
-		return wholeCauseSchemaInstall
+	for _, entry := range c.kept {
+		if entry != nil && entry.number == number && entry.schema != schema {
+			return wholeCauseSchemaInstall
+		}
 	}
 	return cause
 }
@@ -202,17 +212,17 @@ func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifa
 	return entry, true, nil
 }
 
-func approvedCarryReadsAs(ctx context.Context, artifactID string, number int, stored, markdown string, stamp *int, declared int, schema pmdoc.Schema) bool {
-	if pmdoc.AdmitDeclared(declared, stored) != nil {
+func storedVersionReadsAs(ctx context.Context, artifactID string, version versions.Stored, markdown, cause string, schema pmdoc.Schema) bool {
+	if version.Admit() != nil {
 		return false
 	}
 	ledger := ledgerFrom(ctx)
 	room := approvedCarryRoom(ctx, artifactID)
-	entry := ledger.heldApprovedCarry(artifactID, room, number, schema)
-	if entry == nil || entry.storedSum != sha256.Sum256([]byte(stored)) {
+	entry := ledger.heldApprovedCarry(artifactID, room, version.Number, schema)
+	if entry == nil || entry.storedSum != sha256.Sum256([]byte(version.Text)) {
 		var err error
-		cause := ledger.approvedCarryCause(artifactID, room, number, schema, wholeCauseOtherRenderer)
-		if entry, err = buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, number, stored, stamp); err != nil {
+		cause = ledger.approvedCarryCause(artifactID, room, version.Number, schema, cause)
+		if entry, err = buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, version.Number, version.Text, version.RendererVersion); err != nil {
 			return false
 		}
 		ledger.keepApprovedCarry(artifactID, room, entry)
