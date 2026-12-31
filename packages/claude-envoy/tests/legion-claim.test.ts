@@ -24,13 +24,12 @@ import {
   legionPane,
   logLegion,
   paneDaemonClient,
-  ROLE_CLAIM_RETRY_MS,
-  ROLE_CLAIM_WAIT_MS,
   SAVED_MARKER_SUFFIX,
   startLegionClaim,
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -196,9 +195,11 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: (hook) => {
         regain = hook
       },
@@ -245,6 +246,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(remembered).toEqual([String(registered["claimToken"])])
@@ -349,9 +351,11 @@ test.each([
     clientInstanceID: INSTANCE,
     client,
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -415,9 +419,11 @@ test("a claim that landed logs each of the listener's warnings about it on the p
       }),
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -464,7 +470,12 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
         return { claimed: false, holder: "x" }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -501,7 +512,12 @@ test("a role another live session holds stops the pane after it has said it is r
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "ses_other" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -555,9 +571,11 @@ test("a claim refused by a standing claim under this session's own id is asked a
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -581,6 +599,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     })),
   )
   expect(setRoles).toHaveLength(3)
@@ -632,7 +651,12 @@ test("the wait asks on its own interval until the live window passes, and the gr
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => {
@@ -683,7 +707,12 @@ test("a claim under this session's own id that is never granted stops the pane o
         return { claimed: false, holder: SESSION }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -727,7 +756,12 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "x" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -782,7 +816,12 @@ async function bootOn(
         warnings: [],
       }),
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
@@ -831,7 +870,12 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: stop.signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -986,6 +1030,8 @@ async function registeredPane(options: {
   readonly env: Record<string, string>
   readonly beforeRegistration?: (submitPrompt: () => void) => void
   readonly registration?: Record<string, unknown>
+  readonly signal?: AbortSignal
+  readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
 }): Promise<{
   readonly submitPrompt: () => void
   readonly claim: LegionClaim
@@ -1020,6 +1066,7 @@ async function registeredPane(options: {
     client: {
       setRole: async (input): Promise<SetRoleResult> => {
         setRoles.push(input)
+        if (options.setRole !== undefined) return await options.setRole(input)
         return {
           claimed: true,
           interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
@@ -1028,12 +1075,14 @@ async function registeredPane(options: {
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
       stops += 1
@@ -1071,6 +1120,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(pane.remembered).toEqual([token])
@@ -1094,9 +1144,34 @@ test("a registration that replaces a session has the claim name that session as 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
       previousSessionID: "ses_replaced",
     },
   ])
+  expect(pane.stops()).toBe(0)
+})
+
+test("the server's stop cancels a role claim that is still on its way, and does not stop the pane again", async () => {
+  const stopping = new AbortController()
+  const asked = Promise.withResolvers<AbortSignal | undefined>()
+  const pane = await registeredPane({
+    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+    signal: stopping.signal,
+    setRole: async ({ signal }) => {
+      const cancelled = Promise.withResolvers<never>()
+      signal?.addEventListener("abort", () => cancelled.reject(signal.reason), { once: true })
+      asked.resolve(signal)
+      return await cancelled.promise
+    },
+  })
+  pane.submitPrompt()
+  const signal = await settled("the claim to reach the listener", asked.promise)
+  stopping.abort()
+  expect(signal?.aborted).toBe(true)
+  await settled("the claim to end", pane.claim.claimed)
+  expect(pane.setRoles).toHaveLength(1)
+  expect(pane.remembered).toEqual([])
+  expect(pane.lines).toEqual([])
   expect(pane.stops()).toBe(0)
 })
 

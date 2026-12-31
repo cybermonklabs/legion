@@ -29,7 +29,7 @@ func TestTheFencesLocksWaitPastTheRolesDefault(t *testing.T) {
 		if _, err := tx.Exec(ctx, `select txid_current()`); err != nil {
 			return err
 		}
-		return TransactionStep(project, 1, nil, nil)(ctx, tx)
+		return TransactionStep(project, 1, nil, StepHooks{})(ctx, tx)
 	}
 	raise := func(ctx context.Context, tx pgx.Tx) error {
 		return store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project)
