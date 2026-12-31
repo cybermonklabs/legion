@@ -446,8 +446,11 @@ func carried(statement *pg_query.Node, roles []string) bool {
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
 		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
-		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
+		*pg_query.Node_VariableSetStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
 		return true
+	case *pg_query.Node_TransactionStmt:
+		return slices.Contains([]pg_query.TransactionStmtKind{pg_query.TransactionStmtKind_TRANS_STMT_BEGIN,
+			pg_query.TransactionStmtKind_TRANS_STMT_START, pg_query.TransactionStmtKind_TRANS_STMT_COMMIT}, s.TransactionStmt.Kind)
 	case *pg_query.Node_RenameStmt:
 		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
 			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)

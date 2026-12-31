@@ -240,9 +240,9 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "another entry")
 	c.goesOn([]string{addEntryLine}, nil)
-	c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+	c.hold(entry, "kind: Changed\nbody: 'A new database is ready sooner.'\n")
 	c.git("add", "-A")
-	c.git("commit", "-q", "-m", "the entry")
+	c.git("commit", "-q", "-m", "docs(dispatch): the changelog entry of "+nextName)
 	const choices = "each edit of " + choicesPath
 	c.goesOn([]string{entry, runTestsLine}, []string{addEntryLine, commitRecordLine, choices})
 	c.hold(choicesPath, "package main\n")
@@ -579,6 +579,47 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		}
 		c.requireUnchanged()
 	})
+}
+
+func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
+	t.Parallel()
+	const (
+		tables, sequences     = "20261202000001_tables.up.sql", "20261202000002_sequences.up.sql"
+		firstTake, firstBlock = "20261202000003_first_revoke.up.sql", "20261202000004_first_block.up.sql"
+		nextTake, nextBlock   = "20261202000005_second_revoke.up.sql", "20261202000006_second_block.up.sql"
+	)
+	kinds := crafted{
+		tables:    "alter default privileges revoke all on tables from public;\n",
+		sequences: "alter default privileges revoke all on sequences from public;\n",
+	}
+	revokes := crafted{
+		firstTake:  "revoke all on next_a from public;\n",
+		firstBlock: "do $$ begin alter table next_a rename to away; alter table away rename to next_a; end $$;\n",
+		nextTake:   "revoke all on next_b from public;\n",
+		nextBlock:  "do $$ begin alter table next_b rename to away; alter table away rename to next_b; end $$;\n",
+	}
+	namesKinds := []string{tables + ": alter default privileges revoke all on tables from public", sequences + ": alter default privileges revoke all on sequences from public"}
+	namesRevokes := []string{firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can", nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can"}
+	for _, row := range []struct {
+		name  string
+		files crafted
+		says  []string
+	}{
+		{"of a kind that no cut takes", kinds, namesKinds},
+		{"that take a right on an object which a block can rename", revokes, namesRevokes},
+		{"of both", kinds.with(revokes), slices.Concat(namesKinds, namesRevokes)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCutCheckout(t, row.files)
+			code, _, stderr := c.run(c.inputs(c.server)...)
+			if code != exitNoAnswer {
+				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+			}
+			requireWords(t, stderr, row.says...)
+			c.requireUnchanged()
+		})
+	}
 }
 
 func TestACutOverRowsThatItCannotUseSaysWhyAndChangesNoFile(t *testing.T) {

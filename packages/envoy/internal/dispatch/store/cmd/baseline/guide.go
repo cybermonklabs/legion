@@ -28,6 +28,7 @@ const (
 	rowsDir        = `"${TMPDIR:-/tmp}/next-baseline-rows"`
 	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
 	newerBaseline  = "starts from a newer baseline"
+	entryOf        = "the changelog entry of "
 	runAgain       = `You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
 Run this command again.`
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
@@ -523,8 +524,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{- end}}
    Read the change of each file:
      git diff {{.calibrated}} {{.main}} -- <file>
-   If the same migrations can take more time after the change, calibrate again after the merge:
-     {{.command}} --calibrate
+   If a block can take more time after the change, a new calibration does not show it. For that, measure the ratio ciOverReference again, as packages/envoy/internal/dispatch/store/README.md says.
 {{- else}}
    The calibration stays valid after the merge.
 {{- end}}
@@ -545,7 +545,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      entry="{{.entries}}/$issue-Changed-$(echo "$now" | tr -d ':Z-' | tr T -).yaml"
      printf '%s\n' "kind: Changed" "body: 'A new, empty Dispatch database ` + newerBaseline + `, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'" "time: $now" "custom:" "  Issue: $issue" > "$entry"
      git add "$entry"
-     git commit -m "docs(dispatch): the changelog entry of {{.name}}" -- "$entry"
+     git commit -m "docs(dispatch): ` + entryOf + `{{.name}}" -- "$entry"
 {{- end}}
 
 4. Open the pull request as a draft. First see if it is open:

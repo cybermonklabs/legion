@@ -71,29 +71,30 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 		r               Record
 		overThisMachine float64
 		atRatioOne      int64
+		figure          int64
 		ownSet          bool
 	}{
 		{"the reference", Record{
 			Set:    Migration{Files: 342, Time: 10_351_209_280, Blocks: 1_037_501},
 			Replay: Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008},
 			Newest: Migration{Files: 300, Time: 8_612_781_696, Blocks: 307_542},
-		}, 1, figureOfTheReference, false},
+		}, 1, figureOfTheReference, 1_225_815, false},
 		{"a machine with a load average of 84.94", Record{
 			Set:    Migration{Files: 342, Time: 10_098_898_513, Blocks: 1_037_606},
 			Replay: Migration{Files: 1223, Time: 24_507_977_278, Blocks: 1_238_559},
 			Newest: Migration{Files: 300, Time: 7_835_342_375, Blocks: 303_617},
-		}, 1.085457, 1_360_255, false},
+		}, 1.085457, 1_360_255, 1_204_072, false},
 		{"a machine with a load average of 59.84", Record{
 			Set:    Migration{Files: 342, Time: 8_285_729_338, Blocks: 1_044_888},
 			Replay: Migration{Files: 1223, Time: 18_058_814_049, Blocks: 1_230_478},
 			Newest: Migration{Files: 300, Time: 5_511_627_947, Blocks: 315_570},
-		}, 1.463484, 1_352_937, false},
+		}, 1.463484, 1_352_937, 1_181_776, false},
 		{"a machine of ubuntu-24.04, whose own figure is 2,158,845", Record{
 			Set:    Migration{Files: 342, Time: 5_261_600_477, Blocks: 1_040_650},
 			Replay: Migration{Files: 1223, Time: 12_826_416_960, Blocks: 1_232_133},
 			Newest: Migration{Files: 300, Time: 4_107_802_105, Blocks: 311_657},
-		}, 2.063268, 1_376_885, false},
-		{"another set", measured(), 1.330665, 1_506_894, true},
+		}, 2.063268, 1_376_885, 1_216_009, false},
+		{"another set", measured(), 1.330665, 1_506_894, 1_305_753, true},
 	} {
 		over := row.r.LoadFactor() / ciOverReference
 		if math.Abs(over-row.overThisMachine) > 0.00001 {
@@ -104,8 +105,8 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 			t.Errorf("%s: with a ratio of 1, the 20 s figure is %d blocks, want %d", row.name, known, row.atRatioOne)
 		}
 		figure := row.r.Figure(20)
-		if want := figureInCI(row.r, over*ciOverReference); figure != want {
-			t.Errorf("%s: the 20 s figure is %d blocks, want %d", row.name, figure, want)
+		if figure != row.figure {
+			t.Errorf("%s: the 20 s figure is %d blocks, want %d", row.name, figure, row.figure)
 		}
 		if bound := row.r.Bound(); bound != figure-figure%1000 {
 			t.Errorf("%s: the bound is %d blocks, want the 20 s figure %d rounded down to a thousand", row.name, bound, figure)

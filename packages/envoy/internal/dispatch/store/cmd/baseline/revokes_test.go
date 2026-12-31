@@ -36,6 +36,7 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 			[]string{"REVOKE ALL ON FUNCTION g(public.ty) FROM reader", "REVOKE ALL ON FUNCTION h(varchar, int[]) FROM reader"}},
 		{"a table and a function with one name", []string{"revoke all on t from reader;\nrevoke all on function u() from reader;", "drop function t;\ndrop table u;\nalter function t rename to s;\nalter table u rename to v;"},
 			[]string{"REVOKE ALL ON t FROM reader", "REVOKE ALL ON FUNCTION u() FROM reader"}},
+		{"statistics with the name of a table", []string{"revoke all on t, u from reader;", "drop statistics t;\nalter statistics u rename to v;"}, []string{"REVOKE ALL ON t, u FROM reader"}},
 		{"columns that a later file drops", []string{"revoke select (c, d), insert (c) on t from reader;\nrevoke select (c) on t from reader;\nrevoke select (c) on u from reader;", "alter table public.t drop column if exists c, add column c text;"},
 			[]string{"REVOKE select (d) ON t FROM reader", "REVOKE select (c) ON u FROM reader"}},
 		{"a column of two tables that changes in one", []string{"revoke select (c) on t, u from reader;\nrevoke select (d) on t, u from reader;", "alter table t rename column c to e;\nalter table t drop column d;"},
