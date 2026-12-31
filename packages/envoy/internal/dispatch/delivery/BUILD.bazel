@@ -574,6 +574,24 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "delivery_postgres17_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARecordedTipMovesOnlyWhenItsCommitChanges",
+            "TestTwoSweepsThatRecordTheFirstTipMoveItOnce",
+        ]),
+    ],
+    deadline = 60,
+    services = ["postgres17"],
+    shared = True,
+)
+
+# keep
 exports_files(
     [
         "testdata/dev-only-run-jobs.json",
