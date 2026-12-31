@@ -461,6 +461,7 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
+    deadline = 60,
     embed = [":loadtest_lib"],
     env = {
         "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
@@ -498,6 +499,7 @@ go_test(
         ]),
     },  # keep
     services = ["postgres_dispatch"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
@@ -574,6 +576,7 @@ go_test_part(
         anchored(LISTSEED_DB),
     ],
     env = {},
+    shared = True,
 )
 
 # keep
@@ -587,6 +590,7 @@ go_test_part(
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+    shared = True,
 )
 
 # keep
@@ -598,6 +602,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -609,6 +614,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -620,6 +626,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_COST),
     ],
+    shared = True,
 )
 
 # keep
@@ -631,6 +638,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_PAGES),
     ],
+    shared = True,
 )
 
 # keep
@@ -642,6 +650,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_WRONG_LISTS),
     ],
+    shared = True,
 )
 
 # keep
@@ -653,6 +662,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_REST),
     ],
+    shared = True,
 )
 
 # keep
@@ -664,6 +674,7 @@ go_test_part(
         "-test.run",
         anchored(SEED_PROFILE),
     ],
+    shared = True,
 )
 
 # keep
@@ -675,6 +686,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -686,6 +698,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -697,6 +710,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[2]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -760,6 +774,7 @@ go_test_part(
         anchored(DISPATCH_DB),
     ],
     services = ["postgres_dispatch"],
+    shared = True,
 )
 
 # gazelle:exclude ref_seed_cases_test.go
