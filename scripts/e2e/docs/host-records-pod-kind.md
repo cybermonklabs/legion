@@ -240,7 +240,8 @@ A cleanup after a signal starts at once when the first command it runs under a d
 Each case that checks this start also checks that the cleanup never stops:
 no two of its commands under a deadline start 5 seconds or more apart, and the run ends within 5 seconds of the last one.
 These bounds leave room for a loaded machine and still catch a delay of a few seconds before, between or after the cleanup's steps.
-Each case that sends a signal also checks that the call it stops had started before the signal and that its stand-in process is stopped.
+Each case that sends a signal also checks, by the process ID its stand-in records, that the call it stops still runs just before the signal and is stopped after it.
+A process that has exited counts as ended, also before its parent waits for it.
 No bound applies to the whole run, so a loaded machine slows a case without failing it:
 a cleanup that waits for the call's deadline starts late, and the test kills a run still going 45 seconds after it begins to wait for the run's end, which then fails its status check.
 The test checks that:
@@ -272,4 +273,5 @@ The test checks that:
 
 - a burst of 200 TERMs to the script's process ID alone during the PostgreSQL start exits 143, runs the cleanup once, starts it at once, and leaves no container, cluster, captured output file or work directory;
 
-- TERM during the relay, and a second TERM during the cleanup, leave no container, cluster or work directory.
+- a TERM to the process group during the relay, and a second TERM during the cleanup's hung `docker logs`, leave no container, cluster or work directory;
+  each TERM comes while the relay or that `docker logs` still runs.

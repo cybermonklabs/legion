@@ -255,18 +255,61 @@ stopped() {
   echo false
 }
 
+running() {
+  local p state
+  live=0 recorded=0 ran_file=$1
+  if [ -s "$1" ]; then
+    while read -r p; do
+      recorded=$((recorded + 1))
+      { read -r state <"/proc/$p/stat"; } 2>/dev/null || continue
+      state=${state##*) }
+      [ "${state%% *}" = Z ] || live=$((live + 1))
+    done <"$1"
+  fi
+}
+
+ran_at_stop() {
+  if [ "$recorded" -eq 0 ]; then echo "UNKNOWN: no process was recorded in $ran_file before the stop"; fi
+  check "$1 ($live of the $recorded processes it recorded alive, want all and 1 or more)" \
+    "$([ "$recorded" -gt 0 ] && [ "$live" -eq "$recorded" ] && echo true || echo false)"
+}
+
+end_of() {
+  local tenths=0
+  until [ -s "$1" ] || [ "$tenths" -ge 300 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  for _ in $(seq 900); do
+    running "$1"
+    [ "$live" -gt 0 ] || break
+    sleep 0.05
+  done
+  if [ "$recorded" -gt 0 ] && [ "$live" -eq 0 ]; then date +%s%3N; fi
+}
+
+child_ran() {
+  local ended after=UNKNOWN
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  ended=$(<"$fx/children.ended")
+  if [ -n "$ended" ] && [ -n "$probe_ms" ]; then after=$((ended - probe_ms)); fi
+  check "$1: its child still runs at the probe's deadline (it ends ${after}ms after the probe starts, want ${short}000ms or more)" \
+    "$([ "$after" != UNKNOWN ] && [ "$after" -ge $((short * 1000)) ] && echo true || echo false)"
+}
+
 pg_name() { sed -n 's/^[^|]*|run -d --init --name \([^ ]*\) .*/\1/p' "$fx/docker.log"; }
 
 interrupt() {
   local pattern=$1 target=$2 signal=$3 tenths=0
   start
-  until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+  until { [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] && [ -s "$fx/hung.pids" ]; } || [ "$tenths" -ge 300 ]; do
     sleep 0.1
     tenths=$((tenths + 1))
   done
   sleep 0.5
-  started_before=$(lines "$fx/docker.log" "$pattern")
   sent_ms=$(date +%s%3N)
+  running "$fx/hung.pids"
   case $target in
     group) kill "-$signal" -- "-$pid" 2>/dev/null || true ;;
     pid) kill "-$signal" "$pid" 2>/dev/null || true ;;
@@ -313,8 +356,7 @@ call_started() {
 
 cleanup_timing() {
   local what=$1
-  check "$what: the call it stops started before the signal ($started_before such calls, want 1 or more)" \
-    "$([ "$started_before" -gt 0 ] && echo true || echo false)"
+  ran_at_stop "$what: the call it stops still runs just before the signal"
   check "$what: the call's process is stopped" "$(stopped "$fx/hung.pids")"
   stop_to_cleanup "$what" "$sent_ms" signal
 }
@@ -609,12 +651,16 @@ part_probe_hang_child() {
   setup probe-hang-child real-create
   short=2
   echo hang-child >"$fx/fault.probe"
-  run_case
+  start
+  end_of "$fx/children.pids" >"$fx/children.ended" &
+  watcher=$!
+  finish
   probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child keeps its output open" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child keeps its output open: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
   check "a probe whose child keeps its output open: the probe started (its bounded call at ${probe_ms:-UNKNOWN}ms)" "$([ -n "$probe_ms" ] && echo true || echo false)"
   check "a probe whose child keeps its output open: the deadline stopped the call's whole process group" "$(stopped "$fx/children.pids")"
+  child_ran "a probe whose child keeps its output open"
   check "a probe whose child keeps its output open: names the probe and its deadline" \
     "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
   check "a probe whose child keeps its output open: no container remains" "$(empty_dir "$fx/containers")"
@@ -624,12 +670,16 @@ part_probe_stubborn_child() {
   setup probe-stubborn-child real-create
   short=2
   echo stubborn-child >"$fx/fault.probe"
-  run_case
+  start
+  end_of "$fx/children.pids" >"$fx/children.ended" &
+  watcher=$!
+  finish
   probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child ignores TERM" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child ignores TERM: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
   check "a probe whose child ignores TERM: the probe started (its bounded call at ${probe_ms:-UNKNOWN}ms)" "$([ -n "$probe_ms" ] && echo true || echo false)"
   check "a probe whose child ignores TERM: the deadline killed the call's whole process group" "$(stopped "$fx/children.pids")"
+  child_ran "a probe whose child ignores TERM"
   check "a probe whose child ignores TERM: names the probe and its deadline" \
     "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
   check "a probe whose child ignores TERM: no container remains" "$(empty_dir "$fx/containers")"
@@ -670,20 +720,17 @@ part_outer_timeout() {
   launcher=("$real_timeout" 300)
   start
   began=$SECONDS
-  until [ "$(lines "$fx/docker.log" '|run --rm --name first-message-pod-[0-9]*-driver ')" -gt 0 ] || [ $((SECONDS - began)) -ge 20 ]; do
+  until { [ "$(lines "$fx/docker.log" '|run --rm --name first-message-pod-[0-9]*-driver ')" -gt 0 ] && [ -s "$fx/hung.pids" ]; } || [ $((SECONDS - began)) -ge 20 ]; do
     sleep 0.1
   done
   sleep 0.5
   sent_ms=$(date +%s%3N)
+  running "$fx/hung.pids"
   kill -ALRM "$pid" 2>/dev/null || true
   finish
   what='under timeout bash <script>, a hung driver at the deadline (ALRM to timeout)'
-  driver_ms=$(call_started '-driver --network ')
-  lead=UNKNOWN
-  [ -z "$driver_ms" ] || lead=$((sent_ms - driver_ms))
   check "$what: timeout reports its deadline" "$(is "$status" 124)"
-  check "$what: the driver started before the deadline (${lead}ms before it, want over 0ms)" \
-    "$([ -n "$driver_ms" ] && [ "$driver_ms" -lt "$sent_ms" ] && echo true || echo false)"
+  ran_at_stop "$what: the driver still runs just before the ALRM"
   check "$what: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
   stop_to_cleanup "$what" "$sent_ms" "outer timeout's TERM"
   check "$what: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"

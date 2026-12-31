@@ -160,6 +160,7 @@ if [ "${HOST_RECORDS_VALIDATE_ONLY:-}" = 1 ]; then
   esac
   exit 0
 fi
+if [ -e "$FIXTURE/fault.relay" ]; then printf '%s\n' "$$" >>"$FIXTURE/relay.pids"; fi
 printf '%s\n' "$LEGION_TEST_PG_DSN" >"$FIXTURE/relay.dsn"
 if [ -e "$FIXTURE/fault.relay" ]; then exec sleep 60; fi
 SH
@@ -253,7 +254,7 @@ start() {
 }
 
 finish() {
-  local tenths=0 p
+  local tenths=0 p f
   while kill -0 "$pid" 2>/dev/null; do
     if [ "$tenths" -ge 450 ]; then
       kill -KILL -- "-$pid" 2>/dev/null || true
@@ -266,9 +267,11 @@ finish() {
   status=0
   wait "$pid" || status=$?
   [ "$tenths" -lt 450 ] || status=unfinished
-  if [ -e "$fx/hung.pids" ]; then
-    while read -r p; do hung+=("$p"); done <"$fx/hung.pids"
-  fi
+  for f in "$fx/hung.pids" "$fx/relay.pids"; do
+    if [ -e "$f" ]; then
+      while read -r p; do hung+=("$p"); done <"$f"
+    fi
+  done
 }
 
 run_case() {
@@ -321,6 +324,36 @@ stopped() {
   echo false
 }
 
+running() {
+  local p state
+  live=0 recorded=0 ran_file=$1
+  if [ -s "$1" ]; then
+    while read -r p; do
+      recorded=$((recorded + 1))
+      { read -r state <"/proc/$p/stat"; } 2>/dev/null || continue
+      state=${state##*) }
+      [ "${state%% *}" = Z ] || live=$((live + 1))
+    done <"$1"
+  fi
+}
+
+ran_at_stop() {
+  if [ "$recorded" -eq 0 ]; then echo "UNKNOWN: no process was recorded in $ran_file before the stop"; fi
+  check "$1 ($live of the $recorded processes it recorded alive, want all and 1 or more)" \
+    "$([ "$recorded" -gt 0 ] && [ "$live" -eq "$recorded" ] && echo true || echo false)"
+}
+
+await_call() {
+  local tenths=0
+  until { [ "$(lines "$fx/docker.log" "$1")" -gt 0 ] && [ -s "$fx/hung.pids" ]; } || [ "$tenths" -ge 300 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  sleep 0.5
+  sent_ms=$(date +%s%3N)
+  running "$fx/hung.pids"
+}
+
 stop_to_cleanup() {
   local what=$1 stop=$2 name=$3 at rest first='' last='' gap longest=0 shown=UNKNOWN
   if [ -n "$stop" ] && [ -s "$fx/started.log" ]; then
@@ -350,8 +383,7 @@ stop_to_cleanup() {
 
 cleanup_timing() {
   local what=$1
-  check "$what: the call it stops started before the signal ($started_before such calls, want 1 or more)" \
-    "$([ "$started_before" -gt 0 ] && echo true || echo false)"
+  ran_at_stop "$what: the call it stops still runs just before the signal"
   check "$what: the call's process is stopped" "$(stopped "$fx/hung.pids")"
   stop_to_cleanup "$what" "$sent_ms" signal
 }
@@ -611,14 +643,7 @@ part_term_pg() {
   setup term-pg
   echo hang >"$fx/fault.pg"
   start --host pi
-  tenths=0
-  until [ "$(lines "$fx/docker.log" '|run -d --name host-records-pg-')" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-    sleep 0.1
-    tenths=$((tenths + 1))
-  done
-  sleep 0.5
-  started_before=$(lines "$fx/docker.log" '|run -d --name host-records-pg-')
-  sent_ms=$(date +%s%3N)
+  await_call '|run -d --name host-records-pg-'
   kill -TERM -- "-$pid" 2>/dev/null || true
   finish
   check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
@@ -632,9 +657,12 @@ part_term() {
   setup term
   touch "$fx/fault.relay"
   start --host pi
-  if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
+  wait_for "$fx/relay.dsn" || true
+  running "$fx/relay.pids"
+  kill -TERM -- "-$pid" 2>/dev/null || true
   finish
   check "TERM during the relay: exits 143" "$(is "$status" 143)"
+  ran_at_stop "TERM during the relay: the relay still runs just before the TERM"
   check "TERM during the relay: no container remains" "$(empty_dir "$fx/containers")"
   check "TERM during the relay: the cluster is deleted" "$(empty_dir "$fx/clusters")"
   check "TERM during the relay: the work directory is gone" "$(no_work_dir)"
@@ -646,11 +674,16 @@ part_term_twice() {
   touch "$fx/fault.relay"
   echo hang >"$fx/fault.logs"
   start --host pi
-  if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
-  until [ "$(lines "$fx/docker.log" '|logs ')" -gt 0 ] || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  wait_for "$fx/relay.dsn" || true
+  running "$fx/relay.pids"
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  ran_at_stop "a second TERM during cleanup: the relay still runs just before the first TERM"
+  until { [ "$(lines "$fx/docker.log" '|logs ')" -gt 0 ] && [ -s "$fx/hung.pids" ]; } || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  running "$fx/hung.pids"
   kill -TERM "$pid" 2>/dev/null || true
   finish
   check "a second TERM during cleanup: exits 143" "$(is "$status" 143)"
+  ran_at_stop "a second TERM during cleanup: the cleanup's hung docker logs call still runs just before the second TERM"
   check "a second TERM during cleanup: cleanup goes on to remove the container" "$(empty_dir "$fx/containers")"
   check "a second TERM during cleanup: the work directory is gone" "$(no_work_dir)"
 }
@@ -664,14 +697,7 @@ part_term_pid() {
       port) pattern='|port host-records-pg-' what='the captured port read' ;;
     esac
     start --host pi
-    tenths=0
-    until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-      sleep 0.1
-      tenths=$((tenths + 1))
-    done
-    sleep 0.5
-    started_before=$(lines "$fx/docker.log" "$pattern")
-    sent_ms=$(date +%s%3N)
+    await_call "$pattern"
     kill -TERM "$pid" 2>/dev/null || true
     finish
     check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
@@ -689,14 +715,7 @@ part_term_read() {
     extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
     echo hang >"$fx/fault.read"
     start --host pi
-    tenths=0
-    until [ "$(reads_made)" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-      sleep 0.1
-      tenths=$((tenths + 1))
-    done
-    sleep 0.5
-    started_before=$(reads_made)
-    sent_ms=$(date +%s%3N)
+    await_call '|run --rm --name host-records-read-'
     case $target in
       pid) kill -TERM "$pid" 2>/dev/null || true ;;
       group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
@@ -720,14 +739,7 @@ part_term_burst() {
       read) pattern='|run --rm --name host-records-read-' what='a burst of TERMs to the PID alone during an image read' extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1) ;;
     esac
     start --host pi
-    tenths=0
-    until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-      sleep 0.1
-      tenths=$((tenths + 1))
-    done
-    sleep 0.5
-    started_before=$(lines "$fx/docker.log" "$pattern")
-    sent_ms=$(date +%s%3N)
+    await_call "$pattern"
     for _ in $(seq 200); do kill -TERM "$pid" 2>/dev/null || break; done
     finish
     check "$what: exits 143" "$(is "$status" 143)"
