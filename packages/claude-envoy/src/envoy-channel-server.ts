@@ -366,6 +366,8 @@ function undefinedOnUnparseable(error: unknown): undefined {
   throw error
 }
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const sameRole = (role: string, other: string | undefined): boolean =>
   other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
 
@@ -2817,7 +2819,7 @@ function installChannelSetup<Host extends object, Mod>(
         if (vars.replaced) return
         await options.client.unregisterSession({
           sessionID,
-          clientInstanceID: options.clientInstanceID,
+          ...(takesOut("terminal-ended") ? {} : { clientInstanceID: options.clientInstanceID }),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
         })
       },
@@ -4343,10 +4345,18 @@ function installRoleRecord(
     holder: string,
     writer?: string,
   ): Promise<boolean> => {
-    const holding = await options.client.getRole(role)
+    const holding = await options.client.getRole(role).catch((error: unknown) => {
+      if (takesOut("unanswered-lost")) return undefined
+      throw error
+    })
+    if (holding === undefined) return false
     const heldBy = holding.client_instance_id
-    if (holding.holder !== holder || !heldBy) return false
-    if (heldBy !== options.clientInstanceID && heldBy !== writer) return false
+    if (holding.holder !== holder) return false
+    if (!heldBy && !takesOut("nameless-own")) return false
+    const isThisProcess = heldBy === options.clientInstanceID && !takesOut("present-not-own")
+    const isWriter = heldBy === writer && !takesOut("writer-not-own")
+    if (!isThisProcess && !isWriter && !takesOut("terminal-own")) return false
+    if (takesOut("own-not-given")) return true
     await giveBack({ role, session_id: holder, left_by: heldBy }, true)
     return true
   }
@@ -5020,6 +5030,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
+        if (takesOut("checked-first") && handedOffFrom === undefined) {
+          await reassertRole(vars.registrationFailed)
+        }
         await transferRole()
         if (handedOffFrom !== undefined) {
           sessionStderr(

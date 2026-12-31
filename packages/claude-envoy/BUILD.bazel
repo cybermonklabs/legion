@@ -879,3 +879,123 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_role_writer_not_own",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the listener names its holder'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "writer-not-own"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_unanswered_lost",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'does not name its holder at first'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unanswered-lost"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_present_not_own",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'whose connection was lost before the session id changed'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "present-not-own"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_own_not_given",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'whose connection was lost before the session id changed'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "own-not-given"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_terminal_own",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that another terminal took under the session id before'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "terminal-own"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_terminal_ended",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that another terminal took under the session id before'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "terminal-ended"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_nameless_own",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'between two heartbeats with no instance id'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "nameless-own"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_checked_first",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'took while the next session id could not register'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "checked-first"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
