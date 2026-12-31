@@ -59,6 +59,8 @@
 ["TestTheKeywordFillContinuesFromItsCursorInANewProcess"]	300
 ["TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled"]	300
 ["TestTheOutboxPublishesEachEventOnceAcrossBothProcesses"]	300
+["TestTheRepairKeepsARetypedParagraph"]	280
+["TestTheRepairKeepsRetypedParagraphsUnderChance"]	280
 ["TestTheRunningServersSettleAClosedIssuesDocument"]	300
 ["TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses"]	300
 ["TestTwoConcurrentRowDeletionsApplyAsAtMain"]	300
