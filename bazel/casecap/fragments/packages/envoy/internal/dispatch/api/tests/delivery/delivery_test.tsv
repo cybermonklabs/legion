@@ -100,7 +100,6 @@
 ["TestAdvancesRelation"]	300
 ["TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites"]	300
 ["TestAdvancesToAGonePriorityReadAsNone"]	300
-["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300
 ["TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved"]	300
 ["TestAnArchitectureSyncReachesEveryView"]	300
 ["TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen"]	300

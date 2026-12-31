@@ -823,7 +823,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 }
 
 func MountedServiceList(ctx context.Context) ServiceList {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted {
 		return serviceListNone
 	}

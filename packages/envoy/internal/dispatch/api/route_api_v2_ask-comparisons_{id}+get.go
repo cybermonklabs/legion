@@ -36,5 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, askComparisonNoSessionRefusal, askComparisonMissingRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

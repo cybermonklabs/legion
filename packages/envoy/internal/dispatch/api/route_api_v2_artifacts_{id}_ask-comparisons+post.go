@@ -31,5 +31,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.AskOpenRefusals(
 			projectDocumentRefusals(core.ActingSessionMismatchRefusal, askComparisonNoSessionRefusal, askComparisonMissingRefusal)...,
 		),
+		RefusalForm: core.RefusalProblem,
 	}
 })
