@@ -19,22 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func residentRoomHead(service *Service, artifactID string) (RoomHead, bool) {
-	live := service.srv.GetDoc(artifactID)
-	if live == nil {
-		return RoomHead{}, false
-	}
-	instance := service.instanceOf(live)
-	if instance == nil {
-		return RoomHead{}, false
-	}
-	generation, head := instance.committed.read()
-	return RoomHead{Generation: generation, Head: head}, true
-}
-
 func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
 	t.Helper()
-	kept, ok := residentRoomHead(service, artifactID)
+	kept, ok := service.ResidentRoomHead(artifactID)
 	if !ok {
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
@@ -147,7 +134,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 
 		held.freeLock(t)
 		testwait.Eventually(t, "the room to keep the head of its own committed batch", func() bool {
-			kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+			kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 			return ok && kept.Head > loaded.Head
 		})
 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -166,7 +153,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !written.Recorded || written.Removed || written.Head <= appended.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
 		}
-		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document while the other process's signal waits")
 		}
@@ -211,7 +198,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
 		}
-		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document after its signals were dropped")
 		}
@@ -230,7 +217,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if evicted != nil {
 			t.Fatalf("evict the document's room: %v", evicted)
 		}
-		if kept, ok := residentRoomHead(pair.taskA, pair.artifactID); ok {
+		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
 		}
 

@@ -12,6 +12,7 @@ import {
   listIssueMessages,
   uploadIssueFile,
 } from "./api";
+import { insertItems } from "./hand-written-rows";
 import { asPlanner, pause } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -104,7 +105,7 @@ export async function writeCommentsWithEvents(
       'artifact_name', '', 'suppress_route', false
     ) || case when w.reply_to is null then '{}'::jsonb
               else jsonb_build_object('thread_root_id', w.reply_to::text) end`;
-  const out = await sql(
+  const out = await insertItems(
     "begin",
     "select pg_current_xact_id()",
     `select setval('events_id_seq', greatest(nextval('events_id_seq'),
