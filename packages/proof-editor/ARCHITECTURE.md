@@ -110,6 +110,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
+- A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new handle (`returnCursor`).
+  The place is a pair of Yjs relative positions (`src/cursor-place.ts`), since a number would point elsewhere once others have written.
+  It is gone where the block that held it is deleted or never reached the new copy, and the editor then takes no focus.
+
 ## Build and deploy
 
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.

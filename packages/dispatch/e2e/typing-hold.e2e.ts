@@ -44,6 +44,7 @@ import {
   openSpec,
   placeCaret,
   placeCaretIn,
+  selectEditorQuote,
 } from "./editor";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
@@ -235,7 +236,7 @@ const KEYS_OF_THE_PAGE: readonly { readonly keys: readonly string[]; readonly wo
 ];
 
 // SLOW(>=2s): a post is written, the document's connection closes, and every key is compared.
-test("no key that acts on an issue page acts while the document is gone for ten seconds, and a click brings the text back", async ({
+test("no key that acts on an issue page acts while the document is gone for ten seconds, and then the cursor is back", async ({
   page,
 }) => {
   await page.clock.install();
@@ -266,9 +267,6 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await expectLine(page, lineWords.coming);
 
   await transport.release();
-  await expectLine(page, lineWords.there);
-  await documentEditor(page).getByText("Last line. Typed.").click();
-  await page.keyboard.press("End");
   await typesOnInTheText(page, issue.primary_artifact_id, "Last line. Typed.");
 });
 
@@ -374,7 +372,7 @@ async function rebuildTheEditor(page: Page, transport: DocumentTransport): Promi
 }
 
 // SLOW(>=2s): the document's connection closes and the page builds its editor again.
-test("a key in the task in which the editor leaves the page, and a sentence once it is built again, change nothing", async ({
+test("a key in the task in which the editor leaves the page changes nothing, and a sentence once it is built again goes into the text", async ({
   page,
 }) => {
   const { artifactId, key, transport } = await openWithCaret(page);
@@ -389,14 +387,12 @@ test("a key in the task in which the editor leaves the page, and a sentence once
     leaving.observe(document.body, { childList: true, subtree: true });
   });
   await rebuildTheEditor(page, transport);
-  await changesNothing(page, key, async () => {
-    await page.keyboard.type(SENTENCE);
-    await typesAWordThatStandsNowhere(page, artifactId);
-  });
+  await expect(documentEditor(page)).toBeFocused();
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   expect(await issueValues(key), "the key in the editor's last task").toMatchObject({
     priority: null,
   });
-  await expectLine(page, lineWords.there);
+  await typesOnInTheText(page, artifactId, SENTENCE.split("\n").at(-1) ?? "");
 });
 
 async function openRowSpec() {
@@ -544,13 +540,20 @@ test("a sentence typed on after somebody else deleted the block of the row chang
 });
 
 // SLOW(>=2s): an open decision is drawn in the document, and the connection closes.
-test("a sentence typed on after the document with the answer box is gone changes nothing", async ({
+test("a sentence typed on after the document with the answer box is gone changes nothing, and then the cursor is back in the box", async ({
   page,
 }) => {
-  const { key, transport } = await typeInTheAnswerBox(page);
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  await page.keyboard.press("ArrowLeft");
+
   await loseTheEditor(page, transport);
   await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(box).toBeFocused();
+  await expect(heldLine(page)).toHaveCount(0);
+  await page.keyboard.type("!");
+  await expect(box).toHaveValue("Both of the!m");
 });
 
 // SLOW(>=2s): an open decision is drawn in the document, and somebody else answers it.
@@ -661,7 +664,7 @@ async function fillIn(page: Page, ...cells: readonly string[]): Promise<void> {
 
 for (const { lose, name, words } of [
   { lose: loseTheEditor, name: "is gone", words: lineWords.coming },
-  { lose: rebuildTheEditor, name: "was built again", words: lineWords.there },
+  { lose: rebuildTheEditor, name: "was built again", words: undefined },
   { lose: admitReadOnly, name: "turned read-only", words: lineWords.closed },
 ]) {
   // SLOW(>=2s): sixty cells are filled in, and the page draws what each one did.
@@ -676,6 +679,7 @@ for (const { lose, name, words } of [
     await expect(approve.first()).toBeVisible();
     await expect(documentEditor(page)).toBeFocused();
     await lose(page, transport);
+    if (words === undefined) await expect(documentEditor(page)).toBeFocused();
 
     let approved = false;
     page.on("request", (request) => {
@@ -692,10 +696,16 @@ for (const { lose, name, words } of [
       }
       if (approved) return;
       await fillIn(page, ...ROW_OF_CELLS);
-      await typesAWordThatStandsNowhere(page, artifactId);
+      if (words === undefined) await page.keyboard.type(WORDS);
+      else await typesAWordThatStandsNowhere(page, artifactId);
     });
     expect((await getArtifact(artifactId)).approval?.state).toBe("awaiting");
-    await expectLine(page, words);
+    if (words !== undefined) {
+      await expectLine(page, words);
+      return;
+    }
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect.poll(async () => (await getArtifactText(artifactId)).markdown).toContain(WORDS);
   });
 }
 
@@ -856,6 +866,22 @@ for (const { lose, name } of [
   });
 }
 
+// SLOW(>=2s): the document's connection closes and the page builds its editor again.
+test("a person who rests for an hour after the document was built again types over what was selected", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { artifactId, key, transport } = await openWithCaret(page);
+  await selectEditorQuote(page, "Typed.");
+  await rebuildTheEditor(page, transport);
+  await expect(documentEditor(page)).toBeFocused();
+  await page.clock.fastForward("01:00:00");
+  await changesNothing(page, key, () => page.keyboard.type("Replaced"));
+  await expect
+    .poll(async () => (await getArtifactText(artifactId)).markdown)
+    .toContain("Last line. Replaced\n");
+});
+
 // SLOW(>=2s): the document's connection closes, and the issue's priority is written after.
 test("the page's keys act while a document in which nobody has the cursor is gone", async ({
   page,
@@ -898,22 +924,27 @@ test("a picture that a person opens from a document that turned read-only closes
   await expectLine(page, lineWords.closed);
 });
 
-// SLOW(>=2s): a comment stands beside the text, and the document's connection ends.
-test("the comments sheet that a highlight opens on a narrow screen closes with Escape, and the hold goes on after it", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 800, width: 900 });
-  const { key, transport } = await openWithCaret(page);
-  await createComment(key, {
+async function openCommentedReadOnly(page: Page): Promise<Opened> {
+  const opened = await openWithCaret(page);
+  await createComment(opened.key, {
     anchor: { artifact: "spec", quote: "First line." },
     body: "Is this the first?",
   });
-  await admitReadOnly(page, transport);
+  await admitReadOnly(page, opened.transport);
   const highlight = documentEditor(page)
     .locator("span[data-id]", { hasText: "First line." })
     .first();
   await expect(highlight).toBeVisible();
   await highlight.click();
+  return opened;
+}
+
+// SLOW(>=2s): a comment stands beside the text, and the document's connection ends.
+test("the comments sheet that a highlight opens on a narrow screen closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 900 });
+  const { key } = await openCommentedReadOnly(page);
   const sheet = page.getByRole("dialog", { name: "Review panel" });
   await expect(sheet.getByRole("textbox", { name: "Reply" })).toBeFocused();
   await page.keyboard.press("Escape");
@@ -922,6 +953,26 @@ test("the comments sheet that a highlight opens on a narrow screen closes with E
   await expect(sheet).toHaveCount(0);
   await changesNothing(page, key, () => page.keyboard.press("2"));
   await expectLine(page, lineWords.closed);
+});
+
+// SLOW(>=2s): a comment stands beside the text, and the document's connection ends twice.
+test("a document that takes text again leaves the cursor in the reply box of the open comments sheet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 900 });
+  const { artifactId, transport } = await openCommentedReadOnly(page);
+  const reply = page
+    .getByRole("dialog", { name: "Review panel" })
+    .getByRole("textbox", { name: "Reply" });
+  await expect(reply).toBeFocused();
+  await page.keyboard.type("It ");
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await transport.sever();
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await nextFrames(page);
+  await page.keyboard.type("is.");
+  await expect(reply).toHaveValue("It is.");
+  expect((await getArtifactText(artifactId)).markdown).not.toContain("is.");
 });
 
 // SLOW(>=2s): the document's connection closes while the server's answer to a status change is out.

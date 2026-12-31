@@ -83,7 +83,13 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
-import { DOCUMENT_PLACE, heldKeysNow, leaveCursor, onHeldKeys } from "../shell/typing-hold";
+import {
+  DOCUMENT_PLACE,
+  heldKeysNow,
+  leaveCursor,
+  leftCursor,
+  onHeldKeys,
+} from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -103,7 +109,7 @@ import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
-import { cursorLeftIn } from "./left-cursor";
+import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
 import { drawLostDocumentLine } from "./lost-document-line";
 import {
   blockOffsets,
@@ -918,7 +924,7 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page) {
+      if (page && leftCursor(handle.view.dom) === undefined) {
         followedHashRef.current = undefined;
         followBlockHash(handle);
       }
@@ -1286,6 +1292,12 @@ export function ProofDocument({
     }
     wasClosedRef.current = isClosed;
   }, [isClosed, leaveTheCursor, liveAccess, readmit]);
+
+  useEffect(() => {
+    if (editorHandle === undefined) return;
+    const cursor = leftCursor(editorHandle.view.dom);
+    if (cursor !== undefined) returnToTheCursor(editorHandle, cursor);
+  });
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);

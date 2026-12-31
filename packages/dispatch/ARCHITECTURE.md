@@ -84,6 +84,7 @@ Each concern goes through one module (paths under `web/src/`):
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
+  An Enter counts as sent until the field says otherwise with an `input` or an `invalid` event, as the link address box does for an address that it refuses.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
@@ -105,7 +106,9 @@ Each concern goes through one module (paths under `web/src/`):
   The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and so does the reply box of the thread that the pane shows, and a document whose edit the server refused takes none until it is built again.
   It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
   A press on the line ends nothing, so that its own Reload is still there when the click comes.
-  `ProofDocument` tells the hold where the cursor stands before each change that takes the text away (`features/doc/left-cursor.ts`), since nothing on the page shows it afterwards.
+  `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there (`features/doc/left-cursor.ts`).
+  A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it.
+  The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read stays at what they read.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

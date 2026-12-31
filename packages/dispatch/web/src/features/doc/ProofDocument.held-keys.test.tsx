@@ -81,15 +81,21 @@ async function buildsRead(): Promise<void> {
   await act(async () => {});
 }
 
-async function drawnDocument(
-  shown: Pick<
-    NonNullable<Parameters<typeof renderProofDocument>[0]>,
-    "anchoredThread" | "queryClient" | "surface"
-  > = {}
-) {
-  const fake = fakeDocumentRuntime({ editableText: true, text: "Some text." });
+async function drawnDocument({
+  cursorReturns,
+  ...shown
+}: Pick<
+  NonNullable<Parameters<typeof renderProofDocument>[0]>,
+  "anchoredThread" | "queryClient" | "surface"
+> & {
+  cursorReturns?: boolean;
+} = {}) {
+  const fake = fakeDocumentRuntime({
+    ...(cursorReturns === undefined ? {} : { cursorReturns }),
+    editableText: true,
+    text: "Some text.",
+  });
   const { createEditor } = fake.runtime;
-  // The fake's view has no schema from which a thread's block could be drawn.
   fake.runtime.createEditor = (root, options) =>
     createEditor(root, { ...options, anchoredBlock: undefined });
   const drawn = renderProofDocument({ fake, ...shown });
@@ -100,11 +106,19 @@ async function drawnDocument(
   return { ...drawn, fake, root };
 }
 
-async function documentWithCursor() {
-  const drawn = await drawnDocument();
+async function documentWithCursor(shown: Parameters<typeof drawnDocument>[0] = {}) {
+  const drawn = await drawnDocument(shown);
   act(() => drawn.root.focus());
   press("a");
   return drawn;
+}
+
+function answerBox(root: HTMLElement) {
+  const block = root.appendChild(document.createElement("section"));
+  block.dataset.dispatchAskBlock = "b-1";
+  const box = block.appendChild(document.createElement("textarea"));
+  box.dataset.askAnswer = "";
+  return { block, box };
 }
 
 async function hiddenCopy() {
@@ -124,7 +138,7 @@ function line(): HTMLElement {
   return found;
 }
 
-test("the first held key says that the text is coming back, in a live region that stood there before, and then that a click brings it back", async () => {
+test("the first held key says that the text is coming back, in a live region that stood there before, and the returned cursor takes the line away", async () => {
   const { fake } = await documentWithCursor();
   const status = line();
   expect(status.textContent).toBe("");
@@ -137,15 +151,37 @@ test("the first held key says that the text is coming back, in a live region tha
 
   await waitFor(() => expect(fake.connections).toHaveLength(2));
   await act(async () => fake.callbacks[1]?.onSynced());
-  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
-  expect(status.textContent).toBe(THERE);
-  const root = fake.editors[1]?.root;
-  if (root === undefined) throw new Error("the page built no second editor");
-  await userEvent.setup().click(root);
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(fake.editors[1]?.returnedCursors).toEqual([
+    { place: { anchor: 1, head: 1, type: "text" }, reveal: true },
+  ]);
+  expect(document.activeElement).toBe(fake.editors[1]?.root ?? null);
   expect(status.textContent).toBe("");
 });
 
-test("a document that is built again since its address changed holds the keys, and says so", async () => {
+test("the cursor comes back without a scroll to it where the reader had scrolled away from it", async () => {
+  const { fake } = await documentWithCursor();
+  const root = fake.editors[0]?.root;
+  if (root === undefined) throw new Error("the page built no editor");
+  spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -500, 100, 20));
+  await act(async () => fake.refuse());
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(fake.editors[1]?.returnedCursors[0]?.reveal).toBe(false);
+});
+
+test("where the cursor's place is gone the line asks for a click into the text", async () => {
+  const { fake } = await documentWithCursor({ cursorReturns: false });
+  await act(async () => fake.refuse());
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  press("a");
+  expect(line().textContent).toBe(THERE);
+});
+
+test("a document that is built again since its address changed holds the keys until the cursor is back", async () => {
   const { fake, rerender } = await documentWithCursor();
   await act(async () => rerender({ document: { ...artifact, primary: false, slug: "moved" } }));
   expect(fake.editors[0]?.destroyed).toBe(true);
@@ -153,17 +189,29 @@ test("a document that is built again since its address changed holds the keys, a
   expect(line().textContent).toBe(COMING);
   await waitFor(() => expect(fake.connections).toHaveLength(2));
   await act(async () => fake.callbacks[1]?.onSynced());
-  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
-  expect(line().textContent).toBe(THERE);
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(line().textContent).toBe("");
 });
 
-test("in an issue that somebody closes the line says that the document takes no text, and asks for a click once it is open again", async () => {
-  const { rerender } = await documentWithCursor();
+test("the cursor does not come back to a person who has left by Control+M and Tab meanwhile", async () => {
+  const { fake } = await documentWithCursor();
+  await act(async () => fake.refuse());
+  press("m", { ctrlKey: true });
+  press("Tab");
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  expect(fake.editors[1]?.returnedCursors).toEqual([]);
+});
+
+test("in an issue that somebody closes the line says that the document takes no text, and the cursor is back once it is open again", async () => {
+  const { fake, rerender } = await documentWithCursor();
   act(() => rerender({ isClosed: true }));
   press("a");
   expect(line().textContent).toBe(CLOSED);
   act(() => rerender({ isClosed: false }));
-  expect(line().textContent).toBe(THERE);
+  expect(fake.editors[0]?.returnedCursors).toHaveLength(1);
+  expect(line().textContent).toBe("");
 });
 
 test("a document that the server admits read-only to a page of the build that runs says that it takes no text now", async () => {
@@ -241,16 +289,12 @@ for (const { name, state, words } of [
   test(`a reading pane that is built again with the question that the person was answering, which ${name}`, async () => {
     questions = [question("b-1", "open"), question("b-2", "open")];
     const queryClient = createQueryClient();
-    const { fake, root } = await drawnDocument({ queryClient, surface: "pane" });
-    const block = root.appendChild(document.createElement("section"));
-    block.dataset.dispatchAskBlock = "b-1";
-    const box = block.appendChild(document.createElement("textarea"));
+    const { fake, rerender, root } = await drawnDocument({ queryClient, surface: "pane" });
+    const { block, box } = answerBox(root);
     act(() => box.focus());
     press("a");
-    await act(async () => {
-      fake.refuse();
-      block.remove();
-    });
+    await act(async () => fake.refuse());
+    act(() => block.remove());
     press("a");
     expect(line().textContent).toBe(COMING);
 
@@ -260,6 +304,11 @@ for (const { name, state, words } of [
     await act(async () => fake.callbacks[1]?.onSynced());
     await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
     expect(line().textContent).toBe(words);
+    if (state === "answered") return;
+    const back = answerBox(fake.editors[1]?.root ?? root).box;
+    act(() => rerender({}));
+    expect(document.activeElement, "the box that is back has the cursor").toBe(back);
+    expect(line().textContent).toBe("");
   });
 }
 
@@ -281,6 +330,22 @@ test("a comment's thread in a reading pane that is built again waits for a click
   expect(line().textContent).toBe(THERE);
 });
 
+test("a hidden copy that is built again first leaves the cursor to the copy that had it", async () => {
+  const hidden = await hiddenCopy();
+  const { fake } = await documentWithCursor();
+  await act(async () => hidden.fake.refuse());
+  await act(async () => fake.refuse());
+  press("a");
+  for (const copy of [hidden.fake, fake]) {
+    await waitFor(() => expect(copy.connections).toHaveLength(2));
+    await act(async () => copy.callbacks[1]?.onSynced());
+    await waitFor(() => expect(copy.editors[1]?.revealed).toBe(true));
+  }
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(hidden.fake.editors[1]?.returnedCursors).toEqual([]);
+  expect(line().textContent).toBe("");
+});
+
 test("while the server's answer to a refused edit is out the line says that the text is coming back", async () => {
   const { fake } = await documentWithCursor();
   const outcome = Promise.withResolvers<RefusalOutcome>();
@@ -289,11 +354,12 @@ test("while the server's answer to a refused edit is out the line says that the 
   press("a");
   expect(line().textContent).toBe(COMING);
 
+  expect(fake.editors[0]?.returnedCursors, "a cursor in a text that takes none").toEqual([]);
   await act(async () => outcome.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
   await waitFor(() => expect(fake.connections).toHaveLength(2));
   await act(async () => fake.callbacks[1]?.onSynced());
-  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
-  expect(line().textContent).toBe(THERE);
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(line().textContent).toBe("");
 });
 
 test("the region at the head of the page stands while a document does or a hold goes on, and leaves nothing behind", async () => {
@@ -316,11 +382,9 @@ test("a document that stands again takes the line back from the head of the page
   view.unmount();
   press("a");
   expect(screen.getByRole("status").closest("section")).toBeNull();
-  const drawn = renderProofDocument({
-    fake: fakeDocumentRuntime({ editableText: true, text: "Some text." }),
-  });
-  await drawn.sync();
-  await waitFor(() => expect(screen.getAllByRole("status")).toEqual([line()]));
+  await drawnDocument({ cursorReturns: false });
+  expect(screen.getAllByRole("status")).toEqual([line()]);
+  expect(line().textContent).toBe(THERE);
 });
 
 test("a page that is too old to write offers the reload in place of its line, keeps a page whose edits are not saved, and speaks of neither once the issue is closed", async () => {

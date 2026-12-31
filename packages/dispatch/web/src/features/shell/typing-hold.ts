@@ -5,10 +5,10 @@ import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
 export const HELD_KEYS_LINE = "data-held-keys";
+export const QUESTION = "data-dispatch-ask-block";
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
-const QUESTION = "data-dispatch-ask-block";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
 const NATIVE_MODAL = "dialog[open]";
@@ -19,6 +19,7 @@ const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
 
 export interface LeftCursor {
   readonly at: { readonly left: number; readonly top: number } | undefined;
+  readonly kept: unknown;
 }
 
 export interface HeldKeys {
@@ -286,6 +287,15 @@ export function leaveCursor(text: Element, read: (field: Element) => LeftCursor)
   }
 }
 
+/** The cursor that waits for the text to take keys again, for the editor of the copy that it left. */
+export function leftCursor(text: Element): LeftCursor | undefined {
+  if (!held() || typing === undefined) return undefined;
+  if (modalOver(document.activeElement) !== undefined) return undefined;
+  const copy = typing.place?.isConnected ? typing.place : shownPlaceOf(typing.document);
+  const shows = copy?.getAttribute(DOCUMENT_PLACE) === typing.document && copy.contains(text);
+  return shows ? typing.cursor : undefined;
+}
+
 export function onHeldKeys(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -306,6 +316,7 @@ export function holdKeysOfALostText(): () => void {
   window.addEventListener("compositionstart", onInput, capture);
   window.addEventListener("paste", onInput, capture);
   window.addEventListener("input", onWritten, capture);
+  window.addEventListener("invalid", onWritten, capture);
   window.addEventListener("pointerdown", onPress, capture);
   window.addEventListener("pointerup", onPressEnd, capture);
   window.addEventListener("pointercancel", onPressEnd, capture);

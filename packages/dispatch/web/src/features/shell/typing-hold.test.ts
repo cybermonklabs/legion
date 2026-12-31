@@ -7,6 +7,7 @@ import {
   heldKeysNow,
   holdKeysOfALostText,
   leaveCursor,
+  leftCursor,
   onHeldKeys,
 } from "./typing-hold";
 
@@ -448,6 +449,21 @@ for (const [name, init] of [
   });
 }
 
+test("an Enter with an address that the link box refuses is no send", async () => {
+  const root = editor();
+  root.focus();
+  const { address, box } = linkBox();
+  address.focus();
+  write(address, "x");
+  press("Enter");
+  address.setCustomValidity("Enter a valid link address.");
+  address.reportValidity();
+  await settled();
+  box.remove();
+  lose(root);
+  expect(press("s")).toEqual(held);
+});
+
 test("an Enter that breaks the line in an answer box is no send", async () => {
   const root = editor();
   const box = field("textarea", root);
@@ -812,7 +828,7 @@ test("the first held key shows the line, a shortcut of the browser does not, and
     const root = editor("<ul><li><p>Item</p></li></ul>");
     root.focus();
     placeCaret(root.querySelector("li p")?.firstChild);
-    leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+    leaveCursor(root, () => ({ at: { left: 3, top: 4 }, kept: "here" }));
     lose(root);
     press("r", { ctrlKey: true });
     press("Shift");
@@ -855,7 +871,7 @@ test("an answer box that went before its document did leaves no place for the li
   box.focus();
   write(box, "a");
   box.remove();
-  leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+  leaveCursor(root, () => ({ at: { left: 3, top: 4 }, kept: "here" }));
   lose(root);
   press("a");
   expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1", question: undefined });
@@ -872,4 +888,37 @@ test("a press on the line's own button ends nothing, so that the line is there w
   pointAt(field("button", line));
   expect(heldKeysNow()).toBeDefined();
   expect(press("a")).toEqual(held);
+});
+
+test("the cursor that was left in a document waits while the hold stands, for the copy of the document that can be seen, and past a modal dialog", () => {
+  const read = () => ({ at: undefined, kept: "here" });
+  const hidden = editor();
+  hidden.closest("section")?.style.setProperty("display", "none");
+  const other = editor("<p>Another text.</p>");
+  other.closest("section")?.setAttribute(DOCUMENT_PLACE, "artifact-2");
+  const place = documentPlace();
+  const root = editor("<p>Some text.</p>", place);
+  leaveCursor(root, read);
+  root.focus();
+  for (const text of [hidden, other, root]) leaveCursor(text, read);
+  expect(leftCursor(root), "while the cursor stands in the text").toBeUndefined();
+  lose(root);
+  expect(leftCursor(editor("<p>Some text.</p>", place)), "built again in its place").toEqual(
+    read()
+  );
+  place.remove();
+  const next = editor();
+  expect(leftCursor(other), "another document").toBeUndefined();
+  expect(leftCursor(hidden), "a hidden copy").toBeUndefined();
+  expect(leftCursor(next), "a document that stands again").toEqual(read());
+
+  const layer = document.body.appendChild(document.createElement("aside"));
+  layer.setAttribute("aria-modal", "true");
+  field("textarea", layer).focus();
+  expect(leftCursor(next), "while the person writes in a dialog").toBeUndefined();
+  layer.remove();
+  expect(leftCursor(next)).toEqual(read());
+  press("m", { ctrlKey: true });
+  press("Tab");
+  expect(leftCursor(next)).toBeUndefined();
 });

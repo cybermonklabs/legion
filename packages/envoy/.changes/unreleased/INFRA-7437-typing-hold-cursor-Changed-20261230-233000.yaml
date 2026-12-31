@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When a document in Dispatch takes text again after its connection closed, the cursor and the
+  selection are back where they were, also in the answer box of a question, so that the person types
+  on. A person who has clicked or tabbed elsewhere meanwhile stays there.
+time: 2026-12-30T23:30:00Z
+custom:
+  Issue: INFRA-7437

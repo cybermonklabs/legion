@@ -1,5 +1,6 @@
 import type {
   BlockMark,
+  CursorPlace,
   DocumentJSON,
   EditorInsertHost,
   EditorReferencePicker,
@@ -43,6 +44,8 @@ export interface FakeEditor {
   insertHost: EditorInsertHost | null | undefined;
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
+  cursorReturns: boolean;
+  returnedCursors: { readonly place: CursorPlace; readonly reveal: boolean }[];
   removedPictures: string[];
   removePictureResult: RetryPlace | undefined;
   resolvedPictures: [string, string][];
@@ -97,7 +100,7 @@ export function markedText(tree: DocumentJSON | undefined, type: string): string
 }
 
 export function fakeDocumentRuntime(
-  seed: { editableText?: boolean; text?: string } = {}
+  seed: { cursorReturns?: boolean; editableText?: boolean; text?: string } = {}
 ): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
@@ -151,8 +154,10 @@ export function fakeDocumentRuntime(
       focuses: [],
       insertHost: undefined,
       insertedPictures: [],
+      cursorReturns: seed.cursorReturns ?? true,
       insertPictureResult: false,
       insertions: [],
+      returnedCursors: [],
       markdown: undefined,
       options,
       remoteMarks: [],
@@ -272,6 +277,12 @@ export function fakeDocumentRuntime(
         editor.access = access;
         takeText();
       },
+      returnCursor(place: CursorPlace, { reveal }: { reveal: boolean }) {
+        if (editor.destroyed || editor.access !== "edit") return false;
+        editor.returnedCursors.push({ place, reveal });
+        if (editor.cursorReturns) root.focus();
+        return editor.cursorReturns;
+      },
       focusComment: () => root.focus({ preventScroll: true }),
       linkAtCaret: () => null,
       openLinkAtCaret: () => false,
@@ -308,6 +319,7 @@ export function fakeDocumentRuntime(
     );
     editors.push(editor);
     const construction: EditorConstruction = {
+      cursorPlace: () => ({ anchor: editors.length, head: editors.length, type: "text" }),
       destroy: async () => {
         await handle.destroy();
       },
