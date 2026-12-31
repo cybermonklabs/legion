@@ -430,18 +430,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
 		kept = keptStale
 	}
-	if noted(c, c.kept.projectNoted, key, kept) {
-		c.kept.projectUnchecked.Inc([2]string{"kept", kept})
-		switch kept {
-		case keptPublic, keptVisible, keptMissing:
-			c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,
-				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano), "error", cause)
-		case keptStale:
-			c.kept.log.Warn(KeptStaleProjectMessage, "person", key.person, "project", key.project,
-				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano),
-				"age", c.now().Sub(standing.AskedAt).Round(time.Second).String(), "error", cause)
-		}
-	}
+	c.noteKeptProject(key, kept, standing, cause)
 	switch kept {
 	case keptPublic, keptVisible:
 		return Answer{Project: key.project, Visibility: standing.Visibility, Person: key.person, Visible: true}, nil
@@ -455,6 +444,22 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 		}
 	}
 	return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only one that shows the project is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
+}
+
+func (c *Client) noteKeptProject(key accessKey, kept string, standing store.ProjectStanding, cause error) {
+	if !noted(c, c.kept.projectNoted, key, kept) {
+		return
+	}
+	c.kept.projectUnchecked.Inc([2]string{"kept", kept})
+	switch kept {
+	case keptPublic, keptVisible, keptMissing:
+		c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,
+			"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano), "error", cause)
+	case keptStale:
+		c.kept.log.Warn(KeptStaleProjectMessage, "person", key.person, "project", key.project,
+			"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano),
+			"age", c.now().Sub(standing.AskedAt).Round(time.Second).String(), "error", cause)
+	}
 }
 
 func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause error) (Answer, error) {
@@ -474,6 +479,7 @@ func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause e
 	if _, err := c.keptKind(KeptKindWithin(readCtx, readCtx), key.person, cause); err != nil {
 		return Answer{}, err
 	}
+	c.noteKeptProject(key, kept, standing, cause)
 	return Answer{Project: key.project, Visibility: VisibilityPublic, Person: key.person, Visible: true}, nil
 }
 

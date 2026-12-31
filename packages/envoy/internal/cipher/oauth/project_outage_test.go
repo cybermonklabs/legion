@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -145,6 +146,42 @@ func TestANamedProjectIsTradedTwoHoursIntoADispatchOutageOnAKeptPublicAndAKeptFu
 			status, body := nt.trade(t)
 			nt.requireServed(t, "the trade two hours into the Dispatch outage", status, body)
 		})
+	}
+}
+
+func TestAnActingMachineUsesItsOwnSavedPublicProjectTwoHoursIntoADispatchOutage(t *testing.T) {
+	t.Parallel()
+	const session = "entry-person-session"
+	d := newHoldDispatch(t, publicProjectRows(), person, otherPerson)
+	f := newSignInFixtureWith(t, d.configure,
+		listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Person: otherPerson, Project: project}))
+
+	status, body := machineTrade(t, f, signInMachine, session)
+	accessTokenOf(t, status, body)
+	status, body = personTrade(t, f, person, signInMachine, session)
+	accessTokenOf(t, status, body)
+	if err := d.access.AwaitKept(t.Context()); err != nil {
+		t.Fatalf("await the broker's writes of Dispatch's answers: %v", err)
+	}
+	standing, found, err := d.store.KeptProjectStanding(t.Context(), otherPerson, project)
+	if err != nil || !found || standing.Visibility != projectaccess.VisibilityPublic || !standing.Visible || standing.AskedAt.IsZero() {
+		t.Fatalf("the machine entry's saved project = %+v (found %t, %v); want dated, public and visible", standing, found, err)
+	}
+	member, found, err := d.store.KeptMemberKind(t.Context(), otherPerson)
+	if err != nil || !found || member.Kind != projectaccess.MemberFull || member.AsOf.IsZero() {
+		t.Fatalf("the machine entry's saved member kind = %+v (found %t, %v); want dated and full", member, found, err)
+	}
+
+	d.standIn.SetDown(true)
+	d.ahead.Add(int64(keptAnswerAge))
+	status, body = personTrade(t, f, person, signInMachine, session)
+	if status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("the person signing in through the machine during the outage got %d %v %q; want 200 and a token",
+			status, body["error"], body["error_description"])
+	}
+	expiresWithin(t, f, "the token admitted by the acting machine during the outage", accessTokenOf(t, status, body), 5*time.Minute)
+	if holder := holderOf(t, f, session); holder != google.Principal(signInMachine) {
+		t.Errorf("the session is held by %q; want the acting machine %q", holder, google.Principal(signInMachine))
 	}
 }
 
