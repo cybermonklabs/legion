@@ -653,6 +653,8 @@ filegroup(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "src/native/clock.ts",
+        "src/native/host.ts",
         ":srcs",
         "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
