@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
@@ -972,13 +974,6 @@ func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *tes
 		oracleCalibrateRow(t, row.name, row.live, row.upload, row.stands)
 	}
 }
-
-const (
-	oracleV237P      = "The amber lantern keeps the sapphire phrase beside a copper dial."
-	oracleV237Edited = "The amber lantern keeps the sapphire phrase beside a polished copper dial."
-	oracleV237S      = "The bronze gate marks the end of the lantern instructions."
-	oracleV237N      = "A new violet compass points toward the glass observatory."
-)
 
 func oracleCalibrateRow(t *testing.T, name, liveText, uploadText string, stands map[string]string) {
 	t.Helper()

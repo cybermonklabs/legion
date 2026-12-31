@@ -95,6 +95,15 @@ ${this.#authorization}
       .filter((line) => /Violation/i.test(line));
   }
 
+  async users(index: ServerIndex): Promise<string[]> {
+    const { monitor } = this.#member(index);
+    const response = await fetch(`http://${monitor}/connz?auth=1&state=any`);
+    const { connections } = (await response.json()) as {
+      connections: { authorized_user?: string }[];
+    };
+    return connections.map((connection) => connection.authorized_user ?? "");
+  }
+
   #member(index: ServerIndex): Member {
     const member = this.#members.get(index);
     if (member === undefined) throw new Error(`server-${index} does not run`);

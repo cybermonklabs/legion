@@ -29,9 +29,34 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"cause":"cancelled"}`,
 		},
 		{
+			name: "issue that a visible one stopped, with a cause that names a hidden one", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","by_seq":1,"cause":{"issue":"PRIV-1"},"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2","by_seq":1}`,
+		},
+		{
+			name: "issue that a visible one stopped, with a cause that is a list", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","cause":[{"issue":"PRIV-1"}],"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2"}`,
+		},
+		{
 			name: "issue folded into a hidden one", kind: "issue.closed",
 			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
+		},
+		{
+			name: "pull request that a hidden issue lost", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":"PRIV-1","to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+		},
+		{
+			name: "pull request whose text names a third issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title"}`,
+		},
+		{
+			name: "pull request whose branch names a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"branch","reason":"the head branch legion/priv-1-work"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"branch"}`,
 		},
 		{
 			name: "comment", kind: "comment.created",

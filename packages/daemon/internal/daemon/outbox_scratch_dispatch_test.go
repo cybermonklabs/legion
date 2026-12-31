@@ -635,7 +635,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 		}
 	}
 	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
-	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	comments := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
 		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
 	}
@@ -1309,6 +1309,10 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	d := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	return d.base, d.token
 }
+
+// createsStaged starts a scratch Dispatch that creates what its block schema reads and leaves to the
+// next release, such as a plan task's role.
+var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
 type scratchDispatchOptions struct {
 	natsURL      string

@@ -12,7 +12,12 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A broker token's socket closes at that check once the broker's answer gives the token other rights than the socket was opened with, a lost project among them, because the socket would keep the old ones.
-An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and nothing of the caller's change is written.
+The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
+The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE`, and nothing of the caller's change is written.
+After either refusal, answers that Dispatch fetched from GitHub on the way can stay stored, such as those for the checks of a close.
+An event stream whose caller no longer resolves ends with no `end` event.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
 A message to a session, or a stop of its turn, needs `person` and is the person's own, so Dispatch does not compare the sessions.
@@ -79,6 +84,7 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` token may send, because a query of these reads can ask for another document or for more of an issue or an ask.
 
 ## Deploy tokens
 
@@ -113,6 +119,9 @@ The parent-status rule also covers child status and root backlog moves in listed
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
+A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
+A results token and a Legion daemon's own token write for the project, so this check does not ask what the person of their entry sees.
+A daemon's token is still refused where the write goes by the id of an ask, a comment, a message, a result or a document of a private project that its person does not see, and the only issue it creates there is its project's outage issue.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.
@@ -126,5 +135,5 @@ Do not treat that as a general existence guarantee: an admitted target can still
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
-The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows: `GET /api/v2/handoffs/{id}`, as under `/api/v1`, gives any full member a private project's handoff, and `GET /api/v2/me/marks` still names a person's own marks on items that they no longer see.
+The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows.
 

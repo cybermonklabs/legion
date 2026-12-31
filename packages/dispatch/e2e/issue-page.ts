@@ -88,7 +88,7 @@ export function presetToggle(page: Page, preset: Preset): Locator {
 }
 
 export function presetCount(page: Page, preset: Preset): Locator {
-  return presetRow(page).locator(`[data-preset-count="${preset}"]`);
+  return presetRow(page).locator(`[data-signal-count="${preset}"]`);
 }
 
 export const PRESET_CHOOSER = `button[data-control="${CONTROL.displayMenu}"]`;

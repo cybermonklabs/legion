@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Subscription struct {
@@ -22,7 +23,8 @@ const subscriptionLimit = 20
 // LockWaits orders the sender's comparison and the enrollment snapshot. Both transactions
 // use read committed so their reads see the preceding holder's writes.
 func LockWaits(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`)
+	_, err := advisorystore.LockPushWaits().Exec(ctx, tx)
+	return err
 }
 
 func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {

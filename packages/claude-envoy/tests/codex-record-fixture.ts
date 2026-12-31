@@ -20,7 +20,9 @@ import { TOKEN_PATH } from "@legion/cipher-client/wire"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -33,6 +35,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { type Truthy, until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import { codexServersDirectory } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
@@ -68,7 +71,7 @@ const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"
 const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-hook.ts")
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
-const CLOCK_AHEAD_MS = 60_000
+export const CLOCK_AHEAD_MS = 60_000
 export const MANAGED_ROLE = "managed-codex-role"
 
 export interface HistoryBase {
@@ -323,6 +326,7 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly editedAt?: string
 }
 
 export interface RecordedAttempt {
@@ -342,10 +346,21 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
+interface CodexFixtureRemoval {
+  readonly topics: readonly string[]
+  readonly left: readonly string[]
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
   readonly delivery: DeliveryRequest
+}
+
+export interface ToolAnswer {
+  readonly id?: number
+  readonly result?: { readonly content: readonly { readonly text?: string }[] } | null
+  readonly error?: { readonly message: string }
 }
 
 export function codexConversations() {
@@ -365,6 +380,7 @@ export function codexConversations() {
     thread: string,
     options: {
       readonly follows?: readonly string[]
+      readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
     } = {},
@@ -390,11 +406,24 @@ export function codexConversations() {
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
+    const interests = new Set(options.follows)
+    const unsubscribes: UnsubscribeRequest[] = []
+    const unsubscribeReports: string[] = []
     const releases: string[] = []
+    const removals: CodexFixtureRemoval[] = []
+    const listed = new Map<string, Set<string>>()
+    const listedFor = (id: string): Set<string> => {
+      const topics = listed.get(id) ?? new Set<string>()
+      listed.set(id, topics)
+      return topics
+    }
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
+    const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
+    let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
+    let refusesReleases = false
     const services = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -416,6 +445,22 @@ export function codexConversations() {
         const interest = { session_id: session(), machine_id: "test", dir: root }
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
+          if (refusesReleases) {
+            return Response.json({ error: "the listener ends no follow" }, { status: 503 })
+          }
+          const isLeaving = request.method === "DELETE"
+          if (isLeaving) await options.listener?.leave()
+          const failure = isLeaving ? undefined : options.listener?.failure()
+          if (failure !== undefined) return failure
+          const ended = read.body["topics"]
+          const removed: readonly string[] = Array.isArray(ended) ? ended : []
+          for (const topic of removed) interests.delete(topic)
+          if (!isLeaving) {
+            const row = listedFor(read.body["session_id"] as string)
+            for (const topic of removed) row.delete(topic)
+            removals.push({ topics: removed, left: [...row] })
+            return Response.json({ removed })
+          }
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -427,6 +472,25 @@ export function codexConversations() {
           roleClaims.push(claim)
           return Response.json({ ...interest, session_id: claim.session_id, topics: [] })
         }
+        if (pathname === "/v1/messages/send") {
+          const { source_session: from, target_session: to, message } = read.body
+          sends.push({ from, to, message })
+          const topic = legacyAgentSubject(String(to))
+          return Response.json({
+            event_id: `evt-sent-${sends.length}`,
+            source_event_id: `evt-sent-${sends.length}`,
+            trace_id: `trace-sent-${sends.length}`,
+            source: "agent",
+            source_session: from,
+            topic,
+            dedupe_key: `delivery-evt-sent-${sends.length}`,
+            issued_at: 1_760_000_000_000,
+            payload_summary: message,
+            recipient: to,
+            recipient_state: "live",
+            state: "connected",
+          })
+        }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
@@ -434,8 +498,11 @@ export function codexConversations() {
           const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
+          const failure = options.listener?.failure(topics)
+          if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&
@@ -445,18 +512,33 @@ export function codexConversations() {
             confirmedGaps.push({ ...gap })
             gap = undefined
           }
+          const withoutKey = hasGapWithoutKey ? { gap: true } : {}
+          hasGapWithoutKey = false
           return Response.json({
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
+            ...options.listener?.warnings(asking),
             delivery: {
               ...consumerDelivery(asking),
-              ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
+              ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
             },
           })
         }
         if (pathname === `/v1/interests/${session()}`) {
-          return Response.json({ ...interest, topics: options.follows ?? [] })
+          return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (pathname.includes("/unsubscribe-requests")) {
+          const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
+          if (reported === undefined) {
+            const total = unsubscribes.length
+            return Response.json({ items: unsubscribes, total, limit: 200, offset: 0 })
+          }
+          unsubscribeReports.push(reported)
+          const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
+          if (at >= 0) unsubscribes.splice(at, 1)
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {
@@ -553,10 +635,10 @@ exit "$(cat "$call/exit")"
 
     const subscribed = (of: string = session()): boolean =>
       hub.openSubscribers(deliverSubject(of)).length > 0
-    const takesNoMail = (): boolean =>
-      stderr?.text().includes("durable delivery is disconnected") === true
-    const waitsForRecords = (): boolean =>
-      stderr?.text().includes("durable delivery waits for this session's records") === true
+    const timesLogged = (text: string): number => (stderr?.text().split(text).length ?? 1) - 1
+    const logs = (text: string): boolean => timesLogged(text) > 0
+    const takesNoMail = (): boolean => logs("durable delivery is disconnected")
+    const waitsForRecords = (): boolean => logs("durable delivery waits for this session's records")
 
     const stopServer = async (): Promise<void> => {
       const killed = server
@@ -603,6 +685,21 @@ exit "$(cat "$call/exit")"
       await writeSessionHandoff(sessionHandoffFile(state, codexPid), transcript.thread, isFork)
     }
 
+    const serverEnv = (): Record<string, string> => ({
+      PATH: process.env["PATH"] ?? "",
+      HOME: root,
+      XDG_RUNTIME_DIR: root,
+      CODEX_HOME: home,
+      PLUGIN_DATA: state,
+      ENVOY_NATS_URL: hub.url,
+      ENVOY_URL: services.url.origin,
+      ENVOY_HEARTBEAT_MS: "200",
+      DISPATCH_URL: services.url.origin,
+      ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+      DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+      ...NO_TRANSPILER_CACHE,
+      ...podEnv,
+    })
     const start = async (
       transcript: Rollout,
       launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
@@ -635,20 +732,8 @@ exit "$(cat "$call/exit")"
         {
           cwd: root,
           env: {
-            PATH: process.env["PATH"] ?? "",
-            HOME: root,
-            XDG_RUNTIME_DIR: root,
-            CODEX_HOME: home,
-            PLUGIN_DATA: state,
-            ENVOY_NATS_URL: hub.url,
-            ENVOY_URL: services.url.origin,
-            ENVOY_HEARTBEAT_MS: "200",
-            DISPATCH_URL: services.url.origin,
-            ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
-            DISPATCH_STATE_DIR: join(root, "dispatch-state"),
-            ...NO_TRANSPILER_CACHE,
+            ...serverEnv(),
             ...(privateQueue ? { LEGION_TEST_CODEX_ENVOY_CHILD: childFile } : {}),
-            ...podEnv,
             ...launch.env,
           },
           stdin: "pipe",
@@ -673,28 +758,71 @@ exit "$(cat "$call/exit")"
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
+        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
         return (subscribed() && registrations.length > before) || takesNoMail()
       })
     }
 
     let calls = 0
+    const callOnce = async (
+      to: Pick<Bun.Subprocess<"pipe">, "stdin">,
+      said: Collected | undefined,
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+      caller?: string,
+    ): Promise<ToolAnswer> => {
+      calls += 1
+      const id = calls
+      const params = {
+        name,
+        arguments: args,
+        ...(caller === undefined ? {} : { _meta: { threadId: caller } }),
+      }
+      to.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params })}\n`)
+      await to.stdin.flush()
+      return await waitUntil(`the answer of ${name}`, () =>
+        completeLines(said?.text() ?? "")
+          .map((line): ToolAnswer => JSON.parse(line))
+          .find((answer) => answer.id === id),
+      )
+    }
+    const askServer = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ToolAnswer> => {
+      if (server === undefined) throw new Error("no Codex Envoy server runs")
+      return await callOnce(server, stdout, name, args)
+    }
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
-      for (;;) {
-        if (server === undefined) throw new Error("no Codex Envoy server runs")
-        calls += 1
-        const call = { jsonrpc: "2.0", id: calls, method: "tools/call" }
-        server.stdin.write(`${JSON.stringify({ ...call, params: { name, arguments: args } })}\n`)
-        await server.stdin.flush()
-        const answer = await waitUntil(`the answer of ${name}`, () =>
-          completeLines(stdout?.text() ?? "")
-            .map((line): { readonly id?: number; readonly result?: unknown } => JSON.parse(line))
-            .find(({ id }) => id === call.id),
-        )
-        if (answer.result !== undefined) return
-      }
+    ): Promise<NonNullable<ToolAnswer["result"]>> => {
+      const answered = await waitUntil(`a result of ${name}`, async () => {
+        const { result } = await askServer(name, args)
+        return result == null ? undefined : { result }
+      })
+      return answered.result
+    }
+    const startWaiting = async ({ thread: caller }: Rollout) => {
+      const servers = codexServersDirectory(state, codexPid)
+      const listed = (): number =>
+        readdirSync(servers).filter((name) => name.endsWith(".json")).length
+      const before = listed()
+      const child = Bun.spawn([process.execPath, channelEntry, "--host", "codex"], {
+        cwd: root,
+        env: serverEnv(),
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+      })
+      stops.push(async () => {
+        child.kill("SIGKILL")
+        await child.exited
+      })
+      const said = collected(child.stdout)
+      await waitUntil("the waiting server to list itself", () => listed() > before)
+      return (name: string, args: Readonly<Record<string, unknown>>): Promise<ToolAnswer> =>
+        callOnce(child, said, name, args, caller)
     }
 
     let sequence = 0
@@ -939,11 +1067,35 @@ exit "$(cat "$call/exit")"
       return JSON.parse(printed).hookSpecificOutput.additionalContext
     }
 
-    const clockAhead = (): string => {
-      const preload = join(root, "clock-ahead.ts")
-      const source = `const now = Date.now\nDate.now = () => now() + ${CLOCK_AHEAD_MS}\n`
+    const clockMovedBy = (ms: number): string => {
+      const preload = join(root, `clock-moved-by-${ms}.ts`)
+      const source = `const now = Date.now\nDate.now = () => now() + ${ms}\n`
       writeFileSync(preload, source)
       return preload
+    }
+
+    const clockThatJumps = (ahead = 0) => {
+      const jumps = join(root, "clock-jumps")
+      writeFileSync(jumps, "")
+      const preload = join(root, "clock-that-jumps.ts")
+      writeFileSync(
+        preload,
+        `import { spyOn } from "bun:test"
+import { statSync } from "node:fs"
+import * as timers from "node:timers/promises"
+const now = Date.now
+Date.now = () => now() + ${ahead} + statSync(${JSON.stringify(jumps)}).size * 120_000
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+  const end = Date.now() + ms
+  do {
+    await delay(Math.max(0, Math.min(20, end - Date.now())), undefined, options)
+  } while (Date.now() < end)
+  return value
+})
+`,
+      )
+      return { preload, jump: () => appendFileSync(jumps, "1") }
     }
 
     const runHook = async (
@@ -951,7 +1103,12 @@ exit "$(cat "$call/exit")"
       input: Readonly<Record<string, unknown>>,
     ): Promise<void> => {
       const hook = Bun.spawn([process.execPath, ...argv], {
-        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: state, ...NO_TRANSPILER_CACHE },
+        env: {
+          HOME: root,
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+        },
         stdin: new TextEncoder().encode(JSON.stringify(input)),
         stdout: "ignore",
         stderr: "inherit",
@@ -961,6 +1118,14 @@ exit "$(cat "$call/exit")"
 
     const unload = (unloaded: string): Promise<void> =>
       runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+
+    const sessionStart = (transcript: Rollout): Promise<void> =>
+      runHook([sessionHookEntry, "session-start"], {
+        cwd: root,
+        session_id: transcript.thread,
+        source: "resume",
+        transcript_path: transcript.path,
+      })
 
     const prompt = async (
       transcript: Rollout,
@@ -1019,7 +1184,10 @@ exit "$(cat "$call/exit")"
     return {
       holdQueueReads,
       breakQueueReads,
-      clockAhead,
+      clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
+      clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
+      clockThatJumps,
+      sessionStart,
       unload,
       root,
       home,
@@ -1027,10 +1195,19 @@ exit "$(cat "$call/exit")"
       registrations,
       confirmedGaps,
       releases,
+      refuseReleases: (next: boolean): void => {
+        refusesReleases = next
+      },
+      unsubscribes,
+      unsubscribeReports,
+      removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
         gap = loss
+      },
+      reportGapWithoutKey: (): void => {
+        hasGapWithoutKey = true
       },
       rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
         const rollout = writeRollout(home, { thread, ...of })
@@ -1043,10 +1220,11 @@ exit "$(cat "$call/exit")"
       kill,
       end,
       subscribed,
+      logs,
+      timesLogged,
       takesNoMail,
       recordOutage: (of: string = session()) => codexRecordOutage(codexHostRecordsFile(state, of)),
-      cannotRead: (left: string): boolean =>
-        stderr?.text().includes(`Codex session ${left} cannot be read`) === true,
+      cannotRead: (left: string): boolean => logs(`Codex session ${left} cannot be read`),
       waitsForRecords,
       send,
       nextRun,
@@ -1062,7 +1240,12 @@ exit "$(cat "$call/exit")"
       waiting,
       postToolUse,
       prompt,
+      askServer,
       callTool,
+      startWaiting,
+      sends,
+      terminate: (): void => server?.kill("SIGTERM"),
+      listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
       completions,
       recorded,
@@ -1096,9 +1279,10 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer" } = options
+        const { attempt = 1, post = false, mode = "steer", editedAt } = options
         const payload = (body: string): string => {
-          const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
+          const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
+          const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
@@ -1108,7 +1292,11 @@ exit "$(cat "$call/exit")"
             mode,
           }
           return post
-            ? personPostFrame({ ...frame, postId: messageId })
+            ? personPostFrame({
+                ...frame,
+                postId: messageId,
+                ...(editedAt === undefined ? {} : { editedAt, dedupeKey: eventId }),
+              })
             : personSendFrame({ ...frame, messageId })
         }
         dispatch.stores(payload(words))

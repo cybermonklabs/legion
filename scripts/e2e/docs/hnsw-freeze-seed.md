@@ -56,8 +56,8 @@ The completion barrier requires all of these facts:
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
 
-- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
-  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
+- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every graph of every partition is valid, ready and live.
+  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graphs on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
@@ -70,7 +70,7 @@ The completion barrier requires all of these facts:
     That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.
     Registry `StartedAt` is not the facts loop's private `schedule.started`, and neither registration nor private startup is assumed to happen first.
     Warm captures the first complete actual `dispatch: Legion facts pass started` row from that process's own `Process.Logs` once.
-    It parses the `started` field, not the header's `time`, and adds one millisecond because the real text handler floors time values to milliseconds.
+    It parses the `started` field, not the header's `time`, and adds one millisecond because the text log of an older build floors time values to milliseconds.
     It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`; it stops reading the growing log after capture.
     The pass is logged after the loop captures its private start, so the result bounds that private start from above rather than revealing it exactly.
     Until a complete first pass appears, Warm records not-quiet evidence with `facts_loop_start_missing`, no facts snapshot, and every other completion probe, then keeps polling.

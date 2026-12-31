@@ -1,0 +1,14 @@
+# nats-hub-file-key-of-the-render: the setting takes the key of the file that the deploy brings, which no server runs yet.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -132,7 +132,7 @@
+ 	if now.ConfigMap == shared {
+ 		return refusal("the StatefulSet still tells the servers to read it there: apply the file with accounts first, without dropSharedAuthConf")
+ 	}
+-	digest, err := natslayout.DeclaredGraphDigestOf([]byte(now.AuthConf))
++	digest, err := natslayout.DeclaredGraphDigestOf([]byte(s.authConf))
+ 	if err != nil {
+ 		return refusal("the file in the ConfigMap %s: %w", now.ConfigMap, err)
+ 	}

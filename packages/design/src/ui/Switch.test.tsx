@@ -43,3 +43,20 @@ test("a switch cancels the repeats of a held Enter, after its caller hears them,
     false,
   ]);
 });
+
+test("a held switch takes no press", () => {
+  for (const own of [{ "aria-disabled": true }, { readOnly: true }] as const) {
+    const calls: string[] = [];
+    const { unmount } = render(
+      <Switch
+        {...own}
+        label="Live"
+        onCheckedChange={() => calls.push("changed")}
+        onClick={() => calls.push("pressed")}
+      />
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "Live" }));
+    expect(calls, Object.keys(own).join()).toEqual([]);
+    unmount();
+  }
+});

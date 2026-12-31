@@ -37,10 +37,20 @@ var heldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 const heldAnswerPoolBytes = 1 << 20
 
-func (w *taggingWriter) releaseHeld() {
-	if w.held.Cap() <= heldAnswerPoolBytes {
-		heldAnswers.Put(w.held)
+func holdAnswer() *bytes.Buffer {
+	held := heldAnswers.Get().(*bytes.Buffer)
+	held.Reset()
+	return held
+}
+
+func releaseAnswer(held *bytes.Buffer) {
+	if held.Cap() <= heldAnswerPoolBytes {
+		heldAnswers.Put(held)
 	}
+}
+
+func (w *taggingWriter) releaseHeld() {
+	releaseAnswer(w.held)
 	w.held = nil
 }
 
@@ -55,8 +65,7 @@ func (w *taggingWriter) decide(status int) bool {
 	}
 	w.holding = status == http.StatusOK && answersJSON(header)
 	if w.holding {
-		w.held = heldAnswers.Get().(*bytes.Buffer)
-		w.held.Reset()
+		w.held = holdAnswer()
 	}
 	return w.holding
 }

@@ -227,7 +227,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 				}
 				wrote.Do(func() { close(first) })
 				keepUp(service, artifactID, peer.Doc, stopped)
-				time.Sleep(rand.N(2 * time.Millisecond))
+				testwait.Span(t, rand.N(2*time.Millisecond), "the span is the race's load, the peer's pause between two edits")
 			}
 		}
 	})

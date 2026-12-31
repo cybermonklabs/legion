@@ -55,7 +55,7 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 			issue := item.Key
 			var open *bool
 			if recorded[item.Tree] {
-				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[item.Tree]}).Open())
+				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[item.Tree]}).PublishedOpen())
 			}
 			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue]), Open: open}
 			if err := w.records.EnqueueDesignGates(ctx, tx, publish, now); err != nil {
