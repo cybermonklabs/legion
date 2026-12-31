@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -12,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,14 +49,10 @@ func (z *zSeen) Write(lines []byte) (int, error) {
 }
 
 type zSent struct {
-	PID   uint32  `json:"pid"`
-	MS    float64 `json:"ms"`
-	SQL   string  `json:"sql"`
-	From  float64 `json:"from"`
-	Plan  string  `json:"plan,omitempty"`
-	Whole string  `json:"whole,omitempty"`
-	at    time.Time
-	whole *zKept
+	PID uint32  `json:"pid"`
+	MS  float64 `json:"ms"`
+	SQL string  `json:"sql"`
+	at  time.Time
 }
 
 type zKept struct {
@@ -67,76 +61,42 @@ type zKept struct {
 }
 
 type zTrace struct {
-	longest float64
-	held    zKept
-	slow    zKept
-	mu      sync.Mutex
-	sent    []zSent
-	kept    map[string]zKept
-	sql     string
-	args    []any
+	mu   sync.Mutex
+	sent []zSent
+	kept map[string]zKept
+	sql  string
+	args []any
 
 	words, page zKept
 }
 
-// zMeaningStatement is the statement of a search by meaning, whatever kinds it reads.
-var zMeaningStatement = regexp.MustCompile(`meaning_[a-z]+_candidates as`)
-
 func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, "explain") {
-	} else if strings.Contains(data.SQL, "'standing', (select") {
+	if strings.Contains(data.SQL, "meaning_message_candidates as") || strings.Contains(data.SQL, "meaning_ask_candidates as") {
+		if !strings.HasPrefix(data.SQL, "explain") {
+			z.mu.Lock()
+			z.sql, z.args = data.SQL, data.Args
+			z.page = zKept{data.SQL, data.Args}
+			z.mu.Unlock()
+		}
+	} else if strings.Contains(data.SQL, "'standing', (select") && !strings.HasPrefix(data.SQL, "explain") {
 		z.mu.Lock()
 		z.words = zKept{data.SQL, data.Args}
 		z.mu.Unlock()
-	} else if zMeaningStatement.MatchString(data.SQL) {
-		z.mu.Lock()
-		z.sql, z.args = data.SQL, data.Args
-		z.page = zKept{data.SQL, data.Args}
-		z.mu.Unlock()
-		if wait, _ := strconv.Atoi(os.Getenv("Z_SLOW_MEANING")); wait > 0 {
-			time.Sleep(time.Duration(wait) * time.Millisecond)
-		}
 	}
 	name := data.SQL
 	if strings.Contains(name, "_candidates as") {
 		name = "the search"
 	}
-	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now(), whole: &zKept{data.SQL, data.Args}})
+	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now()})
 }
 func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if sent, ok := ctx.Value(zSent{}).(zSent); ok {
 		sent.MS = float64(time.Since(sent.at).Microseconds()) / 1000
-		sent.From = float64(sent.at.UnixMicro()) / 1000
 		z.mu.Lock()
 		z.sent = append(z.sent, sent)
-		if sent.MS > z.longest && !strings.HasPrefix(sent.whole.sql, "explain") {
-			z.longest, z.slow = sent.MS, *sent.whole
-		}
 		z.mu.Unlock()
 	}
 }
-
-type zBatch struct {
-	at  time.Time
-	pid uint32
-}
-
-func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	return context.WithValue(ctx, zBatch{}, &zBatch{at: time.Now(), pid: conn.PgConn().PID()})
-}
-
-func (z *zTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	batch, ok := ctx.Value(zBatch{}).(*zBatch)
-	if !ok {
-		return
-	}
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	z.sent = append(z.sent, zSent{PID: batch.pid, SQL: "in a batch: " + data.SQL[:min(len(data.SQL), 60)], MS: float64(time.Since(batch.at).Microseconds()) / 1000, From: float64(batch.at.UnixMicro()) / 1000, whole: &zKept{data.SQL, data.Args}})
-	batch.at = time.Now()
-}
-
-func (z *zTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 type zWay struct {
 	way   string
@@ -398,51 +358,6 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(plans)
 	})
-	mux.HandleFunc("GET /_statement", func(w http.ResponseWriter, _ *http.Request) {
-		trace.mu.Lock()
-		longest := trace.longest
-		trace.held = trace.slow
-		trace.longest, trace.slow = 0, zKept{}
-		held := trace.held
-		trace.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"ms": longest, "sql": held.sql, "args": len(held.args)})
-	})
-	mux.HandleFunc("POST /_run", func(w http.ResponseWriter, r *http.Request) {
-		var asked struct {
-			SQL      string
-			Settings []string
-			Times    int
-			Plan     bool
-		}
-		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		trace.mu.Lock()
-		args := trace.held.args
-		trace.mu.Unlock()
-		took, sum, count, plan, err := zRuns(r.Context(), database, asked.SQL, args, asked.Settings, asked.Times, asked.Plan)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ms": took, "sha": sum, "rows": count, "plan": plan})
-	})
-	mux.HandleFunc("GET /_slow", func(w http.ResponseWriter, r *http.Request) {
-		trace.mu.Lock()
-		longest, slow := trace.longest, trace.slow
-		trace.longest, trace.slow = 0, zKept{}
-		trace.mu.Unlock()
-		found := map[string]any{"ms": longest, "sql": slow.sql, "args": fmt.Sprint(slow.args...)}
-		if slow.sql != "" && r.URL.Query().Get("plan") != "" {
-			var text []byte
-			if err := database.Pool.QueryRow(r.Context(), "explain (analyze, buffers, format json) "+slow.sql, slow.args...).Scan(&text); err != nil {
-				found["error"] = err.Error()
-			}
-			found["plan"] = json.RawMessage(text)
-		}
-		_ = json.NewEncoder(w).Encode(found)
-	})
 	mux.HandleFunc("GET /_embed", func(_ http.ResponseWriter, r *http.Request) {
 		wait, _ := strconv.ParseInt(r.URL.Query().Get("ms"), 10, 64)
 		slow.wait.Store(wait)
@@ -464,32 +379,11 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(rows)
 	})
-	mux.HandleFunc("GET /_sent", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /_sent", func(w http.ResponseWriter, _ *http.Request) {
 		trace.mu.Lock()
 		sent := trace.sent
 		trace.sent = nil
 		trace.mu.Unlock()
-		for i := range sent {
-			start := strings.ToLower(strings.TrimSpace(sent[i].whole.sql))
-			if r.URL.Query().Get("plans") == "" || !strings.HasPrefix(start, "select") && !strings.HasPrefix(start, "with") {
-				continue
-			}
-			sent[i].Whole = sent[i].whole.sql + "\n-- arguments: " + fmt.Sprintf("%+v", sent[i].whole.args)
-			rows, err := database.Pool.Query(r.Context(), "explain (analyze, buffers) "+sent[i].whole.sql, sent[i].whole.args...)
-			if err == nil {
-				var lines []string
-				lines, err = pgx.CollectRows(rows, pgx.RowTo[string])
-				sent[i].Plan = strings.Join(lines, "\n")
-			}
-			if err != nil {
-				sent[i].Plan = "no plan: " + err.Error()
-			}
-		}
-		if r.URL.Query().Get("plans") != "" {
-			trace.mu.Lock()
-			trace.sent = nil
-			trace.mu.Unlock()
-		}
 		_ = json.NewEncoder(w).Encode(sent)
 	})
 	mux.HandleFunc("GET /_elapsed", func(w http.ResponseWriter, r *http.Request) {
@@ -623,51 +517,4 @@ func zKeepPlaces(t *testing.T, w *zzWorld, database *store.Store) {
 	if err := os.WriteFile(os.Getenv("Z_PLACES"), text, 0o644); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// zRuns runs one statement with the arguments of the server's own, once to warm it and then times
-// more, and gives each time, the hash of its rows as they came, their number, and its plan.
-func zRuns(ctx context.Context, database *store.Store, sql string, args []any, settings []string, times int, explain bool) ([]float64, string, int, json.RawMessage, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return nil, "", 0, nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return nil, "", 0, nil, fmt.Errorf("%s: %w", setting, err)
-		}
-	}
-	var took []float64
-	var sum string
-	var count int
-	for turn := range times + 1 {
-		began, hash, seen := time.Now(), sha256.New(), 0
-		rows, err := tx.Query(ctx, sql, args...)
-		if err != nil {
-			return nil, "", 0, nil, err
-		}
-		for rows.Next() {
-			seen++
-			for _, value := range rows.RawValues() {
-				fmt.Fprintf(hash, "%d:", len(value))
-				hash.Write(value)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, "", 0, nil, err
-		}
-		if turn > 0 {
-			took = append(took, float64(time.Since(began).Microseconds())/1000)
-		}
-		sum, count = fmt.Sprintf("%x", hash.Sum(nil))[:16], seen
-	}
-	var plan []byte
-	if explain {
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, args...).Scan(&plan); err != nil {
-			return nil, "", 0, nil, err
-		}
-	}
-	return took, sum, count, plan, nil
 }
