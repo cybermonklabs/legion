@@ -85,12 +85,12 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 	}
 }
 
-func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
+func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 	calls := []string{"envoy.roles.v1.claim.>", "envoy.roles.v1.read.>", "envoy.roles.v1.catchup.>", "envoy.roles.v1.receipt.>", "envoy.roles.v1.refuse.>", "envoy.roles.v1.release.>"}
 	for name, grant := range grantTable(t) {
 		published := collisions(grant, calls)
 		switch {
-		case strings.HasPrefix(name, "RoleSession("):
+		case strings.HasPrefix(name, "RoleSession("), strings.HasPrefix(name, "NativeSession("):
 			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
 		case strings.HasPrefix(name, "RoleListener("):
 			require.Len(t, published, 3, "%s claims, releases and asks who holds a role, and no more: %q", name, published)
@@ -189,7 +189,7 @@ func TestAListenersScopeIsTheOneOfItsEntryWhateverTheOrderOfItsProjects(t *testi
 }
 
 func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "WithinProjects": "daemon", "Dispatch": "dispatch"}
+	kinds := map[string]string{"RoleSession": "session", "NativeSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "WithinProjects": "daemon", "Dispatch": "dispatch"}
 	var daemons []string
 	for _, project := range tableProjects {
 		daemons = append(daemons, strings.ToLower(project))
@@ -216,6 +216,7 @@ func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"send", "claim", "release", "read"}, calls["RoleSession"])
+	require.Equal(t, []string{"send", "claim", "release", "read"}, calls["NativeSession"])
 	require.Equal(t, []string{"send", "read"}, calls["RoleDispatch"])
 	require.Equal(t, []string{"holders"}, calls["Dispatch"])
 	require.Equal(t, []string{"send", "claim", "release", "read", "holders"}, calls["RoleListener"])
