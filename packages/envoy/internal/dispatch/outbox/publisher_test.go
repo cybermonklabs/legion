@@ -2052,7 +2052,7 @@ func runDeps(t *testing.T, deps Deps) func() {
 	return runOn(t, New(deps))
 }
 
-func runOn(t *testing.T, outbox *Outbox) func() {
+func runOn(t testing.TB, outbox *Outbox) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -2232,7 +2232,7 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
 }
 
-func waitFor(t *testing.T, what string, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })
 }
