@@ -543,24 +543,25 @@ func (p *process) End(ctx context.Context) error {
 var _ io.ReadWriteCloser = (*process)(nil)
 
 type daemon struct {
-	mu       sync.Mutex
-	states   []agentrun.State
-	got      []journal.End
-	waits    []launcherwire.SavedWait
-	reports  []string
-	asked    int
-	down     bool
-	noWaits  bool
-	noReport bool
-	untaken  bool
-	receipt  string
-	refusal  string
-	answer   agentrun.StartAnswer
-	unsent   string
-	onEnd    func()
-	onReport func()
-	onChange func(agentrun.State)
-	takes    agentrun.Orders
+	mu           sync.Mutex
+	states       []agentrun.State
+	got          []journal.End
+	waits        []launcherwire.SavedWait
+	reports      []string
+	asked        int
+	down         bool
+	noWaits      bool
+	noReport     bool
+	untaken      bool
+	receipt      string
+	refusal      string
+	answer       agentrun.StartAnswer
+	unsent       string
+	onEnd        func()
+	onReport     func()
+	onChange     func(agentrun.State)
+	answerReport func(json.RawMessage) (int, string, error)
+	takes        agentrun.Orders
 
 	sendTakes, askTakes time.Duration
 }
@@ -665,6 +666,9 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	}
 	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
 		return 0, "", errDown
+	}
+	if d.answerReport != nil {
+		return d.answerReport(report)
 	}
 	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
 		return 400, notReadable, nil
