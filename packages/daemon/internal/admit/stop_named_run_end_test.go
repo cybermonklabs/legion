@@ -115,7 +115,7 @@ func (r *ownerRig) approveStopRootDesign() {
 		{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
 		{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 	} {
-		if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "api", step.id, step.fact, r.engine, r.admission); err != nil || result.Refusal != nil {
+		if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "api", step.id, step.fact, r.admission.engine, r.admission); err != nil || result.Refusal != nil {
 			r.t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
 		}
 	}
