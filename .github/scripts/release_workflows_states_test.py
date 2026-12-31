@@ -73,6 +73,20 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 self.assertNotIn("legion-dist-oci", run.artifacts)
                 self.assertEqual(run.job_results["daemon_rollback"]["result"], "failure")
 
+    def test_a_refused_rollback_target_is_the_last_error_of_its_job(self):
+        # GitHub evaluates a step's env before its if, so after the test image's rollback target is
+        # refused, the rollback check must skip, not fail on a template error that hides the refusal.
+        name = "rollback-target-refused"
+        world = self.world(name)
+        run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=world.base_sha,
+                          rollback_target="legion-v9.8.7", failures=["daemon_rollback:previous"])
+        self.assertEqual(run.job_results["daemon_rollback"]["result"], "failure")
+        self.assertEqual(run.ledger("template-error"), [])
+        self.assertEqual(run.ledger("daemon-rollback"), [])
+        self.assertEqual({job: run.job_results[job]["result"] for job in ("worker_image_test", "dist_build")},
+                         dict.fromkeys(("worker_image_test", "dist_build"), "skipped"))
+        run.assert_published()
+
     def test_rollback_check_failure_withholds_daemon_release_and_distribution_image(self):
         name = "incompatible-migration"
         run = WorkflowRun(name, self.world(name),
