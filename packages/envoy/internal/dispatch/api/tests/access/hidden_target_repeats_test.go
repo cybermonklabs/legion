@@ -140,9 +140,12 @@ func TestARepeatByAnotherAgentOrWithoutItsBodyAnswersAsForAMissingAsk(t *testing
 	whileTheFirstRuns := func(write apitest.AskWrite, to target) *httptest.ResponseRecorder {
 		t.Helper()
 		var status int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `update request_keys k set status = null, leased_at = now()
-			from (select idempotency_key, status from request_keys) held
-			where k.idempotency_key = $1 and held.idempotency_key = $1 returning held.status`, to.key).Scan(&status); err != nil {
+		var headers string
+		var answered []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `update request_keys k set status = null, headers = null, response = null, leased_at = now()
+			from (select idempotency_key, status, headers, response from request_keys) held
+			where k.idempotency_key = $1 and held.idempotency_key = $1
+			returning held.status, held.headers::text, held.response`, to.key).Scan(&status, &headers, &answered); err != nil {
 			t.Fatalf("%s: put the first request back to running: %v", write.Name(), err)
 		}
 		request := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -154,7 +157,8 @@ func TestARepeatByAnotherAgentOrWithoutItsBodyAnswersAsForAMissingAsk(t *testing
 		body := []byte(fill.Replace(write.Body))
 		repeat := apitest.SendPartOfBody(t, server.Listener.Addr().String(), method, fill.Replace(write.Path), request.Header, len(body), body[:1])
 		testwait.Receive(t, "the repeat to find its key in flight", found)
-		apitest.SeedExec(t, rig.Database, "the first request ends", `update request_keys set status = $2, leased_at = null where idempotency_key = $1`, to.key, status)
+		apitest.SeedExec(t, rig.Database, "the first request ends", `update request_keys
+			set status = $2, headers = $3::jsonb, response = $4, leased_at = null where idempotency_key = $1`, to.key, status, headers, answered)
 		response, answer := repeat.Finish(body[1:])
 		response.Header.Del("Date")
 		response.Header.Del("Content-Length")
