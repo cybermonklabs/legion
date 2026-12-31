@@ -34,6 +34,7 @@ NO_LIBRARY = "there is no library here that could hear it"
 """In each text about what only the library hears, where there is none."""
 DEAF = "nobody hears what C code and programs use here: {}"
 """In the text of each stage of a process that has no library, though the host gave one."""
+NOT_WRITTEN = "the library that hears C code is not there whole, and cannot be written: {}"
 NOT_CONNECTED = "the calls of this Python to the C library cannot be led to another library"
 BY_NAME = (
     "nobody hears a function of the C library here that is asked for by its name, as `ctypes` does:"
@@ -168,16 +169,24 @@ def told_look(held: ctypes.CDLL) -> tuple[Callable[..., Any], object]:
 
 
 def write(library: bytes, directory: str) -> str:
-    """The library as a file, which is written once for all runs, and never changed."""
+    """The library as a file, which is written once for all runs. A file of that name with other
+    bytes is one that a power cut or a damaged disk left, and would end each process that loads it.
+    It is replaced, never written into: a program that goes on can have it loaded."""
     path = pathlib.Path(
         directory, f"watch-{hashlib.blake2b(library, digest_size=8).hexdigest()}.so"
     )
-    if not path.exists():
+    with contextlib.suppress(OSError):
+        if path.read_bytes() == library:
+            return str(path)
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as made:
-            made.write(library)
-        os.chmod(made.name, 0o755)
-        os.replace(made.name, path)
+        with tempfile.TemporaryDirectory(dir=path.parent) as own:
+            made = pathlib.Path(own, path.name)
+            made.write_bytes(library)
+            made.chmod(0o755)
+            made.replace(path)
+    except OSError as error:
+        raise OSError(error.errno, NOT_WRITTEN.format(error.strerror), str(path)) from error
     return str(path)
 
 
