@@ -80,8 +80,11 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store           *store.Store
-	UnsentReads     *store.Pool
+	Store       *store.Store
+	UnsentReads *store.Pool
+	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
+	// the publisher hold's row then names, so that a process that replaces it can find them.
+	Instance        uuid.UUID
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
