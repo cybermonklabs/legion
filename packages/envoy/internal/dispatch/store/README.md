@@ -812,6 +812,7 @@ A table repeats one only where a list, a limit, a foreign key or the row's prote
 Three parts of the database keep such a column, and all three call the first:
 
 - **The derivation**, such as `going_request_copies`, takes the id of a row and returns its repeated values from the graph.
+  It takes only a node of its own source, so a node has a row in one table at most.
   No other SQL works one out, so one change of a rule changes the fill, the guard and the migrations together.
 
 - **The fill**, a trigger named `item_fill`, puts the derivation's value in a column that the insert leaves null.
@@ -826,6 +827,7 @@ Three parts of the database keep such a column, and all three call the first:
   The guard on the graph locks the node only where it finds no row in any of the tables, and then looks again in a new statement.
   Where it finds the row it locks no node, because the server locks the node first and then the row, and the other order could deadlock with it.
   Each comparison refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
+  A new or changed `conversation` needs its node at the end of the transaction, because a guard cannot meet a row at a node that is not committed.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
 To add such a column, in two migrations:

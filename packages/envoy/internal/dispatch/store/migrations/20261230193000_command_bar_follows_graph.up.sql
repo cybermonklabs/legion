@@ -18,6 +18,11 @@
 -- - Each comparison refuses a transaction that is not READ COMMITTED (going_copies_isolation). Under
 --   a fixed snapshot the next statement reads what the first one read, so the guard would miss what
 --   another transaction committed. Each connection of the server is READ COMMITTED.
+-- - A derivation takes only a node of its own source, so one node has a row in one table at most. With
+--   a row in both, the guard would find the one, lock no node, and miss a new row in the other.
+-- - A new or changed conversation needs its node at the end of the transaction. A node that another
+--   transaction has not committed yet is no place to meet, so the guard refuses the fact there. It
+--   looks for the node first and compares then: the row of a node that it sees is committed too.
 --
 -- The graph states a run's conversation two times, in the node and as a fact. The derivation gives
 -- none where the two differ, so the guard refuses the row then.
@@ -36,7 +41,7 @@ create function public.going_request_copies(id uuid) returns table (author jsonb
 language sql stable as $$
   select node.made_by, coalesce(node.project_key, '')
   from public.graph_nodes node
-  where node.kind = 'interaction' and node.id = $1::text
+  where node.kind = 'interaction' and node.id = $1::text and node.attributes ->> 'source' = 'going_requests'
 $$;
 
 create function public.going_run_copies(id uuid)
@@ -54,7 +59,7 @@ language sql stable as $$
       and fact.kind = 'conversation' and fact.to_kind = 'value'
     order by fact.seq desc limit 1
   ) stated on true
-  where node.kind = 'interaction' and node.id = $1::text
+  where node.kind = 'interaction' and node.id = $1::text and node.attributes ->> 'source' = 'going_runs'
 $$;
 
 create function public.going_requests_fill() returns trigger
@@ -229,6 +234,14 @@ begin
   end if;
   if tg_op <> 'DELETE' then
     if new.from_kind = 'interaction' then
+      if new.kind = 'conversation'
+        and new.from_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        and exists (select from public.graph_tuples fact where fact.seq = new.seq
+          and (fact.from_kind, fact.from_id, fact.kind) = (new.from_kind, new.from_id, new.kind))
+        and not exists (select from public.graph_nodes node where node.kind = 'interaction' and node.id = new.from_id) then
+        raise exception 'going_runs_follow_graph: the conversation of % has no node', new.from_id
+          using errcode = 'check_violation', table = 'graph_tuples', constraint = 'going_runs_follow_graph';
+      end if;
       perform public.interaction_guard(new.from_id);
     end if;
   end if;
@@ -263,8 +276,9 @@ create constraint trigger item_guard_update after update on public.going_runs
 create constraint trigger interaction_guard_update after update on public.graph_nodes
   deferrable initially deferred for each row
   when ((old.kind = 'interaction' or new.kind = 'interaction')
-    and (old.kind, old.id, old.made_by, old.made_at, old.project_key, old.attributes ->> 'conversation')
-      is distinct from (new.kind, new.id, new.made_by, new.made_at, new.project_key, new.attributes ->> 'conversation'))
+    and (old.kind, old.id, old.made_by, old.made_at, old.project_key, old.attributes ->> 'source', old.attributes ->> 'conversation')
+      is distinct from
+      (new.kind, new.id, new.made_by, new.made_at, new.project_key, new.attributes ->> 'source', new.attributes ->> 'conversation'))
   execute function public.graph_nodes_interaction_guard();
 create constraint trigger interaction_guard_delete after delete on public.graph_nodes
   deferrable initially deferred for each row

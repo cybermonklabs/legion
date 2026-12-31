@@ -137,6 +137,9 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 		{"an ended fact about the conversation", `update graph_tuples set asserted = false ` + conversation, factsRunGuard, factsRun},
 		{"a fact about the conversation given to another item", `update graph_tuples set from_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
 		{"a removed fact about the conversation", `delete from graph_tuples ` + conversation, factsRunGuard, factsRun},
+		{"the source on the node of a short answer", `update graph_nodes set attributes = attributes || '{"source":"going_runs"}' ` + request, factsRequestGuard, factsRequest},
+		{"the source on the node of a queued run", `update graph_nodes set attributes = attributes || '{"source":"going_requests"}' ` + run, factsRunGuard, factsRun},
+		{"a new fact about the conversation of no node", conversationFactSQL(factsNewRun, factsRun), factsRunGuard, factsNewRun},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := commandBarOf(t, database)
@@ -174,6 +177,12 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 		{"both sides removed together",
 			`delete from graph_nodes where kind = 'interaction'; delete from graph_tuples where from_kind = 'interaction'; delete from going_requests; delete from going_runs`,
 			`select count(*)::text from (select id from going_requests union all select id from going_runs) left_over`, `0`},
+		{"a node and its row removed while the facts stay",
+			`delete from graph_nodes where id = '` + factsRun + `'; delete from going_runs`,
+			`select count(*)::text from graph_tuples where from_kind = 'interaction' and kind = 'conversation'`, `2`},
+		{"a fact of no node added and removed together",
+			conversationFactSQL(factsNewRun, factsRun) + `delete from graph_tuples where from_id = '` + factsNewRun + `'`,
+			`select count(*)::text from graph_tuples where from_id = '` + factsNewRun + `'`, `0`},
 		{"a run that is gone for the reader", `update graph_nodes set state = 'gone' where kind = 'interaction'`,
 			`select count(*)::text from going_requests`, `1`},
 	} {
@@ -347,6 +356,11 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 			`delete from going_events; update going_requests set id = '` + factsNewRequest + `' where id = '` + factsRequest + `'`, newAuthor, factsRequestGuard, factsNewRequest},
 		{"the node removed", requestNodeSQL(factsNewRequest), newRequest, `delete from graph_nodes where id = '` + factsNewRequest + `'`, factsRequestGuard, factsNewRequest},
 		{"a fact about the conversation", runNodeSQL(factsNewRun, factsRun), newRun, conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
+		{"a fact about the conversation of a short answer that gets a queued run",
+			`update graph_nodes set attributes = attributes || '{"conversation":"` + factsRequest + `"}' where id = '` + factsRequest + `';` + conversationFactSQL(factsRequest, factsRequest),
+			`insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsRequest + `', 's1', 'w', '` + factsAskedAt + `', '` + factsRequest + `')`,
+			conversationFactSQL(factsRequest, factsOther), factsRunGuard, factsRequest},
+		{"a fact about the conversation of a node that is new with its row", "", runNodeSQL(factsNewRun, factsNewRun) + factsOlderServerWrites, conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
 	} {
 		for _, order := range []struct {
 			name     string
