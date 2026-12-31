@@ -58,6 +58,8 @@ This package has no `AGENTS.md`.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, chips, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
+- A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today, and no new button takes them.
+
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
   Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.
