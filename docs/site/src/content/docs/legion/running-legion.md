@@ -653,6 +653,7 @@ Dispatch read them, delete the files, then install every App from
   - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
   - `secrets`: create, delete, update, get (never list);
   - `pods`: get, list, watch; `pods/log`: get;
+  - `pods/eviction`: create, so a due image update evicts a worker pod by its UID;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
   - `events`: list;
@@ -660,7 +661,9 @@ Dispatch read them, delete the files, then install every App from
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
-  both.
+  both. An eviction goes through the pod's disruption budgets and admission; an admission policy
+  in the namespace must refuse an eviction of a pod of another project
+  (`docs/kubernetes/rbac-the-go-daemon-needs.md` in the repository, "An eviction stays in its project").
 
 ## The worker image
 

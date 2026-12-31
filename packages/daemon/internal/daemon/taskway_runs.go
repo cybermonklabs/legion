@@ -389,6 +389,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if err != nil {
 		return err
 	}
+	if agents, _, _ := t.held(); agents != nil {
+		agents.Ended(token, ended.Generation, ended.End.Turn)
+	}
 	if shorten != nil {
 		shorten(token)
 	}
@@ -484,6 +487,16 @@ func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
 	}
 	run, ordered := registry.AgentRun(token)
 	return ordered && run.Generation == generation
+}
+
+// owesTurnEnd says whether the living run of a claim ended a turn whose end its launcher still holds
+// back for a report that Dispatch has not answered.
+func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
+	if t == nil {
+		return false
+	}
+	agents, _, _ := t.held()
+	return agents != nil && agents.OwesTurnEnd(token, generation)
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
