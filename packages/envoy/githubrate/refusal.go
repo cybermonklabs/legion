@@ -109,12 +109,16 @@ func parseRuleBody(body []byte) ruleBody {
 		return read
 	}
 	read.note("", reply.Message)
-	var entries []struct {
-		Type    string `json:"type"`
-		Message string `json:"message"`
-	}
+	var entries []jsontext.Value
 	if len(reply.Errors) != 0 && json.Unmarshal(reply.Errors, &entries) == nil {
-		for _, entry := range entries {
+		for _, raw := range entries {
+			var entry struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(raw, &entry) != nil && json.Unmarshal(raw, &entry.Message) != nil {
+				continue
+			}
 			read.note(entry.Type, entry.Message)
 			read.tooMany = read.tooMany || containsFold([]byte(entry.Message), tooManyRequestsPhrase)
 		}
