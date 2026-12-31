@@ -18,7 +18,7 @@ No blocker makes the work impossible, and the architect has answered each questi
 1. **Freeze the version.** Record the version. Save its text in a directory made with `mktemp -d` outside the workspace.
    Do not edit the plan while readers review it. Give `ce-doc-review` its own copy because it can edit that file.
 
-2. **Start all four lenses together in round one.** Use readers of another model family who did not write the plan.
+2. **Start all four lenses together in round one.** Use readers who did not write the plan.
    Verify the facts in each brief against their sources.
    Give each reader the goal before your view of the plan.
 

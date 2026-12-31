@@ -64,7 +64,7 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 		"If the merger made the merge, the merger decides.",
 		"Otherwise each role that recorded a result for the check decides.",
 		"Then it runs the check and records the result, or it records why the pass still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason \"<one line>\"`.",
-		"No other role records a result for the check at that head.",
+		"No other role records a result for the check at that head, except a first result that the plan asks of it.",
 	}
 	own := map[claim.Role][]string{
 		claim.RoleMerger: {

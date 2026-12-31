@@ -84,7 +84,7 @@ func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t 
 
 	for _, sentence := range []string{
 		"The architect owns the work described in each issue.",
-		"Do not fix issue defects or start your own worker recovery.",
+		"Do not fix issue defects or recover workers.",
 		"**Issue work:** Comment on the issue. Mention its architect role in the comment.",
 		"The architect owns the result and the reply about the issue work.",
 	} {

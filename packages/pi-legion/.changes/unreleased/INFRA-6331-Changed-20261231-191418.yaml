@@ -2,8 +2,7 @@ kind: Changed
 body: |-
   The `deep-worker` agent writes a code comment only when a program reads it, and puts a reason
   the code cannot show in the documentation or in its report for the commit message.
-  `skill://legion-plan-review` uses readers of another model family. `skill://legion-stalled-work`
-  no longer has the controller start a fresh session for an agent.
+  `skill://legion-stalled-work` no longer has the controller start a fresh session for an agent.
 time: 2026-12-31T19:14:18Z
 custom:
     Issue: INFRA-6331
