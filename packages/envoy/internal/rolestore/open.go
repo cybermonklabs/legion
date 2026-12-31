@@ -109,7 +109,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 		Mail:      jsstore.New(conn, native.RoleMailboxStream),
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleGroupsBucket]},
-		Presence:  presences{buckets[native.PresenceBucket], js},
+		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
 	}, held.end, nil

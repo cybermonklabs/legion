@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/rolelease",
+        "//packages/envoy/sessiontiming",
     ],
 )
 
@@ -33,5 +34,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/rolelease",
+        "//packages/envoy/sessiontiming",
     ],
 )
