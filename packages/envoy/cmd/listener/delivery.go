@@ -334,7 +334,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message, msg) {
+		if sourceDeliveryRefused(cfg, message) {
 			return
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -369,7 +369,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject, msg: msg}) {
 			return
 		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
