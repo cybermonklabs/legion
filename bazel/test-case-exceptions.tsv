@@ -6583,7 +6583,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/shim:shim_test	go	["TestReadBootTokenReadsAGroupReadableFile"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestReadBootTokenRefusesAnUnreadableOrBlankFile"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows"]	300	-
-//packages/daemon/internal/shim:shim_test	go	["TestReadUnpushedAtTheSessionBound"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestReapingShimHelper"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestSessionEvidenceDoesNotExtendTheStdoutDrain"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestSessionEvidenceKeepsTheAppendedPromptAndWholeAgentEnd"]	300	-
@@ -6595,15 +6594,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/shim:shim_test	go	["TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheHelloSaysTheShimCountsModels"]	300	-
-//packages/daemon/internal/shim:shim_test	go	["TestTheReleaseShimLeavesOutRecordedSquashMergedHeads"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimCountsEachCallOfItsLaunchByModel"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimKeepsTheAnswersToItsOwnGetState"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload"]	300	-
-//packages/daemon/internal/shim:shim_test	go	["TestTheShimReadsUnpushedWork"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheShimsCommandEndsWithTheShimsStop"]	300	-
-//packages/daemon/internal/shim:shim_test	go	["TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTheWaitForTheWarmUpIsBoundedByTheStopGrace"]	300	-
 //packages/daemon/internal/shim:shim_test	go	["TestTransientRenewerExitRestarts"]	300	-
@@ -6638,7 +6634,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestALineSurvivesEveryByteOffsetSplitOfAMultiByteCharacter"]	300	-
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestALineThatIsNotAJSONObjectIsRefused"]	300	-
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestAPromptResultDecodesTheBinarysOwnLineWhole"]	300	-
-//packages/daemon/internal/shimwire:shimwire_test	go	["TestAReadOfUnpushedWorkRefusesItsMalformedForms"]	300	-
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead"]	300	-
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestAReassembledPayloadThatIsNotAFrameIsRefusedByName"]	300	-
 //packages/daemon/internal/shimwire:shimwire_test	go	["TestASequenceJoinedAfterItsStartWhileAnotherIsBuiltIsOneErrorNamingBoth"]	300	-

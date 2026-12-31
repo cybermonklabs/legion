@@ -42,13 +42,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 				ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 			},
 		},
-		{
-			name:      "the project release's read of unpushed work",
-			workspace: func(t *testing.T) string { return t.TempDir() },
-			request: shimwire.ReadUnpushed{
-				ID: "read-1", Issue: "ACME-3098", TimeoutMs: commandBudgetMillis(t),
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,6 +198,17 @@ done
 		t.Fatalf("write the hanging jj: %v", err)
 	}
 	return record, hold, jj
+}
+
+func installFixtureTools() (string, error) {
+	dir, err := os.MkdirTemp("", "shim-test-tools-")
+	if err != nil {
+		return "", err
+	}
+	if err := installHangingJJ(dir); err != nil {
+		return dir, fmt.Errorf("write the fixture jj: %w", err)
+	}
+	return dir, os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func installHangingJJ(dir string) error {

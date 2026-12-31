@@ -30,7 +30,6 @@
 ["TestReadBootTokenReadsAGroupReadableFile"]	300
 ["TestReadBootTokenRefusesAnUnreadableOrBlankFile"]	300
 ["TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows"]	300
-["TestReadUnpushedAtTheSessionBound"]	300
 ["TestReapingShimHelper"]	300
 ["TestSessionEvidenceDoesNotExtendTheStdoutDrain"]	300
 ["TestSessionEvidenceKeepsTheAppendedPromptAndWholeAgentEnd"]	300
@@ -42,15 +41,12 @@
 ["TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer"]	300
 ["TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken"]	300
 ["TestTheHelloSaysTheShimCountsModels"]	300
-["TestTheReleaseShimLeavesOutRecordedSquashMergedHeads"]	300
 ["TestTheShimCountsEachCallOfItsLaunchByModel"]	300
 ["TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned"]	300
 ["TestTheShimKeepsTheAnswersToItsOwnGetState"]	300
 ["TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload"]	300
-["TestTheShimReadsUnpushedWork"]	300
 ["TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex"]	300
 ["TestTheShimsCommandEndsWithTheShimsStop"]	300
-["TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy"]	300
 ["TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote"]	300
 ["TestTheWaitForTheWarmUpIsBoundedByTheStopGrace"]	300
 ["TestTransientRenewerExitRestarts"]	300

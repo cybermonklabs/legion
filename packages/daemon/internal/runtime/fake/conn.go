@@ -35,24 +35,22 @@ type Compaction struct {
 }
 
 type Conn struct {
-	seq           uint64
-	mu            sync.Mutex
-	prompts       []Prompt
-	compactions   []Compaction
-	compactGate   chan struct{}
-	compactAsked  chan struct{}
-	compactsHeld  int
-	workReads     []WorkspaceWorkRead
-	work          *runtime.WorkspaceWork
-	unpushedReads []runtime.UnpushedRead
-	unpushed      *runtime.UnpushedWork
-	enrollments   []string
-	podToken      string
-	tokenReads    int
-	shutdowns     int
-	state         runtime.ConnState
-	unresulted    string
-	failures      map[string]error
+	seq          uint64
+	mu           sync.Mutex
+	prompts      []Prompt
+	compactions  []Compaction
+	compactGate  chan struct{}
+	compactAsked chan struct{}
+	compactsHeld int
+	workReads    []WorkspaceWorkRead
+	work         *runtime.WorkspaceWork
+	enrollments  []string
+	podToken     string
+	tokenReads   int
+	shutdowns    int
+	state        runtime.ConnState
+	unresulted   string
+	failures     map[string]error
 }
 
 func NewConn() *Conn {
@@ -178,28 +176,6 @@ func (r compactRefusal) Error() string         { return "compact: " + r.reason }
 func (r compactRefusal) RefusalReason() string { return r.reason }
 
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
-
-func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.unpushedReads = append(c.unpushedReads, read)
-	if c.unpushed == nil {
-		return runtime.UnpushedWork{}, errors.New("fake: the agent's side reads no workspace for unpushed work")
-	}
-	return *c.unpushed, nil
-}
-
-func (c *Conn) SetUnpushedWork(w runtime.UnpushedWork) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.unpushed = &w
-}
-
-func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.unpushedReads)
-}
 
 func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}

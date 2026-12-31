@@ -1064,24 +1064,6 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
-	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
-	}
-	conn, held, err := r.runningClaimConn(ctx, read.Issue, token)
-	if err != nil {
-		return runtime.UnpushedWork{}, err
-	}
-	if held.Role == claim.RoleReviewer {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
-	}
-	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
-	if err != nil {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
-	}
-	return work, nil
-}
-
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {

@@ -311,7 +311,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -321,9 +321,6 @@ func (s *shim) fromDaemon(line []byte) {
 	switch f := frame.(type) {
 	case shimwire.Shutdown:
 		s.terminate("the daemon's shutdown")
-		return
-	case shimwire.ReadUnpushed:
-		s.answer(func() { s.readUnpushed(f) })
 		return
 	case shimwire.WorkspaceWork:
 		s.answer(func() { s.workspaceWork(f) })

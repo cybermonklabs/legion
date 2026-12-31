@@ -20,7 +20,6 @@
 ["TestALineSurvivesEveryByteOffsetSplitOfAMultiByteCharacter"]	300
 ["TestALineThatIsNotAJSONObjectIsRefused"]	300
 ["TestAPromptResultDecodesTheBinarysOwnLineWhole"]	300
-["TestAReadOfUnpushedWorkRefusesItsMalformedForms"]	300
 ["TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead"]	300
 ["TestAReassembledPayloadThatIsNotAFrameIsRefusedByName"]	300
 ["TestASequenceJoinedAfterItsStartWhileAnotherIsBuiltIsOneErrorNamingBoth"]	300
