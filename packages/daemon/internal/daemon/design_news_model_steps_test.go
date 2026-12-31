@@ -303,9 +303,7 @@ func (m *newsModel) result(a *newsModelAgent) {
 	ran := a.machine.Claim().Pending
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
-	if ran != nil && ran.TaskLaunch != nil && ran.ID == a.turn {
-		m.reportTask(a, *ran.TaskLaunch)
-	}
+	_ = ran
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
