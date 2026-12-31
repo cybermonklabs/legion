@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const (
-	codeStateNotWritable   = "NODE_STATE_NOT_WRITABLE"
-	codeNodeGone           = "NODE_GONE"
-	codeNotProposed        = "NODE_NOT_PROPOSED"
-	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
-	codeStateNotPermitted  = "STATE_NOT_PERMITTED"
-	codeAskHoldsState      = "ASK_HOLDS_STATE"
-)
-
 func goneNotPermitted(target stateTarget) error {
 	return core.Errorf(apicode.StateNotPermitted,
 		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
@@ -121,7 +112,9 @@ func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key,
 		return model.GraphNode{}, core.StoredEnd{}, viewerErr
 	}
 	var gone bool
+	stop := core.AuthTimeOf(ctx).Span()
 	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.Kind, stored.Id, key, refs.VisibilityArg(who), viewer).Scan(&gone)
+	stop()
 	if errors.Is(readErr, pgx.ErrNoRows) {
 		return model.GraphNode{}, core.StoredEnd{}, err
 	}
@@ -449,7 +442,7 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
 			continue
 		}
-		cutFrom, ofDocument := core.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		cutFrom, ofDocument := refs.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
 		if !ofDocument {
 			continue
 		}

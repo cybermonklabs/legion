@@ -104,8 +104,8 @@ var (
 var (
 	// InvalidMarkdown can result from an unescaped pipe inside a table cell's code or link,
 	// because Markdown reads it as a cell boundary.
-	// If an upload moves an open anchor's only quote into a place that cannot hold its mark,
-	// move the text out or resolve the anchor before uploading.
+	// If the block that stands for an open anchor's own text after an upload is in a place that
+	// cannot hold its mark, move the text out or resolve the anchor before uploading.
 	InvalidMarkdown = both("INVALID_MARKDOWN", http.StatusBadRequest, "The Markdown holds something a Dispatch document cannot represent, such as a table row wider than its delimiter row or nesting past its limit, or a typed block's attribute points at a block it may not point at.")
 )
 
