@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -369,7 +370,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
-				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)

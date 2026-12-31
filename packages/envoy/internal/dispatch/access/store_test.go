@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -14,24 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// inTx runs write in one transaction of database, committed when it answers no error.
-func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return nil
-}
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
 // appends one project.access_changed on that project, carrying the project, the change and the

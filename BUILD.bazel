@@ -301,6 +301,8 @@ tool_harness_test(
     )
     for name, case in [
         ("ci_build_and_test_test", "RecorderTest"),
+        # It runs ci.yaml's own step 17 times.
+        ("ci_build_and_test_exit_test", "ExitTest"),
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),

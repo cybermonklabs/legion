@@ -51,6 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"A 409 RUN_REPORT_CONFLICT from the graph check means the plan's task graph changed while the write was being selected: " +
 			"read the plan again. " +
+			dependencyConflictText +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
 			"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
@@ -73,7 +74,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal, daemonRecordProofRefusal,
-			runReportForbiddenRefusal, runReportConflictRefusal,
+			runReportForbiddenRefusal, runReportConflictRefusal, graphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},
