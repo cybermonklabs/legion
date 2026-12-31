@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -104,7 +105,7 @@ func newEditControl(t *testing.T, shape editShape) editControl {
 	series := make([]time.Duration, 0, controlSeries)
 	for range controlSeries {
 		series = append(series, session.write(t))
-		time.Sleep(controlPause)
+		testwait.Span(t, controlPause, "the pace of the series, which samples how long a write takes over fifteen seconds")
 	}
 	slices.Sort(series)
 	quiet := series[len(series)/4]
