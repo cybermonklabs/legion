@@ -81,12 +81,36 @@ async function pressBeside(clientX: number): Promise<void> {
   await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target: document.body }]);
 }
 
+const NOTE = "Which section changed?";
+
+function noteField(): HTMLTextAreaElement {
+  const shown = screen.queryByRole("textbox", { name: "Note" });
+  if (shown instanceof HTMLTextAreaElement) return shown;
+  render(<textarea aria-label="Note" />);
+  return screen.getByRole("textbox", { name: "Note" }) as HTMLTextAreaElement;
+}
+
+async function pasteIntoNote(): Promise<void> {
+  const field = noteField();
+  act(() => field.focus());
+  await userOnFakeClock().paste(NOTE);
+}
+
+const eventTrust = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted");
+
+function trustEvents(trusted: boolean): void {
+  Object.defineProperty(Event.prototype, "isTrusted", { configurable: true, get: () => trusted });
+}
+
 beforeEach(() => {
   jest.useFakeTimers();
+  trustEvents(true);
 });
 
 afterEach(() => {
   realClock();
+  if (eventTrust === undefined) Reflect.deleteProperty(Event.prototype, "isTrusted");
+  else Object.defineProperty(Event.prototype, "isTrusted", eventTrust);
 });
 
 function onePlace(free?: "after" | "before") {
@@ -153,6 +177,7 @@ test.each([
   ["Tab", () => pressKeys("{Tab}"), ["first", "second"]],
   ["another key", () => pressKeys("{ArrowDown}"), ["first", "second"]],
   ["a click elsewhere", () => pressBeside(20), ["first", "second"]],
+  ["a paste into a text box", pasteIntoNote, ["first", "second"]],
 ] as const)(
   "with %s between Enter on a held question and Enter as its hold ends, the second Enter sends as before",
   async (_, between, expected) => {
@@ -175,6 +200,94 @@ test.each([
     expect(sent).toEqual([...expected]);
   }
 );
+
+test.each([
+  ["the reader made", true, ["first", "second"]],
+  ["a script made", false, ["first"]],
+] as const)(
+  "a paste %s into the next question's field between two like taps on a phone decides whether the second tap sends",
+  async (_, trusted, expected) => {
+    const { sent, show } = onePlace();
+    const field = noteField();
+    await tap("Answer first");
+    show("second");
+    await tick(300);
+    await userOnFakeClock().pointer([
+      { coords: { ...SPOT, clientX: SPOT.clientX + 60 }, keys: "[TouchA]", target: field },
+    ]);
+    expect(field).toHaveFocus();
+    trustEvents(trusted);
+    await userOnFakeClock().paste(NOTE);
+    trustEvents(true);
+    expect(field).toHaveValue(NOTE);
+    await tick(200);
+    await tap("Answer second");
+    expect(sent).toEqual([...expected]);
+  }
+);
+
+test("a radio's own input between two like clicks does not free the second click", async () => {
+  const { sent, show } = onePlace();
+  render(
+    <label>
+      Urgent
+      <input name="tone" type="radio" />
+    </label>
+  );
+  await press("Answer first");
+  show("second");
+  await tick(300);
+  const radio = screen.getByRole("radio", { name: "Urgent" });
+  await userOnFakeClock().pointer([
+    { coords: { ...SPOT, clientX: SPOT.clientX + 10 }, keys: "[MouseLeft]", target: radio },
+  ]);
+  expect(radio).toBeChecked();
+  await tick(200);
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+
+  await tick(1_050);
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("Enter held in a text box between two like Enters does not free the second Enter", async () => {
+  const { sent, show } = onePlace();
+  const field = noteField();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("{Enter}");
+  show("second");
+  act(() => field.focus());
+  await pressKeys("{Enter>4/}");
+  expect(field.value).toBe("\n\n\n\n");
+  const next = screen.getByRole("button", { name: "Answer second" });
+  act(() => next.focus());
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first"]);
+
+  await tick(1_050);
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a press on a held question after a paste still waits a second after the hold ends", async () => {
+  const { hold, sent, show } = onePlace();
+  await press("Answer first");
+  hold(true);
+  show("second");
+  await tick(1_500);
+  await press("Answer second");
+  await pasteIntoNote();
+  await press("Answer second");
+  await tick(1_500);
+  hold(false);
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+
+  await tick(1_050);
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
 
 test("a Retry of the question just sent works at once at the same spot when its hold ends after the send", async () => {
   const { hold, landing, sent } = onePlace();
