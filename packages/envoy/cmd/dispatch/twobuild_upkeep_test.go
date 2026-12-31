@@ -643,7 +643,7 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 
 func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
 	t.Helper()
-	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" {
+	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" && !storetest.WithoutOwableIndexes() {
 		template := "dispatch_cold_start_kept"
 		if dropped {
 			template = "dispatch_cold_start_dropped"
