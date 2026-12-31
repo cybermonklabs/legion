@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { replicaStatusUnavailable } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
@@ -59,7 +60,11 @@ const member: ExperimentMembership = {
   evidence: "experiment_path",
 };
 
-const directories = temporaryDirectories("experiment-first-generation");
+// The rows that use these directories migrate, publish and checkpoint SQLite files, so a busy
+// shared disk would set their time.
+const directories = temporaryDirectories("experiment-first-generation", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 
 function sourcesFor(
   members: readonly ExperimentMembership[],

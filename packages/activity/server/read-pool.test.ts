@@ -31,7 +31,7 @@ import {
 import { registerSurfaces } from "./surface-registry";
 
 const temp = temporaryDirectories("activity-read-pool", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 const entries = temporaryDirectories("activity-read-pool-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };

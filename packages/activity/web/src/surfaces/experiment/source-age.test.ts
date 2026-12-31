@@ -65,6 +65,23 @@ test("a receipt that states no limit shows no age for a source that was read", (
   ).toBeNull();
 });
 
+test("a source that shows its time with its reason does so within the limit and with no limit, and shows nothing without a reason", () => {
+  const reason = "MLflow refused the read: HTTP 503";
+  for (const limit of [600, undefined]) {
+    const text = sourceAge(source("2026-12-27T05:23:00.000Z", reason), limit, now, "Record", {
+      timeWithReason: true,
+    });
+    expect(text).toContain("Record");
+    expect(text).toContain("27 Dec, 05:23");
+    expect(text).toContain(reason);
+  }
+  expect(
+    sourceAge(source("2026-12-27T05:23:00.000Z", null), 600, now, "Record", {
+      timeWithReason: true,
+    })
+  ).toBeNull();
+});
+
 const readNow = "2026-12-27T05:23:00.000Z";
 const readLong = "2026-12-27T02:16:00.000Z";
 

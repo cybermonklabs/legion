@@ -69,11 +69,13 @@ const emptyPage: Experiment = {
   tools: { state: "notRead", hosts: [], reason: "The calls were not read." },
   cost: null,
   others: null,
+  record: { metrics: [], runs: [], reason: "the fixture's record is not read yet" },
   sources: {
     sessions: { observedAt: window.to, reason: null },
     calls: { observedAt: null, reason: null },
     merges: { observedAt: window.to, reason: null },
     grades: { observedAt: null, reason: null },
+    record: { observedAt: null, version: null, reason: null },
   },
   notes: [],
 };

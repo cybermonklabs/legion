@@ -20,7 +20,7 @@ import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
-import { runSurfaceLauncher, spawnSurfaceChild, surfaceLauncherMode } from "./surface-child";
+import { checkSurfaceLauncher, spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
@@ -46,6 +46,7 @@ const config = z.object({
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
 export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+  checkSurfaceLauncher();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
   if (!(await Bun.file(resolve(web, "index.html")).exists()))
@@ -384,12 +385,7 @@ async function surfaceChild(
   );
 }
 
-/** Bun's worker entry has its own `argv[1]`, even though `import.meta.main` is false there. */
-export function isServiceEntry(meta: ImportMeta): boolean {
-  return meta.main || (process.argv[1] === meta.path && process.argv[2] === surfaceLauncherMode);
-}
-
-/** Runs the mode named by `argv`. A surface launcher does not load the service entry. */
+/** Runs the mode named by `argv`. */
 export async function runService(
   loadEntry: () => ServiceEntry | Promise<ServiceEntry>,
   argv: readonly string[] = process.argv,
@@ -397,9 +393,6 @@ export async function runService(
 ) {
   const mode = argv[2];
   switch (mode) {
-    case surfaceLauncherMode:
-      runSurfaceLauncher();
-      return;
     case "--refresh":
       await refresh(env, (await loadEntry()).surfaces);
       return;
@@ -437,6 +430,6 @@ export async function runService(
   );
 }
 
-if (isServiceEntry(import.meta)) {
+if (import.meta.main) {
   await runService(async () => ({ path: import.meta.path, surfaces: await loadSurfaceModules() }));
 }

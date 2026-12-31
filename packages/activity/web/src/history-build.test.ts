@@ -2,12 +2,16 @@ import { expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { build } from "vite";
 import packageJson from "../../package.json";
 import { historyMode } from "../../vite.config";
 
-const directories = temporaryDirectories("activity-history-build");
+// Each build writes a few megabytes; with less room in memory, the system temporary directory.
+const directories = temporaryDirectories("activity-history-build", {
+  root: memoryRoot({ need: 64 * 1024 * 1024 }),
+});
 const configFile = resolve(import.meta.dir, "../../vite.config.ts");
 // Two whole browser builds of the package.
 const buildRowGuardMs = 180_000;

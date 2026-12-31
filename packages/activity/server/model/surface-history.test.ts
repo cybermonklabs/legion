@@ -30,7 +30,7 @@ import {
 import { surfaceGenerationRead, surfaceStepBudgetMs } from "./surface-steps";
 
 const directories = temporaryDirectories("activity-history", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 const hour = 3_600_000;
 const range = { from: 0, to: 3 * hour, observedAt: 4 * hour };

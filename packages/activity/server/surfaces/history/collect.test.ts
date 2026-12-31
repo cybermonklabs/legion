@@ -1914,7 +1914,10 @@ describe("a read whose signal aborts", () => {
   });
 
   describe("the host's commands", () => {
-    const directories = temporaryDirectories("activity-history-cli");
+    // In memory, where the stand-in commands may run (memoryRoot refuses a noexec mount).
+    const directories = temporaryDirectories("activity-history-cli", {
+      root: memoryRoot({ need: 1024 * 1024 }),
+    });
 
     /** A stand-in command that writes its process id to a file, then sleeps as that process. */
     async function sleeper() {

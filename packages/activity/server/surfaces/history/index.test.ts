@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -513,7 +514,10 @@ describe("limits on the reads", () => {
   });
 
   describe("with this host's reader over stand-in commands", () => {
-    const directories = temporaryDirectories("activity-history-commands");
+    // In memory, where the stand-in commands may run (memoryRoot refuses a noexec mount).
+    const directories = temporaryDirectories("activity-history-commands", {
+      root: memoryRoot({ need: 1024 * 1024 }),
+    });
     const deadlineMs = 20 * minute;
     const failed = (key: string) => ({
       status: 502,

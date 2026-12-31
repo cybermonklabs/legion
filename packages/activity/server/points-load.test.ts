@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
@@ -14,7 +15,10 @@ import type { Sources } from "./sources/types";
 // The service's read workers with a read model this test publishes itself, the way the writer
 // publishes: a model-lane worker loads a new generation's points in the background, and a
 // store-lane worker holds none.
-const temp = temporaryDirectories("activity-points-load");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-points-load", {
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+});
 const entries = temporaryDirectories("activity-points-load-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
