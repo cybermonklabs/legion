@@ -191,7 +191,7 @@
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly. Do not rebuild it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
-- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace in your brief's `Working copy:` line. Its `origin` uses the deployment's configured repository route.
+- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace that your brief names, in its `Working copy:` line or in the line that says "Your task's branch is". Its `origin` uses the deployment's configured repository route.
   1. If your brief gives a working-copy command, run it before fetching the branch. If it shows `<revision>`, resolve it as the brief says. Use its `--base` and `--merged-head` command for a next change.
   2. If Legion does not support the brief's command, use its fallback.
      For a next change, follow the remedy it prints. Switch to a newer Legion binary if it tells you to.

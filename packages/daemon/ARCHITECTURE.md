@@ -340,6 +340,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under those rules the reviewer posts its own GitHub review with `gh api`; Legion posts none.
 
 - The branch belongs to the task and stays stable across plan edits.
+  The brief names it: the branch of the task's id (`internal/taskbranch`) unless the task already holds an imported branch or a pull request, and each launch records the branch its brief named, so a renamed task keeps it.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
 - Editing a plan preserves unaffected attempts.
