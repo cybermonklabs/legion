@@ -68,9 +68,9 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	h.listHead()
 	var pushed <-chan error
 	early := false
-	h.reconciler.hooks = &passHooks{headLocked: func(string, int, string) {
+	setAfterHeadLocked(t, h.reconciler, func(string, int, string) {
 		early, pushed = h.pushWhileLocked(gitHubRepository, 7, headSHA, "00000000000000000000000000000000000000fe")
-	}}
+	})
 	h.slowSuites(func(context.Context, int) error {
 		testwait.Span(t, time.Second, "the lock's transaction has to sit idle past its session's idle_in_transaction_session_timeout, which would end it and let the push through")
 		if len(pushed) != 0 || h.advisoryLockWaiters() == 0 {
