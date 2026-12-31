@@ -107,7 +107,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if judge {
 				continue
 			}
-			if a.RefusedKind == RefusedMergedOutside {
+			if a.mergedOutside() {
 				for i := range layers {
 					commit, err := reads.Commit(ctx, repo, layers[i].Commit)
 					if err != nil {

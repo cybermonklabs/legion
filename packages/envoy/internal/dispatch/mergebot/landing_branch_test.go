@@ -45,7 +45,7 @@ func TestMergeBotCountsNoMergeIntoAnotherBranch(t *testing.T) {
 			t.Fatal(err)
 		}
 		i := slices.IndexFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == number })
-		if i < 0 || !actions[i].ConfirmedAt.IsZero() || actions[i].RefusedKind != mergebot.RefusedMergedOutside ||
+		if i < 0 || !actions[i].ConfirmedAt.IsZero() || actions[i].RefusedKind != mergebot.RefusedAnotherBranch ||
 			!strings.Contains(actions[i].Refused, fmt.Sprintf("#%d merged into release, not %s", number, botBranch)) {
 			t.Fatalf("journal = %+v; want #%d's merge into release refused as none of the bot's", actions, number)
 		}
