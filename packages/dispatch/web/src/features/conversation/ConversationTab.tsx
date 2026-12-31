@@ -422,6 +422,7 @@ export const ConversationTab = memo(function ConversationTab({
   const registerNewest = useDwell({
     enabled:
       visible &&
+      handoffs.data !== undefined &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
       newestId !== undefined &&
       headSeq > 0,
@@ -718,6 +719,7 @@ export const ConversationTab = memo(function ConversationTab({
           {shown.length === 0 &&
           commentsFailure === null &&
           failures.length === 0 &&
+          !handoffs.isPending &&
           !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
