@@ -31,6 +31,11 @@ _COPY_MASK_DUMP_PARTS = {
     "loadtest_copy_mask_straight_test": "TestACopyOfARestoredDumpEqualsTheStraightCopy",
 }
 
+_COPY_SCRUBBED_ORDER_CASES = [
+    "TestAPaidCopyAndItsCloneGoOnFromOneScrubbedDump",
+    "TestASecondRunTakesOnlyTheMigrationsThatAListNames",
+]
+
 _COPY_TITLE_CHECK_CASES = [
     "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
     "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
@@ -1841,6 +1846,7 @@ go_test(
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude copy_row_text_test.go
+# gazelle:exclude copy_scrubbed_order_test.go
 # gazelle:exclude copy_seed_test.go
 # gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_accept_dump_test.go
@@ -1860,6 +1866,8 @@ go_test(
         "copy_boot_rows_test.go",
         "copy_multiple_test.go",
         "copy_row_text_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_scrubbed_order_test.go",
         "copy_seed_test.go",
         "copy_settle_test.go",
         "copy_source_test.go",
@@ -1879,6 +1887,10 @@ go_test(
         "shape_fixture_test.go",
         "testmain_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_COPY_SCRUBBED_ORDER_CASES),
+    ],
     data = [
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
@@ -1887,6 +1899,7 @@ go_test(
     env = {"LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     services = ["postgres"],
     shard_count = 4,
+    shared_inner = True,
     tools = ["postgresql"],
     deps = [
         "//packages/envoy/clock",
@@ -1911,7 +1924,22 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//errgroup",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_scrubbed_order_test",
+    size = "medium",
+    of = "loadtest_copy_restore_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_SCRUBBED_ORDER_CASES),
+    ],
+    deadline = 120,
+    shared = True,
+    tools = ["postgresql"],
 )
 
 # gazelle:exclude copy_probe_test.go
@@ -4160,6 +4188,10 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
+    "prepare-scrub-first",
+    "prepare-scrub-first-stops",
+    "prepare-scrubbed-dump",
+    "prepare-scrubbed-dump-stops",
     "prewindow-failures",
     "requests-shape",
     "shape-after-hour-lost",
@@ -4248,6 +4280,7 @@ go_test(
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
+# gazelle:exclude campaign_dump_claim_test.go
 # gazelle:exclude campaign_seed_test.go
 # gazelle:exclude campaign_setup_test.go
 # gazelle:exclude campaign_store_flow_test.go
@@ -4500,6 +4533,7 @@ go_test(
     name = "loadtest_campaign_recall_test",
     size = "small",
     srcs = [
+        "campaign_dump_claim_test.go",
         "campaign_fixture_test.go",
         "campaign_plan_test.go",
         "campaign_recall_test.go",

@@ -634,8 +634,10 @@ seed_check_opts() {
   local cmd=$1 why unindexed
   SEED_MANIFEST=${OPT[seed-manifest]} SEED_ISSUE=${OPT[seed-issue]:-} SEED_WAIT=${OPT[seed-wait]:-60m}
   DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
-  [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}" ] ||
-    die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-bucket and --dump-prefix are refused beside it"
+  [ -z "${OPT[dump-bucket]:-}${OPT[dump-claim]:-}${OPT[dump-prefix]:-}" ] ||
+    die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-claim, --dump-bucket and --dump-prefix are refused beside it"
+  [ -z "${OPT[accept-dump]:-}${OPT[accept-dump-reason]:-}${OPT[scrub-first]:-}" ] ||
+    die "$cmd: --accept-dump and --scrub-first are a dump's, so they are refused beside --seed-manifest"
   [ -z "${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}" ] ||
     die "$cmd: --dump-key-secret and --dump-manifest-sha256 are a sealed dump's, so they are refused beside --seed-manifest"
   [ -n "$SEED_ISSUE" ] ||
@@ -699,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -732,13 +734,16 @@ cmd_prepare() {
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
-  SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null
+  DUMP_CLAIM="" SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null
   if [ -n "${OPT[seed-manifest]:-}" ]; then
     seed_check_opts prepare
   else
     [ -z "${OPT[seed-issue]:-}${OPT[seed-wait]:-}" ] || die "prepare: --seed-issue and --seed-wait go with --seed-manifest"
     dump_check_opts prepare
+    [ -z "$DUMP_CLAIM" ] || [ -z "${OPT[scrub-first]:-}" ] ||
+      die "prepare: --scrub-first is for production's dump: the copy whose dump --dump-claim holds is scrubbed"
   fi
+  PREPARE_SCRUBBED_ORDER=${OPT[scrub-first]:-${OPT[dump-claim]:+1}}
   copy_check_opts prepare true
   [ -n "$SEED_MANIFEST" ] || public_projects_check prepare "${OPT[public-projects]:-}"
   scratch_free prepare
@@ -754,7 +759,7 @@ cmd_prepare() {
 
 prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
-  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]'
+  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_MIGRATED=null
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
@@ -767,28 +772,35 @@ prepare_run() {
   if [ -n "$SEED_MANIFEST" ]; then
     restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$SEED_WAIT" "$DUMP_SA" "$DUMP_JOBS"
   else
-    restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
+    restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS" "$DUMP_CLAIM"
   fi
   scratch_step restore "$started"
+  prepare_dump_kind
   prepare_disk_check
   prepare_mark "$name"
   [ -z "$SEED_MANIFEST" ] || prepare_seed_fixture
-  prepare_migrate
+  prepare_dump_migrate
   for i in ${PREPARE_BEFORE[@]+"${!PREPARE_BEFORE[@]}"}; do
     prepare_before_multiply "${PREPARE_BEFORE[i]}" "$((i + 1))"
   done
   started=$(utc_ms)
   scratch_settings
   scratch_step settings "$started"
-  prepare_fill
-  prepare_search_items
+  if [ -n "$PREPARE_SCRUBBED_ORDER" ]; then
+    copy_id_set
+    prepare_scrub "$private"
+    COPY_SOURCE_RANKING=prepare_source_ranking
+  else
+    prepare_fill
+    prepare_search_items
+  fi
   prepare_drop_meaning_graphs
   prepare_m1_clone "$name" "$part"
   trap prepare_m1_failed USR1
   (
     LOADTEST_DIE_FILE=$RUN_DIR/prepare-m1.failed
     trap prepare_m1_exit EXIT
-    prepare_m1_build
+    prepare_m1_build "$private"
   ) &
   PREPARE_M1_PID=$!
   snapshot=$(copy_snapshot prepare)
@@ -801,7 +813,7 @@ prepare_run() {
   scratch_step fills-after-multiply "$COPY_SEED_FINISH_STARTED" "$COPY_SEED_FINISH_ENDED"
   prepare_seed_finish_steps
   prepare_first_count
-  prepare_m1_join
+  [ -z "$PREPARE_M1_PID" ] || prepare_m1_join
   multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
     die "prepare: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed"
   started=$(utc_ms)
@@ -816,6 +828,63 @@ prepare_run() {
   prepare_ship
   down_run
   RUN_TAKEN=""
+}
+
+prepare_dump_kind() {
+  if state_is '.restore.scrubbed_dump != null'; then
+    [ -n "$DUMP_CLAIM" ] || die "prepare: the restored dump is one of a scrubbed copy, which only --dump-claim takes, so nothing was made of it"
+  else
+    [ -z "$DUMP_CLAIM" ] || die "prepare: --dump-claim holds no dump of a scrubbed copy (its record names no scrubbed_dump), so nothing was made of it"
+  fi
+}
+
+prepare_dump_migrate() {
+  local log=$RUN_DIR/logs/prepare-migrations.log before after what="prepare: the scrubbed copy's migrations"
+  [ -n "$DUMP_CLAIM" ] || {
+    prepare_migrate
+    return 0
+  }
+  sql_pod_up "$what"
+  before=$(prepare_migrations "$log") || {
+    restore_delete
+    die "$what could not be read before the migrate step; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  }
+  prepare_migrate
+  after=$(prepare_migrations "$log") || {
+    restore_delete
+    die "$what could not be read after the migrate step; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  }
+  restore_delete
+  # shellcheck disable=SC2016 # $a and $b are jq variables
+  PREPARE_MIGRATED=$(jq -nc --slurpfile b <(printf '%s\n' "$before") --slurpfile a <(printf '%s\n' "$after") '$a[0] - $b[0]') ||
+    die "$what could not be compared"
+  if [ "$PREPARE_MIGRATED" = '[]' ]; then
+    note "prepare: the migrate step applied nothing to the scrubbed copy"
+  else
+    note "prepare: the migrate step applied to the copy after its scrub: $(jq -r 'map("\(.version) \(.name)") | join(", ")' <<<"$PREPARE_MIGRATED"); loadgen copy refuses it where no list of its names each of them"
+  fi
+}
+
+prepare_migrations() {
+  sql_pod_psql 600 dispatch -c "select coalesce(json_agg(json_build_object('version', version, 'name', name) order by version), '[]'::json) from schema_migrations" 2>>"$1"
+}
+
+# prepare_scrub PRIVATE: the scrub of production's dump on the main copy; the dump of a scrubbed copy has had its own.
+prepare_scrub() {
+  local started tail words
+  PREPARE_SEARCH_BUILD='{"outcome": "none", "line": null, "failures": []}' PREPARE_SEARCH_ITEMS=null
+  [ -z "$DUMP_CLAIM" ] || return 0
+  prepare_search_items
+  copy_guard "prepare: the scrub" ", so nothing was scrubbed; its message is above"
+  copy_image_migration_require dispatch
+  words=$(copy_delete_words) || exit 1
+  public_projects_put
+  tail="-private-projects $1 -out $COPY_DIR -copy-id $COPY_ID ${PUBLIC_PROJECTS_FLAG% }"
+  [ -z "$COPY_TITLE_CHECK_ACCEPT" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
+  started=$(utc_ms)
+  note "prepare: scrubbing the copy $COPY_ID before its clone is made (loadgen copy -scrub-only)"
+  copy_detached prepare-scrub 86400 "the scrub (loadgen copy -scrub-only)" "$(copy_script prepare-scrub dispatch -scrub-only "${tail% }")" "$words"
+  scratch_step scrub "$started"
 }
 
 prepare_disk_check() {
@@ -928,6 +997,7 @@ prepare_fill_resume() {
   local log=$1 stage=${2:-source} backup quoted rc=0
   backup=$(jq -er '.restore | if .kind == "seed" then "seed:" + .seed_dump_sha256
     elif .bucket != null and .dump_prefix != null then "gs://" + .bucket + "/" + .dump_prefix
+    elif .claim != null and .dump_prefix != null then "claim:" + .claim + "/" + .dump_prefix
     else empty end' "$STATE") || {
     restore_delete
     die "prepare: resuming public.meaning_vectors_fill requires the restored dump or seed's recorded backup reference"
@@ -1193,8 +1263,45 @@ prepare_m1_clone() {
   scratch_step clone-m1 "$started"
 }
 
+# prepare_m1_job NAME SECONDS WHAT WHILE SCRIPT: a runner job on the 1x clone, for at most SECONDS and until five
+# minutes before the clone's delete time.
+prepare_m1_job() {
+  local name=$1 what=$3 while=$4 end left bound rc
+  end=$(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s)
+  left=$((end - $(now) - PREPARE_M1_MARGIN_SECONDS))
+  ((left > 0)) ||
+    die "prepare: --m1-life leaves less than five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while $while"
+  bound=$((left < $2 ? left : $2))
+  runner_start "$name" sh -c "$5" sh
+  rc=$(runner_wait "$name" "$bound") || rc=no-exit-status
+  [ "$rc" != 0 ] || return 0
+  if { [ "$rc" = timeout ] && ((bound == left)); } || (($(now) >= end - PREPARE_M1_MARGIN_SECONDS)); then
+    die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while $while"
+  fi
+  die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc; see $RUN_DIR/logs/$name.log"
+}
+
+PREPARE_M1_COPY_DIR=/work/copy-m1
+
+# prepare_m1_multiply PRIVATE DSN: the scrubbed copy's second run on the clone, at multiple 1, and its search fill. Its
+# list of the public projects lies in a directory of its own, since copy_run puts the main copy's anew at the same time.
+prepare_m1_multiply() {
+  local started PUBLIC_PROJECTS_RUNNER=$PREPARE_M1_COPY_DIR/public-projects.json ACCEPT_PRIVATE_POD=$PREPARE_M1_COPY_DIR/accept-private-projects
+  runner_exec mkdir -p "$PREPARE_M1_COPY_DIR" || die "prepare: mkdir $PREPARE_M1_COPY_DIR in the runner failed"
+  public_projects_put
+  started=$(utc_ms)
+  note "prepare: going on with the scrubbed copy $COPY_ID at multiple 1 on the clone $PREPARE_M1 (loadgen copy, then loadgen copy-fills)"
+  prepare_m1_job prepare-m1-multiply 86400 "second run at multiple 1 (loadgen copy)" "its second run still ran" \
+    "$2"$'\n'"$(copy_multiply_script prepare-m1-multiply "-multiple 1" "$1" "$PREPARE_M1_COPY_DIR")"
+  scratch_step multiply-1x "$started"
+  started=$(utc_ms)
+  prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
+    "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR")"
+  scratch_step search-items-1x "$started"
+}
+
 prepare_m1_build() {
-  local started at image="" left bound rc
+  local started at image=""
   at="DSN_HOST=$PREPARE_M1_ADDRESS"$'\n'"DSN_INSTANCE=$PREPARE_M1"
   SCRATCH_STEPS='[]'
   copy_load_state
@@ -1202,27 +1309,26 @@ prepare_m1_build() {
   runner_check "prepare: checking the copy target guard on the 1x clone $PREPARE_M1 in the runner (loadgen copy -check-target)" \
     "prepare: the copy target guard refused the 1x clone $PREPARE_M1" ", so no Dispatch was started on it; its message is above" \
     "$at"$'\n'"$(copy_script "" dispatch -check-target "")"
+  [ -z "$PREPARE_SCRUBBED_ORDER" ] || prepare_m1_multiply "$1" "$at"
   started=$(utc_ms)
   prepare_natsfree_apply "${P}dispatch-m1" "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
   scale_to "${P}dispatch-m1" 1 "$POD_WAIT_SECONDS" "$DEPLOYMENT_LABEL=${P}dispatch-m1" dispatch "$at"
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
-  left=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - $(now) - PREPARE_M1_MARGIN_SECONDS))
-  ((left > 0)) ||
-    die "prepare: --m1-life leaves less than five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while its meaning graphs were still building"
-  bound=$((left < SEED_FINISH_JOB_SECONDS ? left : SEED_FINISH_JOB_SECONDS))
   # shellcheck disable=SC2016
-  runner_start prepare-m1-seed-finish sh -c \
-    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors%s -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$image" "$SEED_FINISH_TIMEOUT")" sh
-  rc=$(runner_wait prepare-m1-seed-finish "$bound") || rc=no-exit-status
-  if [ "$rc" != 0 ]; then
-    if { [ "$rc" = timeout ] && ((bound == left)); } ||
-      (($(now) >= $(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - PREPARE_M1_MARGIN_SECONDS)); then
-      die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while its meaning graphs were still building"
-    fi
-    die "prepare: the 1x clone $PREPARE_M1's meaning graph build ended with $rc; see $RUN_DIR/logs/prepare-m1-seed-finish.log"
+  prepare_m1_job prepare-m1-seed-finish "$SEED_FINISH_JOB_SECONDS" "meaning graph build" "its meaning graphs were still building" \
+    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors%s -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$image" "$SEED_FINISH_TIMEOUT")"
+  if [ -n "$PREPARE_SCRUBBED_ORDER" ]; then
+    scratch_step graph-build-1x "$started"
+    started=$(utc_ms)
+    note "prepare: ranking the source on the clone $PREPARE_M1 through dispatch-m1 (loadgen copy -rank -rank-side clone)"
+    prepare_m1_job prepare-m1-rank 7200 "ranking of the source (loadgen copy -rank)" "it still ranked the source" \
+      "$at"$'\n'"$(copy_script prepare-m1-rank dispatch "-rank -rank-side clone" "-server http://${P}dispatch-m1.$NS.svc:8766 -out $PREPARE_M1_COPY_DIR")"
+    prepare_natsfree_delete "${P}dispatch-m1"
+    scratch_step ranking-1x "$started"
+  else
+    prepare_natsfree_delete "${P}dispatch-m1"
+    scratch_step graph-build-1x "$started"
   fi
-  prepare_natsfree_delete "${P}dispatch-m1"
-  scratch_step graph-build-1x "$started"
   runner_exec mkdir -p "$COPY_DIR" || die "prepare: mkdir $COPY_DIR in the runner failed"
   started=$(utc_ms)
   prepare_hnsw_count "dispatch on the clone $PREPARE_M1" 1 "$COPY_DIR/hnsw-m1.json" "" "$at"
@@ -1255,6 +1361,18 @@ prepare_m1_join() {
   SCRATCH_STEPS=$(jq -c --slurpfile m "$RUN_DIR/prepare-m1-steps.json" '. + $m[0]' <<<"$SCRATCH_STEPS") ||
     die "prepare: reading the 1x reading's step times failed"
   PREPARE_M1=""
+}
+
+# prepare_source_ranking: the clone's ranking of the source, in the main copy's copy.json, where the copy's own is
+# checked against it. No server may rank the main copy's source, since none may start on it before its multiply.
+prepare_source_ranking() {
+  local ranked=$RUN_DIR/copy-m1.json merged=$RUN_DIR/copy-ranked.json
+  prepare_m1_join
+  # shellcheck disable=SC2016 # $m is jq's variable
+  { kube_read exec "$RUNNER_POD" -c runner -- cat "$PREPARE_M1_COPY_DIR/copy.json" >"$ranked" &&
+    kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq --slurpfile m "$ranked" '.largest = $m[0].largest' >"$merged"; } ||
+    die "prepare: taking the source's ranking from the clone's $PREPARE_M1_COPY_DIR/copy.json into $COPY_DIR/copy.json failed"
+  runner_put "$merged" "$COPY_DIR/copy.json"
 }
 
 PREPARE_GRAPHS_SQL="select ic.relname from pg_inherits inh join pg_class pc on pc.oid = inh.inhrelid join pg_index ix on ix.indrelid = pc.oid join pg_class ic on ic.oid = ix.indexrelid join pg_am am on am.oid = ic.relam where inh.inhparent = 'public.meaning_vectors'::regclass and am.amname = 'hnsw' order by 1"
@@ -1647,7 +1765,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson mig "$PREPARE_MIGRATED" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1664,7 +1782,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, migrations_after_scrub: $mig}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
