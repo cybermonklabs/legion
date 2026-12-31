@@ -17,7 +17,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
-import { watchTableChunk } from "./traffic";
+import { expectQueriesSettled, watchApiRequests, watchTableChunk } from "./traffic";
 import { asUser } from "./users";
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
@@ -39,13 +39,16 @@ const model = {
 };
 const modelCommit = createHash("sha1").update(JSON.stringify(model)).digest("hex");
 
-async function seedArchitecture() {
+async function importArchitectureModel(files: Record<string, string> = model): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({ "legion/arch": { contents: "read", files: model, installation_id: 101 } });
+  await seedFakeGithub({ "legion/arch": { contents: "read", files, installation_id: 101 } });
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   const source = await syncArchitectureSource("CORE", "legion/arch");
   expect(source.last_error).toBeNull();
+}
 
+async function seedArchitecture() {
+  await importArchitectureModel();
   const login = await createIssue({ project: "CORE", title: "Web login" });
   const shipped = await createIssue({ project: "CORE", title: "Web shipped" });
   const child = await createIssue({ parent: login.key, project: "CORE", title: "Login child" });
@@ -187,6 +190,226 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
       .toBe("inherit");
     await expect(scope).toContainText("1 unassigned");
     await expect(scope).toContainText("0 not architectural");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): import the model, then follow two dependencies and return at desktop and narrow widths.
+test("Component dependency diagram shows and follows build and runtime arrows", async ({
+  browser,
+}, testInfo) => {
+  await importArchitectureModel({
+    ...model,
+    "web.md": model["web.md"].replace("{api: build}", "{api: build, observability: runtime}"),
+  });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  const page = await context.newPage();
+  const traffic = watchApiRequests(page);
+  const architecture = "/projects/CORE/architecture";
+  const treePath = `/api/v1${architecture}`;
+  const architectureReads = () =>
+    traffic.requests
+      .filter(({ method, path }) => method === "GET" && /\/architecture(?:[-/?]|$)/.test(path))
+      .map(({ path }) => path);
+
+  try {
+    await page.goto(`${architecture}?component=web`);
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    const details = page.getByTestId("component-details");
+    await expect(
+      details.getByRole("heading", { exact: true, level: 2, name: "Web" })
+    ).toBeVisible();
+    const diagram = details.getByRole("figure", { exact: true, name: "Web depends on" });
+    await expect(diagram).toBeVisible();
+    const dependencies = diagram.getByRole("list", { exact: true, name: "Web depends on" });
+    await expect(dependencies, "The dependency list has its accessible name").toBeVisible();
+
+    await expectQueriesSettled(page, traffic, () => expect(diagram).toBeVisible());
+    const openingReads = architectureReads();
+    expect(openingReads, "the page fetches the Architecture tree").toContain(treePath);
+    expect(
+      openingReads.filter((path) => path !== treePath && path !== `${treePath}-sources`),
+      "opening the diagram needs only existing Architecture reads"
+    ).toEqual([]);
+
+    await expect(diagram.getByText("Web", { exact: true })).toBeVisible();
+    const apiLink = diagram.getByRole("link", { exact: true, name: "API" });
+    const runtimeLink = diagram.getByRole("link", { exact: true, name: longTitle });
+    for (const { id, kind, title } of [
+      { id: "api", kind: "build", title: "API" },
+      { id: "observability", kind: "runtime", title: longTitle },
+    ]) {
+      const target = dependencies.getByRole("listitem").filter({
+        has: page.getByRole("link", { exact: true, name: title }),
+      });
+      const link = target.getByRole("link", { exact: true, name: title });
+      const kindLabel = target.getByText(new RegExp(`^${kind}$`, "i"));
+      await expect(link).toHaveAttribute("href", `${architecture}?component=${id}`);
+      await expect(link).toHaveAccessibleDescription(new RegExp(`\\b${kind}\\b`, "i"));
+      await expect(kindLabel).toBeVisible();
+      await expect(kindLabel).toHaveAttribute("id", /\S/);
+      expect((await link.getAttribute("aria-describedby"))?.split(/\s+/)).toContain(
+        await kindLabel.getAttribute("id")
+      );
+
+      const arrow = target.locator('svg[aria-hidden="true"]');
+      await expect(arrow).toBeVisible();
+      const drawing = await arrow.evaluate((svg) => {
+        const minimumSpan = svg.getBoundingClientRect().width / 2;
+        const strokes = Array.from(
+          svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
+        ).filter((shape) => {
+          for (let node: Element | null = shape; node; node = node.parentElement) {
+            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
+          }
+          const style = getComputedStyle(shape);
+          return (
+            style.visibility === "visible" &&
+            style.stroke !== "none" &&
+            Number.parseFloat(style.strokeWidth) > 0 &&
+            Number.parseFloat(style.strokeOpacity) > 0
+          );
+        });
+        const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
+        const target = svg.closest("li")?.querySelector("a");
+        if (!shaft || !target) return null;
+        const end = shaft.getBoundingClientRect();
+        const distance = target.getBoundingClientRect().left - end.right;
+        const pointsTowardTarget =
+          distance >= 0 &&
+          distance < minimumSpan &&
+          strokes.some((shape) => {
+            const transform = shape.getScreenCTM();
+            if (!transform) return false;
+            const length = shape.getTotalLength();
+            const points = Array.from({ length: 25 }, (_, index) =>
+              shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
+            );
+            const center = end.top + end.height / 2;
+            const hasTip = points.some(
+              ({ x, y }) => Math.abs(x - end.right) < 1 && Math.abs(y - center) < 1
+            );
+            const upperWing = points.some(({ x, y }) => x < end.right - 1 && y < center - 1);
+            const lowerWing = points.some(({ x, y }) => x < end.right - 1 && y > center + 1);
+            return hasTip && upperWing && lowerWing;
+          });
+        const style = getComputedStyle(shaft);
+        const width = Number.parseFloat(style.strokeWidth);
+        const hasLongDashes = style.strokeDasharray
+          .split(/[\s,]+/)
+          .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
+        const strokeStyle =
+          style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
+        return { strokeStyle, pointsTowardTarget };
+      });
+      expect(drawing, `${kind} arrow points at ${title} and shows its kind`).toEqual({
+        strokeStyle: kind === "runtime" ? "dashed" : "solid",
+        pointsTowardTarget: true,
+      });
+    }
+
+    await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-1280.png") });
+
+    for (const forcedColors of ["none", "active"] as const) {
+      await page.emulateMedia({ forcedColors });
+      await apiLink.focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(apiLink).not.toBeFocused();
+      const restingIndicator = await apiLink.evaluate((node) => {
+        const { boxShadow, outline } = getComputedStyle(node);
+        return { boxShadow, outline };
+      });
+      await page.keyboard.press("Tab");
+      await expect(apiLink).toBeFocused();
+      await expect
+        .poll(
+          () =>
+            apiLink.evaluate((node, resting) => {
+              const { boxShadow, outline, outlineStyle, outlineWidth } = getComputedStyle(node);
+              return (
+                node.matches(":focus-visible") &&
+                ((boxShadow !== "none" && boxShadow !== resting.boxShadow) ||
+                  (outline !== resting.outline &&
+                    outlineStyle !== "none" &&
+                    parseFloat(outlineWidth) > 0))
+              );
+            }, restingIndicator),
+          `Tab shows the dependency link's focus indicator with forced colors ${forcedColors}`
+        )
+        .toBe(true);
+    }
+    await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-forced-colors.png") });
+    await page.emulateMedia({ forcedColors: "none" });
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(`${architecture}?component=api`);
+    const apiHeading = details.getByRole("heading", { exact: true, level: 2, name: "API" });
+    await expect(apiHeading).toBeFocused();
+    await expect(apiHeading).toBeInViewport();
+    await expect(details.getByText("Nothing", { exact: true })).toBeVisible();
+    await expect(details.getByRole("figure")).toHaveCount(0);
+
+    await page.goBack();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expect(diagram).toBeVisible();
+    await expect(apiLink).toBeFocused();
+    await expect(apiLink).toBeInViewport();
+
+    const webRow = page.locator('[data-component-row="web"]');
+    await webRow.focus();
+    await expect(webRow).toBeFocused();
+    await page.keyboard.press("h");
+    await expect(page).toHaveURL(architecture);
+    await expect(page.locator('[data-component-row="platform"]')).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expect(diagram).toBeVisible();
+    await expect(
+      apiLink,
+      "Back after h keeps the earlier dependency link unfocused"
+    ).not.toBeFocused();
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await expect
+      .poll(
+        () =>
+          runtimeLink.evaluate((link, title) => {
+            const text = document.createRange();
+            const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+            const lines: DOMRect[] = [];
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              if (node.textContent?.replace(/\s+/g, " ").trim() !== title) continue;
+              text.selectNodeContents(node);
+              lines.push(...text.getClientRects());
+            }
+            const { left, right } = link.getBoundingClientRect();
+            const viewport = document.documentElement.clientWidth;
+            return {
+              wraps: new Set(lines.map((line) => line.top)).size > 1,
+              fits:
+                left >= 0 &&
+                right <= viewport + 1 &&
+                document.documentElement.scrollWidth <= viewport + 1 &&
+                lines.every((line) => line.left >= left - 1 && line.right <= right + 1),
+            };
+          }, longTitle),
+        "the full dependency title wraps inside its link and fits the narrow viewport"
+      )
+      .toEqual({ fits: true, wraps: true });
+    await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-390.png") });
+
+    await runtimeLink.click();
+    await expect(page).toHaveURL(`${architecture}?component=observability`);
+    await expect(
+      details.getByRole("heading", { exact: true, level: 2, name: longTitle })
+    ).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expectQueriesSettled(page, traffic, () => expect(diagram).toBeVisible());
+    expect(
+      architectureReads(),
+      "following dependencies and going Back add no Architecture reads"
+    ).toEqual(openingReads);
   } finally {
     await context.close();
   }

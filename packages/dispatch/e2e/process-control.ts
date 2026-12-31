@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { logFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
@@ -83,6 +83,8 @@ export async function deleteProcessRegistration(instance: string): Promise<void>
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     ), upkeep as (
       delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), recording as (
+      delete from server_process_session_recording r using removed where r.instance = removed.instance
     ), forms as (
       delete from server_process_version_forms f using removed where f.instance = removed.instance
     ), barriers as (
@@ -150,7 +152,7 @@ export function processLogLines(
 }
 
 export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return jsonLogFields(line);
+  return logFields(line);
 }
 
 export async function restoreProcesses(): Promise<void> {

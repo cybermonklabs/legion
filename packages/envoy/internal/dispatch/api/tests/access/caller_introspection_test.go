@@ -286,8 +286,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
 			for _, callerCode := range api.CallerCodes() {
-				want := !public || callerCode == api.ServiceTokenOffRouteRefusalForTest.Code
-				if _, exists := codes[callerCode.Name()]; exists != want {
+				_, exists := codes[callerCode.Name()]
+				if want := !public || callerCode == apicode.Unauthorized; exists != want {
 					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}

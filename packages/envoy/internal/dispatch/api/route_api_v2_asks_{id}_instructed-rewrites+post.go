@@ -10,6 +10,8 @@ import (
 
 var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsOverBound, Code: apicode.RewriteInstructionsTooLong}
 
+var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsBodyInvalid, Code: apicode.InvalidJSON}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
@@ -43,6 +45,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, rewriteInstructionsRefusal,
+			instructedRewriteBodyRefusal, rewriteAskIDRefusal,
+			{Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

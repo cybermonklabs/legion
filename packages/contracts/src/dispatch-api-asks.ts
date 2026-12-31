@@ -255,6 +255,8 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  cleared_block_id: z.string().optional(),
+  orphaned_before: z.boolean().optional(),
   under: z.string().optional(),
 }));
 

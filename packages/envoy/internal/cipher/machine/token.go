@@ -131,18 +131,29 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 	}, nil
 }
 
+// CheckTokenLogin checks the signed request before a hold lookup.
+// TokenLogin checks it again when it records the replay marker, after the lookup may have waited.
+func (s *Service) CheckTokenLogin(account ServiceAccount, compactRequest string) error {
+	_, err := s.checkLauncherRequest(compactRequest, time.Now(), tokenLoginCheck(account))
+	return err
+}
+
+func tokenLoginCheck(account ServiceAccount) func(record.RequestObject) error {
+	return func(obj record.RequestObject) error {
+		if obj.Service() != account.Service {
+			return fmt.Errorf("%w: %s logs in as %q, not %q", ErrAccountNotListed, account.Subject, account.Service, obj.Service())
+		}
+		return nil
+	}
+}
+
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
 	issuer, ok := s.Enroll.IssuerURL(account.Issuer)
 	if !ok {
 		return TokenCredential{}, fmt.Errorf("machine: %s's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its credential cannot record its issuer", account.Subject, account.Issuer)
 	}
 	now := time.Now()
-	obj, err := s.verifyLauncherRequest(ctx, compactRequest, now, func(obj record.RequestObject) error {
-		if obj.Service() != account.Service {
-			return fmt.Errorf("%w: %s logs in as %q, not %q", ErrAccountNotListed, account.Subject, account.Service, obj.Service())
-		}
-		return nil
-	})
+	obj, err := s.verifyLauncherRequest(ctx, compactRequest, now, tokenLoginCheck(account))
 	if err != nil {
 		return TokenCredential{}, err
 	}

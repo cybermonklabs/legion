@@ -28,8 +28,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  (&server{Server: s}).listEventPagesV2,
 		Resource: "pages", Kind: core.KindReportForAPI,
-		Query:    eventPagesV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: eventPagesV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.PositionRefusal},
+		Query: eventPagesV2Query{},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: eventPagesV2{}},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.PositionRefusal,
+			{Condition: apicode.EventPagesIssuesInvalid, Code: apicode.InvalidQuery},
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

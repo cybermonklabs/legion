@@ -229,7 +229,7 @@ func requireCommandBarGrantRefusal(t *testing.T, client agentwire.Client, call a
 	t.Helper()
 	answer, err := client.Call(t.Context(), call)
 	var refusal *agentwire.Error
-	if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != reason ||
+	if !errors.As(err, &refusal) || refusal.Code != "GRANT_ENDED" || refusal.Reason != reason ||
 		refusal.Message != message || answer.Status != 0 || len(answer.Body) != 0 {
 		t.Fatalf("worker call: HTTP %d %s, %v; want no payload and GRANT_ENDED/%s: %s", answer.Status, answer.Body, err, reason, message)
 	}

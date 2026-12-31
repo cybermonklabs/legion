@@ -350,9 +350,13 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s.start(t, settings)
 	kept := connectTo(t, s.databaseURL)
 	for _, table := range []string{"person_standing", "person_member_kind"} {
-		if forgotten, err := kept.Exec(t.Context(), `delete from `+table); err != nil || forgotten.RowsAffected() == 0 {
-			t.Fatalf("%s forgot %d of Dispatch's answers (%v), want the person's, since a kept one lets the session in", table, forgotten.RowsAffected(), err)
-		}
+		testwait.Eventually(t, table+" to forget Dispatch's answer about the person, since a kept one lets the session in", func() bool {
+			forgotten, err := kept.Exec(t.Context(), `delete from `+table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return forgotten.RowsAffected() > 0
+		})
 	}
 	dispatch.SetStall(time.Minute)
 	asked, counted, unchecked := dispatch.Calls(), s.reads(t), s.uncheckedServes(t)

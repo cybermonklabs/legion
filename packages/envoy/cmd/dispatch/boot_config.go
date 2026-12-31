@@ -26,6 +26,7 @@ type bootConfig struct {
 	EnvoyURL                      string
 	NATSDisabled                  bool
 	NATSCredential                natscred.Credential
+	NATSSeedRead                  bool
 	NATSReplicas                  int
 	MachineID                     string
 	SettleDelay                   time.Duration
@@ -99,7 +100,6 @@ type bootConfig struct {
 	PprofAddr                string
 	WebDist                  string
 	RUM                      *routes.RUMConfig
-	APIV1End                 time.Time
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -240,11 +241,16 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name            string
-		signsOut        bool
+		ends            func(*memorySessionStore, *memoryPeopleStore) error
 		status, forward int
 	}{
-		{"signed in", false, http.StatusAccepted, 1},
-		{"signed out", true, http.StatusUnauthorized, 0},
+		{"signed in", nil, http.StatusAccepted, 1},
+		{"signed out", func(sessions *memorySessionStore, _ *memoryPeopleStore) error {
+			return sessions.RevokeSessions(context.Background(), testRUMPerson)
+		}, http.StatusUnauthorized, 0},
+		{"membership ended", func(_ *memorySessionStore, people *memoryPeopleStore) error {
+			return people.End(context.Background(), testRUMPerson)
+		}, http.StatusUnauthorized, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -255,9 +261,13 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 			}))
 			t.Cleanup(capture.Close)
 			sessions := &memorySessionStore{generations: map[string]int64{testRUMPerson: 0}}
+			people := newMemoryPeople()
+			if err := people.SignIn(t.Context(), testRUMPerson, "refresh-token", ""); err != nil {
+				t.Fatal(err)
+			}
 			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 				options.Sessions = sessions
-				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: &identity.Membership{People: people}}
 				options.RUM = rumFixtureConfig(t, capture)
 				options.ServerURL = testRUMDispatchOrigin
 			})
@@ -266,8 +276,8 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), io.MultiReader(strings.NewReader(`{"type":"view"`), meanwhile(func() {
-				if row.signsOut {
-					if err := sessions.RevokeSessions(context.Background(), testRUMPerson); err != nil {
+				if row.ends != nil {
+					if err := row.ends(sessions, people); err != nil {
 						t.Error(err)
 					}
 				}
@@ -278,6 +288,9 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			if response.Code != row.status || int(calls.Load()) != row.forward {
 				t.Errorf("the forward: %d %s and %d requests at the intake, want %d and %d", response.Code, response.Body, calls.Load(), row.status, row.forward)
+			}
+			if named := response.Header().Values(callerheadertest.Header); (len(named) == 0) != (row.ends != nil) {
+				t.Errorf("the forward's answer names the caller %v, want one only while the sign-in lives", named)
 			}
 		})
 	}

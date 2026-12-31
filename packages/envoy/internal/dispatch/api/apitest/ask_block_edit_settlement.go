@@ -69,15 +69,14 @@ func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 		if event.Type == "" {
 			t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
 		}
-		if event.Type != "artifact.version" {
+		if event.Type != model.ArtifactVersion.Type() {
 			continue
 		}
-		payload, isMap := event.Payload.(map[string]any)
-		version, isVersion := payload["version"].(model.Version)
-		if !isMap || !isVersion {
-			t.Fatalf("artifact.version payload = %#v, want the map ArtifactVersionEventPayload builds", event.Payload)
+		payload, err := model.ArtifactVersion.Payload(event)
+		if err != nil {
+			t.Fatalf("read the published version: %v", err)
 		}
-		if payload["artifact_id"] == artifactID && version.Number == number {
+		if payload.ArtifactID == artifactID && payload.Version.Number == number {
 			return
 		}
 	}

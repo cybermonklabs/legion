@@ -220,9 +220,10 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
 	}
-	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, session.ErrWriteConflict.Error()) {
-		t.Fatalf("the refusal reads %q, want it to open with %q and name the write conflict (%q)",
-			refusal.Error, busUnansweredPrefix+": ", session.ErrWriteConflict)
+	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, session.ErrWriteConflict.Error()) ||
+		refusal.Code != listenerwire.CodeStoreConflict {
+		t.Fatalf("the refusal reads %q with code %q, want it to open with %q, name the write conflict (%q) and carry the code %s",
+			refusal.Error, refusal.Code, busUnansweredPrefix+": ", session.ErrWriteConflict, listenerwire.CodeStoreConflict)
 	}
 	sessionKV, err := observer.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
@@ -242,16 +243,17 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()
-	busOutage := func(t *testing.T, recorder *httptest.ResponseRecorder, says string) string {
+	busOutage := func(t *testing.T, recorder *httptest.ResponseRecorder, says, code string) string {
 		t.Helper()
 		var answer listenerwire.APIError
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
 		}
 		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-			!strings.HasPrefix(answer.Error, busUnansweredPrefix+": ") || !strings.Contains(answer.Error, says) {
-			t.Fatalf("status %d, Retry-After %q, error %q; want 503, Retry-After 1 and an error that opens with %q and says %q",
-				recorder.Code, recorder.Header().Get("Retry-After"), answer.Error, busUnansweredPrefix+": ", says)
+			!strings.HasPrefix(answer.Error, busUnansweredPrefix+": ") || !strings.Contains(answer.Error, says) ||
+			answer.Code != code {
+			t.Fatalf("status %d, Retry-After %q, error %q, code %q; want 503, Retry-After 1, an error that opens with %q and says %q, and the code %s",
+				recorder.Code, recorder.Header().Get("Retry-After"), answer.Error, answer.Code, busUnansweredPrefix+": ", says, code)
 		}
 		return answer.Error
 	}
@@ -269,7 +271,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		onStillClock(d, clocktest.New(time.Now()))
 		busOutage(t, post(subscribeHandler(d, "test-machine", logger), "/v1/interests/subscribe",
 			`{"session_id":"ses_raced","topics":["notifications.team.example"],"dir":"/work","delivery":{"consumer":true,"epoch":"e"}}`),
-			session.ErrWriteConflict.Error())
+			session.ErrWriteConflict.Error(), listenerwire.CodeStoreConflict)
 	})
 	t.Run("unsubscribe/ErrInterestTopicsNotRemoved", func(t *testing.T) {
 		_, d := trailingListeners(t)
@@ -281,13 +283,13 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		routes := http.NewServeMux()
 		registerV1Routes(routes, d, "test-machine", logger)
 		busOutage(t, post(routes, "/v1/interests/unsubscribe", `{"session_id":"ses_raced","topics":["notifications.team.leaving"]}`),
-			store.ErrInterestTopicsNotRemoved.Error())
+			store.ErrInterestTopicsNotRemoved.Error(), listenerwire.CodeStoreConflict)
 	})
 	t.Run("writeBusUnavailable/ErrWriteConflict", func(t *testing.T) {
 		err := fmt.Errorf("refresh role claimant registration: %w: session ses_raced", session.ErrWriteConflict)
 		recorder := httptest.NewRecorder()
 		writeBusUnavailable(recorder, err)
-		if got, want := busOutage(t, recorder, session.ErrWriteConflict.Error()), busUnansweredPrefix+": "+err.Error(); got != want {
+		if got, want := busOutage(t, recorder, session.ErrWriteConflict.Error(), listenerwire.CodeStoreConflict), busUnansweredPrefix+": "+err.Error(); got != want {
 			t.Fatalf("writeBusUnavailable's error = %q, want its own message %q, the prefix said once", got, want)
 		}
 	})
