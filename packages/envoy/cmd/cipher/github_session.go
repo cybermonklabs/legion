@@ -97,6 +97,9 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	}()
 	startup, endStartup := context.WithTimeout(ctx, 20*time.Second)
 	defer endStartup()
+	if sessionRefused("agent-secrets "+githubSessionForm, stderr) {
+		return 1
+	}
 	base := brokerBaseURL()
 	if base.Empty() {
 		report(errors.New("AGENT_SECRETS_URL must name the session's broker"))

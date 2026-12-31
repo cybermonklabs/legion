@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-var noSessionEnv = []string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
+var noSessionEnv = []string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=", "DISPATCH_SESSION_ID=", "AGENT_SESSION_OMP_ID=", "ENVOY_AGENT_SOCKET="}
 
 // If this test fails because it is brittle, delete it.
 func TestTargetIsSentAsLocations(t *testing.T) {

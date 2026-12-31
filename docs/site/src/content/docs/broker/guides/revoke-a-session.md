@@ -73,7 +73,11 @@ away, so unlike approving a secret request it needs no sign-in to the broker.)
 From your own shell on a logged-in machine, `agent-secrets grant list` lists the same grants as Dispatch's **Live grants**.
 `agent-secrets grant revoke` ends a grant as **Revoke** does, including withholding an automatic grant.
 The helper signs these operator calls with the machine's credential, and refuses them to a process inside a registered session's process tree.
-`grant revoke` takes the same route as `agent-secrets revoke` when a launcher key or the helper identifies a session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty.
+`grant revoke` takes the same route as `agent-secrets revoke` when a launcher key or the helper identifies a session, or when `agent-secrets` names a session of its own.
+With `ENVOY_AGENT_SOCKET` set, that session is the one the socket's `GET /session` answers.
+Otherwise `agent-secrets` names one only under an agent harness (Oh My Pi, Claude Code or Codex) that is an ancestor of the process: the first variable that holds a session id (a UUID) among `ENVOY_SESSION_ID`, that harness's own (`OMP_SESSION_ID`; `CLAUDE_CODE_SESSION_ID`; `AGENT_SESSION_OMP_ID`, then `CODEX_THREAD_ID`) and `DISPATCH_SESSION_ID`.
+Where the process tree cannot be read, it takes the first of all those variables that holds a session id, every harness's in the order above.
+Outside a harness it names none, whatever those variables hold.
 That route requires the grant's enrollment and, when known, its session.
 The helper's operator check covers only the registered process tree.
 A process that leaves the tree can pass it, and any process running as your user can stop the helper.

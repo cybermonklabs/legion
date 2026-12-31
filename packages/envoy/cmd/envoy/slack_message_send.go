@@ -1,0 +1,29 @@
+package main
+
+import (
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
+)
+
+func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
+	cmd := &cobra.Command{Use: "send", Short: "Post a message to a Slack channel or thread.", RunE: runSlackMessageSend}
+	clikit.AddOutputFlags(cmd)
+	messageFlags(cmd)
+	cmd.Flags().String("channel", "", "Slack channel ID")
+	cmd.Flags().String("thread", "", "Timestamp of the Slack message to reply to")
+	_ = cmd.MarkFlagRequired("channel")
+	cmd.Args = slackArgs
+	parent.AddCommand(cmd)
+	program.Declare(cmd, clikit.Declaration{
+		Kind: clikit.Composite, Source: "local",
+		Description: "Post to the named Slack channel. Give --thread to reply to a message there. This does not publish to an Envoy topic. Use topic publish for Envoy subscriptions.",
+		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
+		Output:      "The channel and timestamp of the posted Slack message.",
+		Fields:      []string{"channel", "ts", "thread_ts"},
+		Errors:      "The credential was unavailable or Slack refused the post, or transport failed.",
+		Authority:   "Uses the broker secret named by SLACK_POST_SECRET_NAME with permission to post to the channel.",
+		Examples:    []clikit.Example{{Command: "envoy slack message send --channel C01234567 --message-file -", Class: "fake"}},
+		Marks:       clikit.Marks{Writes: true, Idempotent: false},
+		Flags:       messageFlagDetails(),
+	})
+}

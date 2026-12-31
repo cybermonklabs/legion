@@ -77,12 +77,6 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 	return max(sessions.LastSeen(sessionID), known.LastSeen)
 }
 
-type roleSetResponse struct {
-	store.Interest
-	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-}
-
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
 
 func hasCapability(capabilities []string, value string) bool {
@@ -1461,6 +1455,19 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeSessionsQueryRefusal(w, err)
 			return
 		}
+		page, tokenRefusal := sessionsPageOf(query)
+		if tokenRefusal != nil {
+			writeJSON(w, http.StatusBadRequest, *tokenRefusal)
+			return
+		}
+		if page.paged() {
+			waited, cancelWait := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(sessionsPageCatchUp))
+			caught := page.awaitCopy(waited, w, sessions)
+			cancelWait()
+			if !caught {
+				return
+			}
+		}
 		list := sessions.List
 		readRoles := registry.RolesBySession
 		if query.IDs != nil {
@@ -1482,22 +1489,20 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
+		if page.paged() && page.first {
+			page.horizon = sessions.CopyHorizon()
+		}
 		held, err := readRoles()
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return
 		}
-		room := len(entries)
-		if query.Limit > 0 {
-			room = min(room, query.Limit)
-		}
-		result := make([]listenerwire.SessionInfo, 0, room)
-		matched := 0
+		result := make([]listenerwire.SessionInfo, 0, page.capacity(len(entries)))
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
-		for _, entry := range entries {
-			if !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
+		for _, entry := range page.rest(entries) {
+			if !page.selects(entry) {
 				continue
 			}
 			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
@@ -1516,6 +1521,12 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			if !shown {
 				continue
 			}
+			if !page.holds(entry) {
+				if page.full() {
+					break
+				}
+				continue
+			}
 			roles, err := hold.roles(scope.roles(held[entry.SessionID]))
 			if err != nil {
 				privateProjectsUnknownRefusal().write(w)
@@ -1526,17 +1537,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if !sessionSelected(query, entry) {
-				continue
-			}
-			matched++
-			if query.Limit == 0 || matched <= query.Limit {
-				result = append(result, info)
-			}
+			result = append(result, info)
 		}
-		if query.Limit > 0 {
-			w.Header().Set(listenerwire.SessionsTotalHeader, strconv.Itoa(matched))
-		}
+		page.writeHeader(w, r)
 		writeJSON(w, http.StatusOK, result)
 	}
 }
@@ -2505,7 +2508,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			item.Topics = shownTopics
-			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
+			answer := listenerwire.RoleSetResponse{Interest: item.Wire(), HolderEpoch: granted.HolderEpoch()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
