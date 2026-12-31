@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -132,6 +133,7 @@ type serverChangeSoak struct {
 	consumerMissingBeforeRegistration bool
 
 	mu               sync.Mutex
+	reconnectWait    *soakReconnectWait
 	messages         []*soakMessage
 	frames           []soakFrame
 	holdNext         chan soakFrame
@@ -146,6 +148,11 @@ type serverChangeSoak struct {
 		at        time.Time
 		connected bool
 	}
+}
+
+type soakReconnectWait struct {
+	waiting chan struct{}
+	resume  chan struct{}
 }
 
 type serverChangeRun struct {
@@ -279,6 +286,7 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 		natsgo.Timeout(time.Second),
 		natsgo.MaxReconnects(-1),
 		natsgo.ReconnectWait(serverChangeReconnectWait),
+		natsgo.CustomReconnectDelay(s.waitBeforeReconnect),
 		natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { s.onDrop(time.Now()) }),
 		natsgo.ReconnectHandler(func(c *natsgo.Conn) { s.onReconnect(time.Now(), c.ConnectedServerName()) }),
 	)
@@ -426,6 +434,21 @@ func (s *serverChangeSoak) record(envelope contracts.Envelope, subject, reply st
 	}
 	s.frames = append(s.frames, frame)
 	return len(s.frames) - 1, s.heldFrame != nil && s.heldFrame.kind == kind && s.heldFrame.number == number
+}
+
+func (s *serverChangeSoak) waitBeforeReconnect(_ int) time.Duration {
+	s.mu.Lock()
+	wait := s.reconnectWait
+	s.reconnectWait = nil
+	s.mu.Unlock()
+	if wait != nil {
+		close(wait.waiting)
+		select {
+		case <-wait.resume:
+		case <-s.stopped:
+		}
+	}
+	return serverChangeReconnectWait + rand.N(natsgo.DefaultReconnectJitter)
 }
 
 func (s *serverChangeSoak) onDrop(at time.Time) {
@@ -627,7 +650,7 @@ func (s *serverChangeSoak) storedUnseenSince(from time.Time) *soakMessage {
 	return nil
 }
 
-func (s *serverChangeSoak) registerAgain() {
+func (s *serverChangeSoak) registerAgain(accepted chan<- struct{}) {
 	for {
 		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout, nil)
 		if err == nil && status == http.StatusOK {
@@ -636,6 +659,7 @@ func (s *serverChangeSoak) registerAgain() {
 			s.registeredAgain.at = answeredAt
 			s.registeredAgain.connected = connected
 			s.mu.Unlock()
+			close(accepted)
 			return
 		}
 		s.mu.Lock()
@@ -767,12 +791,14 @@ func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int, afterR
 			replicated.Sub(from).Round(time.Millisecond), settlingFrom.Sub(replicated).Round(time.Millisecond))
 	}
 	time.Sleep(time.Until(from.Add(serverChangeQuiet)))
+	settleStarted := time.Now()
 	// Wait once for the preceding sends. The final assertion still checks all sends.
 	s.awaitReceived(t, settlingFrom, settledThrough, end)
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore
 	s.quiet = append(s.quiet, [2]time.Time{from, to})
+	ordinal := len(s.quiet)
 	var window []*soakMessage
 	for _, message := range s.messages {
 		if message.writtenBetween(from, to) {
@@ -791,11 +817,14 @@ func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int, afterR
 			t.Fatalf("the %s message %d of a quiet window was still unanswered past envoy-client's two attempts", serverChangeKinds[message.kind].name, message.number)
 		}
 	}
+	t.Logf("quiet window %d lasted %s, settled the preceding sends in %s and waited %s for HTTP completion",
+		ordinal, to.Sub(from).Round(time.Millisecond), to.Sub(settleStarted).Round(time.Millisecond), time.Since(to).Round(time.Millisecond))
 	return end
 }
 
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
 	t.Helper()
+	started := time.Now()
 	s.cluster.AwaitReady(t)
 	kind := "kill"
 	if lameDuck {
@@ -813,9 +842,18 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	if registersAgain {
 		held = s.holdFrameBeforeDrop(t)
 	}
-	for _, gate := range s.gates {
-		gate.Close()
+	wait := &soakReconnectWait{waiting: make(chan struct{}), resume: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(wait.resume) })
+	defer resume()
+	s.mu.Lock()
+	s.reconnectWait = wait
+	s.mu.Unlock()
+	for i, gate := range s.gates {
+		if i != member {
+			gate.Close()
+		}
 	}
+	s.gates[member].Close()
 	disrupted := make(chan error, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -840,22 +878,47 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
 	}
+	var accepted chan struct{}
 	if registersAgain {
 		if held != nil && !held.at.Before(dropped) {
 			t.Fatalf("the frame at stream sequence %d arrived at %s, want it received before the stand-in dropped at %s", held.sequence, held.at, dropped)
 		}
 		s.awaitUnacknowledged(t, dropped, held)
 		t.Logf("the session registers again %s after its connection dropped", time.Since(dropped).Round(time.Millisecond))
-		go s.registerAgain()
+		accepted = make(chan struct{})
+		go s.registerAgain(accepted)
 	}
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
-	for _, gate := range s.gates {
-		gate.Open()
+	gatesReady := time.NewTimer(serverChangeRecovery)
+	defer gatesReady.Stop()
+	select {
+	case <-wait.waiting:
+	case <-gatesReady.C:
+		t.Fatalf("the stand-in did not reach its reconnect wait with all gates closed after the %s of %s", kind, target)
 	}
+	if accepted != nil {
+		select {
+		case <-accepted:
+		case <-gatesReady.C:
+			t.Fatal("the listener did not accept the re-registration while the stand-in was disconnected")
+		}
+	}
+	for i, gate := range s.gates {
+		if i != member {
+			gate.Open()
+		}
+	}
+	opened := time.Now()
+	reconnect := time.NewTimer(serverChangeRecovery)
+	defer reconnect.Stop()
+	if err := s.standIn.ForceReconnect(); err != nil {
+		t.Fatalf("wake the stand-in's reconnect after the %s of %s: %v", kind, target, err)
+	}
+	resume()
 	var after string
 	select {
 	case after = <-s.reconnected:
-	case <-time.After(serverChangeRecovery):
+	case <-reconnect.C:
 		t.Fatalf("the stand-in did not reconnect within %s of its gates opening after the %s of %s", serverChangeRecovery, kind, target)
 	}
 	select {
@@ -866,7 +929,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
 	}
+	stopped := time.Now()
 	server.Start(t)
+	s.gates[member].Open()
+	restarted := time.Now()
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{
@@ -880,6 +946,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	}
 	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
 		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
+	t.Logf("move phases for the %s of %s: before drop %s, gates open after %s, reconnect after open %s, wait for old server %s, restart %s",
+		kind, target, dropped.Sub(started).Round(time.Millisecond), opened.Sub(dropped).Round(time.Millisecond),
+		outage.reconnected.Sub(opened).Round(time.Millisecond), stopped.Sub(outage.reconnected).Round(time.Millisecond),
+		restarted.Sub(stopped).Round(time.Millisecond))
 }
 
 func drain[T any](signal chan T) {
@@ -1003,8 +1073,11 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	}
 
 	kinds := map[string]int{}
-	for _, disruption := range disruptions {
+	for move, disruption := range disruptions {
 		kinds[disruption.kind]++
+		if elapsed := disruption.outage.reconnected.Sub(disruption.outage.dropped); elapsed < serverChangeGateWindow {
+			t.Errorf("assertion 3 (the run did what it claims): outage %d lasted %s, want at least %s", move+1, elapsed, serverChangeGateWindow)
+		}
 		if disruption.outage.server == "" || disruption.outage.server == disruption.target {
 			t.Errorf("assertion 3 (the run did what it claims): after the %s of %s the stand-in reconnected to %q, not another server", disruption.kind, disruption.target, disruption.outage.server)
 		}
