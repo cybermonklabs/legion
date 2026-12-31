@@ -309,4 +309,43 @@ check "names main-cache.yaml's step" "$(contains "$out" \
   "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test reads BUILD_SERVICE without env.LEGION_BASE_SIGNS_IN != 'false'")"
 check "names no other step" "$(is "$(grep -c '^::error::' <<< "$out")" 2)"
 
+echo "case: only the fork-exclusive steps and the host route guard may differ"
+guard="        if: env.LEGION_FORK_PR != 'true'"
+fork_name="Build inside the fixture sandbox"
+fork_step="      - name: $fork_name
+        id: fork-command
+        if: env.LEGION_FORK_PR == 'true'
+        run: echo sandbox"
+disk_step="      - name: Free disk space
+        run: echo free disk"
+guarded=$(sed "/^      - /a\\$guard" <<< "$ci_steps")
+for name in host-unguarded fork-unguarded changed-disk valid; do
+  case "$name" in
+    host-unguarded) ci_route=$(steps "${guarded/"$guard"/}" "$fork_step") ;;
+    fork-unguarded) ci_route=$(steps "$guarded" "${fork_step/==/!=}") ;;
+    changed-disk) ci_route=$(steps "$guarded" "$fork_step" "${disk_step/free disk/changed disk}") ;;
+    valid) ci_route=$(steps "$guarded" "$fork_step" "$disk_step") ;;
+  esac
+  root=$(pair "$name" "$ci_route" "$(steps "$cache_steps" "$disk_step")")
+  route="    env:
+      LEGION_FORK_PR: \${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}"
+  sed -i "/^    steps:$/i\\${route//$'\n'/\\n}" "$root/.github/workflows/ci.yaml"
+  run_check "$root"
+  case "$name" in
+    host-unguarded)
+      check "$name exits 1" "$(is "$status" 1)"
+      check "$name identifies the step" "$(contains "$out" "Find the comparison base")"
+      ;;
+    fork-unguarded)
+      check "$name exits 1" "$(is "$status" 1)"
+      check "$name identifies the step" "$(contains "$out" "$fork_name")"
+      ;;
+    changed-disk)
+      check "$name exits 1" "$(is "$status" 1)"
+      check "$name identifies the step" "$(contains "$out" "Free disk space")"
+      ;;
+    valid) check "$name passes" "$(is "$status" 0)" ;;
+  esac
+done
+
 summary "check-ci-workflow-steps.sh"

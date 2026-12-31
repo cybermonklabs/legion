@@ -349,10 +349,6 @@ class PackagePartsStepTest(BuildAndTestStep):
         first = steps[0]
         self.assertEqual("Check package job results", first["name"])
         self.assertEqual(".", first["working-directory"])
-        self.assertEqual("always() && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
-        for step in steps[1:]:
-            if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
-                self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
         outcomes = ("success", "skipped", "failure", "cancelled", "")
         for one_job in ("", "false", "true"):
             for plan in outcomes:

@@ -2,8 +2,7 @@
 # select finds the comparison base and the affected targets once. Each main-cache job builds and tests
 # the part of them that .github/scripts/main-cache-parts.py gives it, since one machine cannot hold the
 # graph of every target. A part that fails, stops or never starts fails the run.
-# Together the two jobs run ci.yaml's ci steps: //:check_ci_workflow_steps holds each step equal to
-# ci's, since a YAML anchor cannot reach another file.
+# The two jobs run ci.yaml's native steps. //:check_ci_workflow_steps compares those steps across both files.
 name: Main cache
 
 on:
@@ -239,52 +238,7 @@ jobs:
 
       - name: Use the pull request build toolchain
         if: *pull-request
-        run: |
-          set -euo pipefail
-          # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
-          # the pinned bytes against the release publisher before inventory reads the new graph.
-          source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
-          reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
-          target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
-          binary=$target_bazel
-          export PYTHONSAFEPATH=1
-          if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
-             ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
-            export CI_TOOLS_MANIFEST="$PWD/.github/ci-tools.yaml"
-            case "$(uname -m)" in
-              x86_64) row=bazel; machine=x86_64 ;;
-              aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
-              *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;
-            esac
-            version=$(ci_tools_field "$row" version)
-            if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ]]; then
-              echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'
-              exit 1
-            fi
-            digest=$(ci_tools_digest "$row")
-            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-            binary="$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel"
-            mkdir -p "$(dirname "$binary")"
-            if [[ "$version" != "$USE_BAZEL_VERSION" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
-              asset="bazel-$version-linux-$machine"
-              release="$(curl --fail --silent --show-error --location --max-time 30 \
-                "https://releases.bazel.build/$version/release/$asset.sha256")"
-              if [[ "${release%%[[:space:]]*}" != "$digest" ]]; then
-                echo '::error::The proposed Bazel checksum does not match the official release.'
-                exit 1
-              fi
-              ci_tools_fetch "$row" "$binary"
-              chmod +x "$binary"
-            fi
-            [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
-          fi
-          [[ -x "$target_bazel" && -x "$binary" ]]
-          printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
-          head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
-          target_go=$(bash "$reader/go-version.sh")
-          if [[ "$head_go" != "$target_go" ]]; then
-            printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
-          fi
+        run: exec bash -e .github/scripts/ci-steps/use-pr-build-toolchain.sh
 
       - &stage-base
         name: Stage the base files used by sandboxed tests
@@ -657,7 +611,7 @@ jobs:
           # sends its actions there; only those that need this runner run here (bazel/remote/README.md), and
           # Bazel downloads only test reports and the inputs of those actions. The disk the runner starts with
           # holds that.
-          if [[ ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
+          if [[ ${LEGION_FORK_PR:-} != true && ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
             echo 'Build service: Build and test sends its actions to the build service, so this step deletes nothing.'
           else
             # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
@@ -818,6 +772,7 @@ jobs:
             unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             bazel() { ci_bazel_run "$@"; }
           else
+            [[ -z ${LEGION_FORK_PHASE:-} ]] || exit 1
             unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             mkdir -p "$BEP_DIR"
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
@@ -909,13 +864,23 @@ jobs:
             phases=(test-build test build)
             keep_going=0
           fi
+          test_build_sizes=small
+          case ${LEGION_FORK_PHASE:-} in
+            '') ;;
+            test-build|test|build)
+              phases=("$LEGION_FORK_PHASE")
+              test_build_sizes=$test_sizes
+              keep_going=0
+              ;;
+            *) exit 2 ;;
+          esac
           if [[ -n $collect_parts ]]; then phases=(); fi
           result=0
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --test_size_filters="$test_build_sizes" --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
               if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
@@ -950,7 +915,7 @@ jobs:
               echo "::error::The first build of the small tests failed (exit $status). CI will try the selected tests in the remaining time." >&2
             fi
           done
-          if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+          if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} && ${LEGION_FORK_PHASE:-} != test-build ]]; then
             check_results() {
               python3 -I .github/scripts/ci-package-results.py "$1" "$2" "$3"
             }

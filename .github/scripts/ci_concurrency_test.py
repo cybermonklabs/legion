@@ -409,8 +409,9 @@ class Repository:
 
     def pull_request(self, action, number, head, before=None, conflict=False, target_first=False, draft=False):
         """Deliver one pull request event; return {workflow file: run id} of the runs it starts."""
-        event = {"action": action, "number": number,
-                 "pull_request": {"number": number, "draft": draft, "head": {"sha": head, "ref": f"pr-{number}"}}}
+        repository = "cybermonklabs/legion"
+        event = {"action": action, "number": number, "pull_request": {
+            "number": number, "draft": draft, "head": {"sha": head, "ref": f"pr-{number}", "repo": {"full_name": repository}}}}
         if before:
             event.update(before=before, after=head)
         names = ["pull_request_target", "pull_request"] if target_first else ["pull_request", "pull_request_target"]
@@ -421,6 +422,7 @@ class Repository:
             for name, workflow in sorted(self.workflows.items()):
                 if triggered(workflow, {"name": event_name, "action": action}):
                     started[name] = self.start(name, {"event_name": event_name, "event": event,
+                                                      "repository": repository,
                                                       "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"})
         return started
 
@@ -854,7 +856,7 @@ class QueueHopTest(unittest.TestCase):
         # (context, prepare-packages runs, ci runs all required tests itself)
         cases = {
             "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
-            "a fork": (self.context("someone/legion", "someone"), True, False),
+            "a fork": (self.context("someone/legion", "someone"), False, False),
             "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
             "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),
             "a merge bot staging push": (self.context(self.REPOSITORY, "agent", event="push"), False, False),
@@ -863,6 +865,158 @@ class QueueHopTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
                 self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
+
+
+class ForkCiRoutingTest(unittest.TestCase):
+    repository = "example/legion"
+    base_sha = "a" * 40
+    merge_sha = "b" * 40
+
+    def context(self, repository, *, draft=False, selection=None):
+        event = {
+            "action": "opened",
+            "pull_request": {
+                "draft": draft,
+                "labels": [{"name": "full-ci"}],
+                "user": {"login": "contributor"},
+                "base": {"sha": self.base_sha},
+                "head": {"repo": {"full_name": repository}, "ref": "feature"},
+            },
+        }
+        return {
+            "github": {
+                "event": event,
+                "event_name": "pull_request",
+                "repository": self.repository,
+                "run_id": "12",
+                "run_attempt": "1",
+                "sha": self.merge_sha,
+            },
+            "inputs": {"selection": selection} if selection else {},
+        }
+
+    def active_steps(self, job, context):
+        env = {name: text(interpolate(value, context)) for name, value in job["env"].items()}
+        context = dict(context, env=env)
+        for step in job["steps"]:
+            if set(step) == {"wait"}:
+                continue
+            condition = step.get("if", "true").strip().removeprefix("${{").removesuffix("}}")
+            expression = Expression(condition, context)
+            has_status = any(kind == "name" and value in STATUS_FUNCTIONS for kind, value in expression.tokens)
+            state = context.get("status")
+            if state is not None and not has_status and not status("success", state):
+                continue
+            if truthy(expression.evaluate()):
+                yield step
+
+    def test_required_fork_run_prepares_disk_and_executes_only_guest_work(self):
+        workflow = load("ci.yaml")
+        self.assertTrue(triggered(workflow, {"name": "pull_request", "action": "opened"}))
+        context = self.context("fork/legion")
+        _, started, checks = groups(workflow, context, {})
+        self.assertEqual(["ci"], checks, f"fork started workflow jobs {started}")
+        self.assertEqual(["ci"], started)
+        job = workflow["jobs"]["ci"]
+        steps = list(self.active_steps(job, context))
+        self.assertTrue(steps)
+        disk, = (step for step in steps if step.get("id") == "free-disk")
+        fork_steps = [step for step in steps if step is not disk]
+        self.assertTrue(all(step.get("id", "").startswith("fork-") for step in fork_steps), steps)
+        checkout, = (step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(self.base_sha, interpolate(checkout["with"]["ref"], context))
+        prepare, = (step for step in fork_steps if step.get("run", "").endswith(" prepare"))
+        execute, = (step for step in fork_steps if step.get("run", "").endswith(" build-and-test"))
+        key = "LEGION_FORK_SELECTION"
+        self.assertEqual(interpolate(prepare["env"][key], context), interpolate(execute["env"][key], context))
+        native, = (step for step in job["steps"] if step.get("name") == "Build and test")
+        self.assertEqual(native["timeout-minutes"], execute["timeout-minutes"])
+        self.assertEqual(execute["timeout-minutes"], execute["env"]["LEGION_FORK_TIMEOUT_MINUTES"])
+        wait, = (step for step in job["steps"] if step.get("wait") == disk["id"])
+        self.assertLess(job["steps"].index(disk), job["steps"].index(wait))
+        self.assertLess(job["steps"].index(wait), job["steps"].index(prepare))
+
+    def test_the_fork_report_copy_can_run_after_the_build_step_times_out(self):
+        job = load("ci.yaml")["jobs"]["ci"]
+        context = self.context("fork/legion")
+        context["status"] = {"needs": ["failure"], "cancelled": False}
+        context["steps"] = {"fork-prepare": {"outcome": "success"}, "fork-build": {"outcome": "failure"}}
+        steps = list(self.active_steps(job, context))
+        copies = [step for step in steps if step.get("run", "").endswith(" save-reports")]
+        self.assertEqual(len(copies), 1, steps)
+        copy, = copies
+        upload, = (step for step in steps if step.get("id") == "fork-reports")
+        self.assertLess(steps.index(copy), steps.index(upload))
+
+    def test_same_repository_run_reaches_the_existing_build_service_job(self):
+        workflow = load("ci.yaml")
+        _, started, checks = groups(workflow, self.context(self.repository), {})
+        self.assertEqual(["ci"], checks)
+        self.assertEqual(["ci"], started)
+        job = workflow["jobs"][started[0]]
+        context = self.context(self.repository)
+        context["github"].update(job="ci", workflow="CI")
+        names = [step.get("name") for step in self.active_steps(job, context)]
+        self.assertIn("Select affected targets with bazel-diff", names)
+        self.assertIn("Build and test", names)
+        self.assertNotIn("Build and test in gVisor", names)
+
+    def test_failed_native_package_gate_prevents_the_remaining_host_steps(self):
+        job = load("ci.yaml")["jobs"]["ci"]
+        check = job["steps"][0]
+        for repository, selection, expected in (
+            (self.repository, None, True),
+            (self.repository, "larger", False),
+            ("fork/legion", None, False),
+        ):
+            with self.subTest(repository=repository, selection=selection):
+                context = self.context(repository, selection=selection)
+                context["status"] = {"needs": ["failure"], "cancelled": False}
+                self.assertEqual(expected, check in self.active_steps(job, context))
+
+        context = self.context(self.repository)
+        context["status"] = {"needs": ["failure"], "cancelled": False}
+        context["steps"] = {check["id"]: {"outcome": "failure"}}
+        self.assertEqual([check], list(self.active_steps(job, context)))
+
+    def test_native_merge_checkout_runs_only_for_a_same_repository_pull_request(self):
+        job = load("ci.yaml")["jobs"]["ci"]
+        for event, repository, expected in (
+            ("pull_request", self.repository, True),
+            ("pull_request", "fork/legion", False),
+            ("push", self.repository, False),
+        ):
+            with self.subTest(event=event, repository=repository):
+                context = self.context(repository)
+                context["github"]["event_name"] = event
+                names = {step.get("name") for step in self.active_steps(job, context)}
+                self.assertEqual(expected, "Reserve the merge checkout directory" in names)
+                self.assertEqual(expected, "Check out the pull request merge commit" in names)
+
+    def test_staging_push_keeps_the_merge_bots_existing_job_names(self):
+        workflow = load("ci.yaml")
+        context = self.context(self.repository)
+        context["github"]["event_name"] = "push"
+        _, started, checks = groups(workflow, context, {})
+        self.assertEqual(["ci"], started)
+        self.assertEqual(["ci"], checks)
+        jobs = workflow["jobs"]
+        for name in jobs["ci"]["needs"]:
+            self.assertEqual(name, jobs[name].get("name", name))
+        steps = list(self.active_steps(jobs["ci"], context))
+        self.assertIn("Build and test", [step.get("name") for step in steps])
+        self.assertFalse(any(step.get("id", "").startswith("fork-") for step in steps))
+
+    def test_full_ci_finder_reads_only_a_trusted_revision_on_a_fork(self):
+        workflow = load("ci-full.yaml")
+        job = workflow["jobs"]["earlier-run"]
+        for repository, expected_sha in ((self.repository, self.merge_sha), ("fork/legion", self.base_sha)):
+            with self.subTest(repository=repository):
+                context = self.context(repository)
+                self.assertTrue(job_runs(job, context))
+                checkout, = (step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+                checked_out = interpolate(checkout.get("with", {}).get("ref"), context) or self.merge_sha
+                self.assertEqual(expected_sha, checked_out)
 
 
 class FullCiQueueHopTest(unittest.TestCase):

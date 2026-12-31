@@ -49,7 +49,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
   A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
 
-- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
+- A fork pull request runs its affected build and small tests in gVisor through the required `ci` job.
+  It also runs the required package selection, which can include medium tests.
+  The guest uses job-local Bazel state and receives no repository credential, build service credential or remote cache connection.
+  Fork admission and the runner's GitHub Actions cache access are governed separately.
+
+- On a pull request from a Dependabot branch in this repository, `prepare-packages` divides some large selections among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.

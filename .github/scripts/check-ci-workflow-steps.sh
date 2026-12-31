@@ -30,6 +30,42 @@ TAILNET_GATE = "[[ -z $BUILD_SERVICE ]] || "
 SECRET_READ = re.compile(r"secrets\.BUILD_SERVICE(?![A-Za-z0-9_])", re.IGNORECASE)
 BASE_GATE = "env.LEGION_BASE_SIGNS_IN != 'false'"
 FREE_DISK_STEP = "Free disk space"
+FORK_FLAG = "LEGION_FORK_PR"
+FORK_EVENT = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}"
+FORK_ROUTE = "env.LEGION_FORK_PR == 'true'"
+HOST_ROUTE = "env.LEGION_FORK_PR != 'true'"
+
+
+def host_steps(settings, steps):
+    flag = settings.get("env", {}).get(FORK_FLAG)
+    fork_steps = [step for step in steps if step.get("id", "").startswith("fork-")]
+    if flag is None and not fork_steps:
+        return steps
+    if flag != FORK_EVENT or not fork_steps:
+        sys.exit(f"::error::{CI}: the fork route needs the platform repository identity and its own steps")
+    shared = []
+    for step in steps:
+        if set(step) == {"wait"} or step.get("name") == FREE_DISK_STEP:
+            shared.append(step)
+            continue
+        condition = step.get("if", "")
+        if step.get("name") == OWN_BASE and condition != HOST_ROUTE:
+            sys.exit(f"::error::{CI}: {label(step)} has no host route guard")
+        if step in fork_steps:
+            if condition not in (FORK_ROUTE, f"always() && {FORK_ROUTE}"):
+                sys.exit(f"::error::{CI}: {label(step)} can run outside the fork route")
+            continue
+        remainder = {key: value for key, value in step.items() if key != "if"}
+        wrapped = condition.startswith("${{ ") and condition.endswith(" }}")
+        expression = condition[4:-3] if wrapped else condition
+        if expression != HOST_ROUTE:
+            prefix = f"{HOST_ROUTE} && ("
+            if not expression.startswith(prefix) or not expression.endswith(")"):
+                sys.exit(f"::error::{CI}: {label(step)} has no host route guard")
+            value = expression[len(prefix):-1]
+            remainder["if"] = "${{ " + value + " }}" if wrapped else value
+        shared.append(remainder)
+    return shared
 
 
 def job_settings(path, job):
@@ -42,7 +78,7 @@ def job_settings(path, job):
         sys.exit(f"::error::{path}: cannot read job {job}'s timeout-minutes and steps: {error!r}")
     if not isinstance(found, list) or not found:
         sys.exit(f"::error::{path}: job {job} lists no steps")
-    return timeout, found
+    return timeout, host_steps(settings, found) if path == CI and job == "ci" else found
 
 
 def label(step):

@@ -47,6 +47,9 @@ It also runs the affected shards of the daemon test, at most 14 to a job, in the
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
+In a fork pull request's required run, `affected-tests.json` holds the small tests selected by Bazel-diff.
+If the package-selected test command writes events, `bep.json` holds those events.
+Otherwise, the report collector reads `affected-tests.json` for available test logs.
 On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -74,8 +77,8 @@ If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json
 The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
-On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a staging push or an unsplit pull request from a branch of this repository, `ci` publishes the record.
+On a split Dependabot pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.

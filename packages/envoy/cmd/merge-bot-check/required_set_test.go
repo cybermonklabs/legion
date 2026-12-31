@@ -569,6 +569,8 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	_, ci, _ := strings.Cut(text, "\n  ci:\n")
 	_, guard, _ := strings.Cut(ci, "    if:")
 	prefix, _, _ := strings.Cut(guard, "github.event_name == 'push'")
+	_, forkFlag, _ := strings.Cut(ci, "      LEGION_FORK_PR:")
+	forkFlag, _, _ = strings.Cut(forkFlag, "\n")
 	for _, tc := range []struct {
 		name, old, new string
 		code           int
@@ -581,6 +583,9 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 		{"without the staging push trigger", "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1, "has no push trigger for automation/merge-bot/**"},
 		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has a push trigger other than branches: ['automation/merge-bot/**'] alone"},
 		{"with ci kept off staging pushes", "    if:" + prefix + "github.event_name == 'push'", "    if:" + prefix + "false", 1, "must run with if:"},
+		{"with a fixed fork flag", "      LEGION_FORK_PR:" + forkFlag, "      LEGION_FORK_PR: 'false'", 1, "must derive LEGION_FORK_PR"},
+		{"with the package worker open to forks", "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&\n      needs.prepare-packages", "github.event_name == 'pull_request' &&\n      needs.prepare-packages", 1, `job "package-part" must run`},
+		{"with fork package preparation", "      github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'dependabot[bot]'", "      (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')", 1, `job "prepare-packages" must run`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

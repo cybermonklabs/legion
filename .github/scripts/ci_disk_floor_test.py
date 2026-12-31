@@ -217,12 +217,15 @@ class DiskFloorTest(unittest.TestCase):
         self.assertEqual(result, "gone")
         self.assertEqual(out, "")
 
-    def test_the_command_line_reads_the_floors_from_the_environment(self):
-        environment = dict(os.environ, CI_DISK_FLOOR_BYTES=str(1 << 62), CI_DISK_FLOOR_INODES_PERCENT="0")
+    def test_the_command_line_reads_the_floors_and_path_from_the_environment(self):
+        volume = self.enterContext(tempfile.TemporaryDirectory())
+        environment = dict(os.environ, CI_DISK_FLOOR_BYTES=str(1 << 62), CI_DISK_FLOOR_INODES_PERCENT="0",
+                           CI_DISK_FLOOR_PATH=volume)
         ran = subprocess.run(["bash", "-c", f"python3 -I {SCRIPT} $$ build & exec sleep 30"], env=environment,
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(ran.returncode, -signal.SIGTERM, ran.stderr)
-        self.assertIn("::error title=Runner disk below its floor::Bazel build was stopped", ran.stdout)
+        reported, = (line for line in ran.stdout.splitlines() if line.startswith("::error "))
+        self.assertIn(volume, reported)
         off = dict(os.environ, CI_DISK_FLOOR_BYTES="0", CI_DISK_FLOOR_INODES_PERCENT="0")
         ran = subprocess.run(["bash", "-c", f"python3 -I {SCRIPT} $$ build & exec sleep 0.5"], env=off,
                              capture_output=True, text=True, timeout=20)

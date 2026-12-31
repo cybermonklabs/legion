@@ -508,6 +508,32 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "ci_fork_sandbox_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_fork_sandbox_test",
+    ],
+    data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/go-version.sh",
+        ".github/actions/setup-bazel/host-go.sh",
+        ".github/scripts/build-service.sh",
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-fork.py",
+        ".github/scripts/ci-oom-kills.sh",
+        ".github/scripts/ci_fork_sandbox_test.py",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
 harness_test(
     name = "disk_cache_flags_test",
     size = "small",

@@ -47,6 +47,9 @@ The only other layout has three jobs with runners and steps. None may set contin
   prepare-packages has no needs and uses if: `+ciPrepareCondition+`
   package-part has needs: prepare-packages, only the matrix dimension part, and if: `+ciPartCondition+`
   ci uses the draft name, needs: [prepare-packages, package-part] and if: `+ciJoinCondition+`
+When ci sets LEGION_FORK_PR to `+ciForkRoute+`, the helper conditions instead are:
+  prepare-packages: `+ciForkPrepareCondition+`
+  package-part: `+ciForkPartCondition+`
 The always() condition lets ci run even when the helpers fail or skip. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. The saved workflow must match the selected repository, branch and path, and its text must match its Git blob hash.
 Each saved branch response records the repository and branch from its GitHub request. A repository-owned ruleset observation must corroborate the exact repository. Organization sources corroborate the owner alone. Enterprise sources cannot corroborate the repository. A check whose required evidence is absent or empty returns UNKNOWN and names the unread evidence. Replay refuses ambiguous keys, unknown fields in the recording envelope, target, branch response scopes or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,

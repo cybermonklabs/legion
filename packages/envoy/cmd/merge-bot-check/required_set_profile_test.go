@@ -24,6 +24,7 @@ const (
 	ciInventoryStep  = "Check test inventory against the comparison base"
 	ciSelectionStep  = "Select affected targets with bazel-diff"
 	ciOOMStep        = "Check for runner out-of-memory kills"
+	ciHostRoute      = "env.LEGION_FORK_PR != 'true'"
 	ciSelectionStart = "success() || (!cancelled() && github.event_name == 'push' &&"
 	ciSelectionEnd   = "github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')"
 )
@@ -38,7 +39,8 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		buildLine      = "      - name: " + ciBuildStep + "\n"
 		inventoryLine  = "      - name: " + ciInventoryStep + "\n"
 		selectionLine  = "      - name: " + ciSelectionStep + "\n"
-		selectionIf    = "        if: >-\n          " + ciSelectionStart + "\n          " + ciSelectionEnd + "\n"
+		hostIf         = "        if: *host-route\n"
+		selectionIf    = "        if: >-\n          " + ciHostRoute + " && (" + ciSelectionStart + "\n          " + ciSelectionEnd + ")\n"
 		selectionError = `step "Select affected targets with bazel-diff" must run on success or after a failed main inventory check`
 		ignoresError   = "        continue-on-error: true\n"
 		skipLine       = "        if: false\n"
@@ -51,9 +53,9 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"missing_free_disk_wait", waitLine, "", []string{`ci has no wait for "free-disk"`}},
 		{"oom_continues_on_error", oomLine, oomLine + ignoresError, []string{`step "Check for runner out-of-memory kills" continues on error`}},
 		{"build_continues_on_error", buildLine, buildLine + ignoresError, []string{`step "Build and test" continues on error`}},
-		{"build_skips_successful_runs", buildLine, buildLine + "        if: ${{ false }}\n", []string{`step "Build and test" must use the default success condition`}},
+		{"build_skips_successful_runs", buildLine + hostIf, buildLine + "        if: ${{ false }}\n", []string{`step "Build and test" must use the default success condition`}},
 		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
-		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
+		{"inventory_skips_successful_runs", inventoryLine + hostIf, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
 		{"selection_skips_successful_runs", selectionIf, skipLine, []string{selectionError}},
 		{"selection_recovers_on_another_branch", selectionIf, strings.Replace(selectionIf, "refs/heads/main", "refs/heads/other", 1), []string{selectionError}},
@@ -100,7 +102,13 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 		t.Fatal(err)
 	}
 	return evidenceVerdict(func(out *result) {
-		steps := workflow.Field("jobs").Field("ci").Field("steps").Items(false, "ci has no steps")
+		ci := workflow.Field("jobs").Field("ci")
+		forkRoute := !ci.Field("env").ParameterObject().Field("LEGION_FORK_PR").Missing()
+		steps := ci.Field("steps").Items(false, "ci has no steps")
+		selectionCondition := ciSelectionStart + " " + ciSelectionEnd
+		if forkRoute {
+			selectionCondition = ciHostRoute + " && (" + selectionCondition + ")"
+		}
 		started := make(map[string]bool)
 		requiredSteps := []string{ciInventoryStep, ciSelectionStep, ciBuildStep, ciOOMStep}
 		seenSteps := make(map[string]bool, len(requiredSteps))
@@ -130,11 +138,11 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 				}
 				condition := step.Field("if")
 				if name == ciSelectionStep {
-					if condition.Missing() || !condition.IsText() || condition.Text() != ciSelectionStart+" "+ciSelectionEnd {
+					if condition.Missing() || !condition.MatchesText(selectionCondition, "is not a readable selection condition") {
 						out.fail("step %q must run on success or after a failed main inventory check", name)
 						return
 					}
-				} else if name != ciOOMStep && !usesDefaultSuccessCondition(condition) {
+				} else if name != ciOOMStep && !usesDefaultSuccessCondition(condition, forkRoute) {
 					out.fail("step %q must use the default success condition", name)
 					return
 				}
@@ -151,7 +159,10 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	})
 }
 
-func usesDefaultSuccessCondition(condition evidence.Value) bool {
+func usesDefaultSuccessCondition(condition evidence.Value, forkRoute bool) bool {
+	if forkRoute {
+		return !condition.Missing() && condition.MatchesText(ciHostRoute, "is not a readable host route")
+	}
 	if condition.Missing() {
 		return true
 	}

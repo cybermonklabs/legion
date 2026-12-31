@@ -108,7 +108,7 @@ def named_step(name):
 checkout = named_step("Check out the pull request merge commit")
 reserve = named_step("Reserve the merge checkout directory")
 if (steps.index(reserve) >= steps.index(checkout) or reserve.get("working-directory") != "." or
-        reserve.get("if") != checkout["if"] or checkout["if"] != "github.event_name == 'pull_request'"):
+        reserve.get("if") != checkout["if"]):
     sys.exit("Reserve the PR checkout in the workspace root before checking out the merge")
 path = checkout["with"]["path"]
 if (path != ".worktrees/source" or

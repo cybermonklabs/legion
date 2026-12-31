@@ -20,6 +20,10 @@ const (
 	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')"
 	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
 	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
+
+	ciForkRoute            = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}"
+	ciForkPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'dependabot[bot]'"
+	ciForkPartCondition    = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.prepare-packages.outputs.parts != ''"
 )
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
@@ -89,6 +93,16 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	}
 	jobs := top.Field("jobs")
 	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
+	var forkRoute bool
+	if ci := jobs.Field(mergebot.CICheck); partitioned && !ci.Missing() {
+		judgeEvidence(out, func() {
+			flag := ci.Field("env").ParameterObject().Field("LEGION_FORK_PR")
+			forkRoute = !flag.Missing()
+			if forkRoute && !flag.MatchesText(ciForkRoute, "is not a readable fork route") {
+				out.fail("%s job %q must derive LEGION_FORK_PR from GitHub's head repository", target.Workflow, mergebot.CICheck)
+			}
+		})
+	}
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != mergebot.CICheck && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
@@ -100,7 +114,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				fields.Unread(fmt.Sprintf("job %q enumerated no fields", job))
 			}
 			if partitioned {
-				target.checkPackageJob(out, job, fields)
+				target.checkPackageJob(out, job, fields, forkRoute)
 			} else if !fields.Field("needs").Missing() {
 				out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
 			}
@@ -128,7 +142,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	}
 }
 
-func (target requiredSetTarget) checkPackageJob(out *result, job string, fields evidence.Value) {
+func (target requiredSetTarget) checkPackageJob(out *result, job string, fields evidence.Value, forkRoute bool) {
 	if !fields.Field("continue-on-error").Missing() {
 		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
 	}
@@ -143,11 +157,17 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 	switch job {
 	case ciPrepareJob:
 		wantCondition = ciPrepareCondition
+		if forkRoute {
+			wantCondition = ciForkPrepareCondition
+		}
 		if !needs.Missing() {
 			out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
 		}
 	case ciPartJob:
 		wantCondition = ciPartCondition
+		if forkRoute {
+			wantCondition = ciForkPartCondition
+		}
 		if needs.Missing() || !needs.MatchesText(ciPrepareJob, "is not a readable dependency") {
 			out.fail("%s job %q must have needs: %s", target.Workflow, job, ciPrepareJob)
 		}

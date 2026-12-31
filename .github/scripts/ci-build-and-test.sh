@@ -7,6 +7,9 @@ state=$RUNNER_TEMP/ci-build-and-test
 
 ci_bazel_prepare() {
   local deadline_seconds=$1
+  if [[ -n ${LEGION_FORK_PHASE:-} ]]; then
+    deadline_seconds=${LEGION_FORK_BAZEL_BUDGET:-$deadline_seconds}
+  fi
   ci_bazel_binary=$(type -P bazel)
   mkdir -p "$BEP_DIR" "$state"
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
@@ -83,7 +86,10 @@ ci_bazel_run() {
     # them, the tests run with --jobs=8: tests that start together share this runner's four
     # processors, so they get fewer jobs than a build. build:remote also sets --keep_going, so the
     # caller's own --keep_going or --nokeep_going comes again after them.
-    if [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
+    if [[ -n ${LEGION_FORK_PHASE:-} ]]; then
+      argv+=(--remote_cache= --remote_executor= --bes_backend=)
+      if [[ $1 == build ]]; then argv+=(--jobs=auto); fi
+    elif [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
       local i private=$RUNNER_TEMP/build-service/raw again=()
       for ((i = 1; i < ${#argv[@]}; i++)); do
         if [[ ${argv[i]} == -- ]]; then break; fi

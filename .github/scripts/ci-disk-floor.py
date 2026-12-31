@@ -10,12 +10,13 @@ Usage: ci-disk-floor.py PID COMMAND
 PID is the `bazel` process that ci-build-and-test.sh starts, from the shell that then becomes it: the
 Bazel client itself, or a bazelisk that runs the client as its child and leaves SIGTERM to it. COMMAND
 names the phase in the message. The watcher exits when PID exits, at once when both floors are 0, and
-at once when PID is no longer its parent. While PID runs, if the filesystem of / has less than
-FLOOR_BYTES free, or less than FLOOR_INODES_PERCENT of its inodes free, it sends SIGTERM to PID and
-its descendants, as a terminal sends Ctrl-C to its foreground processes, so the Bazel client cancels
-the command; then it prints a GitHub error. If PID or one of those descendants still runs GRACE
-seconds later, it sends them SIGKILL. CI_DISK_FLOOR_BYTES and CI_DISK_FLOOR_INODES_PERCENT replace
-the floors; 0 turns a floor off. The watcher itself ignores SIGTERM.
+at once when PID is no longer its parent. While PID runs, it checks the filesystem at
+CI_DISK_FLOOR_PATH (default /). If that path has less than FLOOR_BYTES free or less than
+FLOOR_INODES_PERCENT of its inodes free, the watcher sends SIGTERM to PID and its descendants
+so the Bazel client cancels the command. It then prints a GitHub error. If PID or one of those
+descendants still runs GRACE seconds later, it sends them SIGKILL. CI_DISK_FLOOR_BYTES and
+CI_DISK_FLOOR_INODES_PERCENT replace the floors, and 0 turns a floor off. The watcher itself
+ignores SIGTERM.
 """
 
 import os
@@ -197,6 +198,6 @@ if __name__ == '__main__':
     # The time limit and a cancel send SIGTERM to Bazel's whole process group, which holds this watcher too. Bazel's
     # end ends the watcher, so the signal need not, and it would lose a reason that is not written yet.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    watch(int(sys.argv[1]), sys.argv[2], launcher=True,
+    watch(int(sys.argv[1]), sys.argv[2], path=os.environ.get("CI_DISK_FLOOR_PATH", "/"), launcher=True,
           floor_bytes=floor('CI_DISK_FLOOR_BYTES', FLOOR_BYTES),
           floor_inodes_percent=floor('CI_DISK_FLOOR_INODES_PERCENT', FLOOR_INODES_PERCENT))
