@@ -185,7 +185,7 @@ func windowRulesetSource(repos []string, topic string, payload map[string]string
 	// The payload names the repository; the subject must be that repository's. Two repositories
 	// whose names differ only where the subject's segment sanitizes them (acme/a.b, acme/a_b) share
 	// a subject, so the subject alone cannot choose between them.
-	if repo, ok := windowRepoOf(repos, payload["repo"]); ok && windowSubjectNames(topic, repo) {
+	if repo, _, ok := windowSubjectOf(repos, topic); ok && strings.EqualFold(payload["repo"], repo) {
 		wakes = []string{repo}
 	} else if org := payload["org"]; org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
 		for _, repo := range repos {
