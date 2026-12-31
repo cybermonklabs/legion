@@ -376,6 +376,8 @@ func markOf(person string, event model.Event) bool {
 		login = mark.Login
 	case model.UserAgentStateEventPayload:
 		login = mark.Login
+	case model.UndecodedEventPayload:
+		login = model.StoredPayloadString(mark, "login")
 	}
 	return person != "" && model.CanonicalLogin(login) == person
 }

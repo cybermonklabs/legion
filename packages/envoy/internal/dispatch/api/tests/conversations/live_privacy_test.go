@@ -358,7 +358,7 @@ func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.
 	}
 }
 
-func TestAnEventThatDoesNotDecodeShowsNoHiddenIssue(t *testing.T) {
+func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T) {
 	t.Parallel()
 	rig := newPrivacyRig(t, nil, false)
 	child := func(key string) model.Event {
@@ -367,36 +367,40 @@ func TestAnEventThatDoesNotDecodeShowsNoHiddenIssue(t *testing.T) {
 	result := func(key string) model.Event {
 		return model.Event{IssueKey: &rig.public, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: key, CheckIssue: rig.public}}
 	}
+	readers := map[string][]*feedPage{}
+	for _, login := range []string{bob, carol, dave} {
+		readers[login] = []*feedPage{rig.open(t, login), rig.open(t, login)}
+	}
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
 	since := apitest.EventHead(t, rig.Database)
-	readers := map[string][]*feedPage{bob: {rig.open(t, bob), rig.open(t, bob)}, carol: {rig.open(t, carol), rig.open(t, carol)}}
 	for _, pages := range readers {
 		pages[0].subscribe(t, nil)
 	}
-	names, public := map[int64]string{}, map[int64]bool{}
-	for _, written := range []struct {
-		name   string
-		event  model.Event
-		stored string
-		public bool
+	stored := map[int64]writtenEvent{}
+	for _, broken := range []struct {
+		writtenEvent
+		payload string
 	}{
-		{"a hidden child", child(rig.vault), fmt.Sprintf(`{"child_key":%q,"to":[%q]}`, rig.vault, vaultWords), false},
-		{"a result on a hidden issue", result(rig.vault), fmt.Sprintf(`{"issue":%q,"role":[%q]}`, rig.vault, vaultWords), false},
-		{"a child whose key is no text", child(rig.vault), fmt.Sprintf(`{"child_key":[%q],"to":%q}`, rig.vault, vaultWords), false},
-		{"a result that names no issue", result(rig.vault), fmt.Sprintf(`{"role":[%q]}`, vaultWords), false},
-		{"a public child", child(rig.public), fmt.Sprintf(`{"child_key":%q,"to":[]}`, rig.public), true},
-		{"a result on a public issue", result(rig.public), fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public), true},
+		{writtenEvent{"a hidden child", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":%q,"to":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result on a hidden issue", result(rig.vault), false, false}, fmt.Sprintf(`{"issue":%q,"role":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a child whose key is no text", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":[%q],"to":%q}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result that names no issue", result(rig.vault), false, false}, fmt.Sprintf(`{"role":[%q]}`, vaultWords)},
+		{writtenEvent{"a public child", child(rig.public), true, true}, fmt.Sprintf(`{"child_key":%q,"to":[]}`, rig.public)},
+		{writtenEvent{"a result on a public issue", result(rig.public), true, true}, fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public)},
+		{writtenEvent{"a limited member's own mark", issueMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"changed":7}`, dave)},
+		{writtenEvent{"another person's mark", issueMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"changed":7}`, carol)},
 	} {
-		if _, err := model.DecodeEventPayload(written.event.Type, []byte(written.stored)); err == nil {
-			t.Fatalf("%s decodes: %s", written.name, written.stored)
+		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
+			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
 		}
-		rig.write(t, "store "+written.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			written.event.Actor = by
-			event, err := broker.Append(t.Context(), tx, written.event)
+		rig.write(t, "store "+broken.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+			broken.event.Actor = by
+			event, err := broker.Append(t.Context(), tx, broken.event)
 			if err != nil {
 				return err
 			}
-			names[event.ID], public[event.ID] = written.name, written.public
-			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, written.stored)
+			stored[event.ID] = broken.writtenEvent
+			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, broken.payload)
 			return err
 		})
 	}
@@ -405,9 +409,10 @@ func TestAnEventThatDoesNotDecodeShowsNoHiddenIssue(t *testing.T) {
 		pages[1].subscribe(t, &since)
 		for at, page := range pages {
 			got := page.through(t, last)
-			for id, name := range names {
-				if gets, may := slices.Contains(got, id), public[id] || login == bob; gets != may {
-					t.Errorf("%s, replayed %t, got %s that does not decode: %t, want %t", login, at == 1, name, gets, may)
+			for id, broken := range stored {
+				may := map[string]bool{bob: true, carol: broken.full, dave: broken.limited}[login]
+				if gets := slices.Contains(got, id); gets != may {
+					t.Errorf("%s, replayed %t, got %s that does not decode: %t, want %t", login, at == 1, broken.name, gets, may)
 				}
 			}
 			if page.names(vaultWords) != (login == bob) {
