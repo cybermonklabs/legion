@@ -196,6 +196,11 @@ case "$*" in
                 printf '\n%s\n' '{"type":"RULE","rule":{"name":"//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test","ruleClass":"sh_test"}}'
                 ;;
         esac
+        case "$*" in
+            *'union kind(".*_test rule$", set(//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test '*)
+                if [ -f named ]; then printf '\n%s\n' "$(cat named)"; fi
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -836,6 +841,38 @@ service_test rule {target}
 '''
         self.comparison(rows)
         self.assertIn(target, self.select(head, rows).stdout.splitlines())
+
+    def test_a_lock_order_source_selects_the_two_build_and_issue_tests_past_the_size_filter(self):
+        named = sorted(runpy.run_path(str(SCRIPT))['LOCK_ORDER_TESTS'])
+        self.assertIn('//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test', named)
+        dispatch = 'packages/envoy/internal/dispatch'
+        core, boardrank = dispatch + '/api/core', dispatch + '/boardrank'
+        sources = (core + '/issue_create.go', core + '/issue_patch_rank.go', core + '/rank_order.go', boardrank + '/lock.go')
+        for path in (core + '/BUILD.bazel', boardrank + '/BUILD.bazel', core + '/issue_view.go', *sources):
+            self.write(path)
+        self.base = self.commit()
+        heads = {}
+        for path in (*sources, core + '/issue_view.go'):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        rows = {package: f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:unit\n' for package in (core, boardrank)}
+        workspace = self.comparison('')
+        self.results('\n'.join(f'go_test rule {label}' for label in named), path='named')
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        for path, head in heads.items():
+            package = path.rpartition('/')[0]
+            with self.subTest(path=path):
+                self.results(rows[package], path=workspace / 'results')
+                self.git('checkout', '-q', '--detach', head)
+                result = self.select(head, rows[package])
+                lock_order = path != core + '/issue_view.go'
+                want = sorted([f'//{package}:unit', *vets, *(named if lock_order else [])])
+                self.assertEqual(want, result.stdout.splitlines())
+                self.assertEqual(lock_order, 'dispatch_twobuild_previous_test' in (self.root / 'query').read_text())
+                self.assertEqual(lock_order, 'Selected past the size filter' in result.stderr)
+                self.assertEqual('', self.select(head, f'source file //{package}:BUILD.bazel\n', mode=('larger',)).stdout)
+                self.assertNotIn('dispatch_twobuild_previous_test', (self.root / 'query').read_text())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'

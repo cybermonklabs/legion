@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A write of an issue that backs off for a lock and tries again reads its request as it was sent. A `PATCH` that moved the issue on the board and named an id twice in `advances`, `needs_add` or `needs_remove` read the doubled id as an empty one on its second try, and answered `409 ADVANCES_REVISION` or `400`. A `PATCH` that closes by exact branches and moves the issue now waits for a lock as long as its caller does, where a back-off of more than 2 s answered `503 ISSUE_CHECKS_CHANGED`. The limit of 100 back-offs counts every try of one write, also where an ordinary close finds its checks changed and writes again, and a write that backs off waits for one lock and holds no other while it waits. The `/api/v1` and `/api/v2` documents name the lock back-off as a cause of `503 WRITE_CONFLICT`.
+time: 2026-12-31T10:19:22Z
+custom:
+  Issue: INFRA-9179

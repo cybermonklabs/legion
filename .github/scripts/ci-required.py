@@ -86,6 +86,20 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # The selector names these for changes in other packages, so a change that removed or renamed one would drop that
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
+# A rollout serves the previous release and the new build on one database at once, so a create or a board move
+# of one can wait for a lock that a write of the other holds. Only the tests that run both builds on one database
+# (dispatch_twobuild_previous_test) and the issue tests, all medium, show a lock order the two builds do not share
+# (INFRA-9179). A change to how a create or a board move takes its locks selects them in required CI too, past the
+# size filter.
+LOCK_ORDER_SOURCES = (
+    DISPATCH + '/api/core/issue_create.go', DISPATCH + '/api/core/issue_patch*.go', DISPATCH + '/api/core/rank_order.go',
+    DISPATCH + '/boardrank/*.go',
+)
+ISSUE_TESTS = DISPATCH + '/api/tests/issues'
+LOCK_ORDER_TESTS = {
+    '//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test', f'//{ISSUE_TESTS}:issues_test',
+    *(f'//{ISSUE_TESTS}:issues_test_shard_{part}' for part in range(2, 8)),
+}
 
 KNOWN_FAILURES = {
 }
@@ -342,11 +356,14 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), named=()):
+    """The test labels of the changed packages, related labels and extra tests in mode's sizes, and each named label
+    whatever its size."""
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     patterns.extend(sorted(extra_tests))
+    patterns.extend(sorted(named))
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
@@ -355,6 +372,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
+    if named:
+        rules = f'{rules} union kind(".*_test rule$", set({" ".join(sorted(named))}))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
@@ -368,7 +387,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label in extra_tests
+        extra = label in extra_tests or label in named
         if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
@@ -426,6 +445,11 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def lock_order_changed(base, head):
+    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
+                    *LOCK_ORDER_SOURCES))
+
+
 def gazelle_changed(base, head):
     diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
@@ -470,7 +494,11 @@ def select(base, head, mode='required'):
                               related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests)
+    named = LOCK_ORDER_TESTS if mode == 'required' and lock_order_changed(base, head) else set()
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests,
+                          named=named)
+    for label in sorted(named):
+        print(f'Selected past the size filter, since a lock-order source changed: {label}', file=sys.stderr)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
