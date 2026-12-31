@@ -51,6 +51,20 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+## Panels
+
+On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
+panel. On the Inbox page and in the drawer, `Shift+V` opens the **View** menu. The focus goes to
+the first control inside. If the panel is already open, the key moves the focus into it. In the
+panel, `Tab` moves between the controls. `Enter` on a field opens its list: typing narrows the
+list, the arrow keys move in it, and `Enter` turns a value on or off. The arrow keys move between
+the choices of a group and select one. The first `Escape` closes the open list, and the next one
+closes the panel. The focus then goes back to where it was before you pressed the key.
+
+Each key works only while the page shows its control, in the bar or in **More**, and not from
+inside an open panel. In the Inbox's single-item layout, both controls are in **Inbox options**,
+so neither key works there.
+
 ## Inbox
 
 From 1024 px the Inbox page is two columns, and these keys act on the **selected** row: the one
@@ -66,7 +80,7 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `g g` / `Shift+G` | Scroll to the start or end of the open document while focus stays in the list |
 | `Enter` | Move the caret into the selected question's answer box. In the single-item layout, open the focused row first |
 | `1` – `9`, `0` | Pick the corresponding option, opening the focused question first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
-| `o` | Open the row's issue, document or thread on its own page. In the single-item layout, `o` opens the focused thread's own page, while a tap opens it in the Inbox |
+| `o` | Open the row's ask or thread on its own page. In the single-item layout, `o` opens the focused thread's own page, while a tap opens it in the Inbox |
 | `y` | Copy the selected row's reference. In the single-item layout, open the focused ask and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
@@ -76,6 +90,8 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
 | `r` | Move the caret into the current thread's reply box. In **Done**, press **Change answer** on the selected answered ask |
 | `f` | Move the focus to the **Search asks** box above the list |
+| `Shift+F` | Open the filter panel |
+| `Shift+V` | Open the display menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
 | `Escape` | Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the question or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
 
@@ -91,10 +107,11 @@ does nothing on it.
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
 Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
+`Ctrl+Enter` sends from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
 
 | Keys | Action |
 | --- | --- |
-| `1` – `9`, `0` | Pick a numbered option, including **Other** |
+| `1` – `9`, `0` | Pick the option at that place in the list, including **Other** |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
 | `Shift+R` | Rewrite the question with your instructions: open the box above the question |
@@ -230,6 +247,7 @@ document you cannot edit, it does nothing.
 | `i` | Pick an issue for the message |
 | `Shift+P` | Pin or unpin the focused agent |
 | `x` | Select or deselect the focused agent |
+| `Shift+F` | Open the filter panel |
 | `Escape` | Close the issue picker, or go back to the agent row |
 
 ## Dialogs
