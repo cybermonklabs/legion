@@ -17,7 +17,8 @@ const (
 // the store was made: every session writes its record again within one live window after it, so until then a
 // missing record is unknown. WriterAway says that the read service, which writes the presences of the native
 // sessions, is away, or not back for one live window: an old or missing record of such a session is unknown
-// then, too. A holder is native if its lease has a context. Takes is what the record says of the delivery modes, and is unknown without one.
+// then, too. A holder is native if its lease has a context. Takes is what the record says of the delivery
+// modes, and is unknown without one.
 type Presence struct {
 	Read       bool
 	Seen       time.Time
