@@ -106,7 +106,7 @@ func targetReportMessagesWithCases(t *testing.T, s mergebot.Staging, push int, m
 
 func recordAcceptedTargetRun(t *testing.T, db *store.Store, s mergebot.Staging, push int, digest string) {
 	t.Helper()
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest}
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest}
 	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), event); err != nil {
 		t.Fatalf("record accepted build result: %v", err)
 	}

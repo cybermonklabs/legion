@@ -101,7 +101,6 @@ type BuildEvent struct {
 	Pod                 *BuildPod         `json:",omitempty"`
 	Reason              string            `json:",omitempty"`
 	Result              string            `json:",omitempty"`
-	Bound               bool              `json:"bound,omitempty"`
 	Labels              map[string]string `json:",omitempty"`
 	Digest              string            `json:",omitempty"`
 	Objects             []BuildObjectRef  `json:",omitempty"`
@@ -118,11 +117,6 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
-}
-
-// ReplayableResult reports whether the event can supply a result for a new decision.
-func (e BuildEvent) ReplayableResult() bool {
-	return e.Kind == BuildResult && (e.Bound || e.Result != "passed" && e.Result != "failed")
 }
 
 // MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which

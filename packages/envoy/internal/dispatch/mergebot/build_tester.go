@@ -70,7 +70,7 @@ type BuildRead struct {
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
 	for i, e := range events {
-		if !e.ReplayableResult() {
+		if e.Kind != BuildResult {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
@@ -218,22 +218,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return pending()
 		}
 	}
-	events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
-	if err != nil {
-		return BuildRead{}, err
-	}
-	run = foldBuildEvents(events)
-	if run.lost != "" {
-		return t.cleanupLost(ctx, s, push.N, run, now)
-	}
-	plan = run.plan()
 	parts := run.parts()
-	jobs = append([]*buildJobState{plan}, parts...)
-	for _, j := range jobs {
-		if !t.ended(seen, j) {
-			return pending()
-		}
-	}
 	budget := t.Settings.MaxRunBytes
 	planEvidence, why, err := t.readJobResult(ctx, s, plan, []string{BuildPlanObject, BuildInventoryObject}, &budget)
 	if err != nil {
@@ -604,7 +589,6 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		return nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
-	e.Bound = read.State == BuildPassed || read.State == BuildFailed
 	if main {
 		e.MainCommit, e.MainBase, e.MainTree = s.SHA, s.BaseSHA, s.Tree
 		if read.State == BuildFailed {

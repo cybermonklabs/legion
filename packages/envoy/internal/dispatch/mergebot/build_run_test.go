@@ -594,14 +594,14 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("after the restart the staging ended %v with pushes %v, want the recorded pass", stagings.ended, stagings.pushes)
 		}
 		results := r.jr.kinds(BuildResult)
-		if len(results) != 1 || !results[0].Bound || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+		if len(results) != 1 || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
 			t.Fatalf("restart left results %+v and publications %+v; want exactly the original accepted publication", results, r.publications)
 		}
 	})
 	t.Run("old_result_replayed_without_reports", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed", Bound: true}); err != nil {
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed"}); err != nil {
 			t.Fatal(err)
 		}
 		b, stagings := r.bot()
@@ -610,28 +610,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			len(r.publications) != 0 || len(r.mgr.creates) != 0 {
 			t.Fatalf("old pass gave ends %v, pushes %v, publications %v, new Jobs %v; want a rerun request without using the incomplete pass",
 				stagings.ended, stagings.pushes, r.publications, r.mgr.creates)
-		}
-	})
-	t.Run("unbound_pass_with_target_reports", func(t *testing.T) {
-		t.Parallel()
-		r := newBuildRig(t)
-		r.read()
-		plan := r.jobsOf(BuildRolePlan)[0]
-		r.admit(plan)
-		r.finishJob(plan, jobRun{})
-		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{
-			Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed",
-			TargetReportsDigest: strings.Repeat("a", 64),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		b, stagings := r.bot()
-		r.now = r.now.Add(r.tester.Settings.EndGrace)
-		r.stepBot(b)
-		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 ||
-			slices.ContainsFunc(r.bkt.reads, func(object string) bool { return !strings.HasSuffix(object, "/"+BuildManifestObject) }) {
-			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict, reading no object but a manifest",
-				stagings.ended, stagings.pushes, r.bkt.reads)
 		}
 	})
 	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {

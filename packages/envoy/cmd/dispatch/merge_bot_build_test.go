@@ -196,7 +196,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatalf("finish the staging's landing: %t, %v", closed, err)
 	}
 	if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed",
 		MainCommit: landed, MainBase: parent, MainTree: tree,
 	}); err != nil {
 		t.Fatal(err)

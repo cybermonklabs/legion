@@ -315,10 +315,7 @@ func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
 	jobs := map[string]int{}
-	resultAt := slices.IndexFunc(events, mergebot.BuildEvent.ReplayableResult)
-	if resultAt < 0 {
-		resultAt = slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
-	}
+	resultAt := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
 	var cause *mergebot.Cause
 	var sawMainIntent bool
 	for i := range events {
