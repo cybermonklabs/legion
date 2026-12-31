@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -378,7 +379,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		response := httptest.NewRecorder()
 		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
 			if _, err := api.TimeSignIn(signIn, req); err != nil {
-				identity.WriteError(w, err)
+				identity.WriteError(w, req, apirefusal.V1, err)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
