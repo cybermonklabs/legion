@@ -414,6 +414,7 @@ cmd_run() {
   esac
   jq --arg b "$build" --arg r "$rate" '. + {build: $b, rate: ($r | tonumber)}' "$dir/overload-judge.json" >"$dir/verdict.json"
   note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
+  sed 's/^/  | /' "$dir/overload-judge.md" >&2
 }
 
 # held NAME: whether a run holds, with a second try of a void one. Outside the search, which sets

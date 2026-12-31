@@ -22,9 +22,10 @@ keep() {
   "$here/overload.sh" stop >/dev/null 2>&1 || true
   cp "$ov"/{report.md,state.json,rows.tsv,left-out.txt,plan.json,copy.json,pods-events.jsonl,samples.jsonl} "$out/" 2>/dev/null || true
   cp "$ov"/*.log "$LOADTEST_ROOT"/logs/*.out "$out/" 2>/dev/null || true
+  gzip -c "$ov/pools.jsonl" >"$out/pools.jsonl.gz" 2>/dev/null || true
   for dir in "$ov"/runs/*/; do
     mkdir -p "$out/runs/$(basename "$dir")"
-    cp "$dir"/{verdict.json,overload-judge.md,overload-steps.json,overload-stalls.json,overload-reconnect.json,pool-waits.txt,worker-work.txt,summary.json,run.log,loadgen.log,judge.log,outage.json,outage.txt,webhooks.json,webhooks.log} "$out/runs/$(basename "$dir")/" 2>/dev/null || true
+    cp "$dir"/{verdict.json,overload-judge.md,overload-steps.json,overload-stalls.json,overload-reconnect.json,worker-work.txt,summary.json,run.log,loadgen.log,judge.log,outage.json,outage.txt,webhooks.json,webhooks.log} "$out/runs/$(basename "$dir")/" 2>/dev/null || true
     [ "${OVERLOAD_KEEP_ATTEMPTS:-0}" != 1 ] || gzip -c "$dir/attempts.tsv" >"$out/runs/$(basename "$dir")/attempts.tsv.gz" 2>/dev/null || true
   done
   for dir in "$ov"/servers-*/; do
