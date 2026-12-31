@@ -44,6 +44,11 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
+func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
+	return slices.Clone(v.confirmed)
+}
+
 // PassWindow is one snapshot's window, built once, which a test asks (Needed) and then evaluates
 // (Evaluate) as an evaluator pass asks and evaluates one window (Evaluator.ask, window.evaluate),
 // so a table that asks and evaluates each of its inputs builds one window for each, not two.
