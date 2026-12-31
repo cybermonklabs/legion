@@ -20,4 +20,5 @@ type ServerWriteState struct {
 	DecodedWriteStepped                                    func()                                `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
+	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
 }
