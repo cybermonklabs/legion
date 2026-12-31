@@ -281,8 +281,7 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 	}
 }
 
-func TestTheFirstLineAfterAStartIsDecidedOnceTheBarHasOpened(t *testing.T) {
-	t.Parallel()
+func TestTheFirstLineAfterAStartIsDecidedOnceTheBarHasOpened(t *testing.T) { //nolint:paralleltest // a stand-in server that closes beside it closes every idle connection of the shared transport
 	const words = "bump the hull survey to P1"
 	script := func(warmed chan struct{}) *apitest.ScriptedDecisions {
 		return &apitest.ScriptedDecisions{Yes: []string{"op:priority"}, Picks: map[string]string{"wants": question.LineDo},
