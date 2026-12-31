@@ -126,7 +126,10 @@ export function judge(e: Evidence): string[] {
       [beforePid, afterPid].every((pid) => Number.isSafeInteger(pid) && pid > 1),
     "the restart did not identify two distinct daemon processes"
   );
-  check(Number.isInteger(port) && port > 0 && port <= 65535, "the restart names no valid daemon port");
+  check(
+    Number.isInteger(port) && port > 0 && port <= 65535,
+    "the restart names no valid daemon port"
+  );
   const stoppedAt = clock(restart.stoppedAt, "the original daemon's stop");
   const startedAt = clock(restart.startedAt, "the restarted daemon's start");
   const healthyAt = clock(restart.healthyAt, "the restart's health check");
@@ -511,7 +514,10 @@ if (import.meta.main) {
     });
     const drop = v["drop-merge"];
     observed(
-      v.repo && v.capture && v.restart && (drop === undefined || drop === "left" || drop === "right"),
+      v.repo &&
+        v.capture &&
+        v.restart &&
+        (drop === undefined || drop === "left" || drop === "right"),
       "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE [--drop-merge left|right]"
     );
     let e: Evidence;

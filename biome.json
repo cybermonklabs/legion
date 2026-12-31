@@ -65,6 +65,7 @@
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!.legion",
+      "!!packages/envoy/internal/dispatch/routes/testdata/media-page.html",
       "!!packages/claude-envoy/skills"
     ]
   },
@@ -121,7 +122,18 @@
       "!packages/envoy/infra/aws/testdata/legacy/**",
       "!packages/envoy/internal/explaintest/testdata/**",
       "!packages/envoy/loadtest/testdata/listener-*.json",
-      "!packages/envoy/loadtest/testdata/routes-v*.json"
+      "!packages/envoy/loadtest/testdata/routes-v*.json",
+      "!bazel/deb/dispatch-script-shells.lock.json",
+      "!packages/envoy/cmd/event-jobs/leanreader/testdata/cases.json",
+      "!packages/envoy/cmd/event-jobs/leanreader/testdata/expected.json",
+      "!packages/envoy/cmd/event-jobs/testdata/merge_proofs_github_envelope.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/**",
+      "!packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json",
+      "!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/**",
+      "!packages/envoy/internal/dispatch/routes/testdata/refusal-bytes.json",
+      "!packages/envoy/natslayout/reviewed/families.json",
+      "!packages/envoy/natslevel/records/**",
+      "!tools/moves/registry/**"
     ]
   },
   "linter": {

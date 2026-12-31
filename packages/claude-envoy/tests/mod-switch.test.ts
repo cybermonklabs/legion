@@ -232,6 +232,7 @@ test("a card that comes after a refused request is not read by the next one, how
   })
   await request("turn", async function* () {
     await engine.clock.sleep(A_MINUTE_MS)
+    yield* []
   })
   await run("turn.complete", {
     answer: "",

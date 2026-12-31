@@ -195,7 +195,9 @@ const legionIssueJourney: Walkthrough<Seeded> = {
     },
     {
       id: "close",
-      narration: [{ at: "closed", text: "It closes when its checks pass, with no click from you." }],
+      narration: [
+        { at: "closed", text: "It closes when its checks pass, with no click from you." },
+      ],
       open: async (page, seeded) => {
         await linkPullRequest(seeded.next, DELIVERY_DATE);
         await page.goto(`/issues/${seeded.next.key}`);

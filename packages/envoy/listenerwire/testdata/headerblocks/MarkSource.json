@@ -153,7 +153,7 @@
       "name": "a header outside the direct-get four that the allowed set names",
       "allowed": ["Nats-Msg-Id", "X-Note"],
       "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nX-Note: kept\r\n\r\n",
-      "header": {"Nats-Msg-Id": ["5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91"], "X-Note": ["kept"]}
+      "header": { "Nats-Msg-Id": ["5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91"], "X-Note": ["kept"] }
     }
   ]
 }

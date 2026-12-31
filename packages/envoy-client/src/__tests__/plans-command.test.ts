@@ -82,7 +82,13 @@ const ownerPlan: PlanRecord = {
       attesters: [{ task: "web", place: 2 }],
     },
     { ...emptyTaskBrief, id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
-    { ...emptyTaskBrief, id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
+    {
+      ...emptyTaskBrief,
+      id: "web",
+      steps: ["implementer:web", "tester"],
+      needs: ["api"],
+      attesters: [],
+    },
   ],
 };
 
@@ -181,7 +187,9 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
+    tasks: [
+      { ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] },
+    ],
   },
   ratings: [
     {
