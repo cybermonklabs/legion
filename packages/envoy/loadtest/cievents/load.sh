@@ -63,8 +63,16 @@ SAMPLER=
 
 unknown() { printf 'UNKNOWN: %s\n' "$*" >&2; exit 2; }
 failed() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+READ_AT_END=0
+readings() {
+  local sent
+  mapfile -t sent < <(sent_files)
+  "$DATA/bin/replay" readings -nats "$NATS_URL" -memory "$OUT/nats-memory.jsonl" -phases "$OUT/phases.tsv" -out "$OUT/readings.json" "${sent[@]}" ||
+    echo "the readings that judge nothing were not made"
+}
 cleanup() {
   local p
+  [ "$READ_AT_END" = 0 ] || readings || :
   for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null || :; done
   for p in "${PIDS[@]}"; do wait "$p" 2> /dev/null || :; done
 }
@@ -361,6 +369,18 @@ run_phase() {
     -corpus "$DATA/corpus/background.jsonl" -rates "$rates" -phase "$name" -first-head "${first:-0}" -sent "$sent" "$@")
 }
 start_sampler
+sample_memory() {
+  local i mem
+  while :; do
+    for i in 0 1 2; do
+      mem=$(curl -fsS --max-time 10 "http://127.0.0.1:$((18222 + i))/varz" | jq -e .mem) || mem=null
+      printf '{"time":"%s","server":%s,"mem":%s}\n' "$(date -u +%FT%T.%NZ)" "$i" "$mem" >> "$OUT/nats-memory.jsonl"
+    done
+    sleep 60
+  done
+}
+sample_memory 2> "$OUT/nats-memory.log" &
+PIDS+=("$!")
 
 python3 - "$RATES" "$DATA/minute-rates.json" << 'PY'
 import json, math, sys
@@ -457,6 +477,7 @@ if [ "$SMOKE" = 1 ]; then
   kill "$OBSERVER"
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
+  READ_AT_END=1
   printf 'PASS: 60 CI deliveries sent, answered 2xx, one copy each on the stream and each applied or parked once; the control'"'"'s one wrongly signed delivery was answered 401 and verify named it; evidence: %s\n' "$OUT"
   exit 0
 fi
@@ -607,6 +628,7 @@ for _ in $(seq 1 120); do
   sleep 5
 done
 cp "$DATA/dispatch-ci-end.json" "$OUT/dispatch-ci-end.json"
+READ_AT_END=1
 load_is_right
 make_report() {
   pg_url_run "$DATABASE" psql -X -qAt -F $'\t' -v ON_ERROR_STOP=1 -c "SELECT number, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM pull_request_event_window_checks" \

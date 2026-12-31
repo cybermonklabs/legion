@@ -3,7 +3,7 @@
 `load.sh` drives the webhook listener and Dispatch's CI intake end to end. It sends signed GitHub
 deliveries to the listener, counts the raw CI copies the listener stores on `ENVOY_CI_COPIES`,
 and checks each sent CI delivery against those copies and Dispatch's record. The Go command it
-runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`, `answers`, `window`, `heads`, `relay`, `trip`, `report`).
+runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`, `answers`, `window`, `heads`, `relay`, `trip`, `readings`, `report`).
 
 ## The listener build
 
@@ -147,6 +147,13 @@ So fewer views than 70% of the heads say that the phase did not measure them.
 
 The sender keeps up to 4,096 requests open (`concurrency` in the rates file).
 With 512, a pause of the listener of about one second at 768 events a second filled them all, and the sender missed 402 of its 1,384,185 sends.
+
+## Readings that judge nothing
+
+The script also takes two readings (`readings.json`). It makes them when it ends, after everything that it judges, and also where the run failed after its last send. Neither can fail the run: one that cannot be made says `not_read` with the reason.
+
+- `receipts`: the delivery ids sent of each kind that the listener stores with a receipt, against those stored in `ENVOY_CI_RECEIPTS`. Both should be the same set, with each id stored once. It lists the ids that were sent and not stored, stored and not sent, and stored more than once, up to 50 of each with the whole number. A count alone would miss a receipt that is lost while another is stored twice.
+- `nats_memory`: the memory (`mem` of `/varz`) of each of the three NATS servers, read once a minute, with the highest value of each phase. Beside it stands the limit for steady load in production, 70% of the 48 GiB that each server's container has. The three servers share one container here, so the values are recorded and not judged.
 
 ## The answers of recovery passes
 
