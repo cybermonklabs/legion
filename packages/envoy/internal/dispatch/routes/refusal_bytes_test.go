@@ -52,7 +52,7 @@ func (rows routerRefusalRows) record(t *testing.T, name, code string, status int
 	}
 	header := response.Result().Header
 	kept := make(http.Header)
-	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Idempotency-Replayed"} {
 		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
 			kept[key] = values
 		}
@@ -142,10 +142,7 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 		rows.record(t, "no-route"+path, "NOT_FOUND", 404, get(handler, refusalOrigin+path))
 	}
 	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"))
-	before, after := testAPIV1End.Add(-time.Hour), testAPIV1End.Add(time.Hour)
-	rows.record(t, "no-route/api/v1/x", "NOT_FOUND", 404, get(apiV1EndRouter(t, nil, testAPIV1End, &before), refusalOrigin+"/api/v1/x"))
-	rows.record(t, "api-v1-ended", "API_V1_ENDED", 410, get(apiV1EndRouter(t, nil, testAPIV1End, &after), refusalOrigin+"/api/v1/x"))
-	rows.record(t, "api-v1-ended-member", "API_V1_ENDED", 410, endedMember(t, apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &after)))
+	rows.record(t, "no-route/api/v1/x", "API_V1_ENDED", 410, get(handler, refusalOrigin+"/api/v1/x"))
 	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"))
 
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
@@ -193,26 +190,6 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 		routerRefusalRequest(devSignInRouterOn(t, unrecordedPeople{newMemoryPeople()}, &memorySessionStore{generations: map[string]int64{}}), signIn()))
 	rows.record(t, "dev-signin-session-failed", "SESSION_FAILED", 500,
 		routerRefusalRequest(devSignInRouterOn(t, newMemoryPeople(), failingSessions{&memorySessionStore{generations: map[string]int64{}}}), signIn()))
-}
-
-func endedMember(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
-	t.Helper()
-	several := httptest.NewRequest(http.MethodGet, refusalOrigin+"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/issues/NOPE-1/summary"}}.Encode(), nil)
-	several.Header.Set("X-Dispatch-User", "alice")
-	answer := routerRefusalRequest(handler, several)
-	var page struct {
-		Items []struct {
-			Status int             `json:"status"`
-			Body   json.RawMessage `json:"body"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &page); answer.Code != http.StatusOK || err != nil || len(page.Items) != 1 {
-		t.Fatalf("a read of several naming an ended /api/v1 read: %d %s, want 200 and a page of one member", answer.Code, answer.Body.String())
-	}
-	member := httptest.NewRecorder()
-	member.Code = page.Items[0].Status
-	_, _ = member.Body.Write(page.Items[0].Body)
-	return member
 }
 
 type unrecordedPeople struct{ *memoryPeopleStore }

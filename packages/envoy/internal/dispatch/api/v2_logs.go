@@ -352,7 +352,11 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 
 func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, after *myRepliesCursor, visibility []byte) error {
 	var reached bool
-	if err := tx.QueryRow(ctx, myDismissedReachesQuery, login, after.at, after.thread, visibility).Scan(&reached); err != nil {
+	statement := myDismissedReachesQuery
+	if core.ViewerHidesRows(ctx) {
+		statement = heldMyDismissedReachesQuery
+	}
+	if err := tx.QueryRow(ctx, statement, login, after.at, after.thread, visibility).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest dismissal of %s: %w", login, err)
 	}
 	if !reached {

@@ -904,13 +904,25 @@ const repairPlant = `
 		'resolution', ask.resolution), false
 	from ask, bumped;`
 
+var (
+	parentStatusRepairFinished    = logLine("dispatch: parent status repair finished")
+	parentStatusRepairReopenedOne = parentStatusRepairFinished.with("reopened", "1", "failed", "0")
+)
+
+func requireOneParentReopened(t *testing.T, output string) {
+	t.Helper()
+	if !parentStatusRepairReopenedOne.in(output) {
+		t.Fatalf("migrate logged no line of %s:\n%s", parentStatusRepairReopenedOne, output)
+	}
+}
+
 func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
-	releaseResult(t, env, 0, "reopened=1 failed=0", "migrate")
+	requireOneParentReopened(t, releaseResult(t, env, 0, "", "migrate"))
 	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
 	requireRepairBootComments(t, db, "REL-1")
 	if got := migrateRead[string](t, db, `select state from asks where issue_key = 'REL-1'`); got != "open" {
@@ -926,7 +938,7 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
 		values ('REL-3', 'REL', 3, 'A later open child', 'todo', 'REL-2', '{"kind":"session","id":"old"}', 'W');
 		update issues set status = 'done', closed_at = now() where key = 'REL-2';`)
-	releaseResult(t, env, 0, "reopened=1 failed=0", "migrate")
+	requireOneParentReopened(t, releaseResult(t, env, 0, "", "migrate"))
 	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "in_progress REL-1", "REL-3": "todo REL-2"})
 	requireRepairBootComments(t, db, "REL-1", "REL-2")
 	if got := migrateRead[int](t, db, receipt); got != 1 {
@@ -1000,9 +1012,11 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	requireRepairBootComments(t, db, "REL-1")
 	var lines []string
 	for _, p := range []*cmdtest.Process{first, second} {
-		for line := range strings.Lines(p.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: parent status repair finished"`) {
-				lines = append(lines, strings.TrimSpace(line[strings.Index(line, "reopened="):]))
+		for _, line := range dispatchlog.ServerLines(p.Output.String()) {
+			if parentStatusRepairFinished.holds(line) {
+				reopened, _ := line.Field("reopened")
+				failed, _ := line.Field("failed")
+				lines = append(lines, "reopened="+reopened+" failed="+failed)
 			}
 		}
 	}

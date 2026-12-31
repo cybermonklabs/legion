@@ -97,7 +97,7 @@ func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *
 
 var InboxReadReplyThreadsForTest = inboxReadReplyThreads
 
-var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads
+var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads.every
 
 var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 

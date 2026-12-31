@@ -211,6 +211,10 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
         check = _SKIPS_CHECK,
@@ -369,6 +373,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_rows_test": _part(
+        ["edit_time_rows"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -511,6 +520,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
+    "edit_time_rows",
     "either_ranker",
     "norace",
     "snapshot_grants",

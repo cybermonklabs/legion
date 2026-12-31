@@ -7,8 +7,6 @@ import (
 
 	"sync"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -35,8 +33,6 @@ var AuthTimeObserveForTest = (*AuthTime).Observe
 
 var AuthTimeSpanForTest = (*AuthTime).Span
 
-func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
-
 var AuthTimeStartForTest = (*AuthTime).Start
 
 var AuthTimeStopForTest = (*AuthTime).Stop
@@ -62,8 +58,6 @@ const CredentialPersonalTokenForTest = credentialPersonalToken
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
-
-var DetachedFromForTest = DetachedFrom
 
 var DocumentCommentPageQueryForTest = documentCommentPageQuery
 

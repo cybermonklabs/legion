@@ -160,7 +160,6 @@ type workflowRuntime struct {
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64
-	priorityReads                                           priorityReads
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
 	heldReads                                               map[string]limitedRead
@@ -555,35 +554,15 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		return nil, nil, err
 	}
 	var refused []string
-	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return err
-		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
 			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
 				return err
 			}
-			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
-			if err != nil {
+			if _, err := w.takeDispatchRefill(ctx, tx, scope); err != nil {
 				return err
-			}
-			if refilled {
-				inListing := make(map[string]bool, len(scope))
-				for _, summary := range scope {
-					inListing[summary.Key] = true
-				}
-				unlisted := make([]string, 0, len(removed))
-				for _, key := range removed {
-					if !inListing[key] {
-						unlisted = append(unlisted, key)
-					}
-				}
-				pg.OnCommit(ctx, func() {
-					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
-						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
-				})
 			}
 		}
 		if options.repositoryRecovery {
@@ -764,6 +743,36 @@ func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what st
 	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancel()
 	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
+}
+
+// takeDispatchRefill takes the project's refill mark for the boot whose listing is listed. A row
+// that a read of this boot wrote above the sequence the listing shows stays (TakeDispatchRefill).
+func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
+	seqs := make(map[string]int64, len(listed))
+	for _, summary := range listed {
+		if summary.LastSeq > 0 {
+			seqs[summary.Key] = max(seqs[summary.Key], summary.LastSeq)
+		}
+	}
+	removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject, seqs)
+	if err != nil || !refilled {
+		return false, err
+	}
+	inListing := make(map[string]bool, len(listed))
+	for _, summary := range listed {
+		inListing[summary.Key] = true
+	}
+	unlisted := make([]string, 0, len(removed))
+	for _, key := range removed {
+		if !inListing[key] {
+			unlisted = append(unlisted, key)
+		}
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
+			"project", w.dispatchProject, "removed", len(removed), "written", len(listed), "removedUnlisted", unlisted)
+	})
+	return true, nil
 }
 
 type listingWatch struct {

@@ -158,8 +158,8 @@ func (rows inboxDismissRows) named() bool {
 
 type inboxDismissPlan struct {
 	replyThreads     string
-	agentThreads     string
-	agentByID        string
+	agentThreads     inboxAgentRootsRead
+	agentByID        inboxAgentRootsRead
 	markThreads      string
 	markAgentThreads string
 	through          *string

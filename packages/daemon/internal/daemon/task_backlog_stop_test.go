@@ -292,7 +292,7 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	t.Cleanup(end)
 	w.life = life
 	w.bootStore = openOutboxStore(t, pool)
-	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
 	})
 	if err != nil {

@@ -100,9 +100,9 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
+	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
-	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
+	issue := apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
 	apitest.SeedExec(t, deps.Store, "a session that works for the public project", `insert into session_projects (session_id, project_key) values ('s1', 'YARD')`)
 	apitest.SeedExec(t, deps.Store, "its person, who reads no private project", `insert into session_owners (session_id, login) values ('s1', 'carol')`)
 	apitest.SeedExec(t, deps.Store, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
@@ -120,9 +120,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	}
 	testserver.MakeMessageProjectPrivate(t, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
-		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
-		assertAgentMessagePage(t, handler, "bob", "", 0, nil)
 		for _, login := range []string{"alice", "bob"} {
+			assertAgentMessagePage(t, handler, login, "", 2, []string{issueRoots[1], issueRoots[0]})
 			assertAgentUnreadCount(t, handler, login, 0)
 			assertAgentMessagePage(t, handler, login, "?unread=true", 0, nil)
 		}
