@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -29,6 +32,7 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			ctx := testwait.Context(t)
 			cfg := harness.config
+			cfg.outcomes = newDeliveryOutcomes(harness.metrics)
 			cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 			registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
 			if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
@@ -106,6 +110,7 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 			if told[originCopyTakeover] != 1 || told[originCopyHandover] != 1 || len(told) != 2 {
 				t.Errorf("the sender has the dead letters %v, want one for each of the two messages too large to copy", told)
 			}
+			requireCounts(t, harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 2})
 			if passErr != nil {
 				t.Errorf("the pass answered %v, want no error", passErr)
 			}
@@ -115,7 +120,7 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 
 // TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender holds the kept walk over a copy whose forward
 // does not fit: the walk ends that copy at once as it ends an expired one, telling whoever its sender's
-// kind has to be told, and forwards the next copy.
+// kind has to be told, and forwards the next copy. The end counts its dead letter and no expiry.
 func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 	t.Parallel()
 	const role, previous, holder, sender = "form-walk", "ses_form_walk_old", "ses_form_walk_new", "ses_form_walk_sender"
@@ -137,6 +142,7 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			ctx := testwait.Context(t)
 			cfg := harness.config
+			cfg.outcomes = newDeliveryOutcomes(harness.metrics)
 			cfg.roleKeptExpiredUnaccounted = harness.metrics.NewCounter(hourExpiredUnaccounted, "test")
 			release, held := cfg.roleKeepDrains.hold(ctx, role)
 			if !held {
@@ -247,6 +253,7 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 				t.Errorf("%v copies ended telling no one, want %d", got, row.unspoken)
 			}
 			requireOriginCopiesEnded(t, harness, "ERROR", originCopyDrain, refused, 1)
+			requireCounts(t, harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(row.letters), outcomeSeries(outcomeExpired): 0, expirySeries(expiryKeptHour): 0})
 		})
 	}
 }
@@ -266,10 +273,16 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 // acknowledges it, logs and counts its end, and sends the session its next message. Its dead letter
 // says that a session may have received the message, at this first delivery too: the delivery count
 // starts at 1 again when the session registers again, so it cannot show that the session received nothing.
+// The dead letter's line names the message's sequence and that delivery.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Listener, "relay-ends-a-form", time.Hour)
 	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
-	rig := newRelayRig(t)
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	met := countOutcomes(rig)
+	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
+	rig.relays.setOwned(true)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
 		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
 	}})
@@ -291,9 +304,56 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 		t.Errorf("the role's kept lane holds %+v, want nothing", kept)
 	}
 	requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyRelay, item.EventID, 1)
+	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1})
 	letters := sentTo(t, rig.harness.client, sender)
 	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
 		t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
 	}
 	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{reader, holder}, role: true, received: true})
+	var ended []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] == "dead_letter" {
+			ended = append(ended, fmt.Sprintf("%v of %v %v at delivery %v", entry["stream_seq"], entry["recipient_kind"], entry["recipient"], entry["delivery_count"]))
+		}
+	}
+	if want := []string{fmt.Sprintf("%d of role %s at delivery 1", ack.Sequence, role)}; !slices.Equal(ended, want) {
+		t.Errorf("the dead letter's lines are %q, want %q", ended, want)
+	}
+}
+
+// The end of a copy that is too large counts a dead letter each time the bus confirms one: none
+// where the publish got no confirmation, and one more where the message comes back after a letter was
+// stored, although the bus keeps that letter once.
+func TestAnEndedCopyCountsEachDeadLetterTheBusConfirms(t *testing.T) {
+	t.Parallel()
+	const role, sender = "form-counted", "ses_form_counted_sender"
+	harness := newListenerDeliveryHarness(t)
+	ctx, cfg := testwait.Context(t), harness.config
+	cfg.outcomes = newDeliveryOutcomes(harness.metrics)
+	publish, unconfirmed := cfg.publishDeadLetter, true
+	cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+		if unconfirmed {
+			return context.DeadlineExceeded
+		}
+		return publish(ctx, subject, item, msgID)
+	}
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-counted-"+id.New())
+	item.SourceSession = sender
+	origin := formSubject(t, "INFRA", "ses_form_counted")
+	ended := endedOriginCopy{path: originCopyRelay, role: role, origin: origin, sequence: 7, item: item,
+		refusal: &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: origin}}
+	if err := ended.end(ctx, cfg); err == nil {
+		t.Fatal("the end whose dead letter got no confirmation answered no error, want the message to come back")
+	}
+	requireCounts(t, harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 0})
+	unconfirmed = false
+	for confirmed := range 2 {
+		if err := ended.end(ctx, cfg); err != nil {
+			t.Fatalf("end the copy: %v", err)
+		}
+		requireCounts(t, harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(confirmed + 1)})
+	}
+	if letters := sentTo(t, harness.client, sender); len(letters) != 1 {
+		t.Fatalf("the sender has the dead letters %+v, want the one that both ends named", letters)
+	}
 }

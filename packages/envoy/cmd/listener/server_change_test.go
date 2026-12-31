@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -289,7 +290,7 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 		if err == nil && status == http.StatusOK {
 			return
 		}
-		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+string(refusedConsumerError)+`"`)) {
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+refusal.ConsumerError.String()+`"`)) {
 			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
 		}
 		if time.Now().Add(serverChangeReconnectWait).After(deadline) {

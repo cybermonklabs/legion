@@ -790,6 +790,11 @@ stream storing the message for the holder is no receipt: a holder that loses the
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
 holder's session every message on its subject that its token allows, at least once under one event id.
+A missing receipt does not prove that no session took the message. None comes where the listener no
+longer holds the message when the session answers it, where the session answered the notice of a
+too-large message before the message itself, where the receipt is refused for good, or where it
+could not be stored and the listener had already acknowledged the message or no copy of it comes
+again.
 No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
@@ -1488,18 +1493,11 @@ The listener's publish route refuses every wake subject, the shared one and each
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps these consumer names and the
-hand-off consumer's `legion-go-<token>-answers` as logical names, but for the two readers of its
-project's own wakes, `-wake-project` and `-private-wake`, which keep these names in both modes.
-Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
-carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
-own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
-connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
-` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
-covers the fixed ones. The daemon deletes none of those names: a name it retired is the
-operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
-(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
-daemon at its start.
+The daemon uses these fixed consumer names and the hand-off consumer's `legion-go-<token>-answers`.
+In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
+The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+Write `consumer_names: fixed`, or remove the key.
+An empty string or any other value is refused.
 
 For those consumers, the NATS user the daemon connects as needs the permissions of the table below.
 

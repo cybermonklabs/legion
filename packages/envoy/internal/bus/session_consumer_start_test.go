@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,13 @@ func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix str
 	}
 }
 
+func differ[T SessionConsumerStart | SessionConsumerDelete](got, want T) bool {
+	for _, answer := range []*T{&got, &want} {
+		reflect.ValueOf(answer).Elem().FieldByName("Steps").SetZero()
+	}
+	return !reflect.DeepEqual(got, want)
+}
+
 func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.ConsumerInfo, delivered, sent uint64) {
 	t.Helper()
 	if before.Delivered.Stream != delivered || before.Delivered.Consumer != sent || before.Created.IsZero() {
@@ -250,8 +258,8 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if !start.Created || !start.Redeliver || start.StartSeq != held {
 			t.Fatalf("RestartAtFloor with a delivery awaiting an ack while a pull request waits = %+v, want the consumer created again at %d to deliver it again", start, held)
 		}
-		if last := lastSeqRead(t, owner); start.LastSeq != last {
-			t.Errorf("the recreated consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
+		if read := lastSeqRead(t, owner) - 1; start.LastSeq != read {
+			t.Errorf("the recreated consumer's start reports the stream's last sequence as %d, want %d, the one before the resume record that the restart put back", start.LastSeq, read)
 		}
 		requirePrior(t, start, before, held, 1)
 		if after := consumerInfo(t, consumers, session); after.Created.Equal(start.PriorCreated) {
@@ -397,8 +405,8 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if !start.Created || start.StartSeq != held || start.Redeliver {
 			t.Fatalf("RestartAtFloor of a consumer missing at a pending start = %+v, want it created at %d, reporting no recreation", start, held)
 		}
-		if last := lastSeqRead(t, owner); start.LastSeq != last {
-			t.Errorf("the consumer created at its pending start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
+		if read := lastSeqRead(t, owner) - 1; start.LastSeq != read {
+			t.Errorf("the consumer created at its pending start reports the stream's last sequence as %d, want %d, the one before the resume record that the restart put back", start.LastSeq, read)
 		}
 		requireNoPrior(t, start)
 		requireConsumerCreated(t, consumers, session, start, false)
