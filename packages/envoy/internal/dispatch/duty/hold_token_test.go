@@ -383,3 +383,30 @@ func TestATakeWhoseContextHasEndedSendsNothing(t *testing.T) {
 		t.Fatalf("the take answered hold %v, error %v; want no hold and %v", hold, err, context.Canceled)
 	}
 }
+
+func TestAnEndAfterARefusedTokenWriteLeavesItsHoldersLaterTakeAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range holdEnds {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			holder := uuid.New()
+			first := mustTakeHold(t, database.Pool, holder, tokenHoldOptions("first"))
+			second := mustTakeHold(t, database.Pool, holder, tokenHoldOptions("second"))
+
+			if err := first.SetToken(ctx, "refused"); !errors.Is(err, duty.ErrHoldLost) {
+				t.Fatalf("control: the first hold's token write after the second take answered %v, want %v", err, duty.ErrHoldLost)
+			}
+			if err := row.end(first, ctx); err != nil {
+				t.Fatalf("the first hold's %s: %v", row.name, err)
+			}
+			if token, left, err := duty.HoldToken(ctx, database.Pool, holdName); err != nil || token != "second" || left <= 0 {
+				t.Fatalf("after the first hold's %s the row holds %q with %s left, error %v; want the second hold's, still live", row.name, token, left, err)
+			}
+			if err := second.SetToken(ctx, "written"); err != nil {
+				t.Fatalf("the second hold's token write after the first hold's %s: %v; want it to land", row.name, err)
+			}
+		})
+	}
+}

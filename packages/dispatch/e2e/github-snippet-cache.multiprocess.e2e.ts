@@ -47,7 +47,6 @@ import {
   repositoryEvent,
   repositoryTopic,
   republishWithoutDedupe,
-  stackBusConnection,
   storedEnvelope,
   waitForApplied,
   waitForIntakeAck,
@@ -79,6 +78,7 @@ import {
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
+import { stackBusConnection } from "./stack-bus";
 import { expect, test } from "./test";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 

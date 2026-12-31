@@ -114,7 +114,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 		next := start.Add(time.Duration(tick+1) * durableBindInterval)
 		ticks.AwaitArmedAt(t, fmt.Sprintf("the run loop's bind tick after its tick %d after the callback", tick), next)
 	}
-	ticks.AwaitArmedCountAt(t, "the run loop's first check of the durable and the hold's first renewal", start.Add(intakeHoldRenew), 2)
+	awaitFirstCheckAndRenewal(t, ticks, start)
 	ticks.Advance(intakeHoldRenew - 2*durableBindInterval)
 	testwait.Receive(t, "the run loop's first check of the durable after the callback", checked)
 	keptTheDurable("once the run loop had made two bind ticks and checked the durable after the callback")
