@@ -142,7 +142,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, listenerwire.TaskSubjectPrefix+"*", jsAPI+"STREAM.INFO."+kvStream+bus.TaskClaimsBucket, jsAPI+"STREAM.CREATE."+kvStream+bus.TaskClaimsBucket)
 	grant.Publish = append(grant.Publish, KVRecordStore(bus.TaskClaimsBucket)...)
 	grant.Publish = append(grant.Publish, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
-	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+"*."+bus.ListenerSpelling(machineID)+".*")
+	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
 	return built(grant)
 }
 
@@ -414,8 +414,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		offers := listenerwire.TaskOfferPrefix + project + ".*"
 		reply := listenerwire.TaskOfferReplyPrefix + project + "."
-		publish = append(publish, offers, reply+"*.*", taskWrites+project+".*")
-		subscribe = append(subscribe, offers, reply+bus.ListenerSpelling(machineID)+".*")
+		publish = append(publish, offers, reply+"*.*")
+		subscribe = append(subscribe, listenerwire.TaskOfferPrefix+"*.*", reply+bus.ListenerSpelling(machineID)+".*")
 	}
 	return built(Permissions{
 		Publish:     publish,
@@ -704,7 +704,6 @@ func session(sessionID, replies string) Permissions {
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),
-			listenerwire.TaskSubjectPrefix + sessionID,
 		},
 	})
 }

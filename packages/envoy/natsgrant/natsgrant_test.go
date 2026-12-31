@@ -644,7 +644,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".*",
 		"envoy.controller-feed.intake-answers." + spelled + ".*",
 		"envoy.task.v1.*",
-		"envoy.task-offer.v1.PRIV.*",
+		"envoy.task-offer.v1.*.*",
 		"envoy.task-offer-reply.v1.PRIV." + spelled + ".*",
 	}, grant.Subscribe)
 	for _, subject := range []string{
@@ -937,7 +937,7 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.task.v1.ses_a"},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")

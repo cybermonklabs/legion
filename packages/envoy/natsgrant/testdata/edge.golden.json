@@ -95,8 +95,7 @@
     "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
     "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
     "envoy.task-offer.v1.PRIV.*",
-    "envoy.task-offer-reply.v1.PRIV.*.*",
-    "$KV.envoy_exact_session_tasks.PRIV.*"
+    "envoy.task-offer-reply.v1.PRIV.*.*"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
@@ -106,7 +105,7 @@
     "envoy.dispatch.edge-controller-claim-reply.m.*",
     "envoy.controller-feed.intake-answers.m.*",
     "envoy.task.v1.*",
-    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer.v1.*.*",
     "envoy.task-offer-reply.v1.PRIV.m.*"
   ],
   "publish_deny": [
