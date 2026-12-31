@@ -529,6 +529,9 @@ The pause of a refused read ends where a `list` hears `no_list`, because the rea
 Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
 Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
 A page is progress of the reads where it moves the place of any session that its read named, and not only the own one.
+The read for a message that only a dropped copy has shown stays owed over a break: the first read of the next connection names that number in `reach`, or a page from a server that is behind it would end the asking.
+A number that came while another mailbox was the present one is never named so, since it is owed only until one page of its mailbox has come.
+A message that the host has counts in `at_host` under the highest number that the pages and the taken live copies of the present mailbox have shown it under (`countAtHost`), and one that the host has put off counts until it is finished.
 A refusal keeps no number of its own: it goes under the number of its message in the present reading (`shownAt`), since the service can have given an older number to another message.
 A message that a page only hides stays in the reading at its number.
 Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill and holds up no end.
@@ -593,6 +596,10 @@ Only a heartbeat with the number and the `write` of the library's own list confi
 A `stored` confirms nothing, since fan-out has not read that list yet.
 An answer with a gap confirms nothing either, since a loss that is open would then count as told.
 Nor does one that comes while a list waits for the host's topics, or a list or a loss for its `save`, since what that list left out is not saved yet.
+`nothingMissingAt` also stands still while a dropped copy has shown a number of the present mailbox that no page has gone over (`lacksDropped` in `mailbox.ts`).
+A copy whose message is open at the host counts as read once the reading has reached its number, and not before, since what lies below that number can be unread.
+A number that came while another mailbox was the present one counts until a page of its mailbox has come whose read went out after it, and only a heartbeat that went out after that page moves the time on.
+A gap entry of fan-out that came live above the library's number (`reach`) holds `nothingMissingAt` until a page has reached it, since a heartbeat from a server that is behind can name an older newest copy.
 The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
 
 A `save` is one write.
