@@ -23,7 +23,7 @@ func TestHoldAbortReleasesOverEveryCutoverRow(t *testing.T) {
 	require.Equal(t, 1, code, "the abort over a restored disk that no prove names")
 	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
 	require.Zero(t, code, "the prove of the restored claim")
-	for _, family := range []string{"dispatch", "daemon/P", "later/P"} {
+	for _, family := range []string{"dispatch", "daemon/PUB", "later/PUB"} {
 		h.s.Broker.StoreCutover(t, family, id)
 	}
 

@@ -260,6 +260,10 @@ type ServerWrite struct {
 	// Value is what the setting holds, as a person reads it: the sources' names, the mirror's name,
 	// a republish's or a subject transform's source -> destination, or true.
 	Value string
+	// Detail is what Value leaves out of the sources or the mirror, as a person reads it: each that
+	// has a filter, subject transforms or an external API prefix, by name with them. It is empty for
+	// none, so two settings of the same names are one ServerWrite only when these are the same too.
+	Detail string
 	// Off is what the setting holds when it is off, as a person reads it: none, or false.
 	Off string
 }
@@ -287,10 +291,10 @@ func ServerWrites(info Info) []ServerWrite {
 	config := info.Config
 	var writes []ServerWrite
 	if len(config.Sources) > 0 {
-		writes = append(writes, ServerWrite{Setting: SettingSources, Value: strings.Join(sourceNames(config.Sources), ", "), Off: "none"})
+		writes = append(writes, ServerWrite{Setting: SettingSources, Value: strings.Join(sourceNames(config.Sources), ", "), Detail: sourceDetails(config.Sources...), Off: "none"})
 	}
 	if config.Mirror != nil {
-		writes = append(writes, ServerWrite{Setting: SettingMirror, Value: config.Mirror.Name, Off: "none"})
+		writes = append(writes, ServerWrite{Setting: SettingMirror, Value: config.Mirror.Name, Detail: sourceDetails(config.Mirror), Off: "none"})
 	}
 	if config.RePublish != nil {
 		writes = append(writes, ServerWrite{Setting: SettingRePublish, Value: config.RePublish.Source + " -> " + config.RePublish.Destination, Off: "none"})
@@ -464,6 +468,31 @@ func sourceNames(sources []*nats.StreamSource) []string {
 		}
 	}
 	return names
+}
+
+// sourceDetails are the filter, the subject transforms and the external API prefix of each of sources
+// that has any, after its name.
+func sourceDetails(sources ...*nats.StreamSource) string {
+	var details []string
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		var parts []string
+		if source.FilterSubject != "" {
+			parts = append(parts, "filter "+source.FilterSubject)
+		}
+		for _, transform := range source.SubjectTransforms {
+			parts = append(parts, "transform "+transform.Source+" -> "+transform.Destination)
+		}
+		if source.External != nil {
+			parts = append(parts, "external "+source.External.APIPrefix)
+		}
+		if len(parts) > 0 {
+			details = append(details, source.Name+" ("+strings.Join(parts, "; ")+")")
+		}
+	}
+	return strings.Join(details, ", ")
 }
 
 // Ensure makes stream on conn, through js, with the build's configuration when the server has

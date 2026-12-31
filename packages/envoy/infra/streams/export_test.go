@@ -5,3 +5,5 @@ package streams
 var CensusWithDeclared = census
 
 var ConsumerOwner = consumerOwner
+
+var UndeclaredWrites = undeclaredWrites

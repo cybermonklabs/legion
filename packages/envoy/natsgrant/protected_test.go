@@ -468,7 +468,7 @@ func TestProtectedConsumerOwnerNamesWhoPutsEachNameRight(t *testing.T) {
 		case "ci-repairs":
 			want = "the webhook listener, at its start"
 		case "clickhouse":
-			want = "the session listener that makes it"
+			want = "an administrator, outside a hold and with a listener's login: a listener makes it only where it is missing, and leaves one that differs as it is"
 		case "ossv-find":
 			want = "OSS Verify's job, at its start"
 		case "catchup":
@@ -481,6 +481,8 @@ func TestProtectedConsumerOwnerNamesWhoPutsEachNameRight(t *testing.T) {
 			want = "the Legion daemon of project " + name.key + ", at its start"
 		case "proof-frontier":
 			want = "the proof-frontier reader of project " + name.key + ", at its start"
+		default:
+			t.Fatalf("%s on %q is of the family %q, whose owner this test does not name", name.name, name.stream, name.family)
 		}
 		stream := name.stream
 		if stream == "" {

@@ -258,6 +258,7 @@ the one-command lock and writes a new intent before it restarts anything, then r
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, as `hold set` does.
+`streams census` checks the broker's cutover rows before that set.
 
 ### When a stream is absent
 
@@ -375,31 +376,57 @@ none of set's entries.
 | `dispatch` or `daemon/<P>`, which an older release converted | It prints the row `LEFT`. The exit is the same as without the row |
 | Any other family | UNKNOWN (exit 2), naming the row. A newer build can have written it for something that this build cannot judge, so run the census with a newer `envoy-infra` |
 
-Over a row of an unknown family, a census with no `--hold` sets no hold. In a hold that stands it
-writes its stop, which `hold abort` needs.
+While the row of `session` is not `done`, or over a row of an unknown family, a census sets no hold: neither its own, nor the one that `--hold` names when its `hold set` is not done.
+In a hold whose `hold set` is done it writes its stop, which `hold abort` needs.
 
 `--family session` is optional, and says that you expect that row. When it is given and the row is
 missing, the census ends UNKNOWN before it writes anything.
 
-The census changes nothing and deletes nothing on the hub but its own barrier key: a stream or a
-consumer that nobody declares can hold a reader's only position or the only copy of a message.
+The census changes and deletes none of the streams and consumers that it reads: one that nobody declares can hold a reader's only position or the only copy of a message.
+It writes on the hub only what is the hold's own:
+
+- The barrier key `hold.barrier`, in the bucket of the session consumers.
+
+- The stream `ENVOY_HOLD_BARRIER`, which its meta barrier makes and deletes.
+  When another hold left one, the census deletes it first.
 
 | It finds | It prints | Who acts, and when |
 |---|---|---|
-| An undeclared stream older than the hold | `LEFT`, with its creation time, its subjects and what it holds. No failure | Its owner declares it, or an administrator deletes it by hand once the hold is over, after a reading that shows that nobody uses it |
-| An undeclared stream made since the hold began | A failure: a program that the hold should have stopped still makes streams | The operator finds and stops that program. Then the stream's owner declares it, or an administrator deletes it by hand |
+| An undeclared stream older than the hold | `LEFT`, with its creation time, its subjects and what it holds, and a `LEFT` line for each of its consumers, with its configuration and its position. No failure | Its owner declares it, or an administrator deletes it in a later hold, after a reading outside the hold that shows that nobody uses it |
+| An undeclared stream made since the hold began | A failure: a program that the hold should have stopped still makes streams. Its consumers are `LEFT` lines | The operator finds and stops that program. Then the stream's owner declares it, or an administrator deletes it in this hold |
 | A declared stream with a source, a mirror, a republish or a subject transform that its declaration does not have | A failure, naming the setting. The census sends no update | The operator takes the setting out by hand |
 | A declared stream that is sealed, or that allows message schedules or a per-message TTL that its declaration does not | A failure: nats-server cannot turn the setting off | The operator restores the stream from its backup under the hold |
-| A consumer that is undeclared, or whose configuration differs from its declaration | `LEFT`, with its configuration, its position and its owner. No failure | Its owner puts it right. Where no owner is known, an administrator deletes it only once the declaration names it as retired and nobody uses it |
+| A consumer that is undeclared, or whose configuration differs from its declaration | `LEFT`, with its configuration, its position and its owner. No failure | Its owner puts it right. Where no owner is known, an administrator deletes it in a later hold, and only once the declaration names it as retired and nobody uses it |
 
-The hub writes a stream's creation time by its own clock, and the hold's time is another machine's.
-So a stream counts as older only when it was made more than 5 minutes before the hold's row was
-signed `held`, and the hub's clock reads no more than 5 minutes behind the operator's. In any doubt
-the census fails and says why. A stream in doubt stays in doubt for that hold.
+An administrator can delete such a stream or consumer only in a hold: the operator's login has these deletes only while the hold row is `held`, and a person has no other login that can.
+On a hub at a layout step, use the operator user of the account that stores the stream.
+Sign in after the hold is set, since the phase counts when the login signs in.
+Send `$JS.API.STREAM.DELETE.<stream>` or `$JS.API.CONSUMER.DELETE.<stream>.<consumer>` with the `nats req` command of [the role service's nine stores](../docs/nats-hub.md#deleting-the-role-services-nine-stores), and judge it by its answer.
+
+`LEFT` on an undeclared stream says that it was made before the hold, unless the server that wrote its creation time was then more than 5 minutes behind the broker.
+Two clocks write the times that the census compares:
+
+- The hold's time, when its row was signed `held`, is the clock of the machine that set the hold.
+  The broker takes the row only when that time is within 5 minutes of its own clock.
+
+- A stream's creation time is the clock of the server that led the hub's meta group when the stream was made.
+  The census allows that clock to be 5 minutes behind the broker's.
+
+So a stream counts as older only when it was made more than 10 minutes before the hold's time.
+Over a stream whose creation time is nearer, or later, the census fails and says why, and that does not change in this hold.
+
+No answer of the hub says which server wrote a creation time, or what its clock read.
+The census reads the clock of the server that answers for the stream now, and fails when that is more than 5 minutes behind the clock of the machine that runs the census.
+That can be another server than the one that wrote the time.
+So where a server's clock was wrong, ask the stream's owner when it was made.
+A server whose clock was fast only makes the census fail over an older stream.
 
 A failed census writes a stop, so `hold release` waits for a census that passes. Put right what the
 failure names and run the census again with `--hold`, or end the hold with `hold abort`, which the
 stop admits.
+The command prints every line.
+The stop's entry holds the first few failures and the count of the others, and at most 4 KiB of what the earlier runs in the hold left, whose own entries hold it whole.
+Without that limit a hub with many such streams could make a journal over the broker's limit of 1 MiB, and then neither `hold release` nor `hold abort` would be admitted.
 
 The census's two readers (the recorded session consumers and the recorded fresh names) are
 `envoy-infra consumer-names`', which this build does not carry: `cmd/envoy-infra` sets neither (no

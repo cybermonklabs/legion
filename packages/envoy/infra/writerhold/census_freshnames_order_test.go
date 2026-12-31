@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
 // The census's reader of the recorded fresh names runs after the census's checks and its barrier on
@@ -24,7 +25,6 @@ func TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier(t *testing.T) {
 	h.seedProtectedStreams()
 	ctx := context.Background()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
-	var holdID string
 	var calls int
 	var barrierValue string
 	var barrier error
@@ -35,10 +35,11 @@ func TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier(t *testing.T) {
 	}
 	readers := CensusReaders{Recorded: stub, FreshNames: reader}
 
-	code, _, _ := h.streamsRunReaders(readers, "census")
+	holdID := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
+	h.s.HoldWithoutTheSteps(t, holdID)
+	code, _, _ := h.streamsRunReaders(readers, "census", "--hold", holdID)
 	require.Equal(t, 1, code, "the census before the family is converted")
 	require.Zero(t, calls, "a census refused at its convert check read the fresh names")
-	holdID = h.row().HoldID
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", holdID)
 	require.NoError(t, err)
 

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/stores"
@@ -80,7 +81,7 @@ func (c *census) input() streams.CensusInput {
 			}
 			return nil
 		},
-		HeldSince:   time.Now().Add(10 * time.Minute),
+		HeldSince:   time.Now().Add(time.Hour),
 		MetaBarrier: oneMetaLeader,
 		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}}),
 		RecordedFreshNames: func(context.Context) ([]string, error) {
@@ -188,11 +189,10 @@ func TestStreamsCensusFailsOnAServerWriteItsDeclarationLacks(t *testing.T) {
 	}
 }
 
-// The census keeps the intake's stores (stores.Declared), rows of the topology table that the
-// declared set holds and the census hub makes with it: the delivery stream with its two route
-// durables, and the body store with a reader's ordered consumer. A census that removed them would
-// take every delivery and body the receiver acknowledged. Two censuses change nothing, and every
-// store, durable and body stays.
+// The census takes the intake's stores (stores.Declared) as declared, rows of the topology table that
+// the declared set holds and the census hub makes with it: the delivery stream with its two route
+// durables, and the body store with a reader's ordered consumer. Two censuses are clean and change
+// nothing, and every store, durable and body stays.
 func TestTheCensusKeepsTheIntakeStores(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -248,7 +248,8 @@ func TestTheCensusKeepsTheIntakeStores(t *testing.T) {
 // The census names each undeclared stream older than the hold with its creation time and its
 // subjects, neither a change nor a failure, and leaves it: the Legion task bucket under declarations
 // that no longer have it, and a stream no build declares. Each keeps its configuration, its creation
-// time, its state and its stored message, and the census sends no stream write.
+// time, its state and its stored message, and the census sends no stream write. It names the consumer
+// of the undeclared stream too, with its configuration and its position, and leaves it.
 func TestStreamsCensusLeavesStreamsOlderThanTheHold(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -257,6 +258,8 @@ func TestStreamsCensusLeavesStreamsOlderThanTheHold(t *testing.T) {
 		return stream.Name == taskStream
 	})
 	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	_, err = c.js.AddConsumer("PLANT", &natsgo.ConsumerConfig{Durable: "reader", FilterSubject: "plant.sentinel", AckPolicy: natsgo.AckExplicitPolicy})
 	require.NoError(t, err)
 	type kept struct {
 		info    *natsgo.StreamInfo
@@ -272,16 +275,30 @@ func TestStreamsCensusLeavesStreamsOlderThanTheHold(t *testing.T) {
 		require.NoError(t, err)
 		before[stream] = kept{info, message}
 	}
+	reader := testwait.Until(t, "the undeclared stream's consumer to count its message", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := c.js.ConsumerInfo("PLANT", "reader")
+		require.NoError(t, err)
+		return info, info.NumPending == 1
+	})
 	writes := testnats.WatchStreamWrites(t, c.url, "PURGE")
 
 	report, err := streams.CensusWithDeclared(t.Context(), c.connect(t, operatorInbox, nil), c.input(), active)
 	require.NoError(t, err)
 	require.Zero(t, report.ExitCode(), "%v", report.Lines())
-	require.Len(t, report.Left, len(before), "%v", report.Lines())
+	require.Len(t, report.Left, len(before)+1, "%v", report.Lines())
 	require.Empty(t, writes.Take(t), "the census wrote a stream")
+	requireFinding(t, report.Left, "PLANT", "reader", "a consumer of an undeclared stream")
+	for _, finding := range report.Left {
+		if finding.Consumer == "reader" {
+			require.Equal(t, "plant.sentinel", finding.Info.Config.FilterSubject)
+			require.Equal(t, uint64(1), finding.Info.NumPending)
+		}
+	}
+	c.requireConsumerKept(t, "PLANT", reader)
 	for stream, was := range before {
 		requireFinding(t, report.Left, stream, "", "undeclared, made at "+was.info.Created.UTC().Format(time.RFC3339)+", before the hold began at ")
-		requireFinding(t, report.Left, stream, "", fmt.Sprintf("subjects %q, 1 messages", was.info.Config.Subjects))
+		requireFinding(t, report.Left, stream, "", "; 1 messages, ")
+		require.Contains(t, strings.Join(report.Lines(), "\n"), fmt.Sprintf("; its subjects: %q", was.info.Config.Subjects))
 		after, err := c.js.StreamInfo(stream)
 		require.NoError(t, err, "the census removed %s", stream)
 		require.Equal(t, was.info.Config, after.Config)
@@ -291,6 +308,32 @@ func TestStreamsCensusLeavesStreamsOlderThanTheHold(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, was.message, message)
 	}
+}
+
+// A declared stream's source is compared by its filter too: with the declared one wider than the
+// declaration's, the census names it, and with the same filter it names nothing.
+func TestTheCensusComparesADeclaredSourcesFilter(t *testing.T) {
+	t.Parallel()
+	sourced := func(filter string) natsgo.StreamConfig {
+		return natsgo.StreamConfig{Name: "COPY", Sources: []*natsgo.StreamSource{{Name: "ORIGIN", FilterSubject: filter}}}
+	}
+	declared := streamset.Stream{Name: "COPY", Config: sourced("origin.a.>")}
+	info := func(filter string) streamset.Info {
+		return streamset.Info{StreamInfo: natsgo.StreamInfo{Config: sourced(filter)}}
+	}
+	require.Empty(t, streams.UndeclaredWrites(declared, info("origin.a.>")))
+	require.Equal(t, []string{`sources from "ORIGIN" (in full "ORIGIN (filter origin.>)")`}, streams.UndeclaredWrites(declared, info("origin.>")))
+}
+
+// The finding of an undeclared stream prints every subject of the stream, and the finding that a
+// hold's stop records holds the first five and the count of the others.
+func TestAStopsFindingHoldsFewSubjects(t *testing.T) {
+	t.Parallel()
+	finding := streams.Finding{Stream: "PLANT", What: "undeclared", Subjects: []string{"p.1", "p.2", "p.3", "p.4", "p.5", "p.6", "p.7"}}
+	require.Equal(t, `PLANT: undeclared; its subjects: ["p.1" "p.2" "p.3" "p.4" "p.5" "p.6" "p.7"]`, finding.String())
+	require.Equal(t, `PLANT: undeclared; its subjects: ["p.1" "p.2" "p.3" "p.4" "p.5"] and 2 more`, finding.Brief())
+	finding.Subjects = finding.Subjects[:5]
+	require.Equal(t, finding.String(), finding.Brief())
 }
 
 // slowHub is a connection to a hub whose clock reads slow behind this machine's: each stream's info
@@ -327,12 +370,17 @@ func (h slowHub) RequestWithContext(ctx context.Context, subject string, data []
 
 // The census fails naming an undeclared stream made since the hold began, and one whose age against
 // the hold it cannot tell, each with why, and leaves the stream: made after the hold's time; made
-// within the clock margin before it; and made well before it by a hub's clock that reads further
-// behind this machine's than that margin.
+// within the clock margin before it; made in the hold where the machine that set the hold is 3 minutes
+// fast and the hub 3 minutes slow, so that the two times stand further apart than either clock may be
+// wrong; and made well before it, on a hub whose server answers for the stream with a clock further
+// behind this machine's than one clock may be. The stream's consumer is named beside it, and is no
+// failure.
 func TestStreamsCensusFailsOnAStreamMadeSinceTheHold(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	info, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	_, err = c.js.AddConsumer("PLANT", &natsgo.ConsumerConfig{Durable: "reader", AckPolicy: natsgo.AckExplicitPolicy})
 	require.NoError(t, err)
 	conn := c.connect(t, operatorInbox, nil)
 	c.writes.Take(t)
@@ -343,8 +391,9 @@ func TestStreamsCensusFailsOnAStreamMadeSinceTheHold(t *testing.T) {
 		why  string
 	}{
 		{"since the hold", conn, info.Created.Add(-time.Hour), "a program that the hold should have stopped still makes streams"},
-		{"within the margin", conn, info.Created.Add(time.Minute), "less than 5m0s before the hold began"},
-		{"by a slow clock", slowHub{conn, time.Hour}, info.Created.Add(time.Minute), "by a clock of the hub that reads"},
+		{"within the margin", conn, info.Created.Add(time.Minute), "less than 10m0s before the hold began"},
+		{"by two clocks", slowHub{conn, 3 * time.Minute}, info.Created.Add(3*time.Minute - 20*time.Second), "less than 10m0s before the hold began"},
+		{"by a slow clock", slowHub{conn, time.Hour}, info.Created.Add(time.Minute), "but the hub server that answers for the stream now reads"},
 	} {
 		in := c.input()
 		in.HeldSince = row.held
@@ -353,7 +402,8 @@ func TestStreamsCensusFailsOnAStreamMadeSinceTheHold(t *testing.T) {
 		require.Equal(t, 1, report.ExitCode(), "%s: %v", row.name, report.Lines())
 		require.Len(t, report.Failures, 1, "%s: %v", row.name, report.Lines())
 		requireFinding(t, report.Failures, "PLANT", "", row.why)
-		require.Empty(t, report.Left, "%s: %v", row.name, report.Lines())
+		require.Len(t, report.Left, 1, "%s: %v", row.name, report.Lines())
+		requireFinding(t, report.Left, "PLANT", "reader", "a consumer of an undeclared stream")
 	}
 	require.Empty(t, c.writes.Take(t), "the census wrote a stream")
 	after, err := c.js.StreamInfo("PLANT")
@@ -458,10 +508,36 @@ func TestTheCensusNamesEachConsumersOwner(t *testing.T) {
 		{topology.CIEventsStream, topology.ClickHouseCIDurable, "its reader, or the webhook listener that makes it"},
 		{topology.IntakeDeliveriesStream, topology.IntakeGitHubDurable, "the topology Job, by its next run"},
 		{bus.Stream, sessionConsumer, "the session listener, when the session registers again"},
+		{bus.Stream, natsgrant.ConsumerDrillDurable, "the consumer drill's job, which manages it"},
 		{bus.Stream, "stray", "no owner is known"},
 		{topology.CICopiesStream, sessionConsumer, "no owner is known"},
 	} {
 		require.Contains(t, streams.ConsumerOwner(row.stream, row.consumer), row.owner, "%s on %s", row.consumer, row.stream)
+	}
+}
+
+// Every declared consumer that has a name has an owner, so the census never says of one that nobody
+// is known to put it right: each named shape of DeclaredConsumers, with a listener's and every
+// durable of a daemon, and a member of the proof-frontier family, the one shape that names a family.
+// An ordered consumer has no fixed name, and its reader makes it again.
+func TestEveryDeclaredConsumerHasAnOwner(t *testing.T) {
+	t.Parallel()
+	set := streams.ConsumerSet{ListenerMachineIDs: []string{"x"}}
+	for _, durable := range consumernames.DaemonDurables("INFRA") {
+		set.Daemons = append(set.Daemons, streams.ConsumerShape{Stream: bus.Stream, Name: durable})
+	}
+	for _, shape := range streams.DeclaredConsumers(set) {
+		name := shape.Name
+		switch {
+		case shape.Ordered:
+			continue
+		case shape.Family != nil:
+			name = natsgrant.ProofFrontierDurablePrefix + "INFRA"
+			_, member := shape.Family(name)
+			require.True(t, member, "a family of %s that this test names no member of", shape.Stream)
+		}
+		require.NotEmpty(t, name, "a shape on %s with neither a name nor a family", shape.Stream)
+		require.Contains(t, streams.ConsumerOwner(shape.Stream, name), "its owner puts it right: ", "%s on %s", name, shape.Stream)
 	}
 }
 
@@ -993,7 +1069,7 @@ func (unreadHub) RequestWithContext(_ context.Context, subject string, _ []byte)
 // something this build cannot judge: the census is UNKNOWN, names the row and says to run a newer
 // build, whatever the session row holds, and reads nothing of the hub.
 func TestStreamsCensusOverAnUnknownFamilyIsUnknown(t *testing.T) {
-	for _, family := range []string{"later", "later/PUB", "daemon", "daemon/", "dispatch/PUB"} {
+	for _, family := range []string{"later", "later/PUB", "daemon", "daemon/", "daemon/pub", "daemon/PUB/v2", "dispatch/PUB"} {
 		for _, session := range []string{"rolled_back", streams.CutoverDone} {
 			in := pagedCensus()
 			in.Cutovers = cutoverRows(map[string]string{"session": session, "dispatch": streams.CutoverDone, family: streams.CutoverDone})
@@ -1009,7 +1085,7 @@ func TestStreamsCensusOverAnUnknownFamilyIsUnknown(t *testing.T) {
 
 // The census runs only once the session family's row is done: with no row, or one in another state,
 // it is refused, naming the family and what its row holds, whatever rows of retired families are
-// done, and reads nothing of the hub.
+// done, and reads nothing of the hub. With no reader of the rows it is refused too.
 func TestStreamsCensusWaitsForTheSessionFamilysConversion(t *testing.T) {
 	for state, says := range map[string]string{"": "session (no row)", "rolled_back": "session (rolled_back)"} {
 		rows := map[string]string{"dispatch": streams.CutoverDone, "daemon/PUB": streams.CutoverDone}
@@ -1022,6 +1098,11 @@ func TestStreamsCensusWaitsForTheSessionFamilysConversion(t *testing.T) {
 		require.ErrorIs(t, err, streams.ErrNotConverted, says)
 		require.ErrorContains(t, err, says)
 	}
+	in := pagedCensus()
+	in.Cutovers = nil
+	_, err := streams.Census(t.Context(), unreadHub{}, in)
+	require.ErrorIs(t, err, streams.ErrNotConverted)
+	require.ErrorContains(t, err, "no reader of the cutover rows")
 }
 
 // Under a hold no creator runs, so a consumer in a declared durable's fresh form, <base>~<nuid>, that

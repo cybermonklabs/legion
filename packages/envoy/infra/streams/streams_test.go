@@ -420,8 +420,8 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 // update applies a topology table stream's subjects by the topology service's own rules:
 // ENVOY_CI_COPIES held with a subject the table does not declare it sets back to the table's
 // subjects, with that one write and Apply's change line, and a second update sends nothing. It
-// makes no consumer of the table, which the census keeps: Dispatch's dispatch-ci, which the hub
-// lacks, it sends no consumer request for, leaves missing and names nowhere.
+// makes no consumer of the table: Dispatch's dispatch-ci, which the hub lacks, it sends no consumer
+// request for, leaves missing and names nowhere.
 func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	settings := streamset.Settings{}

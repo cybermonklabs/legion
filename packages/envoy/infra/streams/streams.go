@@ -15,7 +15,7 @@
 //     stream with the build's configuration and raises one by today's reconcile rules, and stops
 //     on any other difference.
 //   - Census, as the operator inside a hold: it lists every stream and consumer and reports what the
-//     declared set does not name or what differs from it. It changes nothing and deletes nothing.
+//     declared set does not name or what differs from it. It changes and deletes none of them.
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.
@@ -71,6 +71,8 @@ type Finding struct {
 	// Family is the family of a cutover row that the census left, with no Stream, and empty for any
 	// other finding.
 	Family string
+	// Subjects are the subjects of an undeclared stream, and nil for any other finding.
+	Subjects []string
 	// Info is a consumer the census left, as the hub answered its configuration and its position, and
 	// nil for any other finding.
 	Info *nats.ConsumerInfo
@@ -85,6 +87,8 @@ func (f Finding) String() string {
 	switch {
 	case f.Family != "":
 		return "cutover row " + f.Family + ": " + f.What
+	case f.Subjects != nil:
+		return fmt.Sprintf("%s: %s; its subjects: %q", f.Stream, f.What, f.Subjects)
 	case f.Consumer == "":
 		return f.Stream + ": " + f.What
 	}
@@ -99,6 +103,19 @@ func (f Finding) String() string {
 	return line + "; its info: " + string(info)
 }
 
+const briefSubjects = 5
+
+// Brief is a stream's finding as the stop of a hold records it: String with the first few subjects of
+// an undeclared stream and the count of the others, since the broker refuses a journal over its limit.
+func (f Finding) Brief() string {
+	others := len(f.Subjects) - briefSubjects
+	if others <= 0 {
+		return f.String()
+	}
+	f.Subjects = f.Subjects[:briefSubjects]
+	return fmt.Sprintf("%s and %d more", f, others)
+}
+
 // Report is what one command found and did.
 type Report struct {
 	// Failures are what makes the run fail, each named: a missing stream, a drift, an undeclared
@@ -110,9 +127,9 @@ type Report struct {
 	// clean.
 	Unknown []string
 	// Left are what the census found outside the declared set and left as it was, each named with why
-	// and with what puts it right: an undeclared stream older than the hold, a consumer that is
-	// undeclared or differs from its declaration, and a cutover row of a retired family. They are
-	// neither a change nor a failure.
+	// and with what puts it right: an undeclared stream older than the hold, each consumer of an
+	// undeclared stream, a consumer of a declared one that is undeclared or differs from its
+	// declaration, and a cutover row of a retired family. They are neither a change nor a failure.
 	Left []Finding
 }
 
@@ -231,13 +248,12 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 
 // Update makes every declared stream that is missing on conn and updates each that is there, but
 // the hold's barrier, which is not its. A stream of the topology table (streamset.Stream.Row) it
-// applies by the topology service's own rules (internal/topology.Apply), its consumers left to
-// the census: it makes a missing one with the row's configuration, raises a limit or a replica
+// applies by the topology service's own rules (internal/topology.Apply), and makes none of its
+// consumers: it makes a missing one with the row's configuration, raises a limit or a replica
 // count below the row's, sets the row's subjects, metadata and fixed settings, and removes a
-// source, a mirror, a republish and a subject transform, as the census does on every declared
-// stream outside the hold's preflight; a difference Apply leaves as the hub holds it, a limit
-// above the row's or a retention among them, stops it with Apply's refusal, after the changes
-// Apply made. Every other stream it makes with the build's configuration and raises by today's
+// source, a mirror, a republish and a subject transform; a difference Apply leaves as the hub holds
+// it, a limit above the row's or a retention among them, stops it with Apply's refusal, after the
+// changes Apply made. Every other stream it makes with the build's configuration and raises by today's
 // reconcile rules (streamset.Ensure): the notification stream's subjects only added, its limits
 // only raised and its envoy_stream_id kept; a bucket's copies raised and the session bucket's age
 // set. A missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing,

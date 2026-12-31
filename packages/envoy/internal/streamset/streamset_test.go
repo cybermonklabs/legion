@@ -65,6 +65,28 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 	require.NotContains(t, got, "\n")
 }
 
+// A source or a mirror is read with its filter, its subject transforms and its external API prefix, so
+// two settings that name the same stream and differ in one of these are two writes.
+func TestAServerWriteTellsSourcesOfOneNameApart(t *testing.T) {
+	t.Parallel()
+	details := map[string]nats.StreamSource{
+		"":                                   {Name: "ORIGIN"},
+		"ORIGIN (filter a.>)":                {Name: "ORIGIN", FilterSubject: "a.>"},
+		"ORIGIN (transform a.> -> b.>)":      {Name: "ORIGIN", SubjectTransforms: []nats.SubjectTransformConfig{{Source: "a.>", Destination: "b.>"}}},
+		"ORIGIN (external $JS.other.API)":    {Name: "ORIGIN", External: &nats.ExternalStream{APIPrefix: "$JS.other.API"}},
+		"ORIGIN (filter a.>; external $X.Y)": {Name: "ORIGIN", FilterSubject: "a.>", External: &nats.ExternalStream{APIPrefix: "$X.Y"}},
+	}
+	for detail, source := range details {
+		for setting, config := range map[string]nats.StreamConfig{
+			streamset.SettingSources: {Sources: []*nats.StreamSource{&source, nil}},
+			streamset.SettingMirror:  {Mirror: &source},
+		} {
+			writes := streamset.ServerWrites(streamset.Info{StreamInfo: nats.StreamInfo{Config: config}})
+			require.Equal(t, []streamset.ServerWrite{{Setting: setting, Value: "ORIGIN", Detail: detail, Off: "none"}}, writes)
+		}
+	}
+}
+
 // The active task declaration remains a file-backed bucket with one revision, no age limit and
 // the deployment's replicas.
 func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {

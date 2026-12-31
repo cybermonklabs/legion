@@ -3,6 +3,7 @@ package writerhold
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -331,7 +332,8 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 
 // `hold release` succeeds after a streams-census hold: the census, its only command, writes its
 // intent and its done entry, which completes the record. The census runs with the session
-// family converted (its cutover row done) and a stub reader of the recorded session consumers.
+// family converted (its cutover row done in an earlier hold), sets the hold itself, and has a stub
+// reader of the recorded session consumers.
 // A census whose reader fails is UNKNOWN (exit 2) and, as every command can, writes a stop entry,
 // whose record is the UNKNOWN's account with this hold's barrier key, which the census put before
 // its reader, never `unchanged` (a census with no reader at all sets no hold:
@@ -346,17 +348,18 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 		return nil, errors.New("the recorded session consumers cannot be read")
 	}
 
-	// The first census sets its hold and stops at its convert check; the session family's cutover
-	// row is then written done under that hold.
-	code, _, _ := h.streamsRun(stub, "census")
-	require.Equal(t, 1, code, "the census before the family is converted")
-	id := h.row().HoldID
-	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
+	earlier := h.s.Prepare(t, holdrecord.WorkflowCutover)
+	h.s.HoldWithoutTheSteps(t, earlier)
+	_, err := h.s.Records.PutCutover(ctx, "session", "done", earlier)
 	require.NoError(t, err)
+	h.s.Release(t, earlier)
 
 	// A reader that fails: UNKNOWN, and a stop entry naming the barrier key it left.
-	code, _, stderr := h.streamsRun(failing, "census", "--hold", id, "--family", "session")
+	code, _, stderr := h.streamsRun(failing, "census", "--family", "session")
 	require.Equal(t, 2, code, "a census whose reader fails")
+	id := h.row().HoldID
+	require.NotEqual(t, earlier, id, "the census set no hold of its own")
+	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase)
 	require.Contains(t, stderr, "the recorded session consumers cannot be read")
 	last := h.journal(id).Ops[len(h.journal(id).Ops)-1]
 	require.Equal(t, CommandStreamsCensus+" "+holdrecord.StateStop, last.Command+" "+last.State)
@@ -386,19 +389,20 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 // passes them to streams.Census as RecordedFreshNames. With no reader, or a reader that
 // cannot read a record, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
 // same census with a reader, which is done. That an unrecorded fresh-form consumer is named and a
-// recorded one is not is streams.Census's own rule, which its package's tests show.
+// recorded one is not is streams.Census's own rule, which its package's tests show. A census whose
+// report is clean and whose postcheck then fails, over a write that the census did not make, prints no
+// CLEAN either.
 func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
 
-	// The first census sets its hold and stops at its convert check, which streams.Census refuses
-	// with a zero report, so it prints none; the session family's cutover row is then written done
-	// under that hold.
-	code, stdout, _ := h.streamsRun(stub, "census")
+	// streams.Census refuses at its convert check with a zero report, so the command prints none.
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
+	h.s.HoldWithoutTheSteps(t, id)
+	code, stdout, _ := h.streamsRun(stub, "census", "--hold", id)
 	require.Equal(t, 1, code, "the census before the family is converted")
 	require.NotContains(t, stdout, "CLEAN", "a census refused at its convert check printed a clean report")
-	id := h.row().HoldID
 	_, err := h.s.Records.PutCutover(context.Background(), "session", "done", id)
 	require.NoError(t, err)
 
@@ -415,6 +419,14 @@ func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	require.Equal(t, 2, code, "a census whose fresh-names reader fails")
 	require.Contains(t, stderr, "the selection records cannot be read")
 	require.NotContains(t, stdout, "CLEAN", "an UNKNOWN census printed a clean report")
+	writing := func(ctx context.Context, nc *nats.Conn) ([]string, error) {
+		_, err := nc.RequestWithContext(ctx, "$KV."+bus.SessionConsumersBucket+"."+kvrecords.HoldBarrierKey, []byte("another write"))
+		return nil, err
+	}
+	code, stdout, stderr = h.streamsRunReaders(CensusReaders{Recorded: stub, FreshNames: writing}, "census", "--hold", id)
+	require.Equal(t, 1, code, "a census whose postcheck fails")
+	require.Contains(t, stderr, "KV_"+bus.SessionConsumersBucket+"'s last_seq is")
+	require.NotContains(t, stdout, "CLEAN", "a census whose postcheck failed printed a clean report")
 	require.NotContains(t, h.journalCommands(id), CommandStreamsCensus+" done")
 
 	code, stdout, _ = h.streamsRun(stub, "census", "--hold", id)
@@ -440,6 +452,42 @@ func TestTheCensusTakesTheHoldsBeginFromItsSetEntry(t *testing.T) {
 		var unknown *Unknown
 		require.ErrorAs(t, err, &unknown, "a journal of %v", ops)
 	}
+}
+
+// The stop of a streams run stays far under the broker's limit of 1 MiB for a journal, whatever the hub
+// holds and however often the run is made again: over 5,000 failures of streams with 50 subjects each,
+// or as many unread rows, it names the first few whole and counts the others, and the stop of each of
+// 30 runs holds under 16 KiB, with what the runs before it left. A first failure longer than the limit
+// is cut.
+func TestAStreamsStopStaysFarUnderTheBrokersLimit(t *testing.T) {
+	var failed, unread streams.Report
+	for stream := range 5000 {
+		finding := streams.Finding{Stream: fmt.Sprintf("PLANT_%04d", stream), What: "undeclared"}
+		for subject := range 50 {
+			finding.Subjects = append(finding.Subjects, fmt.Sprintf("plant.%04d.%02d.>", stream, subject))
+		}
+		failed.Failures = append(failed.Failures, finding)
+		unread.Unknown = append(unread.Unknown, finding.String())
+	}
+	for _, report := range []streams.Report{failed, unread} {
+		cause := streamsRefusal(report, nil)
+		require.ErrorContains(t, cause, "PLANT_0000: undeclared")
+		require.ErrorContains(t, cause, " more, which the command printed")
+		var journal holdrecord.Done
+		for range 30 {
+			reason, left := stopTexts(priorLeft(journal, CommandStreamsCensus), []string{"the cutover rows"}, cause, "this run's barrier key")
+			require.Contains(t, reason, " more, which the command printed")
+			require.Contains(t, left, "this run's barrier key")
+			entry := holdrecord.Operation{Command: CommandStreamsCensus, State: holdrecord.StateStop, Outputs: map[string]string{"reason": reason, "left": left}}
+			encoded, err := json.Marshal(entry)
+			require.NoError(t, err)
+			require.Less(t, len(encoded), 16<<10)
+			journal.Ops = append(journal.Ops, entry)
+		}
+	}
+	long := streams.Report{Failures: []streams.Finding{{Stream: "PLANT", What: strings.Repeat("x", 1<<20)}, {Stream: "OTHER"}}}
+	require.Less(t, len(streamsRefusal(long, nil).Error()), recordedLimit)
+	require.ErrorContains(t, streamsRefusal(long, nil), "and 1 more, which the command printed")
 }
 
 // A streams run's changes reach the postcheck for the hold's protected streams alone

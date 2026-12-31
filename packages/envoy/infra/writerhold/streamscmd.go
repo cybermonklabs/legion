@@ -30,7 +30,7 @@ const (
 )
 
 // RecordedSessionConsumers reads the session consumers the hold records (KV_envoy_session_consumers),
-// on nc, after the bucket barrier: the census keeps each as a declared consumer. Its reader is
+// on nc, after the bucket barrier: the census takes each as a declared consumer. Its reader is
 // envoy-infra consumer-names', which this build does not carry (CensusReaders).
 type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]streams.ConsumerShape, error)
 
@@ -46,26 +46,31 @@ const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [
 The writer hold's two stream commands. update makes each missing protected stream with the build's
 configuration and raises each by a start's own rules, inside a streams-update hold; census, once
 the cutover row of the family session is done, reports each stream and consumer that the declared
-set does not name or that differs from it, and changes and deletes nothing, inside a streams-census,
-cutover or hub-restore hold. With no --hold each prepares and sets a hold of its own workflow
-(streams-update, streams-census), as hold set does; with --hold it runs in that hold, setting it
-first when its hold set is not done. The hold stays set: envoy-infra hold release --hold ID
---reason R --nats URL... ends it.
+set does not name or that differs from it, and changes and deletes none of them, inside a
+streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a hold of its own
+workflow (streams-update, streams-census), as hold set does; with --hold it runs in that hold,
+setting it first when its hold set is not done. The census sets either hold only once the cutover
+rows let it run.
+The hold stays set: envoy-infra hold release --hold ID --reason R --nats URL... ends it.
 
-The census prints LEFT, and passes over, each undeclared stream older than the hold and each
-consumer that is undeclared or differs from its declaration, with who puts it right. It fails on an
+The census prints LEFT, and passes over, each undeclared stream older than the hold, each consumer of
+an undeclared stream, and each consumer of a declared one that is undeclared or differs from its
+declaration, with its position and who puts it right. It writes on the hub only the hold's barrier
+key and the barrier stream ENVOY_HOLD_BARRIER, which it makes and deletes. It fails on an
 undeclared stream made since the hold began, since a program that the hold should have stopped still
 makes streams, and on a declared stream that the server writes by a setting that its declaration
-does not have. A stream made less than 5 minutes before the hold counts as made since, because the
-hub's clock and the hold's can differ. After a failure, put right what it names and run the census
-again with --hold, or end the hold with envoy-infra hold abort.
+does not have. A stream made less than 10 minutes before the hold counts as made since, because the
+clock of a hub server wrote the one time and that of the machine that set the hold the other. A
+stream printed LEFT was made before the hold, unless that server was then more than 5 minutes behind
+the broker. After a failure, put right what it names and run the census again with --hold, or end the
+hold with envoy-infra hold abort.
 
 The census reads the broker's cutover rows. A hold converts the family session alone, and the census
-is refused until that row is done. It prints LEFT, and passes over, a row of dispatch or of
-daemon/<project key>, which an older broker stored. A row of any other family makes it UNKNOWN: a
-newer build can have written it, so run the census with a newer envoy-infra. --family is optional
-and checks what you expect: its one value is session, and the census is UNKNOWN before it reads the
-hub when that row is missing.
+is refused until that row is done, before it sets a hold. It prints LEFT, and passes over, a row of
+dispatch or of daemon/<project key>, which an older broker stored. A row of any other family makes
+it UNKNOWN: a newer build can have written it, so run the census with a newer envoy-infra. --family
+is optional and checks what you expect: its one value is session, and the census is UNKNOWN before
+it reads the hub when that row is missing.
 
 settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE),
@@ -193,7 +198,11 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	}
 	_, err = RunHeld(ctx, records, op, c, stdout)
 	if w.reported {
-		for _, line := range w.result.Lines() {
+		lines := w.result.Lines()
+		if err != nil && w.result.ExitCode() == 0 {
+			lines = lines[:len(lines)-1]
+		}
+		for _, line := range lines {
 			fmt.Fprintln(stdout, line)
 		}
 	}
@@ -209,7 +218,8 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 // report, and reported, which says it holds one. A run that stops before streams.Update or
 // streams.Census answered (an unread reader, a refused admission, a failed set or connect), or one
 // they refused at their phase or convert check, which return a zero report beside the error,
-// prints no report, since the zero report's last line reads CLEAN.
+// prints no report, since the zero report's last line reads CLEAN. A run that stops after a clean
+// report, at its postcheck or its done entry, prints the report without that line.
 type heldWord struct {
 	o        streamsOptions
 	settings streamset.Settings
@@ -358,20 +368,11 @@ func (w *heldWord) census() HeldCommand {
 			},
 		})
 		w.take(r, err)
-		changes := streamChanges(r)
-		write := func(stream string, writes, replaced uint64) {
-			change := changes[stream]
-			if change.Kind == "" {
-				change.Kind = ChangeKept
-			}
-			change.Writes += writes
-			change.Replaced += replaced
-			changes[stream] = change
-		}
+		changes := make(map[string]Change, len(barriers))
 		// Each barrier is one write the census made into its bucket, which the postcheck counts;
 		// a put replacing an existing hold.barrier advances last_seq while leaving messages.
 		for bucket, n := range barriers {
-			write(kvStreamPrefix+bucket, n, barrierReplaced[bucket])
+			changes[kvStreamPrefix+bucket] = Change{Kind: ChangeKept, Writes: n, Replaced: barrierReplaced[bucket]}
 		}
 		if w.reported {
 			w.reads = append(w.reads, "the streams and consumers the census listed")
@@ -440,9 +441,12 @@ func cutoverStates(ctx context.Context, records *holdrecord.Client) (map[string]
 // write: d's readers, without either of which the census is UNKNOWN whatever the hub holds; and each
 // --family value given, a check of the operator's intent, which must be the family that a hold of
 // this build converts and have a cutover row. Either failing is UNKNOWN, with no hold prepared or
-// set, no intent and no barrier key, so nothing is left that only `hold abort` ends. So is a cutover
-// row of a family that this build does not know, for a census that would set a hold of its own. In
-// a hold that stands, the census finds that row after its intent, so its stop admits `hold abort`.
+// set, no intent and no barrier key, so nothing is left that only `hold abort` ends. A census that
+// would set a hold, its own or the one --hold names while its `hold set` is not done, also checks the
+// cutover rows as streams.Census does: it is UNKNOWN over a row of a family that this build does not
+// know, and refused while the converted family's is not done. Setting a hold changes no cutover row, so
+// it would stop the writers for a census that can only be refused. In a hold whose set is done, the
+// census finds either after its intent, so its stop admits `hold abort`.
 func censusReady(ctx context.Context, records *holdrecord.Client, readers CensusReaders, o streamsOptions) error {
 	for _, reader := range []struct {
 		missing bool
@@ -461,10 +465,19 @@ func censusReady(ctx context.Context, records *holdrecord.Client, readers Census
 			return unknownf(StepPreflight, nil, "%s is a --family with no cutover row that this build converts", family)
 		}
 	}
-	if unknown := streams.UnknownFamilies(states); o.holdID == "" && len(unknown) > 0 {
+	if o.holdID != "" {
+		d, _, err := records.Journal(ctx, o.holdID)
+		if err != nil {
+			return err
+		}
+		if latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
+			return nil
+		}
+	}
+	if unknown := streams.UnknownFamilies(states); len(unknown) > 0 {
 		return unknownf(StepPreflight, nil, "%s", strings.Join(unknown, "; "))
 	}
-	return nil
+	return streams.RequireConverted(states)
 }
 
 // placementFailure is the failure of an update's report that JetStream's refusal to place a stream
@@ -479,19 +492,20 @@ func placementFailure(r streams.Report) error {
 }
 
 // streamsRefusal is a streams run's error, or its report's verdict when it is not clean: an UNKNOWN
-// report is an *Unknown, a failing one a *Refusal, so the run writes no done entry for either.
+// report is an *Unknown, a failing one a *Refusal, so the run writes no done entry for either. It
+// names as many of the report's lines as a stop's entry takes (recordedList), and the command prints all.
 func streamsRefusal(r streams.Report, err error) error {
 	switch {
 	case err != nil:
 		return err
 	case len(r.Unknown) > 0:
-		return unknownf(StepPostcheck, nil, "%s", strings.Join(r.Unknown, "; "))
+		return unknownf(StepPostcheck, nil, "%s", recordedList(r.Unknown))
 	case r.ExitCode() != 0:
 		var failed []string
 		for _, f := range r.Failures {
-			failed = append(failed, f.String())
+			failed = append(failed, f.Brief())
 		}
-		return refusef(StepPostcheck, "%s", strings.Join(failed, "; "))
+		return refusef(StepPostcheck, "%s", recordedList(failed))
 	}
 	return nil
 }

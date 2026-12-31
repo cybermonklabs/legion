@@ -9,7 +9,7 @@ body: |-
   programs start with `ENVOY_STREAMS_OPERATOR_MADE=1`, it makes each missing store but a copied
   bucket, whichever step a program's error names.
   `envoy-infra streams census` reports each stream and consumer that the build does not declare or
-  that differs from its declaration, and changes and deletes nothing. It takes every listing it
+  that differs from its declaration, and changes and deletes none of them. It takes every listing it
   relies on inside the hold's meta barrier.
   In this release every `streams census` ends UNKNOWN (exit 2), before it sets a hold: the census's
   readers of the recorded session consumers and fresh names are `envoy-infra consumer-names`', which

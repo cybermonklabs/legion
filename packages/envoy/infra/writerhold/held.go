@@ -13,9 +13,10 @@ import (
 )
 
 // HeldCommand is a command that runs inside a hold, each admitted by the workflow's row of
-// holdrecord's table: `envoy-infra buckets recreate` and `restore`, and `envoy-infra
-// streams update` and `census`, which change the hub's protected streams, and `envoy-infra buckets
-// backup`, which changes no stream and writes only its archive.
+// holdrecord's table: `envoy-infra buckets recreate` and `restore`, and `envoy-infra streams
+// update`, which change the hub's protected streams; `envoy-infra streams census`, which writes on the
+// hub only the hold's own barrier key and barrier stream; and `envoy-infra buckets backup`, which
+// changes no stream and writes only its archive.
 type HeldCommand struct {
 	// Workflow is the workflow it runs in, and the one RunHeld prepares when HoldID is empty.
 	// Empty with a HoldID, it runs in that hold's own workflow, the table admitting it or not (a
@@ -95,20 +96,11 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		if !pending || !holdrecord.Stoppable(d.Workflow, c.Command) {
 			return cause
 		}
-		if prior != "" {
-			if left == holdrecord.LeftUnchanged {
-				left = prior
-			} else {
-				left = prior + "; " + left
-			}
+		if c.Reads != nil {
+			reads = append(reads, c.Reads()...)
 		}
-		if isUnknown(cause) {
-			if c.Reads != nil {
-				reads = append(reads, c.Reads()...)
-			}
-			left = unknownLeft(reads, cause, left)
-		}
-		if err := records.AppendStopLeft(ctx, id, c.Command, cause.Error(), left); err != nil {
+		reason, left := stopTexts(prior, reads, cause, left)
+		if err := records.AppendStopLeft(ctx, id, c.Command, reason, left); err != nil {
 			return errors.Join(cause, err)
 		}
 		return cause
@@ -164,11 +156,66 @@ func (l *Left) Unwrap() error { return l.Err }
 // unknownLeftPrefix begins every stop's record of what its command left after an UNKNOWN.
 const unknownLeftPrefix = "unknown: "
 
-// unknownLeft is a stop's record of what its command left after err, an UNKNOWN exit:
-// `unknown: read <reads, or nothing since its intent>; unread <err, without its UNKNOWN word>;
+// recordedLimit is the most bytes of one text that a stop's entry takes, and listedLimit the most of
+// a list in it (recordedList), which leaves room for the text around the list. The broker refuses a
+// journal over 1 MiB, and with it the stop, without which neither `hold release` nor `hold abort` is
+// admitted.
+const (
+	recordedLimit = 4 << 10
+	listedLimit   = 3 << 10
+)
+
+// cutText is text, or its first limit bytes when it is longer, and says so.
+func cutText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return fmt.Sprintf("%s (cut at %d bytes)", strings.ToValidUTF8(text[:limit], ""), limit)
+}
+
+// recordedList is parts, joined, as far as listedLimit takes them whole, and the count of the others,
+// which the command prints. A first part over the limit is cut.
+func recordedList(parts []string) string {
+	kept, size := 0, 0
+	for kept < len(parts) && size+len(parts[kept]) <= listedLimit {
+		size += len(parts[kept]) + len("; ")
+		kept++
+	}
+	text := strings.Join(parts[:kept], "; ")
+	if kept == 0 && len(parts) > 0 {
+		kept, text = 1, cutText(parts[0], listedLimit)
+	}
+	if others := len(parts) - kept; others > 0 {
+		text = fmt.Sprintf("%s; and %d more, which the command printed", text, others)
+	}
+	return text
+}
+
+// stopTexts are what a stop's entry records: why its command stopped, which is cause, and what its
+// runs left, which is left and prior, what the earlier runs of it left (priorLeft), and after an
+// UNKNOWN the account of what the run read (unknownLeft). The reason and prior are each cut at
+// recordedLimit, so a stop's size follows neither what the hub holds nor how many runs came before:
+// the command printed the whole reason's list, and the earlier stops in the journal hold prior.
+func stopTexts(prior string, reads []string, cause error, left string) (string, string) {
+	reason, prior := cutText(cause.Error(), recordedLimit), cutText(prior, recordedLimit)
+	switch {
+	case prior == "":
+	case left == holdrecord.LeftUnchanged:
+		left = prior
+	default:
+		left = prior + "; " + left
+	}
+	if isUnknown(cause) {
+		left = unknownLeft(reads, reason, left)
+	}
+	return reason, left
+}
+
+// unknownLeft is a stop's record of what its command left after reason, an UNKNOWN exit's:
+// `unknown: read <reads, or nothing since its intent>; unread <reason, without its UNKNOWN word>;
 // <left>`, where left is what the runs changed, or "no change it could see" for LeftUnchanged. It
 // is never LeftUnchanged, so holdrecord's release rule does not follow it.
-func unknownLeft(reads []string, err error, left string) string {
+func unknownLeft(reads []string, reason, left string) string {
 	read := "nothing since its intent"
 	if len(reads) > 0 {
 		read = strings.Join(reads, ", ")
@@ -176,7 +223,7 @@ func unknownLeft(reads []string, err error, left string) string {
 	if left == holdrecord.LeftUnchanged {
 		left = "no change it could see"
 	}
-	return unknownLeftPrefix + "read " + read + "; unread " + strings.TrimPrefix(err.Error(), "UNKNOWN ") + "; " + left
+	return unknownLeftPrefix + "read " + read + "; unread " + strings.TrimPrefix(reason, "UNKNOWN ") + "; " + left
 }
 
 // priorLeft is what earlier runs of command in d left, or "" when every one recorded

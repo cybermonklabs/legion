@@ -1,12 +1,16 @@
 kind: Changed
 body: |-
-  The held `envoy-infra streams census` changes nothing and deletes nothing. It prints `LEFT`, and
-  passes over, each undeclared stream older than the hold and each consumer that is undeclared or
+  The held `envoy-infra streams census` changes and deletes none of the streams and consumers that it
+  reads. It writes on the hub only the hold's barrier key and the stream `ENVOY_HOLD_BARRIER`, which it
+  makes and deletes. It prints `LEFT`, and passes over, each undeclared stream older than the hold,
+  each consumer of an undeclared stream, and each consumer of a declared one that is undeclared or
   differs from its declaration. A consumer's line carries its configuration, its position and who puts
-  it right. The census fails on an undeclared stream made since the hold began, or less than 5 minutes
-  before it, since a program that the hold should have stopped still makes streams. It fails on a
-  declared stream with a source, a mirror, a republish or a subject transform that its declaration
-  does not have, and sends no update.
+  it right. The census fails on an undeclared stream made since the hold began, or less than 10
+  minutes before it, since a program that the hold should have stopped still makes streams. It fails
+  on a declared stream with a source, a mirror, a republish or a subject transform that its
+  declaration does not have, a source of the same name with another filter among them, and sends no
+  update. When the check after a clean `streams census` or `streams update` fails, the command no
+  longer prints `CLEAN`.
 time: 2026-12-31T09:00:00Z
 custom:
     Issue: INFRA-7006

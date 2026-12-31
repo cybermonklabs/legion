@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
 // raftzReads is a monitoring client's transport that counts the /raftz reads of each declared
@@ -135,11 +136,8 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	ctx := context.Background()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
 
-	// The first census sets its hold and stops at its convert check; the session family's cutover
-	// row is then written done under that hold.
-	code, _, _ := h.streamsRun(stub, "census")
-	require.Equal(t, 1, code, "the census before the family is converted")
-	id := h.row().HoldID
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
+	h.s.HoldWithoutTheSteps(t, id)
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
 

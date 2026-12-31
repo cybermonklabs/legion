@@ -3,7 +3,7 @@ body: |-
   A cutover row of the families `dispatch` and `daemon/<project key>`, which an older broker stored,
   no longer has a meaning. `envoy-infra streams census` waits for the row of `session` alone, prints
   each such old row `LEFT`, and ends UNKNOWN over a row of any other family, which a newer build can
-  have written. `envoy-infra hold abort` reads no cutover row. Neither command reads or changes a
+  have written. It sets no hold while either stops it, neither its own nor a prepared one that `--hold` names. `envoy-infra hold abort` reads no cutover row. Neither command reads or changes a
   daemon's store any more, so `streams census` no longer takes `--daemon-database` and
   `--dispatch-database-file`, `hold abort` no longer takes `--daemon-database`, and neither records
   the outputs `stream_id.daemon/<project key>` and `gone.daemon/<project key>` in the hold's journal.

@@ -285,7 +285,7 @@ func (c *protectedConsumer) owner() string {
 	case consumerCIRepairs:
 		return "the webhook listener, at its start"
 	case consumerClickHouse:
-		return "the session listener that makes it"
+		return "an administrator, outside a hold and with a listener's login: a listener makes it only where it is missing, and leaves one that differs as it is"
 	case consumerOSSVFind:
 		return "OSS Verify's job, at its start"
 	case consumerCatchup:

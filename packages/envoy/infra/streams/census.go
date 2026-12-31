@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,10 @@ import (
 // made by the writer hold's create-bucket step, and not of the declared set the build configures.
 const recordsStream = "KV_" + bus.SessionConsumersBucket
 
-const clockMargin = signedrecord.SignedAtSkew
+const (
+	hubLag      = signedrecord.SignedAtSkew
+	clockMargin = signedrecord.SignedAtSkew + hubLag
+)
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
@@ -250,7 +254,7 @@ type CensusInput struct {
 }
 
 // ConvertedFamily is the one cutover family that a hold of this build converts.
-const ConvertedFamily = "session"
+const ConvertedFamily = consumernames.SessionFamily
 
 const retiredRow = "this build converts nothing of the family, which an older release did, and gives its row no meaning"
 
@@ -266,43 +270,70 @@ func UnknownFamilies(rows map[string]string) []string {
 	return unknown
 }
 
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 func retiredFamily(family string) bool {
 	project, daemon := strings.CutPrefix(family, "daemon/")
-	return family == "dispatch" || daemon && project != ""
+	return family == consumernames.DispatchFamily || daemon && projectKey.MatchString(project)
 }
 
 // ErrNotConverted is a census asked for before ConvertedFamily's cutover row is done.
 var ErrNotConverted = errors.New("the census runs only after convert")
 
-// Census lists every stream of the account on conn and every consumer of each declared one, and
-// reports what differs from the declared set. It changes nothing and deletes nothing: it sends no
-// stream update, no stream delete and no consumer delete.
+// RequireConverted refuses a census (ErrNotConverted) over the cutover rows rows, family to state,
+// unless ConvertedFamily's is done, and names the state of that row.
+func RequireConverted(rows map[string]string) error {
+	if state := rows[ConvertedFamily]; state != CutoverDone {
+		return fmt.Errorf("streams census: %w: run convert first; not done: %s (%s)", ErrNotConverted, ConvertedFamily, cmp.Or(state, "no row"))
+	}
+	return nil
+}
+
+// Census lists every stream of the account on conn and every consumer of each, and reports what
+// differs from the declared set. It changes and deletes nothing that it lists: it sends no stream
+// update, no stream delete and no consumer delete. What a census writes on the hub is the hold's own:
+// in.Barrier puts the hold's barrier key, and in.MetaBarrier makes the stream
+// natsgrant.HoldBarrierStream and deletes it, and first deletes one that another hold left.
 //
 // It names in Report.Left, neither a change nor a failure:
 //   - an undeclared stream older than the hold, with its creation time, its subjects and what it
-//     holds: its owner declares it, or an administrator deletes it by hand once the hold is over;
+//     holds: its owner declares it, or an administrator deletes it in a later hold;
+//   - each consumer of an undeclared stream, older than the hold or not, with the consumer's info as
+//     the hub answered it, which shows whether anybody uses the stream;
 //   - a consumer whose name matches no shape, or whose configuration differs from its shape's, with
-//     the consumer's info as the hub answered it and its owner, who puts it right. A consumer in a
-//     shape's fresh form, <base>~<nuid>, matches it only when in.RecordedFreshNames names it: under
-//     a hold no creator runs, so an unrecorded one is a crashed create's orphan;
+//     the consumer's info as the hub answered it and its owner, who puts it right. With no known
+//     owner, an administrator deletes it in a later hold. A consumer in a shape's fresh form,
+//     <base>~<nuid>, matches it only when in.RecordedFreshNames names it: under a hold no creator
+//     runs, so an unrecorded one is a crashed create's orphan;
 //   - a cutover row of a retired family, dispatch or daemon/<project key>, which no route deletes.
 //
 // It is UNKNOWN, before it reads the hub, over a cutover row of any other family but ConvertedFamily
 // (UnknownFamilies).
 //
+// An administrator deletes such a stream or consumer with the operator's login, which has the
+// deletes only while the hold row is held (natsgrant.Operator); no login that a person has outside a
+// hold can. Whether anybody uses what is older than the hold shows only while the programs run, so
+// its delete waits for a later hold.
+//
 // It fails, naming each:
 //   - an undeclared stream made since the hold began (in.HeldSince): a program that the hold should
-//     have stopped still makes streams. The hub writes a stream's creation time by its own clock and
-//     the hold's time is another machine's, so a stream counts as older only when it was made more
-//     than signedrecord.SignedAtSkew before the hold, the most by which the broker lets a hold row's
-//     time stand off its own clock, and the hub's clock does not read further than that behind this
-//     machine's. In any doubt the census fails and says why;
+//     have stopped still makes streams. An administrator can delete the stream in this hold;
 //   - a declared stream that the server writes with no client (streamset.ServerWrites: a source, a
 //     mirror, a republish or a subject transform) by a setting its declaration does not have;
 //   - a declared stream that is sealed, or allows message schedules or a per-message TTL its
 //     declaration does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL
 //     alone), settings nats-server cannot turn off: the hold's window restores that stream from its
 //     backup.
+//
+// A stream that the census takes for older was made before the hold, unless the server that wrote its
+// creation time was then more than signedrecord.SignedAtSkew behind the broker. The hold's time is the
+// clock of the machine that set the hold, which the broker takes only within that skew of its own. The
+// creation time is the clock of the server that led the meta group when the stream was made. So a
+// stream counts as older only when it was made more than twice the skew before the hold's time, the
+// skew once for each clock. No answer of the hub says which server wrote a creation time. The hub
+// answers beside each stream the time of the server that answers for it now, and the census fails when
+// that is more than the skew behind this machine's, but that can be another server than the writer. A
+// server whose clock was fast only makes the census fail over an older stream.
 //
 // Every listing it relies on runs inside in.MetaBarrier, and the census decides nothing until that
 // barrier and its listings were answered by one meta leader; a listing is complete only when
@@ -320,6 +351,9 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
+	if in.Cutovers == nil {
+		return Report{}, fmt.Errorf("streams census: %w: no reader of the cutover rows", ErrNotConverted)
+	}
 	rows, err := in.Cutovers(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("streams census: read the cutover rows: %w", err)
@@ -327,8 +361,8 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	if unknown := UnknownFamilies(rows); len(unknown) > 0 {
 		return Report{Unknown: unknown}, nil
 	}
-	if state := rows[ConvertedFamily]; state != CutoverDone {
-		return Report{}, fmt.Errorf("streams census: %w: run convert first; not done: %s (%s)", ErrNotConverted, ConvertedFamily, cmp.Or(state, "no row"))
+	if err := RequireConverted(rows); err != nil {
+		return Report{}, err
 	}
 	if in.Barrier == nil || in.RecordedSessionConsumers == nil || in.RecordedFreshNames == nil {
 		return Report{Unknown: []string{"no barrier or no reader of the recorded session consumers or fresh names: their consumers cannot be told from planted ones"}}, nil
@@ -365,9 +399,6 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		listedConsumers := map[string][]*nats.ConsumerInfo{}
 		for _, info := range listed {
 			name := info.Config.Name
-			if _, ok := declaredStream(declared, name); !ok {
-				continue
-			}
 			if listedConsumers[name], err = ListConsumers(ctx, conn, name); err != nil {
 				return err
 			}
@@ -393,6 +424,9 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 				report.Left = append(report.Left, finding)
 			} else {
 				report.Failures = append(report.Failures, finding)
+			}
+			for _, consumer := range consumers[name] {
+				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: "a consumer of an undeclared stream, which goes with the stream: its position shows whether anybody uses it", Info: consumer})
 			}
 			continue
 		}
@@ -424,28 +458,33 @@ func undeclaredStream(info streamset.Info, heldSince, listedAt time.Time) (findi
 	case !info.Created.Before(heldSince):
 		why = "since the hold began at " + began + ": a program that the hold should have stopped still makes streams"
 	case !info.Created.Before(heldSince.Add(-clockMargin)):
-		why = fmt.Sprintf("less than %s before the hold began at %s, and the two times come from two clocks: a program that the hold should have stopped may have made it", clockMargin, began)
-	case behind > clockMargin:
-		why = fmt.Sprintf("before the hold began at %s by a clock of the hub that reads %s, %s behind this machine's: a program that the hold should have stopped may have made it",
+		why = fmt.Sprintf("less than %s before the hold began at %s, and the clocks that wrote the two times can stand that far apart: a program that the hold should have stopped may have made it", clockMargin, began)
+	case behind > hubLag:
+		why = fmt.Sprintf("before the hold began at %s, but the hub server that answers for the stream now reads %s, %s behind this machine's clock, so a slow clock may have written the time it was made: a program that the hold should have stopped may have made it",
 			began, info.Taken.UTC().Format(time.RFC3339), behind.Round(time.Second))
 	default:
 		older = true
 	}
-	next := "find that program and stop it; then the stream's owner declares it, or an administrator deletes it by hand, and the census runs again in this hold, or `envoy-infra hold abort` ends the hold"
+	next := "find that program and stop it; then the stream's owner declares it, or an administrator deletes it in this hold with the operator's login, and the census runs again in this hold, or `envoy-infra hold abort` ends the hold"
 	if older {
-		next = "its owner declares it, or an administrator deletes it by hand once the hold is over, after a reading that shows that nobody uses it"
+		next = "its owner declares it, or an administrator deletes it in a later hold with the operator's login, which can delete it only in a hold, after a reading outside the hold that shows that nobody uses it"
 	}
-	return Finding{Stream: info.Config.Name, What: fmt.Sprintf("undeclared, made at %s, %s; subjects %q, %d messages, %d bytes, %d consumers; the census leaves it: %s",
-		made, why, info.Config.Subjects, info.State.Msgs, info.State.Bytes, info.State.Consumers, next)}, older
+	return Finding{Stream: info.Config.Name, Subjects: info.Config.Subjects, What: fmt.Sprintf("undeclared, made at %s, %s; %d messages, %d bytes, %d consumers; the census leaves it: %s",
+		made, why, info.State.Msgs, info.State.Bytes, info.State.Consumers, next)}, older
 }
 
 func undeclaredWrites(stream streamset.Stream, info streamset.Info) []string {
 	declared := streamset.ServerWrites(streamset.Info{StreamInfo: nats.StreamInfo{Config: stream.Config}})
 	var writes []string
 	for _, write := range streamset.ServerWrites(info) {
-		if !slices.Contains(declared, write) {
-			writes = append(writes, write.String())
+		if slices.Contains(declared, write) {
+			continue
 		}
+		text := write.String()
+		if write.Detail != "" {
+			text += fmt.Sprintf(" (in full %q)", write.Detail)
+		}
+		writes = append(writes, text)
 	}
 	return writes
 }
@@ -460,6 +499,8 @@ func consumerOwner(stream, consumer string) string {
 	case owner != "":
 	case stream == bus.Stream && (base == consumernames.SessionPrefix || strings.HasPrefix(base, consumernames.SessionFixedPrefix)):
 		owner = "the session listener, when the session registers again"
+	case stream == bus.Stream && base == natsgrant.ConsumerDrillDurable:
+		owner = "the consumer drill's job, which manages it"
 	case stream == topology.CIEventsStream && base == topology.ClickHouseCIDurable:
 		owner = "its reader, or the webhook listener that makes it"
 	case slices.ContainsFunc(topology.Declared(), func(store topology.Store) bool {
@@ -467,7 +508,7 @@ func consumerOwner(stream, consumer string) string {
 	}):
 		owner = "the topology Job, by its next run"
 	default:
-		return "no owner is known: an administrator deletes it only once the declaration names it as retired and nobody uses it"
+		return "no owner is known: an administrator deletes it only once the declaration names it as retired and nobody uses it, in a later hold with the operator's login, which can delete it only in a hold"
 	}
 	return "its owner puts it right: " + owner
 }
