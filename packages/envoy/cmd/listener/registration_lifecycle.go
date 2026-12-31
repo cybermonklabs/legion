@@ -41,7 +41,7 @@ type registrationLifecycle struct {
 	order         uint64
 	knownWrites   bus.Sent
 	known         session.Admission
-	heldRefusal   *edgeRefusal
+	replaced      session.EntryCredential
 	decision      store.InterestDecision
 	snapshot      store.RoleReleaseSnapshot
 	admissions    *edgeAdmissions
@@ -50,12 +50,10 @@ type registrationLifecycle struct {
 	foundProjects []string
 	foundStanding map[string][]string
 	admitted      bool
-	entryFound    []string
-	entryToken    string
-	entryWidened  bool
+	written       *session.EntryCredential
+	keptWritten   bool
 	released      []string
 	keepsClaims   bool
-	registered    *registeredSession
 	step          registrationStep
 	stored        func()
 }
@@ -85,23 +83,20 @@ func (l *registrationLifecycle) superseded(err error) bool {
 	return true
 }
 
-func (l *registrationLifecycle) supersededAtLeader() bool {
+func (l *registrationLifecycle) renewsInOutage() bool {
 	if !l.numbered() {
-		return false
+		return true
 	}
 	row, _, err := l.d.registry.FromLeader(l.ctx, l.sessionID)
-	return err == nil && l.superseded(store.SupersededOrder(l.sessionID, row.InterestOrder, l.order))
-}
-
-func (l *registrationLifecycle) holdsTopicRefusal(refusal *edgeRefusal) bool {
-	if l.hold.private == nil || !l.numbered() {
-		return false
+	if err == nil {
+		return !l.superseded(store.SupersededOrder(l.sessionID, row.InterestOrder, l.order))
 	}
-	l.heldRefusal = refusal
-	return true
+	l.logger.Warn("listener could not read the interest order the session's row stores, which a numbered registration needs before it renews anything through an outage; the registration is answered 503",
+		slog.String("session_id", l.sessionID), slog.String("error", err.Error()))
+	l.w.Header().Set("Retry-After", "1")
+	l.d.registrationRefusals.writeStoreError(l.ctx, l.w, l.r, refusedStoreUnavailable, fmt.Errorf("read the interest order session %s's row stores: %w", l.sessionID, err), http.StatusServiceUnavailable)
+	return false
 }
-
-func (l *registrationLifecycle) heldTopicRefusal() *edgeRefusal { return l.heldRefusal }
 
 func (l *registrationLifecycle) answerRefusal(refusal *deliveryRefusal) {
 	if refusal.status == http.StatusConflict {
@@ -146,9 +141,9 @@ func (l *registrationLifecycle) decides(releases bool) bool {
 }
 
 func (l *registrationLifecycle) decide(counted bool) bool {
-	decision, snapshot, err := l.read(l.ctx)
+	decision, snapshot, replaced, err := l.read(l.ctx)
 	if err == nil {
-		l.decision, l.snapshot = decision, snapshot
+		l.decided(decision, snapshot, replaced)
 		return true
 	}
 	var superseded *store.InterestOrderSuperseded
@@ -161,23 +156,38 @@ func (l *registrationLifecycle) decide(counted bool) bool {
 	return false
 }
 
-func (l *registrationLifecycle) read(ctx context.Context) (store.InterestDecision, store.RoleReleaseSnapshot, error) {
+func (l *registrationLifecycle) decided(decision store.InterestDecision, snapshot store.RoleReleaseSnapshot, replaced session.EntryCredential) {
+	l.decision, l.snapshot, l.replaced = decision, snapshot, replaced
+	if l.shared() {
+		l.found = replaced.Reaches()
+	}
+}
+
+func (l *registrationLifecycle) shared() bool { return l.hold != nil && l.hold.private != nil }
+
+func (l *registrationLifecycle) read(ctx context.Context) (store.InterestDecision, store.RoleReleaseSnapshot, session.EntryCredential, error) {
 	var snapshot store.RoleReleaseSnapshot
+	var replaced session.EntryCredential
 	cached, _ := l.d.registry.Cached(l.sessionID)
 	if err := l.snapshotRefusedRoles(ctx, cached.Topics, true, &snapshot); err != nil {
-		return store.InterestDecision{}, snapshot, err
+		return store.InterestDecision{}, snapshot, replaced, err
 	}
 	decision, err := l.d.registry.DecideInterest(ctx, l.sessionID)
 	if err != nil {
-		return decision, snapshot, err
+		return decision, snapshot, replaced, err
 	}
 	if err := store.SupersededOrder(l.sessionID, decision.Interest.InterestOrder, l.order); err != nil {
-		return decision, snapshot, err
+		return decision, snapshot, replaced, err
 	}
 	if err := l.snapshotRefusedRoles(ctx, decision.Interest.Topics, false, &snapshot); err != nil {
-		return decision, snapshot, err
+		return decision, snapshot, replaced, err
 	}
-	return decision, snapshot, nil
+	if l.shared() {
+		if replaced, err = l.d.sessions.ReadCredential(ctx, l.sessionID); err != nil {
+			return decision, snapshot, replaced, err
+		}
+	}
+	return decision, snapshot, replaced, nil
 }
 
 func (l *registrationLifecycle) snapshotRefusedRoles(ctx context.Context, topics []string, withView bool, snapshot *store.RoleReleaseSnapshot) error {
@@ -193,11 +203,6 @@ func (l *registrationLifecycle) stage() {
 		return
 	}
 	l.step = registrationDecided
-	if l.hold != nil && l.hold.private != nil {
-		if entry, err := l.d.sessions.Get(l.sessionID); err == nil {
-			l.entryFound = entryScope(entry).mail().receives
-		}
-	}
 	token, held := heldProjects(l.r)
 	if l.d.consumers == nil || !held {
 		return
@@ -208,7 +213,7 @@ func (l *registrationLifecycle) stage() {
 	l.token, l.admitted = token, admitted
 	l.foundProjects, l.foundStanding = slices.Clone(projects), standing
 	l.found = slices.Concat(projects, live)
-	l.admissions.stage(l.sessionID, slices.DeleteFunc(slices.Clone(token), func(project string) bool { return slices.Contains(l.found, project) }))
+	l.admissions.stage(l.sessionID, slices.DeleteFunc(slices.Clone(token), func(project string) bool { return slices.Contains(l.foundProjects, project) }))
 }
 
 func (l *registrationLifecycle) settleAdmission(projects []string, standing map[string][]string) {
@@ -287,6 +292,13 @@ func (l *registrationLifecycle) end() {
 		return
 	}
 	l.narrowFound(stood)
+	if !l.shared() {
+		return
+	}
+	if err := l.d.sessions.NarrowAccessWithin(releaseCtx, l.sessionID, l.replaced, registeringProjects(l.r), l.standingOf(stood)); err != nil && !errors.Is(err, session.ErrCredentialReplaced) {
+		l.logger.Warn("listener could not narrow the session's entry to the token of a registration that failed after its decision read; the entry keeps the credential it held",
+			slog.String("session_id", l.sessionID), slog.String("error", err.Error()))
+	}
 }
 
 func (l *registrationLifecycle) plan(ctx context.Context, planned []string, first bool) (store.InterestPlan, error) {
@@ -296,11 +308,11 @@ func (l *registrationLifecycle) plan(ctx context.Context, planned []string, firs
 	case first && l.numbered():
 		plan, err = l.d.registry.PlanDecided(ctx, l.sessionID, planned, l.decision)
 	case l.numbered():
-		decision, snapshot, readErr := l.read(ctx)
+		decision, snapshot, replaced, readErr := l.read(ctx)
 		if readErr != nil {
 			return plan, readErr
 		}
-		l.decision, l.snapshot = decision, snapshot
+		l.decided(decision, snapshot, replaced)
 		plan, err = l.d.registry.PlanDecided(ctx, l.sessionID, planned, decision)
 	case first:
 		plan, err = l.d.registry.PlanOrderedInterest(ctx, l.sessionID, planned, l.order)
@@ -342,16 +354,11 @@ func (l *registrationLifecycle) rowStored(notice *registrationGap, gap bool) {
 func (l *registrationLifecycle) entry(entry session.SessionEntry, admissionToken string) session.SessionEntry {
 	entry.AdmissionToken = admissionToken
 	entry.InterestOrder = l.order
-	l.entryToken, l.entryWidened = entry.AdmissionToken, false
-	if l.snapshot.Empty() || l.step == registrationWon {
-		return entry
+	if l.shared() && !l.snapshot.Empty() && l.step != registrationWon {
+		entry.Kept = l.replaced.KeptBeside(entry.TokenProjects(), entry.AdmissionToken)
 	}
-	for _, project := range l.entryFound {
-		if !slices.Contains(entry.Projects, project) {
-			entry.Projects = append(entry.Projects, project)
-			l.entryWidened = true
-		}
-	}
+	written := session.CredentialOf(entry)
+	l.written, l.keptWritten = &written, entry.Kept != nil
 	return entry
 }
 
@@ -365,8 +372,7 @@ func (l *registrationLifecycle) confirmsInPass(ctx context.Context, budgetEnds t
 	return repair.err == nil && repair.confirmed && repair.revision == rowRevision
 }
 
-func (l *registrationLifecycle) wins(registered *registeredSession) bool {
-	l.registered = registered
+func (l *registrationLifecycle) wins() bool {
 	if !l.numbered() || l.step == registrationWon {
 		return true
 	}
@@ -392,9 +398,9 @@ func (l *registrationLifecycle) wins(registered *registeredSession) bool {
 		return false
 	}
 	l.admitToken(stood)
-	if l.entryWidened {
-		kept := slices.Concat(registeringProjects(l.r).Named, standingProjects(stood))
-		if err := l.d.sessions.NarrowAdmittedWithin(l.ctx, l.sessionID, l.entryToken, kept); err != nil {
+	if standing := l.standingOf(stood); l.shared() && l.written != nil && (l.keptWritten || len(standing) > 0) {
+		err := l.d.sessions.NarrowKeptWithin(l.ctx, l.sessionID, *l.written, standing)
+		if err != nil && !errors.Is(err, session.ErrCredentialReplaced) {
 			l.logger.Error("listener session registry put failed", slog.String("session_id", l.sessionID), slog.String("error", err.Error()))
 			l.d.registrationRefusals.writeStoreError(l.ctx, l.w, l.r, refusedRegistryUnavailable, fmt.Errorf("session registry unavailable: %w", err), http.StatusServiceUnavailable)
 			return false
@@ -419,11 +425,11 @@ func (l *registrationLifecycle) renewalWarnings(renewal store.RoleRenewal) []str
 	return warnings
 }
 
-func (l *registrationLifecycle) recorded() {
-	if !l.numbered() || l.registered == nil || l.d.consumers == nil {
+func (l *registrationLifecycle) recorded(registered *registeredSession) {
+	if !l.numbered() || l.d.consumers == nil {
 		return
 	}
-	registered, consumers := l.registered, l.d.consumers
+	consumers := l.d.consumers
 	if !registered.delivery.relayed() || registered.delivery.creating {
 		if registered.delivery.wider {
 			settleCtx, cancel := withoutCancel(l.ctx, l.d.clk(), l.budgetEnds)
@@ -470,21 +476,4 @@ func (l *registrationLifecycle) releaseAfterDrop(ctx context.Context) error {
 	}
 	_, _, err := l.hold.releaseSnapshot(ctx, l.d.registry, l.snapshot, l.order)
 	return err
-}
-
-func liveStanding(registry *store.Registry, sessionID string, standing map[string][]string) (live, unsure []string) {
-	for role, projects := range standing {
-		if registry == nil {
-			unsure = append(unsure, projects...)
-			continue
-		}
-		holder, err := registry.CopiedRoleHolder(role)
-		switch {
-		case err != nil:
-			unsure = append(unsure, projects...)
-		case holder == sessionID:
-			live = append(live, projects...)
-		}
-	}
-	return live, unsure
 }

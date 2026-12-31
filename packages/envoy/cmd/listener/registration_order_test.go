@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2057,10 +2058,10 @@ func failRowWrites(t *testing.T, registry *store.Registry, sessionID string, ord
 
 // registrationStores is what a registration can change for its session, read from the stores a client
 // or a relay sees: the interest row as the bucket's leader holds it, the edge admission the relay
-// judges frames by, the session consumer's filter, the holders of the named roles, and the
-// known-session record where the rig keeps one. The witnesses compare it across a refused
-// numbered call: such a call must leave it as if the call never arrived, and a newer call's effects
-// must all stand.
+// judges frames by, the session consumer's filter, the holders of the named roles, the credential the
+// session's entry records as the bucket's leader holds it, and the known-session record where the rig
+// keeps one. The witnesses compare it across a refused numbered call: such a call must leave it as if
+// the call never arrived, and a newer call's effects must all stand.
 type registrationStores struct {
 	Row               []string
 	Order             uint64
@@ -2068,6 +2069,9 @@ type registrationStores struct {
 	Projects          []string
 	Filter            []string
 	Holders           map[string]string
+	EntryProjects     []string
+	EntryRefused      []string
+	EntryAdmission    string
 	Known             bool
 	KnownRow          []string
 	Principal         string
@@ -2098,6 +2102,13 @@ func registrationStoresOf(t *testing.T, rig *edgeRig, session string, roles ...s
 		}
 		s.Holders[role] = claim.HolderSessionID
 	}
+	entry, found, err := rig.deps.sessions.StoredByWriter(ctx, session)
+	if err != nil {
+		t.Fatalf("read %s's entry from the leader: %v", session, err)
+	}
+	if found {
+		s.EntryProjects, s.EntryRefused, s.EntryAdmission = slices.Sorted(slices.Values(entry.Projects)), slices.Sorted(slices.Values(entry.RefusedProjects)), entry.AdmissionToken
+	}
 	if rig.deps.known != nil {
 		if record, ok := rig.deps.known.Get(session); ok {
 			s.Known, s.KnownRow, s.Principal, s.PrincipalRecorded = true, slices.Sorted(slices.Values(record.Topics)), record.Principal, record.PrincipalRecorded
@@ -2119,17 +2130,15 @@ func orderedRegistrationBody(session string, order uint64, topics ...string) str
 	return string(body)
 }
 
-// Witness for the reviewer's round-3 finding 3 at 6512b8c0: a registration at order 5 under
-// an INFRA token that names a topic of the private project PRIV is refused for that topic. While it
-// reads the session's stored order from the leader (order 4, so its order check passes), a newer
-// registration at order 6 under an INFRA and PRIV token stores a PRIV topic and claims a PRIV role.
-// The refused registration must leave the newer registration's topic, claim, admission, filter and
-// known-session record as they stood. At 6512b8c0 dropRefusedStored then releases the newer claim
-// and removes the newer topic with an unnumbered removal. The newer registration and claim go
-// through a second edge listener over the same bus, as a newer process of the session would, so the
-// witness still runs when the refusal holds the first listener's registration lock. Control: the
-// newer registration and claim land before the refused registration reads its order, which then
-// answers 409.
+// A registration at order 5 under an INFRA token that names a topic of the private project PRIV is
+// refused for that topic. While it reads the session's stored order from the leader (order 4, so its
+// order check passes), a newer registration at order 6 under an INFRA and PRIV token stores a PRIV
+// topic and claims a PRIV role. The refused registration must leave the newer registration's topic,
+// claim, admission, filter, entry credential and known-session record as they stood, and answer
+// 409. The newer registration and claim go through a second edge listener over the same bus, as a
+// newer process of the session would, so the witness still runs when the refusal holds the first
+// listener's registration lock. Control: the newer registration and claim land before the refused
+// registration reads its order, which then answers 409.
 func TestAPrivateTopicRefusalLeavesANewerRegistrationsTopicAndClaim(t *testing.T) {
 	t.Parallel()
 	const own = "notifications.dispatch.issue.INFRA.INFRA-3.comment.created"
@@ -2204,6 +2213,112 @@ func TestAPrivateTopicRefusalLeavesANewerRegistrationsTopicAndClaim(t *testing.T
 	}
 }
 
+// beforeOwnLeaderReadKV runs before once, right before the nth read of key's session entry from the
+// stream's leader that a request markedOwn marked makes.
+type beforeOwnLeaderReadKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+	nth    int32
+	reads  *atomic.Int32
+	before func()
+}
+
+func (kv beforeOwnLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key && ctx.Value(ownRequestKey{}) != nil && kv.reads.Add(1) == kv.nth {
+		kv.before()
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func beforeOwnEntryLeaderRead(t *testing.T, sessions *session.SessionRegistry, sessionID string, nth int32, before func()) {
+	t.Helper()
+	var base bus.KeyValue
+	swapWatcherHandle(t, sessions, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(beforeOwnLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, nth: nth, reads: &atomic.Int32{}, before: before}, current.WatchHandle(), current.Streams())
+	})
+	t.Cleanup(func() {
+		swapWatcherHandle(t, sessions, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+}
+
+// On an edge listener serving PRIV, SECOND and THIRD, a session registered at order 4 under a PRIV
+// token. A registration under a PRIV token that names SECOND's issues is refused for that topic. A
+// newer registration at order 6 under a PRIV and SECOND token that follows SECOND's issues goes
+// through another replica of the edge: before the refused registration starts, right before it reads
+// the session's credential from the bucket's leader, or right before the read that its narrowing of
+// that credential writes over. A refused registration at order 5 must then leave every store the
+// newer registration wrote as it stood, its entry credential among them. It answers 409 where the
+// newer registration's row was stored before its second decision read; where the newer registration
+// lands only after that read, the refusal was current when it decided, answers 403, and its narrowing,
+// fenced on the credential it read, writes nothing over the newer one. Control: the refused
+// registration is at order 7, after the newer one, and narrows the session's entry to its token's
+// projects, PRIV, as a refusal does.
+func TestAStaleEdgeTopicRefusalLeavesANewerRegistrationsEntry(t *testing.T) {
+	t.Parallel()
+	const own, secondIssues = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "notifications.dispatch.issue.SECOND.>"
+	for _, tc := range []struct {
+		name    string
+		session string
+		order   uint64
+		before  int32
+		status  int
+	}{
+		{name: "the newer registration lands right before the refused registration reads the session's credential", session: "ses_edge_refusal_window", order: 5, before: 1, status: http.StatusConflict},
+		{name: "the newer registration lands right before the refused registration's narrowing reads the entry it writes over", session: "ses_edge_refusal_narrowing", order: 5, before: 2, status: http.StatusForbidden},
+		{name: "the newer registration lands before the refused registration", session: "ses_edge_refusal_before", order: 5, status: http.StatusConflict},
+		{name: "control: the refused registration is newer than the one that widened the entry", session: "ses_edge_refusal_current", order: 7, status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newOrderEdgeSession(t, tc.session)
+			s.rig.deps.known = openKnownSessionsOn(t, s.rig.harness.client.Conn, time.Now)
+			other := otherEdgeListener(t, s.rig)
+			other.deps.known = openKnownSessionsOn(t, other.harness.client.Conn, time.Now)
+			requireStatus(t, s.register(t, s.token("current", "PRIV"), 4, own), http.StatusOK, "the registration at order 4 under a PRIV token")
+			var want registrationStores
+			ran, newerFailed := false, ""
+			newer := func() {
+				if registered := other.call(t, http.MethodPost, s.token("wide", "PRIV", "SECOND"), "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 6, own, secondIssues)); registered.Code != http.StatusOK {
+					newerFailed = fmt.Sprintf("the newer registration at order 6 through the other replica answered %d %s", registered.Code, registered.Body.String())
+					return
+				}
+				want, ran = registrationStoresOf(t, s.rig, tc.session), true
+			}
+			if tc.before > 0 {
+				beforeOwnEntryLeaderRead(t, s.rig.deps.sessions, tc.session, tc.before, newer)
+			} else {
+				newer()
+			}
+			request := brokerTokenRequest(t, s.rig.caller, http.MethodPost, "/v1/interests/subscribe", s.token("refused", "PRIV"), orderedRegistrationBody(tc.session, tc.order, own, secondIssues))
+			refused := sendOnRig(s.rig, markedOwn(request))
+			answer := fmt.Sprintf("%d %s", refused.Code, strings.TrimSpace(refused.Body.String()))
+			switch {
+			case newerFailed != "":
+				t.Fatalf("UNKNOWN: %s (the refused registration at order %d answered %s)", newerFailed, tc.order, answer)
+			case !ran:
+				t.Fatalf("UNKNOWN: the registration at order %d (answered %s) read no credential of the session from the leader, so the newer registration never ran in its window", tc.order, answer)
+			case refused.Code == http.StatusOK:
+				t.Fatalf("UNKNOWN: the registration at order %d naming %s under a PRIV token was applied: %s", tc.order, secondIssues, answer)
+			case !slices.Equal(want.EntryProjects, []string{"PRIV", "SECOND"}):
+				t.Fatalf("UNKNOWN: the newer registration left the entry naming %v, want PRIV and SECOND", want.EntryProjects)
+			}
+			if tc.order > 6 {
+				requireStatus(t, refused, http.StatusForbidden, "the refused registration at order 7")
+				if entry, _, err := s.rig.deps.sessions.StoredByWriter(testwait.Context(t), tc.session); err != nil || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+					t.Errorf("control: after the refused registration at order 7 under a PRIV token answered %s, the session's entry names %v (%v), want PRIV alone", answer, entry.Projects, err)
+				}
+				return
+			}
+			requireSameStores(t, "after the refused registration at order 5 answered "+answer, want, registrationStoresOf(t, s.rig, tc.session))
+			if refused.Code != tc.status || tc.status == http.StatusConflict && !strings.Contains(refused.Body.String(), orderSupersededReason) {
+				t.Errorf("the refused registration at order 5 under a PRIV token naming %s answered %s, want %d", secondIssues, answer, tc.status)
+			}
+		})
+	}
+}
+
 // Witness for the reviewer's round-3 finding 5 at 6512b8c0: a session registered at order 6
 // by one person's token holds that person as its known-session record's principal. A stale
 // registration at order 5 by another person's token for the same session is refused 409, and must
@@ -2247,6 +2362,14 @@ func TestARefusedRegistrationByAnotherPersonLeavesThePrincipal(t *testing.T) {
 // until this registry reads that row (holdSessionConsumerLock keeps the listener's own reads off it).
 func stopInterestWatch(registry *store.Registry) {
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
+	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher).Stop()
+}
+
+// stopSessionWatch stops the session registry's watch of the session entries, as stopInterestWatch
+// stops a registry's watch of the rows: its copy keeps what it held, takes the registry's own writes
+// and every entry it reads from the bucket, and lags every entry another listener writes.
+func stopSessionWatch(sessions *session.SessionRegistry) {
+	field := reflect.ValueOf(sessions).Elem().FieldByName("watcher")
 	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher).Stop()
 }
 

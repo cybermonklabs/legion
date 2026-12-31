@@ -3480,6 +3480,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			if err == nil {
+				if reg.numbered() && !reg.decide(false) {
+					return
+				}
 				kept, ok := narrow()
 				if !ok {
 					return
@@ -3551,7 +3554,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		outage := func(err error) {
-			if reg.supersededAtLeader() {
+			if !reg.renewsInOutage() {
 				return
 			}
 			if hold.private != nil {
@@ -3580,7 +3583,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			outage(err)
 			return
 		}
-		if topicRefusal != nil && !reg.holdsTopicRefusal(topicRefusal) {
+		if topicRefusal != nil && !reg.numbered() {
 			refuseTopic(topicRefusal)
 			return
 		}
@@ -3595,9 +3598,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			defer unlock()
 		}
-		if refusal := reg.heldTopicRefusal(); refusal != nil {
+		if topicRefusal != nil {
 			if reg.decide(false) {
-				refuseTopic(refusal)
+				refuseTopic(topicRefusal)
 			}
 			return
 		}
@@ -3682,7 +3685,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
-			if !reg.wins(&registered) {
+			if !reg.wins() {
 				return
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, reg, registered, stated.AtOrder(body.InterestOrder), statedNames)
@@ -3730,7 +3733,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answerFailure(err)
 			return
 		}
-		if !reg.wins(&registered) {
+		if !reg.wins() {
 			return
 		}
 		if d.afterRegistrationUnlock != nil {
@@ -3766,7 +3769,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Scope: session.NewKnownScope(principal, projects).WithCredential(brokerToken),
 		}
 		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
-		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, reg, logger)
+		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, &registered, proof, &body, notice, move, reg, logger)
 		accepted = stored
 		if landed && rekey != "" {
 			logger.Info("listener re-keyed a session's registration",
@@ -3960,7 +3963,7 @@ func knownRecordUnsettled(err error) bool {
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
 // the two exceptions' 200s included. landed also holds, whatever the answer, for a record that
 // stands with this registration's own proof: an earlier attempt of this answer wrote it.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, streamFirst uint64, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, reg *registrationLifecycle, logger *logging.Logger) (stored, landed bool) {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, registered *registeredSession, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, reg *registrationLifecycle, logger *logging.Logger) (stored, landed bool) {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -4025,10 +4028,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		d.registrationRefusals.writeStoreError(answered, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
 		return false, landed
 	}
-	reg.recorded()
+	reg.recorded(registered)
 	var told func()
 	if err == nil {
-		told = d.tellExpiry(r.Context(), final, *body, streamFirst, &answer, logger)
+		told = d.tellExpiry(r.Context(), final, *body, registered.delivery.streamFirst, &answer, logger)
 	}
 	notice.answeredOK()
 	move.answeredOK()
@@ -4071,7 +4074,12 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writeJSONError(w, http.StatusBadRequest, refusal, "interest_order")
 			return
 		}
-		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
+		logUnsubscribe := func() {
+			logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
+		}
+		if body.InterestOrder == 0 {
+			logUnsubscribe()
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		hidden, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, body.SessionID)
@@ -4098,6 +4106,9 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 				slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
 			writeJSON(w, http.StatusConflict, interestOrderRefusal(superseded))
 			return
+		}
+		if body.InterestOrder > 0 {
+			logUnsubscribe()
 		}
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)

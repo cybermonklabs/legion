@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -431,4 +432,21 @@ func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) boo
 			delete(a.admitted, sessionID)
 		}
 	}
+}
+
+func liveStanding(registry *store.Registry, sessionID string, standing map[string][]string) (live, unsure []string) {
+	for role, projects := range standing {
+		if registry == nil {
+			unsure = append(unsure, projects...)
+			continue
+		}
+		holder, err := registry.CopiedRoleHolder(role)
+		switch {
+		case err != nil:
+			unsure = append(unsure, projects...)
+		case holder == sessionID:
+			live = append(live, projects...)
+		}
+	}
+	return live, unsure
 }

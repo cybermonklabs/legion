@@ -2769,15 +2769,13 @@ func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMe
 	if m.repositories == nil {
 		return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
 	}
-	projects, pending, standing, verdict := m.edgeProjects(sessionID)
+	scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
+	projects, extra, verdict := m.edgeProjects(sessionID, scope.text.Frame.Role != "")
 	if verdict.action != framePass {
 		return verdict
 	}
-	live, unsure := liveStanding(m.registry, sessionID, standing)
-	projects = slices.Concat(projects, live)
-	scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
 	verdict = edgeFrameVerdict(m.repositories, projects, scope)
-	if extra := slices.Concat(pending, unsure); len(extra) > 0 && (verdict.action == frameDrop || verdict.action == frameAnswerUnknown) {
+	if len(extra) > 0 && (verdict.action == frameDrop || verdict.action == frameAnswerUnknown) {
 		if wider := edgeFrameVerdict(m.repositories, slices.Concat(projects, extra), scope); wider.action != frameDrop && wider.action != verdict.action {
 			return frameGivesBack()
 		}
@@ -2788,17 +2786,30 @@ func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMe
 	return verdict
 }
 
-func (m *sessionRelays) edgeProjects(sessionID string) (projects, pending []string, standing map[string][]string, verdict frameVerdict) {
-	projects, pending, standing, admitted := m.delivery.admissions.heldOf(sessionID)
-	if !admitted {
-		return nil, nil, nil, frameHolds()
+func (m *sessionRelays) edgeProjects(sessionID string, roleFrame bool) (projects, extra []string, verdict frameVerdict) {
+	admitted, pending, standing, held := m.delivery.admissions.heldOf(sessionID)
+	if !held {
+		return nil, nil, frameHolds()
 	}
+	var refused []string
 	if m.sessions != nil {
-		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
-			return nil, nil, nil, frameGivesBack()
+		entry, err := m.sessions.Get(sessionID)
+		if err != nil || len(admitted) == 0 || !sameProjects(admitted, entryScope(entry).mail().receives) {
+			return nil, nil, frameGivesBack()
+		}
+		refused = entry.RefusedProjects
+	}
+	live, unsure := liveStanding(m.registry, sessionID, standing)
+	projects = slices.Clone(admitted)
+	for _, project := range live {
+		switch {
+		case !slices.Contains(refused, project):
+			projects = append(projects, project)
+		case roleFrame:
+			extra = append(extra, project)
 		}
 	}
-	return projects, pending, standing, framePasses()
+	return projects, slices.Concat(extra, pending, unsure), framePasses()
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

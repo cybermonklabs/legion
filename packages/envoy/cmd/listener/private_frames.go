@@ -43,6 +43,16 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 	}
 	held := m.privateScope(sessionID)
 	scope := checkedCopyScope(sessionID, origin, frame)
+	verdict := m.privateHeldVerdict(sessionID, held, scope)
+	if extra := held.extra(scope.text.Frame.Role != ""); len(extra) > 0 && verdict.action == frameDrop {
+		if wider := m.privateHeldVerdict(sessionID, held.with(extra), scope); wider.action != frameDrop {
+			return frameGivesBack()
+		}
+	}
+	return verdict
+}
+
+func (m *sessionRelays) privateHeldVerdict(sessionID string, held mailAccess, scope copyScope) frameVerdict {
 	if verdict, record := privateRecordVerdict(scope, held.receives); record {
 		return m.privateRecordAccess(held, verdict, func(reader *privateReader) frameVerdict {
 			return reader.cut(sessionID, scope.readableText())
@@ -63,17 +73,53 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	if m.private != nil {
 		now = m.private.now
 	}
-	return mailScope(entry, now())
+	at := now()
+	return m.keptScope(sessionID, entry, mailScope(entry, at), at)
 }
 
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 	if !entry.BrokerToken {
 		return mailAccess{known: entry.CredentialRecorded(), noToken: true}
 	}
-	if entry.ProjectsCheckedAt <= 0 || now.Sub(time.UnixMilli(entry.ProjectsCheckedAt)) >= mailProjectCheckLifetime {
+	if !checkedWithin(entry.ProjectsCheckedAt, now) {
 		return mailAccess{named: entry.Projects, stale: true}
 	}
 	return entryScope(entry).mail()
+}
+
+func checkedWithin(checkedAt int64, now time.Time) bool {
+	return checkedAt > 0 && now.Sub(time.UnixMilli(checkedAt)) < mailProjectCheckLifetime
+}
+
+func (m *sessionRelays) keptScope(sessionID string, entry session.SessionEntry, access mailAccess, now time.Time) mailAccess {
+	kept := entry.CurrentKept()
+	if kept == nil || !entry.BrokerToken {
+		return access
+	}
+	admit := func(project string) {
+		if !slices.Contains(access.receives, project) {
+			access = access.with([]string{project})
+		}
+	}
+	for _, project := range kept.Projects {
+		switch {
+		case slices.Contains(entry.RefusedProjects, project):
+		case checkedWithin(kept.CheckedAt, now):
+			admit(project)
+		default:
+			access.pending = append(access.pending, project)
+		}
+	}
+	live, unsure := liveStanding(m.registry, sessionID, kept.Standing)
+	for _, project := range live {
+		if slices.Contains(entry.RefusedProjects, project) {
+			access.refusedStanding = append(access.refusedStanding, project)
+			continue
+		}
+		admit(project)
+	}
+	access.pending = append(access.pending, unsure...)
+	return access
 }
 
 func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdict, checkEvent func(*privateReader) frameVerdict) frameVerdict {

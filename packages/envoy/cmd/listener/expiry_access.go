@@ -121,12 +121,11 @@ func privateRecordFacts(project string, verdict frameVerdict) session.ExpiryAcce
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		projects, _, standing, verdict := m.edgeProjects(sessionID)
+		projects, _, verdict := m.edgeProjects(sessionID, false)
 		if verdict.action != framePass {
 			return verdict
 		}
-		live, _ := liveStanding(m.registry, sessionID, standing)
-		return edgeRulesVerdict(m.repositories, slices.Concat(projects, live), facts.EdgeRules)
+		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
 	}
 	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()

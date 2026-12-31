@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -55,6 +57,17 @@ func (c *accessCase) register(t *testing.T, want int, token string, topics ...st
 	t.Helper()
 	c.rig.harness.sessionClock.Advance(time.Millisecond)
 	requireStatus(t, c.rig.subscribe(t, token, accessSession, topics...), want, "the session's registration")
+}
+
+func (c *accessCase) registerAt(t *testing.T, want int, order uint64, token string, topics ...string) {
+	t.Helper()
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: accessSession, Topics: append([]string{}, topics...), SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"}, InterestOrder: order})
+	if err != nil {
+		t.Fatalf("encode the registration at order %d: %v", order, err)
+	}
+	requireStatus(t, c.rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(body)), want, fmt.Sprintf("the session's registration at order %d", order))
 }
 
 func (c *accessCase) registerElsewhere(t *testing.T, sessions *session.SessionRegistry, want int, token string, topics ...string) {
@@ -151,6 +164,11 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 		{name: "a registration that lost it fails once it is admitted", start: both, change: func(t *testing.T, c *accessCase) {
 			restore := limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
 			c.register(t, http.StatusRequestEntityTooLarge, c.token(own...), append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.OSS.>")...)
+			restore()
+		}},
+		{name: "a numbered registration that lost it fails once it is admitted", start: both, change: func(t *testing.T, c *accessCase) {
+			restore := limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
+			c.registerAt(t, http.StatusRequestEntityTooLarge, 1, c.token(own...), append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.OSS.>")...)
 			restore()
 		}},
 		{name: "a registration that lost it meets no list of private projects", start: both, change: func(t *testing.T, c *accessCase) {

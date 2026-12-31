@@ -677,16 +677,30 @@ type sessionScope struct {
 }
 
 type mailAccess struct {
-	receives []string
-	named    []string
-	known    bool
-	stale    bool
-	noToken  bool
+	receives        []string
+	named           []string
+	known           bool
+	stale           bool
+	noToken         bool
+	pending         []string
+	refusedStanding []string
 }
 
 func (s sessionScope) mail() mailAccess {
 	receives := slices.DeleteFunc(slices.Clone(s.projects), func(project string) bool { return slices.Contains(s.refused, project) })
 	return mailAccess{receives: receives, named: s.projects, known: s.known}
+}
+
+func (a mailAccess) extra(roleFrame bool) []string {
+	if roleFrame {
+		return slices.Concat(a.pending, a.refusedStanding)
+	}
+	return a.pending
+}
+
+func (a mailAccess) with(projects []string) mailAccess {
+	a.receives, a.named = slices.Concat(a.receives, projects), slices.Concat(a.named, projects)
+	return a
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {

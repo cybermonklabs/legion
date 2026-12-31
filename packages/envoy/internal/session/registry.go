@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -87,6 +88,8 @@ type SessionEntry struct {
 	RefusedProjects   []string `json:"refused_projects,omitempty"`
 	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
 
+	Kept *KeptAccess `json:"kept_access,omitempty"`
+
 	unknown map[string]json.RawMessage
 }
 
@@ -119,6 +122,47 @@ func (e SessionEntry) TokenProjects() TokenProjects {
 // SetTokenProjects records projects on the entry, in place of all that it held of them.
 func (e *SessionEntry) SetTokenProjects(projects TokenProjects) {
 	e.Projects, e.RefusedProjects, e.ProjectsCheckedAt = projects.Named, projects.Refused, projects.CheckedAt
+}
+
+// KeptAccess is what a numbered registration (cmd/listener's registrationLifecycle) keeps, beside
+// its own token's projects, of the access of the entry it replaced, while it releases the role claims
+// its token may not hold. Projects are the replaced entry's projects its token does not name, which
+// the relay admits only while CheckedAt, the oldest check that admitted them (Unix milliseconds), is
+// younger than its mail check's lifetime, and gives their frames back once it is not. Standing maps
+// each role whose claim the release left standing to its projects, which the relay admits only while
+// the claim names the session. The relay admits neither where the token's own check refuses the
+// project. AdmissionToken is the admission token of the registration that wrote it: it counts only
+// on an entry that still carries that token (SessionEntry.CurrentKept), since a build that does not
+// know the field writes it back unread beside a registration of its own.
+type KeptAccess struct {
+	Projects       []string            `json:"projects,omitempty"`
+	CheckedAt      int64               `json:"checked_at,omitempty"`
+	Standing       map[string][]string `json:"standing,omitempty"`
+	AdmissionToken string              `json:"admission_token"`
+}
+
+func (k *KeptAccess) same(other *KeptAccess) bool {
+	if k == nil || other == nil {
+		return k == other
+	}
+	return slices.Equal(k.Projects, other.Projects) && k.CheckedAt == other.CheckedAt && k.AdmissionToken == other.AdmissionToken &&
+		maps.EqualFunc(k.Standing, other.Standing, slices.Equal[[]string])
+}
+
+func keptStanding(standing map[string][]string, admissionToken string) *KeptAccess {
+	if len(standing) == 0 {
+		return nil
+	}
+	return &KeptAccess{Standing: standing, AdmissionToken: admissionToken}
+}
+
+// CurrentKept answers what the entry keeps beside its token's projects (Kept) where the registration
+// whose admission token the entry carries wrote it, and nil otherwise.
+func (e SessionEntry) CurrentKept() *KeptAccess {
+	if e.Kept == nil || e.Kept.AdmissionToken != e.AdmissionToken {
+		return nil
+	}
+	return e.Kept
 }
 
 // ToldResumePoint names a session's resume point whose gap a registration's answer told
@@ -1188,6 +1232,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 			entry.SelfSubscribed, entry.Port, entry.unknown = selfSubscribed, 0, nil
 			entry.BrokerToken, entry.CredentialAt = false, 0
 			entry.SetTokenProjects(TokenProjects{})
+			entry.Kept = nil
 		}
 		if !keepMachine || entry.MachineID == "" {
 			entry.MachineID = machineID
@@ -1312,10 +1357,78 @@ type EntryCredential struct {
 	admissionToken string
 	brokerToken    bool
 	projects       TokenProjects
+	kept           *KeptAccess
+}
+
+// CredentialOf is the credential entry records, as a registration that writes entry wrote it.
+func CredentialOf(entry SessionEntry) EntryCredential {
+	return EntryCredential{found: true, admissionToken: entry.AdmissionToken, brokerToken: entry.BrokerToken, projects: entry.TokenProjects(), kept: entry.Kept}
 }
 
 func (c EntryCredential) stands(entry SessionEntry) bool {
-	return c.found && entry.AdmissionToken == c.admissionToken && entry.BrokerToken == c.brokerToken && entry.TokenProjects().sameCheck(c.projects)
+	return c.keeps(entry) && entry.TokenProjects().sameCheck(c.projects)
+}
+
+func (c EntryCredential) keeps(entry SessionEntry) bool {
+	return c.found && entry.AdmissionToken == c.admissionToken && entry.BrokerToken == c.brokerToken && c.kept.same(entry.Kept)
+}
+
+func (c EntryCredential) received() []string {
+	return slices.DeleteFunc(slices.Clone(c.projects.Named), func(project string) bool { return slices.Contains(c.projects.Refused, project) })
+}
+
+func (c EntryCredential) currentKept() *KeptAccess {
+	if c.kept == nil || c.kept.AdmissionToken != c.admissionToken {
+		return nil
+	}
+	return c.kept
+}
+
+// Reaches answers every project whose frames c may admit: its token's projects that its check did
+// not refuse, its kept projects and the projects of its standing claims.
+func (c EntryCredential) Reaches() []string {
+	reaches := c.received()
+	kept := c.currentKept()
+	if kept == nil {
+		return reaches
+	}
+	for _, projects := range append([][]string{kept.Projects}, slices.Collect(maps.Values(kept.Standing))...) {
+		for _, project := range projects {
+			if !slices.Contains(reaches, project) {
+				reaches = append(reaches, project)
+			}
+		}
+	}
+	return reaches
+}
+
+// KeptBeside answers what a registration whose token's projects are token, and whose admission token
+// is admissionToken, keeps of c, the credential of the entry it replaces, while its release of the
+// role claims its token may not hold is unresolved (SessionEntry.Kept): c's projects that its check
+// did not refuse and its kept projects, leaving out those token names, under the oldest check that
+// admitted one of them, and c's standing claims. It answers nil where that keeps nothing.
+func (c EntryCredential) KeptBeside(token TokenProjects, admissionToken string) *KeptAccess {
+	kept := KeptAccess{AdmissionToken: admissionToken}
+	add := func(projects []string, checkedAt int64) {
+		for _, project := range projects {
+			if slices.Contains(token.Named, project) || slices.Contains(kept.Projects, project) {
+				continue
+			}
+			if len(kept.Projects) == 0 || checkedAt < kept.CheckedAt {
+				kept.CheckedAt = checkedAt
+			}
+			kept.Projects = append(kept.Projects, project)
+		}
+	}
+	add(c.received(), c.projects.CheckedAt)
+	if replaced := c.currentKept(); replaced != nil {
+		add(replaced.Projects, replaced.CheckedAt)
+		kept.Standing = maps.Clone(replaced.Standing)
+	}
+	if len(kept.Projects) == 0 && len(kept.Standing) == 0 {
+		return nil
+	}
+	return &kept
 }
 
 func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) (EntryCredential, error) {
@@ -1327,8 +1440,9 @@ func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) 
 	if !found {
 		return EntryCredential{}, nil
 	}
-	return EntryCredential{StoredAt: read.Entry.Created(), found: true, admissionToken: entry.AdmissionToken,
-		brokerToken: entry.BrokerToken, projects: entry.TokenProjects()}, nil
+	credential := CredentialOf(entry)
+	credential.StoredAt = read.Entry.Created()
+	return credential, nil
 }
 
 // ErrCredentialReplaced says a session's entry records another credential than the one read.
@@ -1345,47 +1459,71 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 // withholds a project that token does not name, or that Dispatch refused it, from the moment its
 // session cache holds the write (cmd/listener's privateCheckedWithholds and edgeCheckedWithholds). The entry keeps
 // those of its projects that token names, and takes token's refused ones among them and the time of
-// token's check, as one value. It never adds a project, and it writes no other field but one: the
-// broker-token mark, the machine, the delivery, the registration time and the admission token stand
-// as read, so the session's state and the listener that relays it read as before. Where token names
-// none of the entry's projects, it also writes the credential as one nothing recorded (CredentialAt
-// 0): an entry recorded as a token of no project is shown to every token, which neither the token
-// that wrote it nor the registration's may be, while a scope nothing recorded is held as a private
-// project's the reader's token does not name, and its frames of a private project are given back,
-// not dropped, until a registration, or a role claim that lands with a broker token, records a
-// scope. An entry that names no project, a service's, is left as it stands.
+// token's check, as one value. It never adds a project. Of what a numbered registration kept beside
+// its token (SessionEntry.Kept) it keeps the standing claims alone, each held to its claim. It writes
+// no other field but one: the broker-token mark, the machine, the delivery, the registration time
+// and the admission token stand as read, so the session's state and the listener that relays it read
+// as before. Where token names none of the entry's projects, it also writes the
+// credential as one nothing recorded (CredentialAt 0): an entry recorded as a token of no project is
+// shown to every token, which neither the token that wrote it nor the registration's may be, while a
+// scope nothing recorded is held as a private project's the reader's token does not name, and its
+// frames of a private project are given back, not dropped, until a registration, or a role claim
+// that lands with a broker token, records a scope. An entry that names no project, a service's, keeps
+// its token's projects as they stand.
 //
 // It answers the projects the entry then names and true where it took one out, and false where it
-// took none out, also where it wrote the refused projects or the time of the check alone.
+// took none out, also where it wrote the refused projects, the time of the check or the kept access
+// alone.
 //
 // It is fenced to held, the credential the caller read before it judged the registration: it writes
 // at the revision of a read of its own (rewriteStoredEntry), and only while the entry that read
 // finds, or the read after a write that lost, still carries held's admission token, broker-token
-// mark, projects, refused projects and time of the check. Otherwise it writes nothing and answers
-// ErrCredentialReplaced. A registration admitted since held was read carries an admission token of
-// its own, whatever millisecond it was stamped in, so it keeps the credential it wrote, a broader
-// one among them, and so does a role claim's credential recorded since that differs in the mark or
-// in any of the three; one that differs in none of them is narrowed as held is. A write that keeps
-// the credential - a role claim's refresh, the gap mark's - leaves the narrowing to land. An entry
-// the bucket holds no writer's record for writes nothing and is no error, and a write every pass of
-// which lost is ErrWriteConflict.
+// mark, projects, refused projects, time of the check and kept access. Otherwise it writes nothing
+// and answers ErrCredentialReplaced. A registration admitted since held was read carries an
+// admission token of its own, whatever millisecond it was stamped in, so it keeps the credential it
+// wrote, a broader one among them, and so does a role claim's credential recorded since that
+// differs in the mark or in any of the three; one that differs in none of them is narrowed as held
+// is. A write that keeps the credential - a role claim's refresh, the gap mark's - leaves the
+// narrowing to land. An entry the bucket holds no writer's record for writes nothing and is no
+// error, and a write every pass of which lost is ErrWriteConflict.
 func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, sessionID string, held EntryCredential, token TokenProjects) ([]string, bool, error) {
-	missing := errors.New("the bucket holds no entry of the session")
+	var standing map[string][]string
+	if kept := held.currentKept(); kept != nil {
+		standing = kept.Standing
+	}
+	return r.narrowWithin(ctx, sessionID, held, token, standing)
+}
+
+// NarrowAccessWithin narrows sessionID's entry to token as NarrowTokenProjectsWithin does, fenced to
+// held in the same way, and keeps beside it the projects of the role claims in standing alone, each
+// for as long as its claim names the session: cmd/listener's numbered registration that failed
+// before its win, once its release of the role claims its token may not hold succeeded, narrows the
+// credential it read at its decision so, and standing maps each role whose claim that release left
+// standing to its projects. It answers ErrCredentialReplaced where the entry no longer carries held.
+func (r *SessionRegistry) NarrowAccessWithin(ctx context.Context, sessionID string, held EntryCredential, token TokenProjects, standing map[string][]string) error {
+	_, _, err := r.narrowWithin(ctx, sessionID, held, token, standing)
+	return err
+}
+
+func (r *SessionRegistry) narrowWithin(ctx context.Context, sessionID string, held EntryCredential, token TokenProjects, standing map[string][]string) ([]string, bool, error) {
 	var left []string
 	var narrows, replaced bool
-	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", nil, func(entry *SessionEntry) bool {
 		left, narrows = nil, false
 		if replaced = !held.stands(*entry); replaced {
 			return false
 		}
+		kept := keptStanding(standing, entry.AdmissionToken)
+		changed := !kept.same(entry.Kept)
+		entry.Kept = kept
 		recorded := entry.TokenProjects()
 		if len(recorded.Named) == 0 {
-			return false
+			return changed
 		}
 		narrowed := TokenProjects{Named: KeptProjects(recorded.Named, token.Named), CheckedAt: token.CheckedAt}
 		narrowed.Refused = KeptProjects(token.Refused, narrowed.Named)
 		if narrowed.sameCheck(recorded) {
-			return false
+			return changed
 		}
 		entry.SetTokenProjects(narrowed)
 		if len(narrowed.Named) == 0 {
@@ -1397,8 +1535,6 @@ func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, session
 		return true
 	}, nil)
 	switch {
-	case err == missing:
-		return nil, false, nil
 	case err != nil:
 		return nil, false, err
 	case replaced:
@@ -1407,31 +1543,37 @@ func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, session
 	return left, narrows, nil
 }
 
-// NarrowAdmittedWithin narrows the projects sessionID's entry records to those among projects
-// where the entry still carries admissionToken, the admission token of the registration that wrote
-// it: cmd/listener's numbered registration writes the projects it found beside its token's while
-// its release of the role claims its token may not hold is unresolved, and narrows them once that
-// release succeeded. An entry another registration wrote since carries an admission token of its
-// own and is left as it is. It never adds a project and writes no other field. An entry the bucket
-// holds no record of writes nothing and is no error, and a write every pass of which lost is
-// ErrWriteConflict.
-func (r *SessionRegistry) NarrowAdmittedWithin(ctx context.Context, sessionID, admissionToken string, projects []string) error {
-	missing := errors.New("the bucket holds no entry of the session")
-	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its projects to its registration's", missing, func(entry *SessionEntry) bool {
-		if entry.AdmissionToken != admissionToken {
+// NarrowKeptWithin replaces what sessionID's entry keeps beside its token's projects
+// (SessionEntry.Kept) with the projects of the role claims in standing alone, each for as long as its
+// claim names the session: cmd/listener's numbered registration keeps the projects of the entry it
+// replaced while its release of the role claims its token may not hold is unresolved, and narrows
+// them so once that release succeeded, standing mapping each role whose claim it left standing to
+// its projects. It is fenced to written, the credential that registration wrote: it writes only
+// while the entry still carries written's admission token, broker-token mark and kept access, and
+// otherwise writes nothing and answers ErrCredentialReplaced. It changes no other field, so a role
+// claim's credential recorded since on the registration's admission token stands as the claim wrote
+// it, while what the registration kept still leaves. An entry the bucket holds no record of writes
+// nothing and is no error, and a write every pass of which lost is ErrWriteConflict.
+func (r *SessionRegistry) NarrowKeptWithin(ctx context.Context, sessionID string, written EntryCredential, standing map[string][]string) error {
+	replaced := false
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow the access its registration kept", nil, func(entry *SessionEntry) bool {
+		if replaced = !written.keeps(*entry); replaced {
 			return false
 		}
-		narrowed := KeptProjects(entry.Projects, projects)
-		if len(narrowed) == len(entry.Projects) {
+		kept := keptStanding(standing, entry.AdmissionToken)
+		if kept.same(entry.Kept) {
 			return false
 		}
-		entry.Projects = narrowed
+		entry.Kept = kept
 		return true
 	}, nil)
-	if err == missing {
-		return nil
+	switch {
+	case err != nil:
+		return err
+	case replaced:
+		return ErrCredentialReplaced
 	}
-	return err
+	return nil
 }
 
 func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string) (entry SessionEntry, read bus.LatestEntry, found bool, err error) {

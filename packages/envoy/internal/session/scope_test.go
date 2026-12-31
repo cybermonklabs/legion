@@ -450,6 +450,73 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 	}
 }
 
+// A numbered registration's late narrowing of what it kept beside its token (NarrowKeptWithin) lands
+// only on the entry it wrote. It narrows the kept access to the standing claims where a role claim
+// recorded other projects of its token since, and leaves them as the claim wrote them. It leaves an
+// entry whose kept access another registration's widening rewrote since, or that another registration
+// replaced, as that write left it. An entry whose kept access names another admission token than the
+// entry's own, as a build that does not know the field leaves it under a registration of its own,
+// keeps nothing. Control: nothing was written since, and the narrowing lands.
+func TestALateNarrowingOfKeptAccessLandsOnlyWhereTheKeptAccessStands(t *testing.T) {
+	t.Parallel()
+	const role = "legion-priv-priv-7-architect"
+	standing := map[string][]string{role: {"PRIV"}}
+	written := SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA"}, BrokerToken: true, AdmissionToken: "admission-a", ProjectsCheckedAt: 7,
+		Kept: &KeptAccess{Projects: []string{"PRIV"}, CheckedAt: 5, AdmissionToken: "admission-a"}}
+	widened := &KeptAccess{Projects: []string{"PRIV", "THIRD"}, CheckedAt: 3, AdmissionToken: "admission-a"}
+	for _, row := range []struct {
+		name     string
+		since    func(*SessionEntry)
+		replaced bool
+		projects []string
+		kept     *KeptAccess
+		current  bool
+	}{
+		{name: "control: nothing was written since", projects: []string{"INFRA"}, kept: &KeptAccess{Standing: standing, AdmissionToken: "admission-a"}, current: true},
+		{name: "a role claim recorded other projects of the token since", since: func(entry *SessionEntry) {
+			entry.SetTokenProjects(TokenProjects{Named: []string{"INFRA", "THIRD"}, CheckedAt: 9})
+		}, projects: []string{"INFRA", "THIRD"}, kept: &KeptAccess{Standing: standing, AdmissionToken: "admission-a"}, current: true},
+		{name: "another registration's widening rewrote the kept access since", since: func(entry *SessionEntry) {
+			entry.Kept = widened
+		}, replaced: true, projects: []string{"INFRA"}, kept: widened, current: true},
+		{name: "another registration replaced the entry, carrying the kept access over unread", since: func(entry *SessionEntry) {
+			entry.AdmissionToken = "admission-b"
+		}, replaced: true, projects: []string{"INFRA"}, kept: written.Kept},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := openBindingRegistry(t, setupNATS(t))
+			ctx := testwait.Context(t)
+			const sessionID = "ses_late_kept_narrowing"
+			if _, _, err := r.PutWithin(ctx, sessionID, written, nil); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			if row.since != nil {
+				if _, err := r.rewriteStoredEntry(ctx, sessionID, "write over the registration", nil, func(entry *SessionEntry) bool {
+					row.since(entry)
+					return true
+				}, nil); err != nil {
+					t.Fatalf("write over the registration: %v", err)
+				}
+			}
+			err := r.NarrowKeptWithin(ctx, sessionID, CredentialOf(written), standing)
+			if errors.Is(err, ErrCredentialReplaced) != row.replaced || err != nil && !row.replaced {
+				t.Fatalf("the late narrowing answered %v; want it refused as replaced: %t", err, row.replaced)
+			}
+			stored, found, err := r.StoredByWriter(ctx, sessionID)
+			if err != nil || !found {
+				t.Fatalf("read: found %t, %v", found, err)
+			}
+			if !slices.Equal(stored.Projects, row.projects) || !stored.Kept.same(row.kept) {
+				t.Errorf("the entry reads projects %v and keeps %+v; want projects %v and %+v kept", stored.Projects, stored.Kept, row.projects, row.kept)
+			}
+			if current := stored.CurrentKept() != nil; current != row.current {
+				t.Errorf("the entry's kept access counts: %t, want %t (it keeps %+v under admission token %q)", current, row.current, stored.Kept, stored.AdmissionToken)
+			}
+		})
+	}
+}
+
 func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
