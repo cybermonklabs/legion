@@ -145,6 +145,15 @@ func windowHolds(e mergewindow.Evaluation, member Member) bool {
 
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now time.Time) (Readiness, []GroupTargetCheck, error) {
 	s := &seen.snapshot
+	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
+	var gate *mergewindow.Admission
+	if found && !peerPending {
+		gate = &admission
+	}
+	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+		return r, nil, nil
+	}
 	if checksUnread(pr, *s, base) && !windowHolds(seen.evaluation, member) {
 		results, err := b.readIssueResults(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester)
 		if err != nil {
@@ -157,15 +166,6 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 			return notRead(LeftOutFactChecks), nil, nil
 		}
 		return Readiness{}, nil, errPeerReadPending
-	}
-	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
-	var gate *mergewindow.Admission
-	if found && !peerPending {
-		gate = &admission
-	}
-	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
-		return r, nil, nil
 	}
 	if !found && !peerPending {
 		return Readiness{}, nil, errNoWindowAdmission
