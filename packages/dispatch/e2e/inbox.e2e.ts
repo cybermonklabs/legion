@@ -22,7 +22,6 @@ import {
   putProjectDefaultAssignee,
   replyToCommentDelivery,
   snoozeAsk,
-  unsnoozeAsk,
 } from "./api";
 import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
@@ -759,16 +758,16 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
     await expect(blockedOnYou).toBeVisible();
     await expectInboxCount(page, 1);
 
-    const put = page.waitForRequest(
+    const snoozing = page.waitForRequest(
       (request) =>
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
     );
     await pickFromList(
       listTrigger(await askControls(page, ask.id), new RegExp(`^Snooze ${issue.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
     await expect(later).toBeVisible();
@@ -799,13 +798,13 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
 
     const remove = page.waitForRequest(
       (request) =>
-        request.method() === "DELETE" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
     );
     await (await askControls(page, ask.id))
       .getByRole("button", { name: `Un-snooze ${issue.key}` })
       .click();
-    await remove;
+    expect((await remove).postDataJSON()).toEqual({ snoozed_until: null });
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(page.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
@@ -1598,7 +1597,7 @@ for (const refusal of [
       const page = await alice.newPage();
       const viewport = page.viewportSize()?.width ?? 0;
       expect(viewport).toBeGreaterThan(0);
-      await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, (route) =>
+      await page.route(`**/api/v2/me/marks/ask/${ask.id}`, (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: refusal.reason }),
           contentType: "application/json",
@@ -1777,16 +1776,16 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
-    const put = page.waitForRequest(
+    const snoozing = page.waitForRequest(
       (request) =>
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${snoozed.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${snoozed.id}`
     );
     await pickFromList(
       listTrigger(await askControls(page, snoozed.id), new RegExp(`^Snooze ${deferred.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
     await pressMenuItem(declineCard, "decline");
@@ -1882,7 +1881,7 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
     await page.mouse.move(0, 0);
-    await unsnoozeAsk(first.id);
+    await snoozeAsk(first.id, null);
     await expect(unsnooze).toHaveCount(0);
     await expect.poll(() => onBody(page)).toBe(true);
     await expect(chip).toBeVisible();

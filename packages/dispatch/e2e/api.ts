@@ -597,16 +597,12 @@ export function dismissInbox(
   return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
-export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/asks/{id}/snooze",
-    { body: { snoozed_until: snoozedUntil }, params: { id } },
+export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
+  return patch(
+    "/api/v2/me/marks/{kind}/{id}",
+    { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
     options
   );
-}
-
-export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 export function listAgents(options: ApiOptions = {}) {
@@ -798,8 +794,8 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/rewrites">(
-    "/api/v1/asks/{id}/rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrites">(
+    "/api/v2/asks/{id}/rewrites",
     { params: { id } },
     options
   );
@@ -810,8 +806,8 @@ export function rewriteAskWithInstructions(
   instructions: string,
   options: ApiOptions = {}
 ) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/instructed-rewrites">(
-    "/api/v1/asks/{id}/instructed-rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/instructed-rewrites">(
+    "/api/v2/asks/{id}/instructed-rewrites",
     { params: { id }, body: { instructions } },
     options
   );
@@ -829,7 +825,7 @@ export function openModelDraft(subject: "definition" | "rewrite", id: string, op
   const pattern: PathsOf<"get"> =
     subject === "definition"
       ? "/api/v1/definitions/{id}/stream"
-      : "/api/v1/asks/{id}/rewrites/stream";
+      : "/api/v2/asks/{id}/rewrites/stream";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
     expectedStatus: 200,

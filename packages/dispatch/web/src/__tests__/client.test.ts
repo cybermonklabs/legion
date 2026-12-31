@@ -7,6 +7,7 @@ import {
   AnswerNotKeptError,
   ApiError,
   apiErrorMessage,
+  askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
@@ -1201,8 +1202,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v2/asks/ask-1/rewrites"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1909,7 +1910,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
@@ -2283,9 +2284,18 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   await api.revokeAgentToken("token-1", keyed("delete-1"));
   await api.createAgentToken({ name: "planner" }, keyed("write-1"));
   await api.putIssueState("CORE-1", { dismissed: oversizedDismissed }, keyed("put-3"));
+  await api.send(askSnoozeRequest("ask-1", "2027-06-01T09:00:00.000Z"), keyed("patch-1"));
+  await api.send(askSnoozeRequest("ask-1", null), keyed("patch-2"));
 
-  const [smallIssueState, agentState, revokedToken, createdToken, oversizedIssueState] =
-    stub.requests;
+  const [
+    smallIssueState,
+    agentState,
+    revokedToken,
+    createdToken,
+    oversizedIssueState,
+    snooze,
+    unsnooze,
+  ] = stub.requests;
   expect(smallIssueState?.init?.keepalive).toBe(true);
   expect(agentState?.init?.keepalive).toBe(true);
   expect(revokedToken?.init?.keepalive).toBe(true);
@@ -2295,6 +2305,8 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
     64 * 1024
   );
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
+  expect(snooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
+  expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
 test("API client sends an unsubscribe to v2 under its key, and every other DELETE without one", async () => {

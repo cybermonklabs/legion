@@ -180,7 +180,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}}}})
 			id := rig.Ask(apitest.RewriteQuestion)
 			rig.Rewrite(id)
-			return stream{rig.Served, rig.Handler, "/api/v1/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}
+			return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}
 		}},
 		{"an answer's", func(t *testing.T, _ *atomic.Int64) stream {
 			s, _ := answer(t, testserver.TestServerOptions{})
@@ -275,7 +275,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		if tag, err := rig.Database.Pool.Exec(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("store the draft: %v, %v", tag, err)
 		}
-		s := stream{served: rig.Served, handler: rig.Handler, path: "/api/v1/asks/" + id + "/rewrites/stream"}
+		s := stream{served: rig.Served, handler: rig.Handler, path: "/api/v2/asks/" + id + "/rewrites/stream"}
 		signIn := endable(s)
 		held.Armed.Store(true)
 		sink, served := open(t, s, signIn, func() {})

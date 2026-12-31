@@ -59,6 +59,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
+		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: `{"snoozed_until":null}`, Snoozed: true},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/thread/{id}", Body: readThrough, Replied: true},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(snoozeItem)},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(`{"kind":"ask","id":"{ask}","snoozed_until":null}`), Snoozed: true},

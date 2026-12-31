@@ -16,7 +16,12 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import {
+  type AskSnoozeMark,
+  answerAskAnswers,
+  answerAskHandOns,
+  answerAskSnoozes,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import type {
@@ -26,7 +31,6 @@ import type {
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
-  AskSnooze,
   Comment,
   DisplayTree,
   InboxRow,
@@ -1719,7 +1723,7 @@ test("a question in no document is today's card", async () => {
 
 test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<AskSnooze>();
+  const held = Promise.withResolvers<AskSnoozeMark>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
