@@ -52,6 +52,11 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 		return outcome, err
 	}
 	waiting := outcome == RelayKept
+	if waiting {
+		if err := store.KeepIssue(ctx, tx, root); err != nil {
+			return RelayNone, err
+		}
+	}
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
@@ -129,6 +134,30 @@ type KeptApproval struct {
 type KeptDecisions struct {
 	Decisions []DecisionMark `json:"decisions,omitempty"`
 	KeptApproval
+}
+
+// NamesKept says that the notice is a catch-up that names a person's kept decisions, or the approval kept for a root.
+func (n Notice) NamesKept() bool {
+	return n.CatchUp != nil && n.CatchUp.Kept != nil
+}
+
+// NamesKept says that row names a person's kept decisions, or the approval kept for a root. The row can hold them until
+// it is deleted, and its deletion then writes each of their rows too, by the foreign key of their claim on it.
+func NamesKept(row OutboxRow) bool {
+	if row.Kind != OutboxKindNotice && row.Kind != OutboxKindSupervise {
+		return false
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return true
+	}
+	switch named := payload.(type) {
+	case Notice:
+		return named.NamesKept()
+	case SuperviseRequest:
+		return named.Kept != nil
+	}
+	return false
 }
 
 const KeptToldSource = "kept-told"

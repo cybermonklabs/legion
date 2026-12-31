@@ -42,10 +42,10 @@ func AwaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 				continue
 			}
 			listed = append(listed, *ask.BlockID)
-			if *ask.BlockID != blockID {
+			if *ask.BlockID != blockID || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
 				continue
 			}
-			if ask.Question != question || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
+			if ask.Question != question || ask.State != "open" {
 				t.Fatalf("indexed ask = %#v", ask)
 			}
 			return listed, true

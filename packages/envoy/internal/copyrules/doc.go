@@ -5,8 +5,10 @@
 // subject a session or program publishes itself the stored subject alone names (StoredRole).
 //
 // The check of a message's stated source against the subject it was first published on
-// (SourceRefusal) has no caller in the listener: Envoy's fan-out service will call it, and will
-// judge by the other rules too, so that one rule never reads two ways.
+// (SourceRefusal) is for Envoy's fan-out service, which will judge by the other rules too, so that
+// one rule never reads two ways. The listener makes that check itself, while
+// ENVOY_LISTENER_SOURCE_CHECK is on, by the same table (native.PublisherSourceAllowed): it also
+// judges the envelope's source_session, and leaves its own wake reports out.
 //
 // EncodedBytes, the envelope's size as the stream stores it, which the bus's payload limit reads,
 // stands beside FinishedBody because both count one encoding of the envelope: the finished body is
