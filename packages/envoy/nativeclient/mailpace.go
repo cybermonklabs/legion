@@ -3,8 +3,6 @@ package nativeclient
 import (
 	"errors"
 	"time"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -65,12 +63,10 @@ func (p *mailPace) brings(what string) {
 	}
 }
 
-func (p *mailPace) reaches(session string, page *native.SessionMailPage) {
-	at, had := page.Through[session].Seq, p.furthest[page.MailboxID]
-	if page.More && len(page.Copies) == 0 && at >= had+native.SessionMailPageMaxCopies {
-		p.settled = true
+func (p *mailPace) reaches(mailbox string, seq uint64) {
+	if seq > p.furthest[mailbox] {
+		p.furthest[mailbox], p.settled = seq, true
 	}
-	p.furthest[page.MailboxID] = max(at, had)
 }
 
 func (p *mailPace) answered(verb string, settles bool) {

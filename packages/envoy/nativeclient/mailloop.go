@@ -325,7 +325,7 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 		}
 		if p := a.Result; p != nil {
 			m.pace.settled = p.RetryAfterMs != 0
-			m.pace.reaches(m.s.cfg.Session, p)
+			m.pace.reaches(p.MailboxID, p.Through[m.s.cfg.Session].Seq)
 			for _, c := range p.Copies {
 				m.pace.brings(c.MessageID)
 				if after, isNamed := r.After[c.Session]; isNamed && c.Seq <= after {

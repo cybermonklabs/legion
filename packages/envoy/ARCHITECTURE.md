@@ -1783,7 +1783,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A wrong service can answer in more ways than the rules foresee, so calls of one kind whose answers settle nothing go 64 in a row and then 24 a minute (`mailpace.go`).
   Each kind counts for itself: with one count for all, lists that settle nothing could take the places of the read that brings a message.
   An answer settles something if it brings a message or a gap that no page of this connection has shown, ends a wish of the host or a refusal, confirms what the host has finished, or names a wait for the next call.
-  So does a page without a copy that says `more` and reaches a full page further than any before it on this connection: a mailbox can hold thousands of messages that the present rights do not see.
+  So does a page that takes the reading of its mailbox further than any page on this connection had, whatever it brings: thousands of messages can be hidden from the present rights, or known already.
+  A service whose pages go further without end is not held, since from outside it looks like a right one.
   How many calls a right service causes in a row has no limit, since the wishes of the agent and its unread mail decide it, but each of them settles something.
   A call that waits here counts as one without an answer, so the rules repeat it.
   The first refusal of each message, a new connection and the end of the session wait for nothing.

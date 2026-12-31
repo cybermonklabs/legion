@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -138,8 +137,6 @@ func roundsWithoutAPause() map[string]mailRound {
 		"two removals with every changed, and none with every stored": changedAndStored(
 			func(int) []string { return []string{topicTwo, topicThree} },
 			func(*readService, int, *native.SessionListResult) {}),
-		"more with every page, and a known message under a higher number": aKnownMessageUnderAHigherNumberEachTime,
-		"more with every page, no message, and one number further":        pagesWithoutACopy(1, math.MaxInt32),
 	}
 }
 
@@ -188,12 +185,17 @@ func (r *mailRig) callsOfTheMail(from time.Time) []mailRequest {
 
 func (r *mailRig) goesWithoutAPause(verb string, least int, from time.Time) {
 	r.t.Helper()
+	r.goesWithin(verb, least, from, 3*lag)
+}
+
+func (r *mailRig) goesWithin(verb string, least int, from time.Time, most time.Duration) {
+	r.t.Helper()
 	all := slices.DeleteFunc(r.callsOfTheMail(from), func(q mailRequest) bool { return q.Verb != verb })
 	if len(all) < least {
 		r.t.Fatalf("%d calls of %s go, want %d or more", len(all), verb, least)
 	}
 	for i := 1; i < least; i++ {
-		if d := all[i].At.Sub(all[i-1].At); d > 3*lag {
+		if d := all[i].At.Sub(all[i-1].At); d > most {
 			r.t.Fatalf("call %d of %s goes %s after the one before it, want it with that one's answer", i+1, verb, d)
 		}
 	}
@@ -242,13 +244,14 @@ func TestSessionMail_HB4_NoCallWaitsForCallsOfAnotherKind(t *testing.T) {
 	const mail, receipt, list = native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbList
 	all := roundsWithoutAPause()
 	for name, run := range map[string]struct {
-		round mailRound
-		due   []string
+		round  mailRound
+		isHeld bool
+		due    []string
 	}{
-		"lists for a topic that waits a second each time": {aTopicInLaterForASecond, []string{mail, receipt}},
-		"lists that hear changed and stored in turn":      {all["two removals with every changed, and none with every stored"], []string{mail, receipt}},
-		"reads that bring a known message":                {aKnownMessageUnderAHigherNumberEachTime, []string{list, receipt}},
-		"calls that each hear of a new mailbox":           {aNewMailboxWithEveryAnswer, []string{list}},
+		"lists for a topic that waits a second each time": {aTopicInLaterForASecond, true, []string{mail, receipt}},
+		"lists that hear changed and stored in turn":      {all["two removals with every changed, and none with every stored"], true, []string{mail, receipt}},
+		"reads that bring a known message":                {aKnownMessageUnderAHigherNumberEachTime, false, []string{list, receipt}},
+		"calls that each hear of a new mailbox":           {aNewMailboxWithEveryAnswer, true, []string{list}},
 	} {
 		playsMail(t, name, func(t *testing.T, r *mailRig) {
 			r.signedIn(topicOne)
@@ -260,7 +263,11 @@ func TestSessionMail_HB4_NoCallWaitsForCallsOfAnotherKind(t *testing.T) {
 			})
 			r.svc.stores("held")
 			r.beginsARound(run.round)
-			r.untilACallWaits()
+			if run.isHeld {
+				r.untilACallWaits()
+			} else {
+				after(5 * time.Minute)
+			}
 			due := time.Now()
 			r.host.nth(1).answer(nativeclient.Handled)
 			r.wishes(topicThree, false)
@@ -339,6 +346,68 @@ func TestSessionMail_HB4_AFullMailboxWaitsForNothing(t *testing.T) {
 		r.goesWithoutAPause(native.SessionCallVerbMail, hidden/native.SessionMailPageMaxCopies+1, begun)
 		r.host.got("visible")
 	})
+	for name, run := range map[string]struct {
+		odd, even uint64
+		each      time.Duration
+	}{
+		"so each page goes one or two further":                     {1, 2, 0},
+		"so each page goes one further":                            {1, 1, 0},
+		"so each page goes one further, and needs a second for it": {1, 1, time.Second},
+	} {
+		playsMail(t, "three hundred messages of a megabyte that the rights hide, "+name, func(t *testing.T, r *mailRig) {
+			const hidden = 300
+			r.hasList(topicOne)
+			r.svc.with(func() { r.svc.seq = hidden })
+			r.svc.stores("visible")
+			odd, even := pagesWithoutACopy(run.odd, hidden)(r), pagesWithoutACopy(run.even, hidden)(r)
+			r.svc.treats(func(q mailRequest, n int) *mailTreatment {
+				how := odd(q, n)
+				if n%2 == 0 {
+					how = even(q, n)
+				}
+				if how != nil {
+					how.answerDelay = run.each
+				}
+				return how
+			})
+			begun := time.Now()
+			r.start()
+			after(10 * time.Minute)
+			r.goesWithin(native.SessionCallVerbMail, hidden*2/int(run.odd+run.even), begun, run.each+3*lag)
+			r.host.got("visible")
+			if heard := r.host.hears(nativeclient.WordMailStill, nativeclient.WordMailMoves); len(heard) != 0 {
+				t.Errorf("the host hears %+v while each page goes further, want nothing", heard)
+			}
+		})
+	}
+	playsMail(t, "a message that the connection knows comes again on each page, under a higher number", func(t *testing.T, r *mailRig) {
+		begun := r.goesRound(aKnownMessageUnderAHigherNumberEachTime)
+		after(time.Minute)
+		r.goesWithoutAPause(native.SessionCallVerbMail, messages, begun)
+	})
+	playsMail(t, "after a break, two hundred messages that the host has handled behind one that it has open", func(t *testing.T, r *mailRig) {
+		const handled = 200
+		r.host.answersWith(func(i *mailItem) *nativeclient.Answer {
+			if i.Text == "held" {
+				return nil
+			}
+			return &nativeclient.Handled
+		})
+		r.svc.pageMost = 1
+		r.signedIn(topicOne)
+		r.svc.stores("held")
+		for i := range handled {
+			r.svc.stores(fmt.Sprint("m", i))
+		}
+		after(time.Minute)
+		begun := time.Now()
+		r.breaks()
+		after(time.Minute)
+		r.goesWithoutAPause(native.SessionCallVerbMail, handled, begun)
+		if n := len(r.host.texts()); n != handled+1 {
+			t.Errorf("the host has %d messages, want each of the %d once", n, handled+1)
+		}
+	})
 	playsMail(t, "the host refuses each message", func(t *testing.T, r *mailRig) {
 		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return &nativeclient.Never })
 		begun := fills(r, 100)
@@ -349,6 +418,40 @@ func TestSessionMail_HB4_AFullMailboxWaitsForNothing(t *testing.T) {
 		if d := all[messages-1].At.Sub(all[0].At); d > time.Second {
 			t.Errorf("the last refusal goes %s after the first, want all of them with their pages", d)
 		}
+	})
+}
+
+func TestSessionMail_HB4_APageThatSaysMoreAndGetsNoFurtherIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "for ten minutes", func(t *testing.T, r *mailRig) {
+		const place = 40
+		r.hasList(topicOne)
+		r.svc.with(func() { r.svc.seq = place })
+		r.svc.stores("behind it")
+		first, later := pagesWithoutACopy(place, place)(r), pagesWithoutACopy(0, place)(r)
+		r.svc.treats(func(q mailRequest, n int) *mailTreatment {
+			if _, isLater := q.mail.After[mySession]; !isLater {
+				return first(q, n)
+			}
+			return later(q, n)
+		})
+		r.start()
+		after(10 * time.Minute)
+		reads := r.svc.sent(native.SessionCallVerbMail)
+		if n := len(reads); n < 10 || n > growingCalls {
+			t.Errorf("%d reads go in ten minutes, want growing pauses between them: 10 to %d", n, growingCalls)
+		}
+		for i := 2; i < len(reads); i++ {
+			if d := reads[i].At.Sub(reads[i-1].At); d < 5*time.Second {
+				t.Errorf("read %d goes %s after the one before it, want it after 5 seconds at least", i+1, d)
+			}
+		}
+		if still := r.host.hears(nativeclient.WordMailStill); len(still) != 1 || !still[0].Since.Equal(reads[1].At) {
+			t.Errorf("the host hears %+v, want once that the mail stands still since %s", still, reads[1].At)
+		}
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.host.got("behind it")
 	})
 }
 
