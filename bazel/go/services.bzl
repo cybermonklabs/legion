@@ -51,6 +51,14 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_managing_stop": struct(
+        label = "//packages/envoy/internal/dispatch/api/tests/issues:server_managing_stop",
+        env = {
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/issues:server_managing_stop",
+        },
+        data = [],
+    ),
     "postgres_dispatch_disk": struct(
         label = "//bazel/postgres:server_dispatch_disk",
         env = {

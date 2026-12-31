@@ -205,6 +205,26 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
+// OpenSnapshotTemplate makes a private clone of a named database in the service archive.
+// Fixture templates are built with the production indexes. Index-free tests drop them on the clone.
+func OpenSnapshotTemplate(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clonePrepared(t, template, nil, DropOwableIndexes)
+}
+
+// SaveSnapshotTemplate copies a finished fixture database into the build service's archive.
+// The caller closes the server and its connections before saving.
+func SaveSnapshotTemplate(t testing.TB, database *store.Store, template string) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	database.Pool.Close()
+	end, bounded := testdb.ConnectEnd(t)
+	if err := adminExecUntil(end, bounded, cloneStatement(template, name)+" allow_connections false"); err != nil {
+		t.Fatalf("save snapshot template %q from %q: %v", template, name, err)
+	}
+}
+
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
 // search indexes (store.Store.BuildSearchIndexesOn), drops the indexes this release retires
@@ -666,6 +686,11 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
+	return clonePrepared(t, template, again, nil)
+}
+
+func clonePrepared(t testing.TB, template string, again func() (string, error), prepare func(testing.TB, *store.Store)) *store.Store {
+	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	requireTurns(t, name)
 	var timing cloneTiming
@@ -682,6 +707,10 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	database.FileSearch = store.FileSearchAll
+	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	if prepare != nil {
+		prepare(t, database)
+	}
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -694,7 +723,6 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(limit.Milliseconds(), 10)
 		})
 	}
-	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	return withTestDeadline(t, database)
 }
 
