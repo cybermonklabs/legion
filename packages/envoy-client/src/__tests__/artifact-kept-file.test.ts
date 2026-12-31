@@ -75,6 +75,11 @@ const artifactOf = (document: StoredDocument) => ({
   versions: document.versions.map((_text, index) => versionOf(index + 1)),
 });
 
+function uploadedOf(document: StoredDocument) {
+  const { versions: _versions, ...uploaded } = artifactOf(document);
+  return uploaded;
+}
+
 function store({ name, text, precondition }: Upload): Response {
   uploads.push({ name, text, precondition });
   let document = documents.find((held) => held.name === name || held.slug === name);
@@ -100,8 +105,8 @@ function store({ name, text, precondition }: Upload): Response {
   document.versions.push(text);
   document.live = text;
   const answer = routeAnswer(
-    "POST /api/v1/issues/{key}/artifacts",
-    { artifact: artifactOf(document), version: versionOf(document.versions.length) },
+    "POST /api/v2/issues/{key}/artifacts",
+    { artifact: uploadedOf(document), version: versionOf(document.versions.length) },
     201
   );
   afterUpload();
@@ -128,8 +133,8 @@ async function answerDispatch(input: string | URL | Request, init?: RequestInit)
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   const route = `${request.method} ${pathname}`;
   switch (route) {
-    case "POST /api/v1/markdown/round-trip":
-    case "POST /api/v1/markdown/file-round-trip": {
+    case "POST /api/v2/markdown-round-trips":
+    case "POST /api/v2/markdown-file-round-trips": {
       const body = await request.json();
       const markdown = body.markdown ?? Buffer.from(body.file, "base64").toString("utf8");
       return (
@@ -149,8 +154,8 @@ async function answerDispatch(input: string | URL | Request, init?: RequestInit)
         });
       return Response.json({ items, limit: 100, offset: 0, total: items.length });
     }
-    case "POST /api/v1/issues/DSP-1/artifacts":
-    case "POST /api/v1/projects/DSP/artifacts":
+    case "POST /api/v2/issues/DSP-1/artifacts":
+    case "POST /api/v2/projects/DSP/artifacts":
       return store(await uploadOf(request));
   }
   const read = /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/.exec(route);
