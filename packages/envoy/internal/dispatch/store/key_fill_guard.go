@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -54,6 +55,14 @@ const triggersBeforeKeys = `
 	order by 1, 2`
 
 var keyTriggerFunctions = []string{"dispatch_stamp_search_opened_hit", "dispatch_stamp_search_record", "session_titles_writer_source"}
+
+var serverTriggers = map[string]map[string]string{
+	"embeddings": {
+		"embeddings_write_counts_insert": "embeddings_write_counts",
+		"embeddings_write_counts_update": "embeddings_write_counts",
+		"embeddings_write_counts_delete": "embeddings_write_counts",
+	},
+}
 
 type keyFillGuard struct {
 	table, turn      string
@@ -197,6 +206,11 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
 	_, fed := guard.fed[name]
 	written, given := rows.Updated, rows.Passed
+	for table, triggers := range serverTriggers {
+		if _, writes := guard.fed[table]; writes && slices.Contains(slices.Collect(maps.Values(triggers)), name) {
+			rows.Inserted = 0
+		}
+	}
 	switch name {
 	case "key_fills":
 		if rows.Updated <= 1 {
@@ -226,12 +240,12 @@ const keyFillFaultTries = 3
 func (fill keyFill) faulted(err error) string {
 	state := ReadSQLState(err)
 	fault := state.PgError()
-	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is("25P03", "25P04") || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is(pgerrcode.IdleInTransactionSessionTimeout, TransactionTimeout) || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
 		state.ConnectionException() || state.InsufficientResources() || state.OperatorIntervention() || state.SystemError() {
 		return ""
 	}
 	reason := "the key fill cannot run its step " + cmp.Or(fill.progress, fill.table) + ": SQLSTATE " + fault.Code
-	if strings.HasPrefix(fault.Code, "42") {
+	if state.SyntaxErrorOrAccessRuleViolation() {
 		return reason + ": " + fault.Message
 	}
 	if fault.ConstraintName != "" {

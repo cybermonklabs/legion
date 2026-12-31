@@ -205,7 +205,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			case timer == nil:
 				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(at.Sub(c.Now()))
+				timer.ResetAt(at)
 			}
 			armed, fire = at, timer.C()
 		} else {
@@ -216,7 +216,6 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			if l.Idle != nil {
 				l.Idle()
 			}
-			l.Hooks.reportIdle()
 		}
 		if l.Waiting != nil {
 			if !ok {
@@ -229,11 +228,11 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			}
 			l.Waiting(at, ok)
 		}
-		woken := l.Hooks.reportWait(wake, at, ok)
+		l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return
-		case <-woken:
+		case <-wake:
 			owed = true
 			continue
 		case <-fire:

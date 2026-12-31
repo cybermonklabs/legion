@@ -4,7 +4,6 @@
 ["TestAChangeLogResetDuringAReadKeepsTheViewDirty"]	300
 ["TestAChangeOutsideAWindowRecomputesNothing"]	300
 ["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]	300
-["TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView"]	300
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]	300
 ["TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs"]	300
@@ -20,14 +19,10 @@
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary"]	300
 ["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
-["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
-["TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal"]	300
 ["TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer"]	300
-["TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock"]	300
 ["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]	300
 ["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]	300
-["TestAHubWithNoViewReadsNothingAndHoldsNoListener"]	300
 ["TestALaterSessionTakingAGroupsNameStandsApart"]	300
 ["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300
 ["TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce"]	300
@@ -68,7 +63,6 @@
 ["TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle"]	300
 ["TestARepeatedDeployAsksGitHubNothing"]	300
 ["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300
-["TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker"]	300
 ["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestARetiredDocumentsAddressResolvesToItsIssue"]	300
@@ -190,7 +184,6 @@
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured"]	300
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
-["TestOneRecomputeAtATime"]	300
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestResumeFromBeforeTheKeptDayGetsASnapshot"]	300
 ["TestResumeWithRevsGetsOnlyWhatChanged"]	300
@@ -211,7 +204,6 @@
 ["TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase"]	300
 ["TestTheHubDrainsBeforeItReadsTheLog"]	300
 ["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]	300
-["TestTheHubsCloseWaitsForAnAdmittedSeedWorker"]	300
 ["TestTheHubsP0SetFollowsEachEventAndRead"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300

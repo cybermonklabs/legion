@@ -32,7 +32,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		})
 	}
 	w.taskReady = make(chan struct{})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
 	})
 	if err != nil {
@@ -84,7 +84,12 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
 				Operation: "legion:admission:" + r.ID},
 			RetakesSameWrite: true,
-			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
+			Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+				if w.beforeAdmissionMove != nil {
+					if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
+						return false, err
+					}
+				}
 				var err error
 				revision, err = check()
 				return revision == 0 && err == nil, err

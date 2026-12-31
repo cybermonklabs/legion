@@ -1,8 +1,8 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +23,6 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
-	reason       string
-	inReason     bool
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -33,16 +31,16 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	const death = "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 		"memory limit. The runtime's detail: gone: " + detail
 	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want []toldNotice
+		name  string
+		role  claim.Role
+		ended supervise.ClaimState
+		want  []toldNotice
 	}{
-		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
+		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
-			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
+		{name: "the tree's own architect, which the daemon keeps launching", role: claim.RoleArchitect, ended: supervise.StateLaunching, want: []toldNotice{
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +52,9 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			putOutboxIssue(t, pool, records, issue)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
+			w := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}
+			sup.OnDurableState(w.claimDurableState)
+			sup.deps.ArchitectLaunchesFailing = w.architectLaunchesFailing
 			token, err := claim.NewToken("legion", issue.Key, tc.role)
 			if err != nil {
 				t.Fatal(err)
@@ -86,8 +86,9 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Fatalf("death %d of the %s: %v", death, tc.role, err)
 				}
 			}
-			if failed := machine.Claim(); failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied {
-				t.Fatalf("after its deaths ran out the %s is %s with cause %q, want failed for its deaths", tc.role, failed.State, failed.FailureCause)
+			if got := machine.Claim(); got.State != tc.ended || cmp.Or(got.FailureCause, got.PendingCause) != supervise.CauseDied {
+				t.Fatalf("after its deaths ran out the %s is %s with cause %q and pending cause %q, want %s for its deaths",
+					tc.role, got.State, got.FailureCause, got.PendingCause, tc.ended)
 			}
 
 			var told []toldNotice
@@ -102,13 +103,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				got := told[i]
 				if got.outbox != want.outbox || got.kind != want.kind {
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
-					continue
-				}
-				if want.inReason {
-					if got.failure != nil || !strings.Contains(got.reason, death) {
-						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
-							got.outbox, got.kind, got.failure, got.reason, death)
-					}
 					continue
 				}
 				if got.failure == nil || got.failure.Death != death {
@@ -147,7 +141,7 @@ func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 			t.Fatalf("notice row %d decodes as %T", row.ID, payload)
 		}
 		if notice.Kind == "held" || notice.Kind == "worker-died" {
-			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure, reason: notice.Reason})
+			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure})
 		}
 	}
 	if err := rows.Err(); err != nil {

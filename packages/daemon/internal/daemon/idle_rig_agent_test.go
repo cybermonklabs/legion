@@ -35,6 +35,7 @@ import (
 	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1332,6 +1333,15 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return nil
 	}
 	if plan.StayInTurn {
+		if (supervise.Delivery{ID: prompt.DeliveryID}).Relaunch() {
+			for _, frame := range []shimwire.Frame{shimwire.AgentStart{}, shimwire.AgentEnd{},
+				shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}} {
+				if err := p.write(frame); err != nil {
+					return err
+				}
+			}
+			return p.reportActivity()
+		}
 		p.turnMu.Lock()
 		defer p.turnMu.Unlock()
 		p.turnPrompt = prompt.ID

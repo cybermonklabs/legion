@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -312,6 +311,13 @@ func requireAudits(t *testing.T, f *fixture, want ...audit) {
 	}
 }
 
+func treatAsAutovacuum(t *testing.T, w *upkeep.TestWorker, tx pgx.Tx) {
+	t.Helper()
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
+			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity)`, txPID(t, tx)))
+}
+
 func begin(t *testing.T, f *fixture, level pgx.TxIsoLevel) pgx.Tx {
 	t.Helper()
 	tx, err := f.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: level})
@@ -322,8 +328,7 @@ func begin(t *testing.T, f *fixture, level pgx.TxIsoLevel) pgx.Tx {
 
 func sqlState(t *testing.T, err error, want string) {
 	t.Helper()
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || pg.Code != want {
+	if !store.ReadSQLState(err).Is(want) {
 		t.Fatalf("%v, want SQLSTATE %s", err, want)
 	}
 }
