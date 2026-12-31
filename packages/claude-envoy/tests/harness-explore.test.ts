@@ -263,6 +263,8 @@ function openRun(run: number): ExploreRun {
   const removalBetweenFollows = async (host: Host): Promise<void> => {
     await act(host, "follow", ISSUE, "hold")
     await removal(host, false)
+    while (scheduler.choices().some(choicesOf(host.claude.process.name, "frame")))
+      await takeFrame(host)
     await act(host, "follow", ISSUE, undefined)
   }
 
@@ -470,6 +472,24 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     await takeFrame(scheduler, claude)
     expect(claude.connection.repliesOn("_INBOX.shown-row")).toContain("done")
   })
+
+  test.each([
+    ["p1:dispatch-removal:between-follows"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:issue"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:base"],
+    ["p1:dispatch-removal:between-follows", "p1:stop"],
+    ["p1:reconnect", "p1:dispatch-removal:between-follows"],
+  ])(
+    "a removal between two follows is judged by what was asked for last: %s %s",
+    async (...steps) => {
+      expect(
+        await playSteps(
+          await opening(1),
+          steps.filter((step) => step !== undefined),
+        ),
+      ).toEqual([])
+    },
+  )
 
   test.skipIf(process.env["HARNESS_EXPLORE_PRODUCT"] !== "1")(
     "the Claude host keeps every invariant over the explored schedules",
