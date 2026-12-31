@@ -83,8 +83,10 @@ function settle(
     outdate(turn, (attempt) => attempt.kind === "receipt" && attempt.call < call);
   const pace = turn.state.lanes[kind];
   if (!canClear) return;
-  if (!turn.state.attempts.some((attempt) => attempt.kind === kind && attempt.call > call))
-    lane(turn, kind, opened(pace, turn.now));
+  const { wait } = pace;
+  const newer = turn.state.attempts.filter((one) => one.kind === kind && one.call > call);
+  const isPauseOver = wait?.call !== undefined && !newer.some((one) => one.call === wait.call);
+  if (newer.length === 0 || isPauseOver) lane(turn, kind, opened(pace, turn.now));
   else lane(turn, kind, answered(pace, turn.now));
 }
 

@@ -315,6 +315,12 @@ const orders = [
     order:
       "a copy comes live → the host puts off the oldest → refuse is answered by another copy of the service → the host puts off the oldest",
   },
+  {
+    name: "a page of an older read ends the pause that a newer one's answer began, so the read of another mailbox goes at once",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail ends below the number that it asked for → an older mail is answered → heartbeat is answered by another copy of the service → the newest list in both are restored",
+  },
 ];
 
 for (const { name, start, order } of orders) {
