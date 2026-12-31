@@ -23,6 +23,7 @@ import {
   NoRows,
   Period,
   ReadThrough,
+  recorded,
   Timestamp,
 } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -169,7 +170,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
         {claims.agentHours.state !== "unknown" && issue.agentMs === null ? (
           <span className="overview-gap" data-row-hours="none">
             {" · agent hours not known: no agent records for this tree in the window"}
-            {claims.agentHours.detail && ` ${claims.agentHours.detail}`}
+            {claims.agentHours.detail && `. ${claims.agentHours.detail}`}
           </span>
         ) : (
           <Claimed
@@ -375,7 +376,7 @@ export function DoneFigure({
           <>
             <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
               {({ merged }) =>
-                `${formatCount(merged)} ${merged === 1 ? "pull request" : "pull requests"} merged`
+                `${formatCount(merged)} ${merged === 1 ? "pull request" : "pull requests"}${recorded(claims.merged) ? " recorded as" : ""} merged`
               }
             </Claimed>
             {mergedShown ? ", " : <br />}
@@ -385,7 +386,9 @@ export function DoneFigure({
               value={checkin.counts?.finished}
               unknownLabel="Unknown count of issues done"
             >
-              {(finished) => `${formatCount(finished)} ${finished === 1 ? "issue" : "issues"} done`}
+              {(finished) =>
+                `${formatCount(finished)} ${finished === 1 ? "issue" : "issues"}${recorded(claims.finished) ? " recorded as" : ""} done`
+              }
             </Claimed>
           </>
         ) : pending ? (
@@ -414,7 +417,9 @@ export function NotMergedFigure({
       value={
         checkin ? (
           <Claimed figure="openPulls" claim={checkin.claims.openPulls} value={checkin.notMerged}>
-            {({ total }) => `${formatCount(total)} open pull requests`}
+            {({ total }) =>
+              `${formatCount(total)} open ${total === 1 ? "pull request" : "pull requests"}${recorded(checkin.claims.openPulls) ? " recorded" : ""}`
+            }
           </Claimed>
         ) : pending ? (
           "Loading…"
@@ -765,6 +770,7 @@ export function RecordsCard({
             <section className="overview-group" aria-label="Changes">
               <h3 className="overview-item-title">
                 Changes{known.changes !== null && ` ${formatCount(known.changes)}`}
+                {known.changes !== null && recorded(claims.records) && " recorded"}
               </h3>
               <Claimed block figure="changes" claim={claims.records} value={known.changes}>
                 {() => (
@@ -782,6 +788,7 @@ export function RecordsCard({
               <h3 className="overview-item-title">
                 Decisions in comments
                 {known.decisions !== null && ` ${formatCount(known.decisions)}`}
+                {known.decisions !== null && recorded(claims.records) && " recorded"}
               </h3>
               <p className="overview-section-note overview-muted">
                 These requests appear in comments. This list does not say whether anyone answered

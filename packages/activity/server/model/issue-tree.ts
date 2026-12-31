@@ -48,6 +48,21 @@ export function stageIssueTree(db: Database): number {
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
+ * The receipt source the refresh writes for the walk over the parents: partial, with
+ * `unplacedIssuesDetail`, when parents loop. Only an issue-tree selection depends on the walk, so
+ * only it takes this receipt into its `issue snapshots` receipt; a project or all projects picks
+ * its issues by project and leaves it out.
+ */
+export const issueTreeSource = "issue tree";
+
+/** Why the walk places `unplaced` issues under no top-level issue. */
+export function unplacedIssuesDetail(unplaced: number): string {
+  return unplaced === 1
+    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
+    : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
+}
+
+/**
  * Why the read model's `issue_ancestors` may not hold the issues of an issue-tree selection, or
  * undefined when the parents in `issue_tree_nodes` agree with it. The selection is the roots and
  * every issue placed under them. Every issue whose parent is in the selection must be in it, and

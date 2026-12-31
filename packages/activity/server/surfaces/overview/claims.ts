@@ -70,6 +70,9 @@ export interface OverviewSources {
   productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
   /** S10: why current production is unknown for the selection. */
   productionUnknown?: string;
+  /** S10: how many of the check-in's merges the production step answered for (live, partly
+   * live, waiting for a deploy or not known), once it has answered. */
+  productionRecorded?: number;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -342,6 +345,13 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sources.productionNotKnown && sources.productionNotKnown.merges > 0
       ? "Production is answered for the merges of this selection, not read for the rest, so it is not a count for a whole repository."
       : null;
+  // The production line counts the selection's merges, so its 0 is unknown wherever the merged
+  // count's 0 is: when merge credit or the issue gap can hide merges.
+  const productionGaps = [pullLists, productionData, unknownPulls, notPlaced, creditGap, issueGap];
+  const productionZero =
+    (creditGap !== null || issueGap !== null) && sources.productionRecorded === 0
+      ? detailOf(productionGaps)
+      : null;
 
   const figure = (
     source: string,
@@ -411,8 +421,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(pulls, pullData) ??
         missing(deploys, productionData) ??
         sources.productionUnknown ??
-        null,
-      [pullLists, productionData, unknownPulls, notPlaced, issueGap]
+        productionZero,
+      productionGaps
     ),
     finished: figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
       checkinData,

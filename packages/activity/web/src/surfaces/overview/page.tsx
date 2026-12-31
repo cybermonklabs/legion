@@ -10,7 +10,7 @@ import {
   ProductionFigure,
   RecordsCard,
 } from "./checkin";
-import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { Claimed, formatCount, Gaps, Period, recorded, Timestamp } from "./layout";
 import { formatUtc, pageGaps } from "./present";
 import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
@@ -122,8 +122,8 @@ export function OverviewPage({
               >
                 {(issues) => (
                   <>
-                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
-                    <Timestamp at={work.asOf} />
+                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"}
+                    {recorded(claims.issues) && " recorded"} at <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>

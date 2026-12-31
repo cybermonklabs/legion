@@ -62,10 +62,18 @@ export function measured(timeByState: Record<string, number> | null) {
     : Object.values(timeByState).reduce((total, part) => total + part, 0);
 }
 
-export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+/**
+ * `unproved` is set when no complete issue-snapshot receipt proves which issues, and so which
+ * sessions, the selection holds: then the hours are a recorded lower bound, and 0 is unknown.
+ */
+export function activeEffortLabel(
+  parts: TimeParts | null,
+  partialWorkSessions: number,
+  unproved = false
+) {
   const work = parts?.work ?? 0;
-  if (timeIsUnknown(parts, partialWorkSessions, work)) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || (parts?.unknown ?? 0) > 0;
+  if (timeIsUnknown(parts, partialWorkSessions, work) || (unproved && work === 0)) return "Unknown";
+  const incomplete = unproved || partialWorkSessions > 0 || (parts?.unknown ?? 0) > 0;
   return incomplete ? `${hours(work)} recorded` : hours(work);
 }
 
@@ -80,10 +88,14 @@ export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: num
  * classifier has no certified time, so `partialWorkSessions` counts it. The import's lag alone,
  * which makes a host's receipt partial, marks no waiting time.
  */
-export function classifiedWaitingLabel({ timeByPart, partialWorkSessions }: Summary["totals"]) {
+export function classifiedWaitingLabel(
+  { timeByPart, partialWorkSessions }: Summary["totals"],
+  unproved = false
+) {
   const waiting = timeByPart?.waiting ?? 0;
-  if (timeIsUnknown(timeByPart, partialWorkSessions, waiting)) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || (timeByPart?.unknown ?? 0) > 0;
+  if (timeIsUnknown(timeByPart, partialWorkSessions, waiting) || (unproved && waiting === 0))
+    return "Unknown";
+  const incomplete = unproved || partialWorkSessions > 0 || (timeByPart?.unknown ?? 0) > 0;
   return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
 }
 
@@ -152,11 +164,14 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
 export function ActiveEffort({
   receipt,
   totals,
+  issueGap,
   coverageId,
   onOpenCoverage,
 }: {
   receipt: Receipt;
   totals: Summary["totals"];
+  /** Why no receipt proves the selection's issues, and with them its sessions, if none does. */
+  issueGap?: string;
   coverageId?: string;
   onOpenCoverage: () => void;
 }) {
@@ -169,7 +184,9 @@ export function ActiveEffort({
   )?.[1];
   return (
     <span>
-      Active effort: {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions)}
+      Active effort:{" "}
+      {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions, issueGap !== undefined)}
+      {issueGap && <small className="work-coverage-note"> · {issueGap}</small>}
       {through && <small className="work-coverage-note"> · {through}</small>}
       {notCounted && (
         <button

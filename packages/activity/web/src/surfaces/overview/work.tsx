@@ -7,7 +7,16 @@ import {
 } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
-import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
+import {
+  Card,
+  Claimed,
+  formatCount,
+  Kpi,
+  NoRows,
+  ReadThrough,
+  recorded,
+  Timestamp,
+} from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
 import { formatUtcDate } from "./present";
 
@@ -45,14 +54,15 @@ export function OpenWorkFigure({ work }: { work: Work }) {
         <Claimed figure="counts" claim={claim} value={work.counts}>
           {({ open, blocked }) => (
             <>
-              {formatCount(open)} open {open === 1 ? "issue" : "issues"} with recorded activity,{" "}
+              {formatCount(open)} open {open === 1 ? "issue" : "issues"}{" "}
+              {recorded(claim) ? "recorded with activity" : "with recorded activity"},{" "}
               {blocked === null ? (
                 <span data-figure="blocked" data-claim="unknown">
                   blocked count unknown
                   {claim.detail && <span className="overview-gap">{claim.detail}</span>}
                 </span>
               ) : (
-                `${formatCount(blocked)} blocked`
+                `${formatCount(blocked)}${recorded(claim) ? " recorded as" : ""} blocked`
               )}
             </>
           )}
@@ -446,7 +456,13 @@ export function WorkCards({
       </Card>
       <Card title="Scope and completions">
         <Claimed block figure="series" claim={claims.series} value={work.history?.points}>
-          {(points) => <CompletionsChart points={points} reason={claims.series.detail} />}
+          {(points) => (
+            <CompletionsChart
+              points={points}
+              reason={claims.series.detail}
+              lowerBound={recorded(claims.series)}
+            />
+          )}
         </Claimed>
       </Card>
     </div>
@@ -462,9 +478,12 @@ function pointText({ done, total }: CompletionPoint) {
 function CompletionsChart({
   points,
   reason,
+  lowerBound,
 }: {
   points: readonly CompletionPoint[];
   reason: string | null;
+  /** The latest point is a lower bound: what the records hold. */
+  lowerBound: boolean;
 }) {
   const latest = points.at(-1);
   if (!latest) return <NoRows label="No completion history for this selection" />;
@@ -472,7 +491,7 @@ function CompletionsChart({
   return (
     <>
       <p className="overview-section-note overview-muted">
-        {pointText(latest)} in scope at <Timestamp at={latest.at} />.
+        {pointText(latest)} in scope{lowerBound && " recorded"} at <Timestamp at={latest.at} />.
         {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>

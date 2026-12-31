@@ -121,9 +121,12 @@ const pages = await (async () => {
   }
 })();
 
-const { render, within } = await registerDom("http://activity.test/");
+const { render, within, waitFor } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the page loads after the registration.
 const { OverviewPage } = await import("./page");
+// ECharts reads its environment when it loads, and the page's chart must find the same module in
+// the same window, so it also loads after `registerDom`.
+const { getInstanceByDom } = await import("echarts/core");
 
 function show({ overview, checkin, selection }: Page) {
   const { container } = render(
@@ -208,10 +211,10 @@ for (const [state, reason] of [
 test("a missing ancestry link shows each figure that dropped to 0 as unknown with its reason", () => {
   const container = show(pages.missingLinks);
   const figures = issueFigures(container);
-  // The recorded counts stay as lower bounds.
-  expect(figures.headline).toMatch(/^2 issues at /);
+  // The recorded counts stay as lower bounds, each marked "recorded".
+  expect(figures.headline).toMatch(/^2 issues recorded at /);
   expect(figures.openWork).toBe(
-    `1 open issue with recorded activity, blocked count unknown${missingLinksReason}`
+    `1 open issue recorded with activity, blocked count unknown${missingLinksReason}`
   );
   expect(figures.shouldMove).toBe(`Unknown${missingLinksReason}`);
   expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
@@ -223,9 +226,9 @@ test("a missing ancestry link shows each figure that dropped to 0 as unknown wit
 
 test("a recorded open issue under a partial receipt keeps its count and shows blocked as unknown", () => {
   const figures = issueFigures(show(pages.partialOpen));
-  expect(figures.headline).toMatch(/^1 issue at /);
+  expect(figures.headline).toMatch(/^1 issue recorded at /);
   expect(figures.openWork).toBe(
-    `1 open issue with recorded activity, blocked count unknown${partialReason}`
+    `1 open issue recorded with activity, blocked count unknown${partialReason}`
   );
   expect(issueFigures(show(pages.provedOpen)).openWork).toBe(
     "1 open issue with recorded activity, 0 blocked"
@@ -319,8 +322,9 @@ test("an unknown merge count ends its line, so the issues done follow with no st
   expect(text(done.querySelector('[data-figure="finished"]'))).toBe("1 issue done");
   // A known merge count keeps the comma.
   const known = kpi(show(pages.populated), "Done since the checkpoint");
+  // The populated merge count is partial, so it reads as recorded.
   expect(text(known.querySelector("dd strong"))).toMatch(
-    /^\d+ pull requests? merged, 1 issue done$/
+    /^\d+ pull requests? recorded as merged, 1 issue done$/
   );
 });
 
@@ -331,12 +335,12 @@ test("issues detached from their root's ancestor links show each figure as unkno
   const figures = issueFigures(container);
   // The headline keeps its recorded count as a lower bound: its claim is partial, and the reason
   // stands beside the figures below that state it.
-  expect(figures.headline).toMatch(/^2 issues at /);
+  expect(figures.headline).toMatch(/^2 issues recorded at /);
   expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
     "partial"
   );
   expect(figures.openWork).toBe(
-    `1 open issue with recorded activity, blocked count unknown${reason}`
+    `1 open issue recorded with activity, blocked count unknown${reason}`
   );
   expect(figures.shouldMove).toBe(`Unknown${reason}`);
   expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
@@ -353,7 +357,9 @@ for (const [loop, state, reason] of [
 ] as const) {
   test(`${loop} shows each figure that loses its issues as unknown or a lower bound with the reason`, () => {
     const container = show(pages[state]);
-    expect(text(container.querySelector('[data-figure="issues"]'))).toMatch(/^\d+ issues? at /);
+    expect(text(container.querySelector('[data-figure="issues"]'))).toMatch(
+      /^\d+ issues? recorded at /
+    );
     expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
       "partial"
     );
@@ -370,7 +376,7 @@ test("a completion point no receipt proves reads as unknown with the reason, nev
   expect(text(series?.querySelector("[data-unproved-points] .overview-gap"))).toBe(
     selfParentReason
   );
-  expect(text(series?.querySelector("p"))).toMatch(/^1 done of \d+ in scope at /);
+  expect(text(series?.querySelector("p"))).toMatch(/^1 done of \d+ in scope recorded at /);
   // A complete receipt proves the populated root's points, so its 0 points stay, with no reason.
   const proved = show(pages.populated).querySelector('[data-figure="series"]');
   const provedRows = [...(proved?.querySelectorAll("[data-chart-values] li") ?? [])].map(text);
@@ -438,3 +444,106 @@ for (const [sessions, words] of [
     };
     expect(text(show(page).querySelector('[data-figure="sessions"]'))).toStartWith(`${words}, `);
   });
+
+test("a partial records claim shows each section whose count is null as unknown with the reason", () => {
+  const populated = pages.populated.checkin ?? expect.unreachable();
+  const counts = populated.counts ?? expect.unreachable();
+  const records = { ...populated.claims.records, state: "partial" as const, detail: partialReason };
+  const empty = { rows: [], next: null };
+  const sections = (checkin: Partial<Checkin>) => {
+    const card_ = card(
+      show(withCheckin({ claims: { ...populated.claims, records }, ...checkin })),
+      "Changes since the checkpoint"
+    );
+    return Object.fromEntries(
+      ["Changes", "Decisions in comments", "Earlier summaries"].map((name) => [
+        name,
+        text(within(card_).getByRole("region", { name })),
+      ])
+    );
+  };
+  const notes =
+    "These requests appear in comments. This list does not say whether anyone answered them.";
+  // 4 changes are recorded; no receipt proves the 0 decisions and 0 summaries.
+  const decisionsUnknown = sections({
+    counts: { ...counts, decisions: null, summaries: null },
+    decisions: empty,
+    summaries: empty,
+  });
+  expect(decisionsUnknown.Changes).toStartWith("Changes 4 recorded");
+  expect(decisionsUnknown["Decisions in comments"]).toBe(
+    `Decisions in comments${notes}Unknown${partialReason}`
+  );
+  expect(decisionsUnknown["Earlier summaries"]).toBe(`Earlier summariesUnknown${partialReason}`);
+  // No receipt proves the 0 changes; the recorded decision stays.
+  const changesUnknown = sections({ counts: { ...counts, changes: null }, changes: empty });
+  expect(changesUnknown.Changes).toBe(`ChangesUnknown${partialReason}`);
+  expect(changesUnknown["Decisions in comments"]).toStartWith("Decisions in comments 1 recorded");
+});
+
+/** The data of each series the completion chart draws, once it has drawn. */
+async function chartSeries(page: Page) {
+  const container = show(page);
+  const option = await waitFor(() => {
+    const host = container.querySelector<HTMLElement>('[data-figure="series"] [role="img"]');
+    const chart = host && getInstanceByDom(host);
+    if (!chart) throw new Error("The completion chart has not drawn yet.");
+    return chart.getOption() as { series: { name: string; data: (number | null)[] }[] };
+  });
+  return Object.fromEntries(option.series.map(({ name, data }) => [name, data]));
+}
+
+test("the chart breaks its Done line at each point no receipt proves, and draws a proved 0", async () => {
+  const unproved = await chartSeries(pages.selfParent);
+  const points = pages.selfParent.overview.work.history?.points ?? expect.unreachable();
+  expect(unproved.Done).toEqual(points.map(({ done }) => done));
+  expect(unproved.Done).toContain(null);
+  expect(unproved.Done).not.toContain(0);
+  const proved = await chartSeries(pages.populated);
+  expect(proved.Done).toContain(0);
+  expect(proved.Done).not.toContain(null);
+});
+
+test("each positive figure of a partial claim is marked recorded, a lower bound", () => {
+  const container = show(pages.selfParent);
+  const figures = issueFigures(container);
+  expect(figures.headline).toMatch(/^4 issues recorded at /);
+  expect(figures.openWork).toBe("2 open issues recorded with activity, 1 recorded as blocked");
+  expect(figures.done).toBe("1 issue recorded as done");
+  expect(figures.series).toMatch(/^Scope and completions1 done of 4 in scope recorded at /);
+  expect(figures.records).toContain("Changes 4 recorded");
+  expect(figures.records).toContain("Decisions in comments 1 recorded");
+  // The same figures under a complete receipt carry no mark.
+  const complete = issueFigures(show(pages.populated));
+  for (const figure of Object.values(complete)) expect(figure).not.toMatch(/\brecorded (at|as)\b/);
+  expect(complete.records).not.toContain("recorded");
+});
+
+for (const [total, words] of [
+  [1, "1 open pull request"],
+  [2, "2 open pull requests"],
+] as const)
+  test(`the open pull request count uses the plural for ${total}`, () => {
+    const checkin = pages.populated.checkin ?? expect.unreachable();
+    const page = withCheckin({
+      claims: { ...checkin.claims, openPulls: complete },
+      notMerged: { ...(checkin.notMerged ?? expect.unreachable()), total },
+    });
+    expect(text(kpi(show(page), "Not merged").querySelector("dd strong"))).toBe(words);
+  });
+
+test("a tree with no agent records ends that sentence before the hours claim's reason", () => {
+  const populated = pages.populated.checkin ?? expect.unreachable();
+  const done = populated.doneByIssue ?? expect.unreachable();
+  const page = withCheckin({
+    claims: {
+      ...populated.claims,
+      agentHours: { ...populated.claims.agentHours, state: "partial", detail: selfParentReason },
+    },
+    doneByIssue: { ...done, rows: done.rows.map((row) => ({ ...row, agentMs: null })) },
+  });
+  const row = show(page).querySelector('[data-row-hours="none"]');
+  expect(text(row)).toBe(
+    ` · agent hours not known: no agent records for this tree in the window. ${selfParentReason}`
+  );
+});

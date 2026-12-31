@@ -28,8 +28,12 @@ const urgent = ["DEMO-6"];
 // issue, DEMO-3 the one done, and DEMO-6 the one that should move. Their records stay.
 const unlinked = ["DEMO-2", "DEMO-3", "DEMO-6"];
 
-async function figures(f: Fixture, root: string) {
-  const query = { root, since: fixtureSince };
+/** The figures of one root, or of a project or all projects, as the routes send them. */
+async function figures(f: Fixture, scope: string | { project: string } | { scope: "all" }) {
+  const query = {
+    ...(typeof scope === "string" ? { root: scope } : { root: null, ...scope }),
+    since: fixtureSince,
+  };
   const overviewResponse = await f.get("/api/overview", query);
   expect(overviewResponse.status).toBe(200);
   const overview = overviewSchema.parse(overviewResponse.body);
@@ -55,6 +59,7 @@ async function figures(f: Fixture, root: string) {
       changes: checkin.counts?.changes ?? null,
       comments: checkin.counts?.comments ?? null,
       stateChanges: checkin.counts?.stateChanges ?? null,
+      deployed: checkin.counts?.deployed ?? null,
       summaries: checkin.counts?.summaries ?? null,
       decisions: checkin.counts?.decisions ?? null,
     },
@@ -90,6 +95,7 @@ const claimOf = {
   changes: "records",
   comments: "records",
   stateChanges: "records",
+  deployed: "records",
   summaries: "records",
   decisions: "records",
 } as const satisfies Record<keyof Figures["values"], keyof Figures["claims"]>;
@@ -152,6 +158,8 @@ describe("Overview issue figures", () => {
       changes: 4,
       comments: 2,
       stateChanges: 1,
+      // The fixture records no deploy, and the complete receipt proves the 0.
+      deployed: 0,
       summaries: 1,
       decisions: 1,
     });
@@ -180,6 +188,7 @@ describe("Overview issue figures", () => {
       changes: 0,
       comments: 0,
       stateChanges: 0,
+      deployed: 0,
       summaries: 0,
       decisions: 0,
     });
@@ -214,6 +223,8 @@ describe("Overview issue figures", () => {
         changes: 4,
         comments: 2,
         stateChanges: 1,
+        // No deploy is recorded, and no receipt proves that 0.
+        deployed: null,
         summaries: 1,
         decisions: 1,
       });
@@ -478,4 +489,43 @@ describe.each([
   test("an empty root under the same receipt shows each figure as unknown", async () => {
     expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
   });
+
+  test("a project or all projects picks its issues by project, so the loop leaves its figures complete", async () => {
+    for (const scope of [{ project: "DEMO" }, { scope: "all" }] as const) {
+      const scoped = await figures(looped, scope);
+      expect([scope, scoped.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
+      for (const [name, claim] of Object.entries(scoped.claims))
+        expect([scope, name, claim.detail ?? ""]).toEqual([
+          scope,
+          name,
+          expect.not.stringContaining("never reach a top-level issue"),
+        ]);
+    }
+  });
+});
+
+test("a completion point before any issue of the selection is unknown under the gap, never 0 in scope", async () => {
+  // DEMO-3 is created 6 hours before the cut, so the series has earlier points with nothing in
+  // scope; DEMO-6 names itself, so no receipt proves those 0s.
+  const late = await overviewFixture(":memory:", { urgent, late: ["DEMO-3"] });
+  const looped = await overviewFixture(":memory:", {
+    urgent,
+    late: ["DEMO-3"],
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+  });
+  try {
+    const proved = (await figures(late, "DEMO-3")).history?.points ?? [];
+    expect(proved.some(({ total }) => total === 0)).toBe(true);
+    const page = await figures(looped, "DEMO-3");
+    const points = page.history?.points ?? [];
+    expect(points.at(-1)).toMatchObject({ total: 1, done: 1 });
+    expect(points.filter(({ total }) => total === 0)).toEqual([]);
+    expect(points.filter(({ total }) => total === null).length).toBe(
+      proved.filter(({ total }) => total === 0).length
+    );
+    expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(1) });
+  } finally {
+    late.close();
+    looped.close();
+  }
 });

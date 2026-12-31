@@ -13,7 +13,7 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
-import { issueTreeGap } from "./model/issue-tree";
+import { issueTreeGap, issueTreeSource } from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -621,17 +621,26 @@ function resolveSelection(
     SELECT *, NULL AS versions FROM coverage
     WHERE CASE
       WHEN source IN ('experiment membership', 'legacy trial membership') THEN ?1
-      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'stage marks', 'pull_requests')
+      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'issue tree', 'stage_visits', 'stage marks', 'pull_requests')
         THEN NOT ?1 AND host IS NULL
       ELSE host IS NULL
     END
     ORDER BY source, host
   `)
     .all(scope.kind === "experiments" ? 1 : 0);
-  // The issue-snapshot receipt proves the parents; an issue tree's count also needs the read
-  // model's ancestor links to agree with them, which this read checks.
-  const treeGap = scope.kind === "roots" ? issueTreeGap(model.db, scope.roots) : undefined;
-  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => {
+  // The issue-snapshot receipt proves the parents. An issue tree's count also needs the walk over
+  // those parents to place every issue (the refresh's `issue tree` receipt) and the read model's
+  // ancestor links to agree with the parents, which this read checks. A project or all projects
+  // picks its issues by project, so neither depends on the tree.
+  const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
+  const treeGap =
+    scope.kind === "roots"
+      ? [walk?.state === "complete" ? null : walk?.detail, issueTreeGap(model.db, scope.roots)]
+          .filter(Boolean)
+          .join(" ") || undefined
+      : undefined;
+  const kept = rows.filter((row) => row.source !== issueTreeSource);
+  const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) => {
     const read = coverageAt(row, to);
     if (treeGap === undefined || read.source !== issueSnapshotsSource || read.host !== null)
       return read;

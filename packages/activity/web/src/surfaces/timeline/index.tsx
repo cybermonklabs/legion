@@ -884,10 +884,19 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     <main className="timeline">
       {coverage && (
         <header className="timeline-head">
+          {/* With no issue-snapshot receipt, the gap the counts state is a row of the panel too,
+              so the coverage links beside those counts open its reason. */}
           <CoverageNotice
             id="timeline-coverage"
             panelRef={coverageRef}
-            receipt={coverage.receipt}
+            receipt={
+              unprovedSnapshots
+                ? {
+                    ...coverage.receipt,
+                    coverage: [...coverage.receipt.coverage, unprovedSnapshots],
+                  }
+                : coverage.receipt
+            }
             selectionIncomplete={selectionIncomplete}
             notices={coverage.notices}
           />
@@ -921,11 +930,13 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   {issueGap}
                 </small>
               )}
-              {readScope === "roots" && (
+              {/* An issue tree's note gives the receipt's own reason when it has one; an unknown
+                  count states that reason in the note after it. */}
+              {readScope === "roots" && !(snapshotGap && groupCountUnknown) && (
                 <small className="work-coverage-note">
                   {" · "}
                   {snapshotGap
-                    ? "Parent issues unknown. Activity could not establish some parents from the public history it reads."
+                    ? (snapshotGap.detail ?? "Coverage is incomplete.")
                     : "This tree can omit issues whose parents Activity cannot establish from the public history it reads."}
                 </small>
               )}
@@ -956,8 +967,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 <small className="work-coverage-note"> · {membershipReason}</small>
               )}
             </span>
+            {/* The compactions are those of the selection's sessions, so an unknown session count
+                leaves their count unknown too, never a recorded 0. */}
             {first.recordedCompactions !== undefined && (
-              <output>{countLabel(first.recordedCompactions, "recorded compaction")}</output>
+              <output>
+                {sessionCountUnknown && first.recordedCompactions === 0
+                  ? "Compaction count unknown"
+                  : countLabel(first.recordedCompactions, "recorded compaction")}
+              </output>
             )}
             {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (
               <button
@@ -975,13 +992,19 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               <ActiveEffort
                 receipt={first.receipt}
                 totals={first.totals}
+                issueGap={issueGap}
                 coverageId="timeline-coverage"
                 onOpenCoverage={openCoverage}
               />
             )}
             <span>
               Classified waiting:{" "}
-              {sessionCountUnknown ? "Unknown" : classifiedWaitingLabel(first.totals)}
+              {sessionCountUnknown
+                ? "Unknown"
+                : classifiedWaitingLabel(first.totals, issueGap !== undefined)}
+              {!sessionCountUnknown && issueGap && (
+                <small className="work-coverage-note"> · {issueGap}</small>
+              )}
             </span>
             {sessionCoverage.length > 0 && (
               <button

@@ -386,6 +386,11 @@ class CheckinRead {
                 merges: this.pullRead.production.counts.notKnown,
                 reasons: this.pullRead.production.reasons,
               },
+              productionRecorded:
+                this.pullRead.production.counts.inProduction +
+                this.pullRead.production.counts.partly +
+                this.pullRead.production.counts.waiting +
+                this.pullRead.production.counts.notKnown,
               ...(this.pullRead.production.unknownReason
                 ? { productionUnknown: this.pullRead.production.unknownReason }
                 : {}),

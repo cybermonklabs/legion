@@ -51,10 +51,21 @@ const tree = (model: Model) => ({
     )
     .all()
     .map(({ ancestor, issue_key }) => `${issue_key} < ${ancestor}`),
+  // The issue-snapshot receipt, then the walk's own receipt, which only an issue-tree selection
+  // takes into its issue-snapshot receipt.
   receipt: model.db
-    .query("SELECT state, detail FROM coverage WHERE source = 'issue snapshots'")
+    .query(
+      "SELECT source, state, detail FROM coverage WHERE source IN ('issue snapshots', 'issue tree') ORDER BY source"
+    )
     .all(),
 });
+
+const snapshotsComplete = { source: "issue snapshots", state: "complete", detail: null };
+const complete = [snapshotsComplete, { source: "issue tree", state: "complete", detail: null }];
+const looped = (detail: string) => [
+  snapshotsComplete,
+  { source: "issue tree", state: "partial", detail },
+];
 
 test("an issue's ancestors are its parent's, not the older chain its own snapshot names", async () => {
   const model = openModel(":memory:");
@@ -93,7 +104,7 @@ test("an issue's ancestors are its parent's, not the older chain its own snapsho
         "TREE-6 < OUTSIDE-2",
         "TREE-6 < TREE-5",
       ],
-      receipt: [{ state: "complete", detail: null }],
+      receipt: complete,
     });
     for (const roots of [["TREE-1"], ["TREE-2"], ["OUTSIDE-1"], ["TREE-5"]])
       expect([roots, issueTreeGap(model.db, roots)]).toEqual([roots, undefined]);
@@ -170,7 +181,7 @@ test.each(moves.flatMap((move) => reads.map((read) => [move.to, read.read, move,
           { issue_key: "TREE-4", parent: "TREE-3", parent_known: 1 },
         ],
         ancestors: move.ancestors,
-        receipt: [{ state: "complete", detail: null }],
+        receipt: complete,
       });
       // The old root no longer holds the issues that moved.
       expect(
@@ -252,7 +263,7 @@ const loops = [
 ];
 
 test.each(loops.map((loop) => [loop.loop, loop] as const))(
-  "the issue-snapshot receipt is partial, with the reason, when %s",
+  "the issue-tree receipt is partial, with the reason, when %s",
   async (_loop, { records, unplaced }) => {
     const model = openModel(":memory:");
     try {
@@ -262,7 +273,7 @@ test.each(loops.map((loop) => [loop.loop, loop] as const))(
         signal()
       );
       const read = tree(model);
-      expect(read.receipt).toEqual([{ state: "partial", detail: loopOf(unplaced) }]);
+      expect(read.receipt).toEqual(looped(loopOf(unplaced)));
       // The walk places no issue of the loop, or below it, under TREE-1; TREE-5 stays.
       expect(
         model.db.query("SELECT issue_key FROM issue_ancestors WHERE ancestor = 'TREE-1'").all()
@@ -292,11 +303,11 @@ test("a loop that one unread move makes on incremental refresh is partial until 
   );
   try {
     await model.refresh(input, first, signal());
-    expect(tree(model).receipt).toEqual([{ state: "complete", detail: null }]);
+    expect(tree(model).receipt).toEqual(complete);
     step = 1;
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, first.observedAt]);
-    expect(tree(model).receipt).toEqual([{ state: "partial", detail: loopOf(3) }]);
+    expect(tree(model).receipt).toEqual(looped(loopOf(3)));
     // With TREE-4's move read, the loop is gone and the receipt proves the tree again.
     step = 2;
     await model.refresh(input, { from: 40, to: 140, observedAt: 400 }, signal());
@@ -307,14 +318,14 @@ test("a loop that one unread move makes on incremental refresh is partial until 
     ]);
     expect(tree(model)).toMatchObject({
       ancestors: ["TREE-2 < TREE-4", "TREE-3 < TREE-2", "TREE-3 < TREE-4"],
-      receipt: [{ state: "complete", detail: null }],
+      receipt: complete,
     });
   } finally {
     model.close();
   }
 });
 
-test("the receipt states both an issue with no snapshot and a loop of parents", async () => {
+test("the receipts state both an issue with no snapshot and a loop of parents", async () => {
   const model = openModel(":memory:");
   try {
     await model.refresh(
@@ -334,9 +345,12 @@ test("the receipt states both an issue with no snapshot and a loop of parents", 
     );
     expect(tree(model).receipt).toEqual([
       {
+        source: "issue snapshots",
         state: "partial",
-        detail: `1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown. ${loopOf(1)}`,
+        detail:
+          "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown.",
       },
+      { source: "issue tree", state: "partial", detail: loopOf(1) },
     ]);
   } finally {
     model.close();

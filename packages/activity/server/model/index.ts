@@ -62,7 +62,7 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
-import { stageIssueTree } from "./issue-tree";
+import { issueTreeSource, stageIssueTree, unplacedIssuesDetail } from "./issue-tree";
 import {
   adoptLegacyReplicaRecovery,
   coreReplicaRead,
@@ -2569,22 +2569,29 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const unplaced = stageIssueTree(db);
         if (!readProofs) await readCoverage();
         // Only a receipt proves an issue count complete, so the read model says so when it holds
-        // a snapshot, and with it the parent, of every issue it read, and the parents place every
-        // issue under a top-level issue.
-        const snapshotGaps = [
-          unknownSnapshots > 0 &&
-            (unknownSnapshots === 1
+        // a snapshot, and with it the parent, of every issue it read. The walk's own receipt says
+        // whether the parents place every issue under a top-level issue, which only an issue-tree
+        // selection depends on.
+        if (unknownSnapshots > 0) {
+          const detail =
+            unknownSnapshots === 1
               ? "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown."
-              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`),
-          unplaced > 0 &&
-            (unplaced === 1
-              ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
-              : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`),
-        ].filter((text) => text !== false);
-        if (snapshotGaps.length > 0) {
-          coverage.run("issue snapshots", null, null, "partial", snapshotGaps.join(" "), null);
+              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`;
+          coverage.run("issue snapshots", null, null, "partial", detail, null);
         } else {
           coverage.run("issue snapshots", null, to, "complete", null, to);
+        }
+        if (unplaced > 0) {
+          coverage.run(
+            issueTreeSource,
+            null,
+            null,
+            "partial",
+            unplacedIssuesDetail(unplaced),
+            null
+          );
+        } else {
+          coverage.run(issueTreeSource, null, to, "complete", null, to);
         }
         const spans = new Map<string, TranscriptSpan>();
         const stagePreviousWork = createWorkStager(db, from, to, "stage_previous_work_hours");
