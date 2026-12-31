@@ -232,7 +232,7 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 		}
 		p.opened = openedRows{BatchResults: results}
 		p.fail(fn(&p.opened))
-		if p.opened.rows != nil && p.opened.rows.Err() != nil {
+		if p.opened.rows != nil {
 			p.opened.rows.Close()
 		}
 		p.opened = openedRows{}
@@ -395,6 +395,9 @@ func (r *partResults) QueryRow() pgx.Row {
 func (r *partResults) Close() error {
 	err := r.BatchResults.Close()
 	for _, k := range r.part.answers {
+		if !k.probed {
+			k.unrun(err)
+		}
 		k.attempt.abandon()
 	}
 	if r.part.failed != nil {
