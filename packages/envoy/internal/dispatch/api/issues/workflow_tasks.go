@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -406,12 +405,6 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, core.TaskWriteError(err)
 	}
-	if workflowstore.PlanTask(a.Definition).Testing() && placement.PullRequest == 0 &&
-		placement.Repository != "" && placement.Revision != "" && launch.Session != "" && !core.HasBoundTaskSession(a, number) {
-		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
-			return nil, err
-		}
-	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, core.TaskWriteError(err)
 	}
@@ -593,19 +586,6 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
-	if assigned == nil && place.PullRequest == 0 {
-		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, place.Repository)
-		if err != nil {
-			return nil, err
-		}
-		if len(unjoined) != 0 {
-			return nil, core.Errorf(apicode.RunReportInput,
-				"task %s has no reported join of its attested inputs (%s). Run a join that took those inputs", a.Definition.ID, strings.Join(unjoined, ", "))
-		}
-		if joined != nil {
-			place.Revision = joined.Report.Commit
-		}
-	}
 	if assigned != nil {
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
@@ -778,10 +758,12 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 }
 
 type taskReportWrite struct {
-	apiMoveCore.TaskDecision `dispatch:"private"`
-	workflow                 *workflowstore.TaskWorkflow
-	attempt                  *workflowstore.TaskAttempt
-	historical               bool
+	workflow   *workflowstore.TaskWorkflow
+	attempt    *workflowstore.TaskAttempt
+	decision   report.TaskDecision
+	serial     int64
+	failed     []string
+	historical bool
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
@@ -848,20 +830,20 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	result, err := core.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	decision, serial, failed, err := core.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
-	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.PlanTask(a.Definition).ReviewsWork() {
+	if !historical && decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.PlanTask(a.Definition).ReviewsWork() {
 		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, core.ReadReviewCIEvidence)
 		if err != nil {
 			return nil, err
 		}
 		if pending {
-			result.Decision = report.TaskWaiting
+			decision = report.TaskWaiting
 		}
 	}
-	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, historical: historical}, nil
+	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
 
 // The original worker may report after its native planning grant passes to
@@ -892,16 +874,16 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
 func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string, author model.Actor) (report.Receipt, error) {
 	ctx := write.request.Context()
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
-		return report.Receipt{}, ErrReportHeld
+		return report.Receipt{}, core.ErrReportHeld
 	}
-	receipt := report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Notice: task.Notice, Facts: input.Facts}
+	receipt := report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
 	id, err := workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return report.Receipt{}, err
 	}
 	receipt.ID = id
-	if task.Decision == report.TaskWaiting && workflowstore.PlanTask(task.attempt.Definition).Testing() {
-		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, task.Tested.Head); err != nil {
+	if task.decision == report.TaskWaiting && workflowstore.PlanTask(task.attempt.Definition).Testing() {
+		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, launch.Placement); err != nil {
 			return report.Receipt{}, err
 		}
 	}
@@ -914,14 +896,14 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	return receipt, core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
-func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, head string) error {
+func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, placement *report.Placement) error {
 	ctx := write.request.Context()
 	architect, err := core.CurrentTaskArchitect(ctx, write.tx, write.Issue)
 	if err != nil || architect == "" {
 		return err
 	}
 	reason := "the report and launch identify no tested revision"
-	if head != "" {
+	if head := workflowstore.TestedHead(placement, receipt.Commit); head != "" {
 		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
 	}
 	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)

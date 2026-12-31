@@ -30,8 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
+			core.ProjectNotCoveredRefusal)...),
 	}
 })
 
@@ -183,7 +184,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
+	before, failed := workflow.TaskNoticeBasis(), false
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
@@ -208,8 +209,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if !valid {
 				continue
 			}
-			// The converted return decides this failure, not check states, so it names no tested checks.
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks); err != nil {
 				return nil, err
 			}
 			failed = true
@@ -244,17 +244,16 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
-		result, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		decision, serial, failedTasks, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
 		}
-		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested); err != nil {
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failedTasks); err != nil {
 			return nil, err
 		}
-		failed = failed || result.Decision == report.TaskFail
-		waiting = waiting || result.Decision == report.TaskWaiting
+		failed = failed || decision == report.TaskFail
 	}
-	if !failed && !waiting {
+	if !failed {
 		return nil, nil
 	}
 	after, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
@@ -265,12 +264,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	// An imported failure that traces to no attested input waits; the architect hears of it once.
-	untraced, err := apiMoveCore.TaskUntracedTestNotices(ctx, tx, issue, after)
-	if err != nil {
-		return nil, err
-	}
-	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
+	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, messages)
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
@@ -361,13 +355,13 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	result, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
-	if err != nil || result.Decision != "pass" {
+	decision, serial, failed, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	if err != nil || decision != "pass" {
 		return err
 	}
 	if err := settleImportedReceipt(ctx, tx, receipt, report.Applied); err != nil {
 		return err
 	}
 	receipt.Status = report.Applied
-	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested)
+	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed)
 }
