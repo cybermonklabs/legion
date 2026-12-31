@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -250,7 +251,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, an earlier answer to a mention that was kept was lost", sender: through, holder: holder,
 			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent, keys: map[string]string{holder: rolesKey[session]}},
 		{name: "through the role service, a mention is kept for another role of the holder's", sender: through, holder: holder, others: map[string]string{"other": holder},
-			mentions: []mention{{other, "", "kept"}}, want: skipped},
+			mentions: []mention{{other, "", "kept"}}, want: unsent},
 		{name: "through the role service, a mention is kept for a role that another session holds", sender: through, holder: holder, others: map[string]string{"other": session},
 			mentions: []mention{{other, "", "kept"}}, want: unsent},
 		{name: "through the role service, the lost answer comes before the holder's failed mention", sender: through, holder: holder,
@@ -339,6 +340,8 @@ const (
 	tryTookNothing  = `update delivery_intents set first_tried_at = now(), last_error = 'Envoy did not take it' where post_id = $1`
 	tryFoundNobody  = `with tried as (update delivery_intents set first_tried_at = now() where post_id = $1) update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`
 	keptForItsRole  = `with kept as (update delivery_intents set first_tried_at = now(), state = 'queued' where post_id = $1) update comment_deliveries set state = 'queued' where comment_id = $1`
+	retriedAsBtw    = `update comment_deliveries set delivery = 'btw' where comment_id = $1`
+	mentionedAsBtw  = `update comment_mentions set delivery = 'btw' where comment_id = $1`
 	lostThenToNext  = `with sent as (update delivery_intents set state = 'sent', last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
 	deliveredToNext = `with sent as (update delivery_intents set first_tried_at = now(), state = 'sent' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
 )
@@ -356,13 +359,14 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		// arrange runs before the batch reads the comment's intents, and meanwhile between that read and
 		// the decision, where the batch and the intent pass relay them.
 		arrange, meanwhile string
-		// holds is whether the session of the copy holds the mention's role at the decision, lacksMode whether
-		// it cannot take the mention, and unread whether its own record does not answer.
-		lacksMode, unread bool
-		holds             bool
-		byTheIntentPass   bool
-		skip              bool
-		key               string
+		// holds is whether the session of the copy holds the mention's role at the decision, takes the modes that
+		// its record gives, each where it is nil, and unread whether that record does not answer.
+		takes           []string
+		unread          bool
+		holds           bool
+		byTheIntentPass bool
+		skip            bool
+		key             string
 	}{
 		{name: "the mention reached another session", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "the mention failed, naming another session", mentions: []mention{{other, next, "failed"}}, arrange: lostAnswer, key: keyOf(other)},
@@ -374,7 +378,9 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "a process stopped during the send, and the next try reached another session", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext, key: keyOf(other)},
 		{name: "a process stopped after a try that found nobody to send to", mentions: onItsWay, arrange: tryFoundNobody},
 		{name: "the role service keeps the mention for the reader's role", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, skip: true},
-		{name: "none: the role service keeps the mention for the reader's role, and the reader lacks its mode", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, lacksMode: true},
+		{name: "none: the role service keeps the mention for the reader's role, and the reader lacks its mode", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, takes: []string{"btw"}},
+		{name: "none: a Retry in a mode that the reader lacks is kept for the reader's role", mentions: onItsWay, arrange: retriedAsBtw, meanwhile: keptForItsRole, holds: true, takes: []string{"steer"}},
+		{name: "a Retry in a mode that the reader takes is kept for the reader's role", mentions: onItsWay, arrange: mentionedAsBtw, meanwhile: keptForItsRole, holds: true, takes: []string{"steer"}, skip: true},
 		{name: "not decided: the role service keeps the mention for the reader's role, and the reader's record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, unread: true},
 		{name: "none: the role service keeps the mention for another session's role", mentions: onItsWay, meanwhile: keptForItsRole},
 		{name: "none: the first try is on its way", mentions: onItsWay, meanwhile: tryBegins},
@@ -422,12 +428,12 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			if row.holds {
 				holders.listener.moveRole("other", reader)
 			}
-			holders.listener.lacksMode = func(session string) bool { return row.lacksMode && session == reader }
-			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: holders}
+			sessions := recordedSessions{standInRoles: holders, takes: row.takes}
 			var want error
 			if row.unread {
-				deps.Sessions, want = unreadSessions{holders}, errIntentCopyWaits
+				sessions.err, want = errors.New("the session's record does not answer"), errIntentCopyWaits
 			}
+			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: sessions}
 			skip, key, err := decidePostIntentCopy(t.Context(), deps, comment, event.ID, reader, targets, lost)
 			if !errors.Is(err, want) || skip != row.skip || key != row.key {
 				t.Errorf("the copy for %s is skipped: %t, with the key %q (%v), want %t with %q", reader, skip, key, err, row.skip, row.key)
@@ -436,11 +442,20 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 	}
 }
 
-// unreadSessions are sessions whose records do not answer.
-type unreadSessions struct{ standInRoles }
+// recordedSessions are standInRoles' sessions with takes as their modes, where it is not nil, or with no
+// record but err.
+type recordedSessions struct {
+	standInRoles
+	takes []string
+	err   error
+}
 
-func (unreadSessions) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{}, errors.New("the session's record does not answer")
+func (s recordedSessions) Holder(ctx context.Context, session string) (roleresolution.SessionEntry, error) {
+	entry, err := s.standInRoles.Holder(ctx, session)
+	if s.takes != nil {
+		entry.Capabilities = s.takes
+	}
+	return entry, cmp.Or(s.err, err)
 }
 
 // toldRoles stands in for the role service. It answers each send with what the test told it, in turn,

@@ -156,7 +156,7 @@ func readCopyAttempts(
 ) (attempts []intentCopyAttempt, err error) {
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
+			select d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
 			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`,
 			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5) or i.id = any($6::uuid[]) and i.state = 'pending' and i.last_error is null, false)
 			from comment_deliveries d
@@ -171,7 +171,7 @@ func readCopyAttempts(
 		}
 		attempts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID,
+			return read, row.Scan(&read.target, &read.mode, &read.sentAs, &read.attempt, &read.dedupeID, &read.state, &read.sessionID,
 				&read.abandoned, &read.ofEvent, &read.stands, &read.mayHaveArrived)
 		})
 		return err
@@ -188,6 +188,9 @@ func readCopyAttempts(
 // does not name.
 type intentCopyAttempt struct {
 	mentionAttempt
+	// sentAs is the mode that this attempt goes out in, which a Retry chooses anew. mode is the mention's,
+	// for its key.
+	sentAs         string
 	state          string
 	sessionID      *string
 	abandoned      bool
@@ -218,7 +221,7 @@ func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, 
 	if err != nil {
 		return false, err
 	}
-	lacksMode := resolved.Entry.UpdatedAt != 0 && !slices.Contains(resolved.Entry.Capabilities, read.mode)
+	lacksMode := resolved.Entry.UpdatedAt != 0 && !slices.Contains(resolved.Entry.Capabilities, read.sentAs)
 	return resolved.Holder == sessionID && !lacksMode, nil
 }
 
