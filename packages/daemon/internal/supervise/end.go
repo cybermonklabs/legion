@@ -66,13 +66,18 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
+		priorPause, priorStopped := m.pauseOwed, m.pauseOwedProcess
 		if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 			return err
 		}
-		if kind == releaseEnd {
-			return m.endOverADeadProcess(ctx, releaseEnd)
+		if kind != releaseEnd {
+			kind = deadEnd
 		}
-		return m.endOverADeadProcess(ctx, deadEnd)
+		err := m.endOverADeadProcess(ctx, kind)
+		if err != nil && m.claim.State == StateWorking {
+			m.pauseOwed, m.pauseOwedProcess = priorPause, priorStopped
+		}
+		return err
 	}
 	if m.stoppedAStart() {
 		m.log.Info("supervise: the end stopped the claim's start", "reason", reason)

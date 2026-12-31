@@ -86,7 +86,9 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	if _, holds := m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
-		m.owesNoPauseLaunch()
+		if owed == nil {
+			m.owesNoPauseLaunch()
+		}
 		return m.letOutHeldLaunch(ctx)
 	}
 	if errors.Is(owed, ErrPauseEnded) {
