@@ -421,7 +421,7 @@ func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
 	return model.CommentDeliveryEvent.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil),
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor),
 		actor,
 		model.CommentDeliveryEventPayload{
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
@@ -605,12 +605,12 @@ func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 			waitingOn = thread.WaitingOnAfter(comment.Turn)
 		}
 	}
-	payload, err := s.CommentEventPayload(ctx, q, &comment, artifactName, thread.EventThread(waitingOn), model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(ctx, q, nil, &comment, artifactName, thread.EventThread(waitingOn), model.ReferenceChanges{})
 	if err != nil {
 		return model.Event{}, err
 	}
 	payload.AskSessions = sessions
-	event := model.CommentCreated.New(owner.Event("", comment.Author, nil), comment.Author, payload)
+	event := model.CommentCreated.New(owner.Event(comment.Author), comment.Author, payload)
 	event.CreatedAt = comment.CreatedAt
 	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
 		return model.Event{}, err
@@ -1163,7 +1163,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	payload, err := s.CommentEventPayload(
-		r.Context(), tx, &reply, artifactName, plan.thread.EventThread(waitingOn), plan.changes,
+		r.Context(), tx, nil, &reply, artifactName, plan.thread.EventThread(waitingOn), plan.changes,
 	)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -1175,7 +1175,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	event, err := s.AppendEvent(r.Context(), tx, model.CommentAnswered.New(
-		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event(actor), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

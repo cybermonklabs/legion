@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -208,14 +209,26 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 		return logins
 	}
 
-	apitest.PutDefaultAssignee(t, handler, "CORE", "bob")
+	putBob := func(t *testing.T) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
+			map[string]any{"assignee": "bob"}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("put default assignee bob: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if answer := apitest.DecodeBody[api.ProjectDefaultAssigneeForTest](t, response); answer.Project != "CORE" || answer.Assignee != "bob" {
+			t.Fatalf("the put answered %#v, want CORE/bob", answer)
+		}
+	}
+
+	putBob(t)
 	if want := []string{"alice", "bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("the move's thread_logins = %#v, want %#v", namedLogins(t), want)
 	}
 	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"settings.project_default_assignee.updated-writer.json", map[string]any{
 		"project": "CORE", "assignee": "bob", "thread_logins": []string{"alice", "bob"},
 	})
-	apitest.PutDefaultAssignee(t, handler, "CORE", "bob")
+	putBob(t)
 	if want := []string{"bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("a write naming the person already named has thread_logins %#v, want %#v",
 			namedLogins(t), want)
