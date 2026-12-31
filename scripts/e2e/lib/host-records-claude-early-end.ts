@@ -4747,8 +4747,8 @@ export async function claudeWhileTheLinkMoves(scenarios: Scenarios, dir: string,
   );
 }
 
-/** The second plugin wins in the last two cases too. Its terminal ends, without a `/clear`: before a message comes, or just after that plugin took one. */
-const WINNERS = ["the-second-plugin", "the-first-plugin", "the-second-plugin-whose-terminal-ends", "the-second-plugin-that-dies-with-a-message"] as const;
+/** The second plugin wins in the last three cases too, and its terminal ends: before a message comes, just before a `/clear` in the first terminal, or just after that plugin took a message. */
+const WINNERS = ["the-second-plugin", "the-first-plugin", "the-second-plugin-whose-terminal-ends", "the-second-plugin-whose-terminal-ends-before-a-clear", "the-second-plugin-that-dies-with-a-message"] as const;
 type Winner = (typeof WINNERS)[number];
 
 /** The session's own Claude Code, and the tmux that shows it, which would wake it at once. The tmux comes first. */
@@ -5043,16 +5043,24 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     }
 
     const asked = model.requests.length;
+    // The server takes a plugin for gone after ten seconds, so the `/clear` comes before that.
+    const hasEnded = winner === "the-second-plugin-whose-terminal-ends-before-a-clear";
+    if (hasEnded) await beside.kill();
     const clearedAt = Date.now();
     await host.prompt("/clear");
     const session = await sessionNamedAtTheClear(own);
     const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
     next.pluginData = host.pluginData;
     await orRefuse("The listener does not list the session after the /clear", async () => (await registered(scenarios, session)) !== null);
-    const words = { newOfAnAgent: tag("to-the-new-session-of-an-agent"), newOfAPerson: tag("to-the-new-session-of-a-person"), older: tag("to-the-older-session") };
+    // Nobody has the older session open once the second terminal has ended.
+    const words = {
+      newOfAnAgent: tag("to-the-new-session-of-an-agent"),
+      newOfAPerson: tag("to-the-new-session-of-a-person"),
+      ...(hasEnded ? {} : { older: tag("to-the-older-session") }),
+    };
     const sentAt = Date.now();
     await relay.publish(session, words.newOfAnAgent);
-    await relay.publish(host.id, words.older);
+    if (words.older !== undefined) await relay.publish(host.id, words.older);
     const readBy = (each: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, each));
     const personTakenAt = await sendsAsAPerson(session, words.newOfAPerson, () => readBy(words.newOfAPerson).length > 0, sentAt + SHOWS_WITHIN_MS);
     const personTakenAfterMs = personTakenAt === null ? null : personTakenAt - sentAt;
@@ -5060,7 +5068,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     await Bun.sleep(QUIET_MS);
     stage("at-the-end");
     await host.capture("final");
-    await beside.capture("final");
+    if (!hasEnded) await beside.capture("final");
     let missing: string | null = null;
     // A session after a `/clear` that never had a message can have no file.
     const ofTheNext = await next.stored("transcript").catch((error: unknown) => {
@@ -5073,7 +5081,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     });
     const onScreens = async (each: string): Promise<{ first: boolean; second: boolean }> => ({
       first: unspaced(await host.file("output")).includes(each),
-      second: unspaced(await beside.file("output")).includes(each),
+      second: !hasEnded && unspaced(await beside.file("output")).includes(each),
     });
     const messages: Json = {};
     for (const [name, each] of Object.entries(words)) {
@@ -5221,6 +5229,81 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
 export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
   await changesWithASlowStartHook(scenarios, dir);
+}
+
+const SLEEPS_MS = 15_000;
+
+/** The computer sleeps for fifteen seconds just after a `/clear`, so the plugin and its server stop and go on together. A message that came meanwhile, and one after the wake, show once in the new session. */
+async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const own = join(dir, "the-session");
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  reportsItsSessions(host, own);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const before = serverStandings(host);
+  const asked = model.requests.length;
+  await host.prompt("/clear");
+  const session = await sessionNamedAtTheClear(own);
+  const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
+  next.pluginData = host.pluginData;
+  const all = [...terminalOf(host), ...serversOf(host).map(({ pid }) => pid)];
+  const refusals: string[] = [];
+  const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+  const words = { asleepOfAnAgent: tag("asleep-of-an-agent"), awakeOfAnAgent: tag("awake-of-an-agent"), awakeOfAPerson: tag("awake-of-a-person") };
+  const stoppedAt = Date.now();
+  let wasStill = false;
+  try {
+    for (const pid of all) signal(pid, "SIGSTOP");
+    await Bun.sleep(1_000);
+    await relay.publish(session, words.asleepOfAnAgent);
+    await Bun.sleep(SLEEPS_MS - 1_000);
+    wasStill = all.every((pid) => inspect(pid)?.state === "T");
+  } finally {
+    // The server wakes first, so it can look at its clock before the plugin asks.
+    for (const pid of all.toReversed()) signal(pid, "SIGCONT");
+  }
+  const wokeAt = Date.now();
+  await Bun.sleep(SETTLE_MS);
+  await relay.publish(session, words.awakeOfAnAgent);
+  await sentByAPerson(relay, { to: session, body: words.awakeOfAPerson, end: wokeAt + SHOWS_WITHIN_MS }, () => readBy(words.awakeOfAPerson).length > 0, {
+    refused: (reason) => refusals.push(reason),
+    taken: () => undefined,
+  });
+  await soon(() => Object.values(words).every((each) => readBy(each).length > 0), Math.max(0, wokeAt + SHOWS_WITHIN_MS - Date.now()));
+  await Bun.sleep(QUIET_MS);
+  await host.capture("final");
+  const transcript = await next.stored("transcript").catch(() => "");
+  const seen = {
+    sessions: { before: host.id, next: session },
+    wasStill,
+    asleepForMs: wokeAt - stoppedAt,
+    sockets: { before, after: serverStandings(host) },
+    refusals: [...new Set(refusals)],
+    messages: Object.fromEntries(
+      Object.entries(words).map(([name, each]) => [
+        name,
+        {
+          readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - wokeAt,
+          rows: transcript === "" ? 0 : matching(transcript, session, each).length,
+          most: whatTheAgentHad(scenarios, each, asked),
+        },
+      ])
+    ),
+  };
+  record(join(dir, "asleep-after-a-clear.jsonl"), { at: Date.now(), ...seen });
+  const said = JSON.stringify(seen);
+  if (!wasStill) throw new Refusal(`A process of the terminal ran while the computer slept: ${said}`);
+  for (const [name, { readAfterMs, rows, most }] of Object.entries(seen.messages)) {
+    assert(readAfterMs !== null && rows > 0, `${name} never shows after the wake: ${said}`);
+    assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice: ${said}`);
+  }
+}
+
+export async function claudeAsleepAfterAClear(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await asleepAfterAClear(scenarios, dir);
 }
 
 export async function claudeStoppedInTheHandOver(
