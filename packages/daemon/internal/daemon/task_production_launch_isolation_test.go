@@ -595,6 +595,27 @@ func TestANativeTaskStartHeldForAPodWhoseRoundItNeverJoinedIsReadWhenThatRoundEn
 	}
 }
 
+func TestANativeTaskStartHeldForItsPodTakesNoEndOfARoundOverAnotherPod(t *testing.T) {
+	t.Parallel()
+	h := startHeldForItsPod(t)
+	h.pods.held = false
+	before := h.m.View().Claim
+	const round = "pod:another-pod"
+	s := supervision{supervisor: h.r.sup, runtime: h.r.sup.deps.Runtime}
+	s.endPodUpdates(custodyTestIssue, nil, round)
+	decided := make(chan struct{})
+	h.r.sup.drained(h.held.Claim, decided)
+	testwait.Receive(t, "the held claim to decide what the end of the other round posted to it", decided)
+	after := h.m.View().Claim
+	if after.Generation != before.Generation || after.State != supervise.StateQueued || after.Locator != nil || after.UpdateRound != "" ||
+		after.AwaitsPod == nil || after.AwaitsPod.Sandbox == nil || after.AwaitsPod.Sandbox.PodUID != oldProductionPod ||
+		len(h.asked) != 0 || len(h.offered) != 0 || len(h.r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the end of round %s, over a pod the held claim %s never waited on, left it at generation %d (was %d), state %s, process %+v, round %q, waiting on %+v, after %d asks, %d reads and %d spawns; want it held for pod %s as it was, and its issue not read",
+			round, h.held.Claim, after.Generation, before.Generation, after.State, after.Locator, after.UpdateRound, after.AwaitsPod,
+			len(h.asked), len(h.offered), len(h.r.rt.CallsOf("Spawn")), oldProductionPod)
+	}
+}
+
 type heldTaskStartRuntime struct {
 	*fake.Runtime
 	held bool
