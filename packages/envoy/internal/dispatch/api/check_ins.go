@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -53,13 +52,17 @@ type checkInView struct {
 	ThreadID      string            `json:"thread_id" description:"The first comment of the thread."`
 	Owner         string            `json:"owner" description:"The login of the person who turned the check-in on."`
 	SessionID     string            `json:"session_id"`
-	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none."`
 	State         string            `json:"state" enum:"active,paused,removed"`
 	IntervalHours int               `json:"interval_hours" enum:"[1,2,4,12,24]"`
 	Prompt        string            `json:"prompt"`
 	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
 	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
 	Mark          model.CheckInMark `json:"mark"`
+}
+
+type titledCheckInView struct {
+	checkInView
+	SessionTitle string `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
 }
 
 type checkInReminderView struct {
@@ -73,7 +76,7 @@ type checkInReminderView struct {
 }
 
 type issueCheckInView struct {
-	CheckIn   *checkInView          `json:"check_in" description:"The issue's check-in that is not removed; null where it has none."`
+	CheckIn   *titledCheckInView    `json:"check_in" description:"The issue's check-in that is not removed; null where it has none."`
 	Reminders []checkInReminderView `json:"reminders" nullable:"false"`
 }
 
@@ -456,9 +459,13 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 		case len(views) > 1:
 			return fmt.Errorf("%s holds %d check-ins that are not removed, and check_ins_one_per_issue allows one", key, len(views))
 		case len(views) == 1:
-			answer.CheckIn = &views[0]
+			titles, err := s.SeenSessionTitles(ctx, tx, []string{views[0].SessionID})
+			if err != nil {
+				return err
+			}
+			answer.CheckIn = &titledCheckInView{checkInView: views[0], SessionTitle: titles[views[0].SessionID]}
 		}
-		answer.Reminders, err = checkInReminders(ctx, tx, key)
+		answer.Reminders, err = s.checkInReminders(ctx, tx, key)
 		return err
 	})
 	if err != nil {
@@ -503,14 +510,6 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 	if err != nil {
 		return nil, err
 	}
-	sessions := make([]string, 0, len(found))
-	for _, one := range found {
-		sessions = append(sessions, one.row.SessionID)
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
-	if err != nil {
-		return nil, err
-	}
 	now := s.CheckInClock().Now()
 	views := make([]checkInView, 0, len(found))
 	for _, one := range found {
@@ -518,14 +517,14 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 		mark, next := checkins.Judge(row, one.silent, now)
 		views = append(views, checkInView{
 			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: row.SessionID,
-			SessionTitle: titles[row.SessionID], State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt,
+			State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt,
 			NextDueAt: next, Now: now, Mark: mark,
 		})
 	}
 	return views, nil
 }
 
-func checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
+func (s *server) checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
 	rows, err := q.Query(ctx, `select r.id::text, ci.thread_id::text, r.session_id, r.due_at, r.recorded_at, r.text
 		from check_in_reminders r join check_ins ci on ci.id = r.check_in_id
 		where ci.issue_key = $1 order by r.inserted_at desc, r.id desc limit $2`, issueKey, maxCheckInReminders)
@@ -545,7 +544,7 @@ func checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]c
 	for _, one := range reminders {
 		sessions = append(sessions, one.SessionID)
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
+	titles, err := s.SeenSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +559,19 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	session, err := s.BearerSessionActor(r, caller, &model.Actor{Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id"))})
+	named := &model.Actor{Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id"))}
+	if named.ID == r.PathValue("session_id") {
+		_, hidden, err := s.NamedSessionViewer(r.Context(), caller, named.ID)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if hidden {
+			core.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
+			return
+		}
+	}
+	session, err := s.BearerSessionActor(r, caller, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

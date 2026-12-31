@@ -43,10 +43,6 @@
     "session_id": {
       "type": "string"
     },
-    "session_title": {
-      "description": "The newest title the session stamped; empty where it stamped none.",
-      "type": "string"
-    },
     "state": {
       "enum": [
         "active",
@@ -69,7 +65,6 @@
     "thread_id",
     "owner",
     "session_id",
-    "session_title",
     "state",
     "interval_hours",
     "prompt",

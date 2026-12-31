@@ -4,7 +4,7 @@
     "check_in": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/CheckInView"
+          "$ref": "#/components/schemas/TitledCheckInView"
         },
         {
           "type": "null"

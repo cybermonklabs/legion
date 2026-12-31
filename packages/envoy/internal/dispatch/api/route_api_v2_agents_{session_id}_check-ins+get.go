@@ -19,7 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every project. Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session " +
 			"the path names, sees only the check-ins of the projects it can see, and is 403 SESSION_SCOPE where session= " +
-			"names another. Where the credential proves the " +
+			"names another. To such a credential, a session that Dispatch's records place in a private project the caller may " +
+			"not read answers an empty list, as a session with no check-in does, unless a secrets-broker token proved that " +
+			"session last for the caller's own person. Where the credential proves the " +
 			"session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. A session_id that is no session id " +
 			"is 400 INVALID_SESSION_ID.",
 		Handler:  (&server{Server: s}).listSessionCheckIns,

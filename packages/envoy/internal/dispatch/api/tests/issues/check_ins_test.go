@@ -1054,6 +1054,58 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	requireStatus(t, "the session's own token records its reminder", itself(http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders"), http.StatusCreated, "")
 }
 
+func TestACheckInHidesItsSessionFromAReaderWhoMayNotSeeIt(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	mallory, alice := personTokenListing(t, f, "mallory", "ANS"), personTokenListing(t, f, "alice", "ANS", "PRIV")
+	list := func(who, token, session string) (string, []sessionCheckIn) {
+		t.Helper()
+		response := f.bearer(t, token, http.MethodGet, "/api/v2/agents/"+session+"/check-ins", "", "")
+		requireStatus(t, who+" lists the check-ins of "+session, response, http.StatusOK, "")
+		return response.Body.String(), apitest.DecodeBody[sessionCheckIns](t, response).CheckIns
+	}
+	requireListed := func(when, who, token string) {
+		t.Helper()
+		if body, listed := list(who, token, apitest.AnswersSession); len(listed) != 1 || listed[0].ID != view.ID {
+			t.Fatalf("%s, %s lists %s, want the check-in %s", when, who, body, view.ID)
+		}
+	}
+
+	const title = "The private agent"
+	apitest.SeedExec(t, f.Database, "the title of the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
+		on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, title)
+	requireTimes := func(step string, response *httptest.ResponseRecorder, want int) {
+		t.Helper()
+		requireStatus(t, step, response, http.StatusOK, "")
+		if got := strings.Count(response.Body.String(), title); got != want {
+			t.Fatalf("%s: the answer holds the session's title %d times, want %d: %s", step, got, want, response.Body.String())
+		}
+	}
+	requireTitle := func(when, who string, want int) {
+		t.Helper()
+		requireTimes(when+", "+who+" reads the issue's check-in", f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, who), want)
+	}
+
+	requireListed("before the session is placed", "mallory", mallory)
+	requireTitle("before the session is placed", "mallory", 1)
+	requireTimes("bob changes the check-in", f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"prompt": "What is left?"}, "bob"), 0)
+	apitest.SeedExec(t, f.Database, "place the session", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, apitest.AnswersSession)
+	hidden, _ := list("mallory", mallory, apitest.AnswersSession)
+	unknown, none := list("mallory", mallory, "session-nobody-knows")
+	if hidden != unknown || len(none) != 0 {
+		t.Fatalf("mallory gets %s for a session of a private project and %s for one that nobody knows, want one empty answer", hidden, unknown)
+	}
+	requireListed("after the session is placed", "alice, who owns the project,", alice)
+	f.clock.Advance(2 * time.Hour)
+	f.recorded(t, "the placed session records its reminder", view.ID, apitest.AnswersSession)
+	requireTitle("after the session is placed", "alice", 2)
+	requireTitle("after the session is placed", "mallory", 0)
+}
+
 func TestAReminderReplayRechecksTheCallersProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
