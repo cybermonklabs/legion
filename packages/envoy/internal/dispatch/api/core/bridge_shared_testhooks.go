@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -765,6 +766,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -954,7 +957,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -1337,6 +1342,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 
