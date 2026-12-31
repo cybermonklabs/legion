@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -125,7 +126,7 @@ async function withTree(
   }) => Promise<void>,
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 1 } },
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
@@ -484,6 +485,41 @@ test("a refused edit whose field is emptied gives the row back to the words the 
   });
 });
 
+test("a read that was out when a save ended without an answer does not judge its words; the read after it does", async () => {
+  const given = server();
+  given.refuse = () => new SendStoppedError();
+  await withTree(given, async ({ client, row, user }) => {
+    const older = Promise.withResolvers<void>();
+    const newer = Promise.withResolvers<void>();
+    given.readAfter = older.promise;
+    await act(async () => void client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(given.reads).toBe(2));
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " Mine.");
+    const mine = editorOf(row(R1)).value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(noteOf(row(R1))).toContain("yours stay here, not saved"));
+
+    given.readAfter = newer.promise;
+    await act(async () => older.resolve());
+    await waitFor(() => expect(given.reads).toBe(3));
+    await act(() => Bun.sleep(50));
+    expect(noteOf(row(R1))).toContain("yours stay here, not saved");
+
+    given.page = {
+      ...given.page,
+      nodes: given.page.nodes.map((node) =>
+        node.id === IDS.r1
+          ? { ...node, revision: "60", text: mine, text_tree: displayTree(mine) as DisplayTree }
+          : node
+      ),
+    };
+    await act(async () => newer.resolve());
+    await waitFor(() => expect(noteOf(row(R1))).toBe(""));
+    expect(wordsOf(row(R1)).textContent).toBe(mine);
+  });
+});
+
 test("words that turn out to be stored after their save ended without an answer lose their note at the next read", async () => {
   const given = server();
   given.refuse = (ops) => {
@@ -574,6 +610,11 @@ const SECOND_SAVES = [
   },
   { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "answered" },
   { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "refused" },
+  {
+    ends: "without an answer",
+    errorOf: () => new SendStoppedError(),
+    reread: "refused as another row is stored",
+  },
 ] as const;
 
 for (const { ends, errorOf, reread } of SECOND_SAVES) {
@@ -598,6 +639,13 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
       await user.keyboard("{Escape}");
       await waitFor(() => expect(given.reads).toBeGreaterThan(2));
       expect(textOf(given.sent[1])).toEqual([["52", original]]);
+      const stop = client.getQueryCache().subscribe((event) => {
+        if (reread !== "refused as another row is stored") return;
+        if (event.type !== "updated" || event.action.type !== "error") return;
+        client.setQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(KEY), (now) =>
+          now === undefined ? now : { ...now }
+        );
+      });
       await act(async () => {
         client.setQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(KEY), (now) =>
           now === undefined ? now : { ...now, pages: [old] }
@@ -606,11 +654,12 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
         if (reread === "answered") read.resolve();
         else read.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }));
       });
-      const ended = reread === "answered" ? "success" : "error";
+      const ended = reread === "refused" ? "error" : "success";
       await waitFor(() => {
         const state = client.getQueryState(conversationTreeKey(KEY));
         expect([state?.fetchStatus, state?.status]).toEqual(["idle", ended]);
       });
+      stop();
       await act(async () => {
         await Bun.sleep(50);
         given.readAfter = undefined;
