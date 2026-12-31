@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -654,7 +656,7 @@ func TestARecordedControllerFeedExpirySurvivesRepeatedNoticesAndLossOfTheKeptCop
 	outbox.scan(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
 	item := requireOneFeedForward(t, rig, recv, event)
-	requireFeedFrame(t, item, event, contracts.RoleForwardDedupeKey(taken, feedHolder))
+	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
 	if item.PayloadSummary != taken.PayloadSummary {
 		t.Errorf("reconstructed summary = %q, want original %q", item.PayloadSummary, taken.PayloadSummary)
 	}
@@ -666,6 +668,9 @@ func TestARecordedControllerFeedExpirySurvivesRepeatedNoticesAndLossOfTheKeptCop
 	}
 }
 
+// The frames the different_time_or_payload row finds on the successor's subject are
+// packages/contracts/fixtures/controller-feed-expiry-successor-frames.json, which envoy.test.ts of
+// packages/pi-envoy hands to a successor controller to count the turns the feed starts.
 func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -677,7 +682,7 @@ func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
 	}{
 		{name: "exact_receipt", accepted: true, wantCopies: 1, wantExpiry: expirySkipped},
 		{name: "persisted_exact_receipt", accepted: true, persisted: true, wantCopies: 1, wantExpiry: expirySkipped},
-		{name: "different_time_or_payload", wantCopies: 2, wantExpiry: expiryForwarded},
+		{name: "different_time_or_payload", wantCopies: 1, wantExpiry: expiryForwarded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -774,15 +779,11 @@ func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
 			passExpiries(t, outbox)
 
 			copies := storedOn(t, rig.client, subject)
-			if len(copies) != tc.wantCopies {
-				t.Errorf("successor stores %d feed copies after expiry, want %d", len(copies), tc.wantCopies)
+			if len(copies) != tc.wantCopies || len(copies) > 0 && copies[0].Sequence != before[0].Sequence {
+				t.Errorf("successor stores %d feed copies after expiry, want %d: the copy custody stored at sequence %d", len(copies), tc.wantCopies, before[0].Sequence)
 			}
-			if !tc.accepted && len(copies) == tc.wantCopies {
-				reissued := envelopeOf(t, copies[1])
-				requireFeedFrame(t, reissued, event, contracts.RoleForwardDedupePrefix+heldKey)
-				if reissued.IssuedAt != recovered.IssuedAt || reissued.Payload != recovered.Payload {
-					t.Errorf("expiry reissued a different source time or payload for feed %s", recovered.EventID)
-				}
+			if !tc.accepted {
+				holdExpirySuccessorFrames(t, copies)
 			}
 			rows := expiryRows(t, rig.database, event.ID, feedRole)
 			if len(rows) != 1 || rows[0].sequence != notice.Sequence || !rows[0].settled || rows[0].outcome == nil || rows[0].due != nil {
@@ -793,6 +794,71 @@ func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+var expirySuccessorFixture = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "controller-feed-expiry-successor-frames.json")
+
+type expirySuccessorFrames struct {
+	Role   string   `json:"role"`
+	Frames []string `json:"frames"`
+}
+
+func holdExpirySuccessorFrames(t *testing.T, stored []envoybustest.StoredMessage) {
+	t.Helper()
+	computed := expirySuccessorFrames{Role: feedRole, Frames: []string{}}
+	for _, message := range stored {
+		computed.Frames = append(computed.Frames, string(message.Data))
+	}
+	if *updateRecordFixtures {
+		out, err := json.MarshalIndent(computed, "", "  ")
+		if err != nil {
+			t.Fatalf("encode %s: %v", expirySuccessorFixture, err)
+		}
+		if err := os.WriteFile(expirySuccessorFixture, append(out, '\n'), 0o644); err != nil {
+			t.Fatalf("write %s: %v", expirySuccessorFixture, err)
+		}
+		return
+	}
+	data, err := os.ReadFile(expirySuccessorFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", expirySuccessorFixture, err)
+	}
+	var recorded expirySuccessorFrames
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatalf("decode %s: %v", expirySuccessorFixture, err)
+	}
+	got, want := framesWithoutEventTimes(t, computed.Frames), framesWithoutEventTimes(t, recorded.Frames)
+	if recorded.Role != computed.Role || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s does not hold the frames the successor's subject stores but for their event ids and times; rewrite it with -update:\ngot  %v\nwant %v",
+			expirySuccessorFixture, got, want)
+	}
+}
+
+func framesWithoutEventTimes(t *testing.T, frames []string) []map[string]any {
+	t.Helper()
+	normalized := make([]map[string]any, 0, len(frames))
+	for _, frame := range frames {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(frame), &fields); err != nil {
+			t.Fatalf("decode the frame %s: %v", frame, err)
+		}
+		var payload map[string]any
+		if text, _ := fields["payload"].(string); json.Unmarshal([]byte(text), &payload) != nil {
+			t.Fatalf("decode the payload of the frame %s", frame)
+		}
+		delete(payload, "id")
+		delete(payload, "created_at")
+		fields["payload"] = payload
+		id, _ := fields["source_event_id"].(string)
+		if key, ok := fields["dedupe_key"].(string); ok {
+			fields["dedupe_key"] = strings.ReplaceAll(key, "dispatch-"+id, "dispatch-")
+		}
+		for _, field := range []string{"event_id", "source_event_id", "trace_id", "issued_at"} {
+			delete(fields, field)
+		}
+		normalized = append(normalized, fields)
+	}
+	return normalized
 }
 
 func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) {

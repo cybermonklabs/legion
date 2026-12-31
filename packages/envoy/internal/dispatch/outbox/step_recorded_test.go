@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
+var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes, and controller-feed-expiry-successor-frames.json from the frames TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt finds on the successor's subject")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 

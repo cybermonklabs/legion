@@ -10672,6 +10672,86 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a successor controller gets one turn from the copies of a feed that custody and an expired takeover copy both sent it", async () => {
+    const { role, frames } = z
+      .object({ role: z.string(), frames: z.array(z.string()).min(1) })
+      .parse(
+        JSON.parse(
+          readFileSync(
+            new URL(
+              "../../contracts/fixtures/controller-feed-expiry-successor-frames.json",
+              import.meta.url
+            ),
+            "utf8"
+          )
+        )
+      );
+    const { event_id: eventID } = z
+      .object({ event_id: z.string().startsWith("dispatch-") })
+      .parse(JSON.parse(frames[0] ?? ""));
+    const feedCard = z.object({ envoy: z.object({ id: z.literal(eventID) }) });
+    const { agent, context, fixture, sends } = await bootDirectSession(
+      "controller-feed-expiry-successor",
+      {
+        dispatch: (url) => {
+          if (url.pathname === "/v1/roles/set") {
+            return response({
+              session_id: "ses_delivery",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            return response({ role, holder: "ses_delivery", last_seen: 1 });
+          }
+          return undefined;
+        },
+      }
+    );
+    const isFeedCard = (content: unknown) => feedCard.safeParse(decode(String(content))).success;
+    const answers = (inbox: string) =>
+      natsState.published
+        .filter(({ subject }) => subject === inbox)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const answered = (inbox: string) =>
+      answers(inbox).some((reply) => reply === "done" || reply === "nak");
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await claimEnvoyRole("ses_delivery", role, context);
+    const inboxes = frames.map((_, index) => `_INBOX.controller-feed-expiry-successor.${index}`);
+    for (const [index, frame] of frames.entries()) {
+      const inbox = inboxes[index] ?? "";
+      const shownBefore = fixture.deliveries.length;
+      const card = () =>
+        fixture.deliveries.slice(shownBefore).find(({ content }) => isFeedCard(content));
+      agent.push(frame, inbox, { "Envoy-Controller-Feed-Receipt": "1" });
+      await until(
+        `the successor shows or answers stored copy ${index}`,
+        () => card() !== undefined || answered(inbox)
+      );
+      const shown = card();
+      if (shown !== undefined) {
+        const message = { ...shown, role: "custom", timestamp: 20 + index };
+        await fixture.handlers.get("message_start")?.({ message }, context);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      await until(`the successor answers stored copy ${index}`, () => answered(inbox));
+    }
+    await settle();
+    expect(inboxes.map((inbox) => answers(inbox).includes("done"))).toEqual(
+      inboxes.map(() => true)
+    );
+    const turns = sends.filter(
+      ({ content, options }) =>
+        isFeedCard(content) &&
+        typeof options === "object" &&
+        options !== null &&
+        "triggerTurn" in options &&
+        options.triggerTurn === true
+    );
+    expect(turns).toHaveLength(1);
+  });
+
   describe("controller feed takeover", () => {
     async function observeTakeover(afterVerdict: boolean) {
       const role = "legion-acme-controller";

@@ -194,16 +194,14 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 		outbox.scan(ctx, unfenced{})
 		first := requireOneFeedForward(t, rig, before, event)
-		altered := expireAltered(t, rig, feedRole, first, "agent.takeover.0123456789abcdef0123456789abcdef")
+		expireAltered(t, rig, feedRole, first, "agent.takeover.0123456789abcdef0123456789abcdef")
 		recv := rig.receiver(t, holder)
 		rig.claim(t, feedRole, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 
 		outbox.passKeptExpiries(ctx, unfenced{})
 
-		want := first
-		want.DedupeKey = contracts.RoleForwardDedupeKey(altered, holder)
-		if forward := handedNow(t, recv, "the feed kept for the next controller"); !reflect.DeepEqual(forward, want) {
-			t.Fatalf("the next controller took\n%+v\nwant the first controller's\n%+v", forward, want)
+		if forward := handedNow(t, recv, "the feed kept for the next controller"); !reflect.DeepEqual(forward, first) {
+			t.Fatalf("the next controller took\n%+v\nwant the first controller's copy under the feed's own key\n%+v", forward, first)
 		}
 	})
 

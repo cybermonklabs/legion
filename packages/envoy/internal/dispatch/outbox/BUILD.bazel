@@ -239,6 +239,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",  # keep
+        "//packages/contracts:fixtures/controller-feed-expiry-successor-frames.json",  # keep
     ],
     deadline = 300,  # keep
     embed = [":outbox"],
