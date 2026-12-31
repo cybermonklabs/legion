@@ -1,69 +1,17 @@
 package delivery
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The tests of this file hold more writes of a run's jobs that a repeat of a delivery makes, as
-// main's repeat makes them (see replay_cost_lost_writes_test.go): a job event whose whole listing
-// did not store its job as the event reported it, a job event whose stored job a change of the
-// production settings replaced, and a pull-request checks delivery repeated before the checks
-// reconcile completed its row.
+// The test of this file holds one more write of a run's jobs that a repeat of a delivery makes, as
+// main's repeat makes it (see replay_cost_lost_writes_test.go): a pull-request checks delivery
+// repeated before the checks reconcile completed its row.
 
-const (
-	relistStale           = 966
-	relistEmpty           = 967
-	relistApplyChange     = 975
-	relistReconciledLater = 976
-)
-
-// relistRun is a fake GitHub of the jobs of one run: it answers the listing set last (list),
-// counts its reads of the run's jobs, and counts every request, token mints and installation
-// reads included.
-type relistRun struct {
-	*fakeGitHub
-	client              *githubapp.Client
-	listing             atomic.Pointer[map[string]any]
-	jobsReads, requests atomic.Int32
-}
-
-func newRelistRun(t *testing.T, id int64, listing map[string]any) *relistRun {
-	t.Helper()
-	f := &relistRun{fakeGitHub: newFakeGitHub(t)}
-	f.list(listing)
-	f.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), func(w http.ResponseWriter, _ *http.Request) {
-		f.jobsReads.Add(1)
-		mustEncode(t, w, *f.listing.Load())
-	})
-	f.client = newAppClient(t, githubtest.Spec{Record: func(*http.Request) { f.requests.Add(1) }, Handle: f.mux.ServeHTTP})
-	return f
-}
-
-// list sets the listing GitHub answers from now on.
-func (f *relistRun) list(listing map[string]any) { f.listing.Store(&listing) }
-
-// relistPassing is GitHub's whole listing of the jobs of attempt 1 of run id: the production job
-// completed with success (lostWriteJob), its apply step succeeded.
-func relistPassing(id int64) map[string]any {
-	job := lostWriteJob(id, 1, nil)
-	return map[string]any{"total_count": 1, "jobs": []map[string]any{{
-		"name": job.Name, "status": "completed", "conclusion": string(*job.Conclusion), "run_attempt": 1,
-		"started_at": job.StartedAt.Format(time.RFC3339), "completed_at": job.CompletedAt.Format(time.RFC3339),
-		"steps": []map[string]any{{"name": lostWriteApplyStep, "status": "completed", "conclusion": "success"}},
-	}}}
-}
+const relistReconciledLater = 976
 
 // A pull-request checks run whose completed delivery GitHub lost. Its in-progress delivery,
 // handled while GitHub answers the run unfinished, writes the run's row unfinished and no jobs. A

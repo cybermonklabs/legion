@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -314,4 +315,104 @@ func TestASameAttemptDeployReplaySkipsReadsUntilTheRerunDeliveryArrives(t *testi
 	if got, want := jobReplayRow(t, ctx, pool, id, jobReplayProduction), describeRerunPassed(); got != want {
 		t.Errorf("attempt 2's own delivery left the production job [%s], want [%s]", got, want)
 	}
+}
+
+// The helpers below came with the job-event replay tests, which went with main's job intake
+// (#17058). The workflow delivery tests of this package still use them.
+
+const jobReplayProduction = "widgets-release / widgets-release"
+
+// jobReplayAt is minute of the hour the tests' runs start in.
+func jobReplayAt(minute int) time.Time {
+	return time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC).Add(time.Duration(minute) * time.Minute)
+}
+
+// jobReplayRunning is attempt of deploy run id running since started, as the attempt's
+// in-progress delivery stores it.
+func jobReplayRunning(id int64, attempt int, started time.Time) DeliveryRun {
+	created := jobReplayAt(0)
+	return DeliveryRun{
+		Repo: deliveryRepo, RunID: id, RunAttempt: new(attempt), Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", id),
+		HeadCommitAt: created.Add(-time.Minute), StartedAt: started, CreatedAt: &created,
+		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), HeadBranch: new("main"), Event: new("push"),
+	}
+}
+
+func jobReplayTrack(t *testing.T, ctx context.Context, pool *store.Pool, run DeliveryRun) {
+	t.Helper()
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("store attempt %d of run %d running: %v", *run.RunAttempt, run.RunID, err)
+	}
+}
+
+// jobReplayListed is a job as GitHub lists it: running while completed is nil, else completed with
+// conclusion.
+func jobReplayListed(name string, started time.Time, completed *time.Time, conclusion DeliveryJobConclusion) map[string]any {
+	job := map[string]any{"name": name, "status": "in_progress", "started_at": started.Format(time.RFC3339)}
+	if completed != nil {
+		job["status"], job["completed_at"], job["conclusion"] = "completed", completed.Format(time.RFC3339), string(conclusion)
+	}
+	return job
+}
+
+// jobReplayFake is a fake GitHub of the jobs of one run: it answers the whole listing set last
+// (list), or 404 while the listing is nil, and counts its listings of the run's jobs.
+type jobReplayFake struct {
+	*fakeGitHub
+	client   *githubapp.Client
+	listing  atomic.Pointer[map[string]any]
+	listings atomic.Int32
+}
+
+func newJobReplayFake(t *testing.T, id int64, jobs ...map[string]any) *jobReplayFake {
+	t.Helper()
+	f := &jobReplayFake{fakeGitHub: newFakeGitHub(t)}
+	f.list(jobs...)
+	f.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), func(w http.ResponseWriter, _ *http.Request) {
+		f.listings.Add(1)
+		listing := f.listing.Load()
+		if listing == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+			return
+		}
+		mustEncode(t, w, *listing)
+	})
+	f.client = f.newTestClient()
+	return f
+}
+
+// list sets GitHub's listing of the run's jobs from now on: jobs, with a total_count of as many.
+func (f *jobReplayFake) list(jobs ...map[string]any) {
+	listing := map[string]any{"total_count": len(jobs), "jobs": append([]map[string]any{}, jobs...)}
+	f.listing.Store(&listing)
+}
+
+// jobReplayRow describes the stored row of job name of run id (describeJobReplay), or "no row".
+func jobReplayRow(t *testing.T, ctx context.Context, pool *store.Pool, id int64, name string) string {
+	t.Helper()
+	jobs, err := ListRunJobs(ctx, pool, deliveryRepo, id)
+	if err != nil {
+		t.Fatalf("list the stored jobs of run %d: %v", id, err)
+	}
+	for _, job := range jobs {
+		if job.Name == name {
+			return describeJobReplay(job.StartedAt, job.CompletedAt, job.Conclusion)
+		}
+	}
+	return "no row"
+}
+
+func describeJobReplay(started, completed *time.Time, conclusion *DeliveryJobConclusion) string {
+	at := func(t *time.Time) string {
+		if t == nil {
+			return "-"
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	concluded := "-"
+	if conclusion != nil {
+		concluded = string(*conclusion)
+	}
+	return fmt.Sprintf("%s..%s %s", at(started), at(completed), concluded)
 }

@@ -1300,7 +1300,7 @@ func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
 			}
 			merge := deployMergePayload(42)
 			mergeCtx := withDeliveryID(ctx, "delivery-42")
-			if _, err := writer.apply(mergeCtx, &settings, merge); err != nil {
+			if _, err := applyPullRequest(mergeCtx, writer, &settings, merge); err != nil {
 				t.Fatalf("handle the original merge: %v", err)
 			}
 			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
@@ -1311,7 +1311,7 @@ func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
 			writer.github = populationMergeClient(t, func() {}, requests.record, tc.after...)
 			label := deployMergePayload(42)
 			label["action"], label["updated_at"] = tc.action, "2024-01-01T03:00:00Z"
-			if _, err := writer.apply(withDeliveryID(ctx, "label-42"), &settings, label); err != nil {
+			if _, err := applyPullRequest(withDeliveryID(ctx, "label-42"), writer, &settings, label); err != nil {
 				t.Fatalf("handle the %s delivery: %v", tc.action, err)
 			}
 			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
@@ -1319,7 +1319,7 @@ func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
 			}
 
 			before := requests.mark()
-			wrote, err := writer.apply(mergeCtx, &settings, merge)
+			wrote, err := applyPullRequest(mergeCtx, writer, &settings, merge)
 			if got := mergeOf42Stored(t, ctx, pool); got == tc.initiallyIn || wrote == tc.initiallyIn || err != nil {
 				t.Fatalf("the replay answered %t, %v with measured row present = %t, want the replay to classify with labels %v", wrote, err, got, tc.after)
 			}
@@ -1328,6 +1328,13 @@ func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
 			}
 		})
 	}
+}
+
+// applyPullRequest applies a pull request delivery as the intake and the reconcile do
+// (eventApply.pullRequest), with the failures joined.
+func applyPullRequest(ctx context.Context, w pullRequestWriter, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	wrote, failures := eventApply{pullRequestWriter: w}.pullRequest(ctx, settings, payload)
+	return wrote, errors.Join(failures...)
 }
 
 func TestAMergeSupersededByReopenRecordsNoTimelineReceipt(t *testing.T) {
@@ -1342,11 +1349,11 @@ func TestAMergeSupersededByReopenRecordsNoTimelineReceipt(t *testing.T) {
 	reopen["action"], reopen["state"], reopen["merged"] = "reopened", "open", "false"
 	reopen["updated_at"] = "2024-01-01T03:00:00Z"
 	delete(reopen, "merged_at")
-	if _, err := writer.apply(withDeliveryID(ctx, "reopen-42"), &settings, reopen); err != nil {
+	if _, err := applyPullRequest(withDeliveryID(ctx, "reopen-42"), writer, &settings, reopen); err != nil {
 		t.Fatalf("handle the later reopen: %v", err)
 	}
 	mergeCtx := withDeliveryID(ctx, "delivery-42")
-	if stored, err := writer.apply(mergeCtx, &settings, deployMergePayload(42)); stored || err != nil || mergeOf42Stored(t, ctx, pool) {
+	if stored, err := applyPullRequest(mergeCtx, writer, &settings, deployMergePayload(42)); stored || err != nil || mergeOf42Stored(t, ctx, pool) {
 		t.Fatalf("the earlier close answered %t, %v, want the reopen to prevent a measured row", stored, err)
 	}
 	if claimed, err := effectClaimed(mergeCtx, pool, effectPullRequest); claimed || err != nil {
