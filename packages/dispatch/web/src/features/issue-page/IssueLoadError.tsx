@@ -22,7 +22,7 @@ export function IssueLoadError({
   elementTiming?: string;
   error: unknown;
   issueKey: string;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
   retrying: boolean;
 }): ReactNode {
   const notFound = error instanceof ApiError && error.status === 404;

@@ -76,7 +76,7 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
+	applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}
@@ -153,7 +153,7 @@ const secondMigration = 20261219034609
 func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	if applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), secondMigration); err != nil || len(applied) != 1 {
+	if applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), secondMigration); err != nil || len(applied) != 1 {
 		t.Fatalf("a new store whose second migration waits applied %v, %v; want the first migration alone", applied, err)
 	}
 	store.GrantReaders(t)

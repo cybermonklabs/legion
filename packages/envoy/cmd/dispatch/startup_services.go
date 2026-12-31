@@ -11,6 +11,9 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -80,7 +83,7 @@ func (startup *startupState) prepareServices() {
 		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
-	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		startup.exitBoot()
@@ -166,6 +169,8 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	startup.meaningVectorResidency = core.NewMeaningVectorResidency()
+	core.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
@@ -204,6 +209,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterMeaningVectorRepeatMetrics(met)
 	database.Pool.RegisterTurnMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
@@ -296,6 +302,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.MeaningVectorArms = boot.MeaningVectorArms
+	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
@@ -304,12 +312,11 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingRunEvents = api.NewGoingRunEventSignal()
+	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
 	built.DevSignIn = boot.DevSignIn
-	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
