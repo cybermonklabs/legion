@@ -176,7 +176,7 @@ func registrationContinuity(held session.Admission, caller ciphertoken.Caller, k
 	return nil
 }
 
-func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) (session.Admission, error) {
+func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string, moves ...session.RegistrationMove) (session.Admission, error) {
 	caller, _ := brokerCaller(r)
 	readOnly := errors.New("registration continuity checked")
 	var checked session.Admission
@@ -186,7 +186,7 @@ func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *s
 		}
 		checked = held
 		return nil, readOnly
-	})
+	}, moves...)
 	if errors.Is(err, readOnly) {
 		return checked, nil
 	}
@@ -208,11 +208,11 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 	return sessionAuthority{admission: admission, unavailable: unavailable, rule: callerRule(r, admission)}, nil
 }
 
-func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) (*entryRule, error) {
+func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time, moves ...session.RegistrationMove) (*entryRule, error) {
 	recordCtx, cancelRecord := d.outageRead(ctx, budgetEnds)
 	defer cancelRecord()
-	admission, err := checkedRegistrationAuthority(recordCtx, r, d.known, sessionID, proof)
-	if errors.Is(err, errRegistrationContinuity) {
+	admission, err := checkedRegistrationAuthority(recordCtx, r, d.known, sessionID, proof, moves...)
+	if errors.Is(err, errRegistrationContinuity) || errors.Is(err, session.ErrRegistrationMoveMismatch) {
 		return nil, err
 	}
 	rule := d.registrationRule(r, admission)
