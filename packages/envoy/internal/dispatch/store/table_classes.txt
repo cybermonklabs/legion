@@ -20,7 +20,6 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
-access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
@@ -159,6 +158,8 @@ duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content
 embedding_queue server content
+embedding_window_membership_owed server content
+embedding_window_membership_repair server content
 embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
@@ -237,6 +238,10 @@ meaning_vectors server content
 meaning_vectors_default server content
 meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
+meaning_vectors_repeat_queue server content
+meaning_vectors_residency server content
+meaning_vectors_residency_epochs none content
+meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_merges owned repositories
@@ -388,6 +393,7 @@ search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
+search_upkeep_switched none content
 search_upkeep_window_ages server content
 search_upkeep_window_slots none content
 search_word_counts server content

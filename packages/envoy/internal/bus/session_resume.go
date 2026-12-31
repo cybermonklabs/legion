@@ -27,6 +27,11 @@ type SessionResumeRecord struct {
 	Restart  string    `json:"restart,omitempty"`
 }
 
+// Counts reports whether a consumer that is made at now in the stream named streamID starts from r.
+func (r SessionResumeRecord) Counts(streamID string, now time.Time) bool {
+	return r.StreamID == streamID && (r.Since.IsZero() || now.Sub(r.Since) < streamDuplicateWindow)
+}
+
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
 	return s.recordDeregisteredFloor(ctx, sessionID, floor, false)
 }
@@ -72,7 +77,7 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 	if fault != nil {
 		err = fault(sessionID)
 	}
-	header := msgIDHeader(id.New())
+	header := msgIDHeader(physicalMessageID(id.New()))
 	if mark != "" {
 		maps.Copy(header, expectLastSubjectSequence(over))
 	}
@@ -234,7 +239,7 @@ func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamI
 	if err := json.Unmarshal(stored.Data, &record); err != nil {
 		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
-	if record.StreamID != streamID || !record.Since.IsZero() && s.client.ownClock().Now().Sub(record.Since) >= streamDuplicateWindow {
+	if !record.Counts(streamID, s.client.ownClock().Now()) {
 		return 0, false, nil
 	}
 	return record.Floor, true, nil
