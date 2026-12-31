@@ -71,7 +71,7 @@ func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
 	if o.UnknownSince.IsZero() {
 		o.UnknownSince = o.ReadAt
 	}
-	if o.ReadAt.Sub(o.UnknownSince) >= ConflictAnswerLimit {
+	if o.ReadAt.Sub(o.UnknownSince) >= ConflictAnswerLimit && o.ReadAt.IsZero() {
 		o.LastConflict, o.ConflictUnanswered = nil, true
 	}
 }
