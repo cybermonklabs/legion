@@ -1008,18 +1008,22 @@ func requireWriteLimits(t *testing.T) {
 				text = server.text(t, issue.PrimaryArtifactID)
 			}
 			server.stop(t)
-			for _, write := range []struct {
+			writes := []struct {
 				name string
 				op   map[string]any
 				want func(response) bool
 			}{
 				{"a refused insert", insert, refusedWithAdvice},
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
-			} {
-				cold := memory.start(t)
+			}
+			var cold *memoryServer
+			for index, write := range writes {
+				cold = memory.start(t)
 				var answer response
 				peak := cold.peakAboveIdle(t, func() { answer = cold.edit(t, issue.PrimaryArtifactID, write.op) })
-				cold.stop(t)
+				if index < len(writes)-1 {
+					cold.stop(t)
+				}
 				t.Logf("%s: %s of the %d-byte document answered %d, %d MiB above idle: %.200s", shape.name, write.name, len(text), answer.status, peak>>20, answer.body)
 				if !write.want(answer) {
 					t.Errorf("%s answered %d %.300s", write.name, answer.status, answer.body)
@@ -1028,9 +1032,11 @@ func requireWriteLimits(t *testing.T) {
 					t.Errorf("%s of the %d-byte document held %d MiB above idle, want at most %d MiB", write.name, len(text), peak>>20, requestMemoryBound>>20)
 				}
 			}
-			reader := memory.start(t)
-			text = reader.text(t, issue.PrimaryArtifactID)
-			upload, err := reader.tryUploadNamed("multipart", issue.Key, "spec.md", text)
+			// The last cold server reads the edited document back and uploads its text once its measured
+			// window has ended. A fresh reader would first index the text that the edit left owed, and no
+			// reading here measures that.
+			text = cold.text(t, issue.PrimaryArtifactID)
+			upload, err := cold.tryUploadNamed("multipart", issue.Key, "spec.md", text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1039,7 +1045,7 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
 			memory.waitForSettlement(t, upload)
-			reader.kill(t)
+			cold.kill(t)
 		})
 	}
 }
