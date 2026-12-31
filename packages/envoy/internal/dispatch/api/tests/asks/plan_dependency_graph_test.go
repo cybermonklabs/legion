@@ -1161,6 +1161,7 @@ func (w protectedMergeWaiters) eligibilityNotices(t *testing.T, after int64) int
 // producer among its blockers.
 func (w protectedMergeWaiters) Check(t *testing.T, rig testserver.DependencyPlanIssue, revisions ...string) {
 	t.Helper()
+	apitest.CompareDeliveries(t, w.tour.Database)
 	current := testserver.ReadDependencyWorkflow(t, rig.TaskWorkflowRig)
 	if len(current.Tasks) != 1 || current.Tasks[0].ID != "work" {
 		t.Fatalf("the intended waiting slot was absent from %s: %+v", rig.Issue.Key, current.Tasks)
