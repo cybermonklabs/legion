@@ -2175,7 +2175,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
 			"lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
 	}
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
+	err := m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
@@ -2200,6 +2200,10 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			m.takeReadmission(ev.Readmission)
 		}
 	})
+	if err == nil && counted {
+		err = m.launchNow(ctx, false, exemptWake(ev), true, noEnd)
+	}
+	return err
 }
 
 func askedRetry(m *Machine, ctx context.Context, ev Event) error {
