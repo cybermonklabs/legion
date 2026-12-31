@@ -830,19 +830,15 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 		}
 		for _, line := range test.records {
 			text := line[len(replayStamp):]
-			_, pieces := suite.render([]string{text})
-			var key strings.Builder
-			for _, piece := range pieces {
-				fmt.Fprintf(&key, "%t%q", piece.database, piece.text)
-			}
+			key := suite.recordKey(line)
 			outcome := slices.IndexFunc(replayOutcomes, func(outcome replayOutcome) bool { return outcome.pattern.MatchString(text) })
 			switch {
 			case replayRetry.MatchString(text):
-				records.retried[key.String()] = append(records.retried[key.String()], line)
+				records.retried[key] = append(records.retried[key], line)
 			case outcome >= 0:
 				records.outcomes[outcome] = append(records.outcomes[outcome], line)
 			default:
-				records.compared[key.String()] = append(records.compared[key.String()], line)
+				records.compared[key] = append(records.compared[key], line)
 			}
 		}
 	}
@@ -856,6 +852,24 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 		slices.Sort(lines)
 	}
 	return records
+}
+
+func (suite replaySuite) recordKey(line string) string {
+	fields := replayStoreLog.FindStringSubmatch(line)[2]
+	var key strings.Builder
+	key.WriteString(strconv.Quote(line[len(replayStamp) : len(line)-len(fields)]))
+	for _, field := range replayStoreField.FindAllStringSubmatch(fields, -1) {
+		value := field[1]
+		if strings.HasPrefix(value, `"`) {
+			value, _ = strconv.Unquote(value)
+		}
+		fmt.Fprintf(&key, " %s=", field[0][1:len(field[0])-len(field[1])-1])
+		_, pieces := suite.render([]string{value})
+		for _, piece := range pieces {
+			fmt.Fprintf(&key, "%t%q", piece.database, piece.text)
+		}
+	}
+	return key.String()
 }
 
 func (records replayRecords) count() int {
