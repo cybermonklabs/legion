@@ -322,6 +322,7 @@ go_library(
         "results_ci_attester.go",
         "results_comparison.go",
         "results_deploys.go",
+        "results_facts.go",
         "results_head_bases.go",
         "results_linked.go",
         "results_merge.go",

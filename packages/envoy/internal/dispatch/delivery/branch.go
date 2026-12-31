@@ -263,7 +263,10 @@ func (c *Branches) readCommitOnBranch(
 	if fetched != nil && ctx.Err() == nil {
 		answer, err = fetched.onBranch, fetched.err
 	} else {
-		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+		answer, err = shareFact(ctx, sharedAsk{client: client, what: "branch", repo: strings.ToLower(repoFull), subject: branch + "@" + sha},
+			func(ctx context.Context) (bool, error) {
+				return askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+			})
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
@@ -292,7 +295,10 @@ func (c *Branches) branchOf(
 	read := RepositoryUnseen
 	if client != nil {
 		readAt := time.Now()
-		named, err := readRepository(ctx, client, repoFull)
+		named, err := shareFact(ctx, sharedAsk{client: client, what: "repository", repo: strings.ToLower(repoFull)},
+			func(ctx context.Context) (githubapp.RepositoryAnswer, error) {
+				return readRepository(ctx, client, repoFull)
+			})
 		switch {
 		case err == nil:
 			answer, read = named, RepositoryReadable

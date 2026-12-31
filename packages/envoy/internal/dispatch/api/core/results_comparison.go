@@ -241,9 +241,15 @@ func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	reads := make([]*delivery.BranchComparison, len(keys))
 	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
 		key := keys[index]
-		reads[index] = c.server.Branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(),
-			c.answers, carry, key[0], key[1], key[2], c.server.ResultsNow())
+		_ = delivery.ReadFact(fetchCtx, delivery.FactBranchMembership, key[0], key[1]+"@"+key[2], func(fetchCtx context.Context) error {
+			reads[index] = c.server.Branches.PrefetchDefaultBranchCommit(
+				fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(),
+				c.answers, carry, key[0], key[1], key[2], c.server.ResultsNow())
+			if reads[index] == nil {
+				return delivery.ErrFactNotRead
+			}
+			return nil
+		})
 	})
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
 	for index, key := range keys {
@@ -646,8 +652,11 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	}
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
-		read.pulls, read.err = c.server.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, read.repo, read.sha, c.server.ResultsNow())
+		_ = delivery.ReadFact(fetchCtx, delivery.FactCommitPulls, read.repo, read.sha, func(fetchCtx context.Context) error {
+			read.pulls, read.err = c.server.Deps.Attributor.ReadCommitPulls(
+				fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, read.repo, read.sha, c.server.ResultsNow())
+			return read.err
+		})
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -951,8 +960,13 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 
 func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
-		return c.server.Deps.Attributor.ReadCommitPulls(
-			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
+		var pulls delivery.CommitPulls
+		err := delivery.ReadFact(ctx, delivery.FactCommitPulls, repo, sha, func(ctx context.Context) (err error) {
+			pulls, err = c.server.Deps.Attributor.ReadCommitPulls(
+				ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
+			return err
+		})
+		return pulls, err
 	}
 	for index := range read.pulls.Heads {
 		if read.pulls.Heads[index].CheckedAt != nil {
@@ -1137,11 +1151,17 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	}
 	var branch string
 	var read delivery.RepositoryRead
-	if c.readOnly {
-		branch, read = c.server.Branches.ReadDefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), &c.carried, repo, c.server.ResultsNow())
-	} else {
-		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), c.server.BranchWrite(), repo, c.server.ResultsNow())
-	}
+	_ = delivery.ReadFact(ctx, delivery.FactDefaultBranch, repo, "", func(ctx context.Context) error {
+		if c.readOnly {
+			branch, read = c.server.Branches.ReadDefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), &c.carried, repo, c.server.ResultsNow())
+		} else {
+			branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), c.server.BranchWrite(), repo, c.server.ResultsNow())
+		}
+		if read == delivery.RepositoryReadFailed {
+			return delivery.ErrFactNotRead
+		}
+		return nil
+	})
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
 }
@@ -1156,9 +1176,17 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 	if c.readOnly {
 		carry, write = &c.carried, nil
 	}
-	answer, stored := c.server.Branches.ObserveCommitOnBranch(
-		ctx, write, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.answers,
-		carry, repo, branch, sha, c.server.ResultsNow(), c.branchFetches[memo])
+	var answer delivery.BranchAnswer
+	var stored delivery.StoredBranchObservation
+	_ = delivery.ReadFact(ctx, delivery.FactBranchMembership, repo, branch+"@"+sha, func(ctx context.Context) error {
+		answer, stored = c.server.Branches.ObserveCommitOnBranch(
+			ctx, write, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.answers,
+			carry, repo, branch, sha, c.server.ResultsNow(), c.branchFetches[memo])
+		if answer == delivery.BranchUnknown {
+			return delivery.ErrFactNotRead
+		}
+		return nil
+	})
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
 	return answer
@@ -1169,7 +1197,11 @@ func (c *ComparisonReader) onExactBranch(ctx context.Context, repo, branch, sha 
 	if answer, ok := c.exactCommits[key]; ok {
 		return answer
 	}
-	contains, err := c.server.ExactResultCommitOnBranch(ctx, repo, branch, sha)
+	var contains bool
+	err := delivery.ReadFact(ctx, delivery.FactBranchMembership, repo, branch+"@"+sha, func(ctx context.Context) (err error) {
+		contains, err = c.server.ExactResultCommitOnBranch(ctx, repo, branch, sha)
+		return err
+	})
 	answer := delivery.BranchUnknown
 	if err == nil {
 		answer = delivery.BranchDoesNotCarry

@@ -155,7 +155,7 @@ func (c *Client) buildREST() error {
 			permitCtx = call.bounded
 		}
 		if permit := restRequestPermit(permitCtx); permit != nil {
-			if err := permit(permitCtx); err != nil {
+			if err := permit(c.withPermitScope(permitCtx, call, req)); err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
@@ -181,7 +181,12 @@ func (c *Client) buildREST() error {
 			return nil, err
 		}
 		if call.bounded == nil {
-			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			stopped, unstop := stopBounded(req.Context())
+			bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), stopped, c.callTimeout())
+			call.bounded, call.cancel = bounded, func() {
+				cancel()
+				unstop()
+			}
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil

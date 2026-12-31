@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -73,14 +74,17 @@ func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 	if learned, refreshed := fills.refreshed[key]; refreshed {
 		return learned
 	}
-	var refreshErr error
-	if fills.readOnly {
-		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), fills.messages, repo, number, s.ResultsNow(), *fills.answers)
-		fills.answers.Add(pulls)
-		refreshErr = err
-	} else {
-		refreshErr = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.messages, repo, number, s.ResultsNow())
-	}
+	refreshErr := delivery.ReadFact(ctx, delivery.FactMergeState, repo, "#"+strconv.Itoa(number), func(ctx context.Context) error {
+		var err error
+		if fills.readOnly {
+			var pulls delivery.CommitPulls
+			pulls, err = s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), fills.messages, repo, number, s.ResultsNow(), *fills.answers)
+			fills.answers.Add(pulls)
+		} else {
+			err = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.messages, repo, number, s.ResultsNow())
+		}
+		return err
+	})
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(refreshErr)...)...)
 	}
@@ -483,7 +487,14 @@ func (c *ComparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if answer, memoized := c.holdAnswers[key]; memoized {
 		return answer
 	}
-	answer := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), repo, commit, merge, c.server.ResultsNow(), c.readOnly)
+	answer := delivery.HoldUnknown
+	_ = delivery.ReadFact(ctx, delivery.FactComparison, repo, commit+"..."+merge, func(ctx context.Context) error {
+		answer = c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), repo, commit, merge, c.server.ResultsNow(), c.readOnly)
+		if answer == delivery.HoldUnknown {
+			return delivery.ErrFactNotRead
+		}
+		return nil
+	})
 	c.holdAnswers[key] = answer
 	return answer
 }

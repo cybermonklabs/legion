@@ -1263,11 +1263,13 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		return nil, 0, nil, times, held
 	}
 	if slots, ok := c.limits.(graphQLSlots); ok && installationID != 0 {
-		waitCtx, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+		stopped, unstop := stopBounded(ctx)
+		waitCtx, cancel := c.RequestDeadline.WithTimeout(clock.Real(), stopped, c.callTimeout())
 		began := c.RateLimitClock.Now()
 		release, err := slots.TakeGraphQLSlot(waitCtx, installationID, bool(lane))
 		times.Wait = c.RateLimitClock.Now().Sub(began)
 		cancel()
+		unstop()
 		if err != nil {
 			err = fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
 			noteFailure(ctx, err)
@@ -1702,7 +1704,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		return nil, 0, nil, err
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	stopped, unstop := stopBounded(ctx)
+	defer unstop()
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), stopped, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
