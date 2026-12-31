@@ -16,7 +16,7 @@ exec $CLI_BINARY slack message send --channel C00000000 --thread 1700000000.0001
 stdout '^\{"channel":"C00000000","ts":"1700000000\.000200","thread_ts":"1700000000\.000100"\}$'
 ! stderr .
 fake-expect slack expect-thread.json
-grep '(?s)\AACME_SLACK_BOT_TOKEN=SLACK_POST_BOT_TOKEN\n--reason\nslack_post: reply in Slack channel C00000000, thread 1700000000\.000100\n--wait\n0s\n--\n/\S+/envoy\nslack-poster\nserve\n<end of call>\n\z' $FAKE_ARGS
+grep '(?s)\AACME_SLACK_BOT_TOKEN=SLACK_POST_BOT_TOKEN\n--reason\nslack_post: reply in Slack channel C00000000, thread 1700000000\.000100\n--wait\n0s\n--\n/\S+/envoy(_testhooks)?\nslack-poster\nserve\n<end of call>\n\z' $FAKE_ARGS
 ! grep xoxb $FAKE_ARGS
 ! stdout xoxb
 rm $FAKE_ARGS
