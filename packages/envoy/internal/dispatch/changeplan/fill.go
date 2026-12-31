@@ -935,7 +935,7 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	case fillOther:
 		if field.required {
-			return askError{question: cannotFill}
+			return askError{question: f.fieldAsk(field)}
 		}
 		return f.leave(f.leftOut(field))
 	}
@@ -1008,6 +1008,9 @@ func (f *filler) call() (goingapi.Call, error) {
 		call.Body = f.body
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
+		if f.read {
+			return goingapi.Call{}, askError{question: cannotResolveRead}
+		}
 		return goingapi.Call{}, askError{question: cannotResolve}
 	}
 	return call, nil

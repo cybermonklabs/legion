@@ -160,6 +160,27 @@ func TestAValueTheQuestionDoesNotSettleLeavesTheReadOutAndSaysWhy(t *testing.T) 
 	}
 }
 
+func TestAReadItsWordsCannotFillAsksForTheValueAndNeverSpeaksOfAChange(t *testing.T) {
+	t.Parallel()
+	text, number := json.RawMessage(`{"type":"string","minLength":1}`), json.RawMessage(`{"type":"integer","minimum":1}`)
+	const verification = "GET /api/v2/ci-verification"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: verification, Method: "GET", Pattern: "/api/v2/ci-verification", Group: "checks", Description: "Whether CI verified a pull request's commit.",
+			Query: []goingapi.Parameter{{Name: "issue", Required: true, Schema: text}, {Name: "owner", Required: true, Schema: text},
+				{Name: "repo", Required: true, Schema: text}, {Name: "number", Required: true, Schema: number}, {Name: "sha", Required: true, Schema: text}}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, why, _, err := QuestionReads(catalogue, Request{Words: "did CI verify the pull request of DEMO-1", Issue: "DEMO-1"}).Fill(t.Context(), &readsSource{}, verification, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 || why == "" || strings.Contains(why, "change") || strings.Contains(why, "should") || !strings.HasSuffix(why, "do you mean?") {
+		t.Errorf("a read whose words give no commit answered %v and %q, want no call and a question that asks which value the person means", calls, why)
+	}
+}
+
 func TestAListReadTakesTheRoutesOwnLargestPageUpToFifty(t *testing.T) {
 	t.Parallel()
 	catalogue := readsCatalogue(t)
