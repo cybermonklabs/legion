@@ -88,6 +88,13 @@ _FANOUT_VISIBILITY = [
 ]
 
 # keep
+_KEPT_COPY_CHAINS = [
+    "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
+    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
+]
+
+# keep
 _ROLE_PASS_LIFETIME = [
     "TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers",
     "TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub",
@@ -108,6 +115,7 @@ _EXPIRY_RUNS = [
     "TestALossOfAHandedOutMessageIsToldByTheNextListener",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt1024",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt16",
+    "TestAMessageDeletedAtTheFrontReadsAsAnExpiredOne",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt1024",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt16",
     "TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt1024",
@@ -260,6 +268,7 @@ go_library(
         "session_rewrites.go",
         "session_successors.go",
         "shutdown_wait.go",
+        "source_rule.go",
         "start_rule.go",
         "starting_gate.go",
         "stored_copy.go",
@@ -796,6 +805,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
+    "//packages/contracts:fixtures/envoy-native/source-session.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
@@ -1160,6 +1170,7 @@ go_test(
         "notice_delivery_replay_test.go",
         "notice_lane_test.go",
         "notice_record_test.go",
+        "notice_source_guard_test.go",
         "notice_window_test.go",
         "notice_writer_test.go",
         "observation_barriers_test.go",
@@ -1518,6 +1529,14 @@ go_test(
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
+        "source_rule_destinations_test.go",
+        "source_rule_json_test.go",
+        "source_rule_kept_test.go",
+        "source_rule_routes_test.go",
+        "source_rule_session_test.go",
+        "source_rule_size_test.go",
+        "source_rule_subject_test.go",
+        "source_rule_test.go",
         "spent_proof_given_up_test.go",
         "start_account_limits_test.go",
         "start_broker_reconnect_test.go",
@@ -1576,7 +1595,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2075,6 +2094,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_role_pass_lifetime_test",
     size = "small",
     timeout = "short",
@@ -2184,7 +2218,7 @@ go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
-        "-test.parallel=8",
+        "-test.parallel=4",
         "-test.run",
         anchored(_EXPIRY_RUNS),
     ],

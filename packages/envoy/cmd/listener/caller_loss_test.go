@@ -52,7 +52,14 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			}
 			switch stage {
 			case "stored frame":
-				cutHere(rig.role, ack.Sequence)
+				start := rig.cfg.forwardRole
+				rig.cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+					wait, err := start(ctx, subject, item, msgID, timeout, keep)
+					return func() (bus.StoredAck, error) {
+						defer func() { _ = cutHere(rig.role, ack.Sequence) }()
+						return wait()
+					}, err
+				}
 			case "takeover copy":
 				setTakeoverFaults(t, rig.cfg, takeoverFaultSet{lateCopyPublish: cutHere})
 			case "withdrawal mark":
@@ -63,7 +70,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			handover := keptLaneHandover{cfg: &rig.cfg, guard: guard, lane: keptLane{role: rig.role}}
 			checked := make(chan error, 1)
 			go func() {
-				_, _, err := forwardPastLateFrame(bus.WithLockHeld(ctx), rig.cfg, rig.role, rig.holder, bus.ForwardKeep(frame.Topic, bus.Keep{}), frame, msgID, duplicate.Sequence)
+				_, _, _, err := forwardKeptCopy(bus.WithLockHeld(ctx), rig.cfg, rig.role, bus.StoredMessage{Keep: bus.ForwardKeep(frame.Topic, bus.Keep{})}, handed, frame)
 				handover.outlasts(ctx, err)
 				checked <- err
 			}()

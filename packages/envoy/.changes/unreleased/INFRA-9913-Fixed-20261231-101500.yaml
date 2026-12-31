@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  With `ENVOY_LISTENER_SOURCE_CHECK` on, the listener no longer counts a kept role message as delivered
+  where the copy under its id has a forged source. A session's reader refuses such a copy, so the
+  holder would not have seen the message. The listener now hands it over under another id.
+time: 2026-12-31T10:15:00Z
+custom:
+  Issue: INFRA-9913

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -249,7 +250,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	if (before == "") != toNamed {
 		t.Fatalf("the fixture decides nothing: bob's scope of %s (%s) before the change is %q", textName, textID, before)
 	}
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	testserver.AwaitQuietDatabase(t, database, false)
 	target := route.target(f)
 	kept := scopedGet(t, handler, target, "bob", false, nil)
@@ -540,7 +541,7 @@ func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.
 	bound scopePageBound, page, whole string, probe scopePageProbe, reserved string,
 ) {
 	t.Helper()
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	testserver.AwaitQuietDatabase(t, database, false)
 	kept, bodies := map[string]string{}, map[string][]byte{}
 	for _, target := range []string{page, whole} {

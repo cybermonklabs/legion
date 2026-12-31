@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -47,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1442,6 +1444,7 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
+	host         string
 	port         int
 	database     string
 	databaseURL  string
@@ -1525,12 +1528,23 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
+// movedOpener is what a move to another package leaves of an opener: its receiver's type and its own
+// name, in lower case. The process may be a release's, which names the packages of its own tree. The
+// tests that open a database in this process compare whole names (storetest).
+func movedOpener(opener string) string {
+	_, name, _ := strings.Cut(opener[strings.LastIndex(opener, "/")+1:], ".")
+	return strings.ToLower(name)
+}
+
 func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	t.Helper()
-	listed := storetest.OutsideTurn()
+	listed := map[string]bool{}
+	for _, opener := range storetest.OutsideTurn() {
+		listed[movedOpener(opener)] = true
+	}
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnLine && !listed[movedOpener(opener)] {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
@@ -1651,6 +1665,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		releaseConnections()
 		releaseSlot()
 	})
+	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
 }
@@ -1775,13 +1790,13 @@ func TestAStartFailsOnceWhenItsUnmarkedProcessWroteASlogLine(t *testing.T) {
 }
 
 func (p *dispatchProcess) url(path string) string {
-	return "http://127.0.0.1:" + strconv.Itoa(p.port) + path
+	return "http://" + p.address() + path
 }
 
 const listeningMessage = "dispatch: listening"
 
 func (p *dispatchProcess) address() string {
-	return "127.0.0.1:" + strconv.Itoa(p.port)
+	return net.JoinHostPort(cmp.Or(p.host, "127.0.0.1"), strconv.Itoa(p.port))
 }
 
 func (p *dispatchProcess) listening() bool {
@@ -2195,6 +2210,32 @@ func replaceText(t *testing.T, editor *docstest.Peer, old, replacement string) {
 		changeErr = pmdoc.Update(txn, fragment, tree)
 	}); err != nil || changeErr != nil {
 		t.Fatalf("the editor's edit: %v %v", err, changeErr)
+	}
+}
+
+func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
+	t.Helper()
+	for drained := false; !drained; {
+		select {
+		case <-editor.Answers:
+		default:
+			drained = true
+		}
+	}
+	if err := editor.AskForDocument(); err != nil {
+		return "", fmt.Errorf("ask the room for its document: %w", err)
+	}
+	select {
+	case answer := <-editor.Answers:
+		doc, err := docspeer.AnswerDoc(answer)
+		if err != nil {
+			return "", fmt.Errorf("apply the room's document: %w", err)
+		}
+		return renderDocument(doc), nil
+	case <-editor.Ended:
+		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
+	case <-testwait.Context(t).Done():
+		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 

@@ -36,6 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -522,7 +524,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: api.ReferencesClosureBoundForTest}})
+		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
 		read := func(ctx context.Context) *http.Request {
@@ -563,14 +565,14 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 			if _, err := holder.Exec(context.Background(), "lock table document_block_texts in access exclusive mode"); err != nil {
 				t.Fatalf("hold document_block_texts: %v", err)
 			}
-			var texts api.GraphExcerptTextsForTest
+			var texts graph.GraphExcerptTextsForTest
 			request := aborttest.Serve(t, func(ctx context.Context) error {
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
-				texts, err = api.GraphExcerptBlockTextsForTest(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
+				texts, err = graph.GraphExcerptBlockTextsForTest(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
 				return err
 			})
 			if row.closes {
@@ -584,10 +586,10 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 				t.Fatalf("let document_block_texts go: %v", err)
 			}
 			switch {
-			case row.closes && (answered == nil || api.GraphExcerptTextsTimedOutForTest(&texts)):
-				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", api.GraphExcerptTextsTimedOutForTest(&texts), answered)
-			case !row.closes && (answered != nil || !api.GraphExcerptTextsTimedOutForTest(&texts)):
-				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", api.GraphExcerptTextsTimedOutForTest(&texts), answered)
+			case row.closes && (answered == nil || graph.GraphExcerptTextsTimedOutForTest(&texts)):
+				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", graph.GraphExcerptTextsTimedOutForTest(&texts), answered)
+			case !row.closes && (answered != nil || !graph.GraphExcerptTextsTimedOutForTest(&texts)):
+				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", graph.GraphExcerptTextsTimedOutForTest(&texts), answered)
 			}
 		})
 	}

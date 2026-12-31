@@ -455,12 +455,6 @@ func readRoleAttempt(r *recordReader) int {
 	return int(r.integerWithin("attempt", RoleAttemptMin, JSONSequenceMax))
 }
 
-func setRoleAttempt(wire map[string]any, attempt int) {
-	if attempt != 0 {
-		wire["attempt"] = attempt
-	}
-}
-
 func readStatedAuthority(r *recordReader) RoleRequestAuthority {
 	stated := r.fields["authority"]
 	switch {
@@ -529,7 +523,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 		"delivery_mode":  request.DeliveryMode,
 		"authority":      json.RawMessage(authority),
 	}
-	setRoleAttempt(wire, request.Attempt)
+	setRoleNumber(wire, "attempt", request.Attempt)
 	return checkedRoleRecord(wire, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
 }
 
@@ -615,7 +609,7 @@ func setRoleText(wire map[string]any, key, value string) {
 	}
 }
 
-func setRoleNumber(wire map[string]any, key string, value uint64) {
+func setRoleNumber[N int | uint64](wire map[string]any, key string, value N) {
 	if value != 0 {
 		wire[key] = value
 	}
@@ -681,7 +675,7 @@ func EncodeRolePassRequest(request RolePassRequest) ([]byte, error) {
 		"delivery_mode":  request.DeliveryMode,
 		"caller":         request.Caller,
 	}
-	setRoleAttempt(wire, request.Attempt)
+	setRoleNumber(wire, "attempt", request.Attempt)
 	return checkedRoleRecord(wire, DecodeRolePassRequest, request.PublicationID, string(request.Envelope))
 }
 

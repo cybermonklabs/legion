@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func internalBatchItems() []contracts.Envelope {
@@ -152,6 +153,49 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "a request to a session under the pinned limit", fourth.Request(copied.Topic, copied, RequestOptions{MsgID: "pinned-request"})); err != nil {
 		t.Fatalf("a request to a session was held to a limit reread once pinned: %v", err)
+	}
+}
+
+func TestAFitToOneLimitLeavesTheMessageWholeForTheNext(t *testing.T) {
+	t.Parallel()
+	const key, role = "dispatch-fit", "fit-again"
+	for _, row := range []struct {
+		name    string
+		grows   bool
+		attempt int
+	}{{"the limit stands", false, 0}, {"the pinned connection takes one byte more", true, 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			client, err := ConnectOwningStream([]string{url})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			subject, msgID := KeptRoleSubject(role), KeptAttemptMsgID(key, role, 2)
+			item, again := internalBatchItems()[0], Keep{Attempt: 2}
+			item.Topic, item.DedupeKey = contracts.RoleTopicPrefix+role, key
+			w := client.WindowUntil(nil).(*window)
+			msg, err := w.sendMessage(subject, item, msgID, again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := int64(MessageBytes(msg)) + native.OriginHeaderRoomBytes
+			client.maxPayloadCap = whole - 1
+			pin := func() {
+				if row.grows {
+					client.maxPayloadCap = whole
+				}
+			}
+			w.connectionWaitEntered.Store(&pin)
+			if err := testwait.Receive(t, "the copy to be stored", w.PublishStoredAsync(subject, item, msgID, again)); err != nil {
+				t.Fatalf("send the copy: %v", err)
+			}
+			stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
+			if err != nil || stored.Keep.Attempt != row.attempt {
+				t.Fatalf("the stored copy names the attempt %d (%v), want %d", stored.Keep.Attempt, err, row.attempt)
+			}
+		})
 	}
 }
 

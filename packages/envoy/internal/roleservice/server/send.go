@@ -84,8 +84,8 @@ func sourceOf(kind string) string {
 }
 
 func namesOneMessage(kind string, request native.RoleSendRequest, dedupeKey, role string) bool {
-	attempt, ok := bus.RolePublicationAttempt(request.PublicationID, dedupeKey, role, request.Attempt)
-	return ok && (attempt == 1 || kind == native.RoleCallerDispatch)
+	attempt := bus.RolePublicationAttempt(request.PublicationID, dedupeKey, role, request.Attempt)
+	return attempt == 1 || attempt > 1 && kind == native.RoleCallerDispatch
 }
 
 func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {
