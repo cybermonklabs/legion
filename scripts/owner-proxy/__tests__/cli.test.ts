@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -38,7 +38,7 @@ test("two config paths are rejected before dispatch", async () => {
 });
 
 test("record only appends a final verdict against a persisted first verdict", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-record-"));
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-record-"));
   const path = join(directory, "ledger.md");
   const ledger = openLedger(path);
   const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
@@ -63,6 +63,7 @@ test("record only appends a final verdict against a persisted first verdict", as
     const child = Bun.spawn(
       [process.execPath, cli, "record", "--ledger", path, "--entry-json", "-"],
       {
+        env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", TMPDIR: directory },
         stdin: new Blob([JSON.stringify(entry)]),
         stdout: "ignore",
         stderr: "ignore",

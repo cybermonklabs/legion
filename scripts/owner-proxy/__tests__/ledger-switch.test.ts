@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
@@ -19,7 +19,7 @@ const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
 
 async function fixture(mode: "shadow" | "decide" = "shadow") {
-  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
+  const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-ledger-switch-"));
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
   const to = join(dir, "new.md");
@@ -71,6 +71,8 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
         env: {
           ...process.env,
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+          TMPDIR: dir,
           OMP_SESSION_ID: session,
           DISPATCH_URL: "http://127.0.0.1:1",
           OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
@@ -366,7 +368,13 @@ for await (const line of createInterface({ input: process.stdin })) {
        process.exitCode = result.exitCode;`,
         ],
         {
-          env: { ...process.env, XDG_STATE_HOME: rig.dir, OWNER_PROXY_OMP: model },
+          env: {
+            ...process.env,
+            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+            TMPDIR: rig.dir,
+            XDG_STATE_HOME: rig.dir,
+            OWNER_PROXY_OMP: model,
+          },
           stderr: "pipe",
           stdout: "ignore",
         }

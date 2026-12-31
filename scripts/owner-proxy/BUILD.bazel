@@ -15,11 +15,14 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
-_ROW_DEADLINE = ["--preload", "./packages/test-fixtures/src/row-deadline.ts"]
+_ROW_DEADLINE = [
+    "--preload",
+    "./packages/test-fixtures/src/row-deadline.ts",
+]
 
 _SEPARATE_TESTS = {
     "heartbeat-reports": ["--timeout=30000"],
-    "ledger-file": [],
+    "judge-processes": [],
     "ledger-switch": [],
     "lifecycle-config": [],
     "lifecycle-route-cli": ["--timeout=20000"],
@@ -27,19 +30,37 @@ _SEPARATE_TESTS = {
     "lifecycle-start-cli": ["--timeout=40000"],
     "lifecycle-stop-cli": ["--timeout=40000"],
     "lifecycle-write-grants": [],
-    "wake-report-limit": [],
+    "lifecycle-write-grants-question-release": [],
     "wake-source-reports": ["--timeout=45000"],
 }
 
+_GROUPED_TEST_FILES = {
+    "judge-processes": [
+        "__tests__/judge-decision-support.test.ts",
+        "__tests__/judge-resume-ledger.test.ts",
+    ],
+    "lifecycle-config": [
+        "__tests__/ledger-file.test.ts",
+        "__tests__/lifecycle-config.test.ts",
+        "__tests__/wake-report-limit.test.ts",
+    ],
+}
+
 _SEPARATE_TEST_FILES = {
-    name: "__tests__/%s.test.ts" % name
+    name: _GROUPED_TEST_FILES.get(
+        name,
+        ["__tests__/%s.test.ts" % name],
+    )
     for name in _SEPARATE_TESTS
 }
 
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"], exclude = _SEPARATE_TEST_FILES.values()),
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = [test_file for test_files in _SEPARATE_TEST_FILES.values() for test_file in test_files],
+    ),
     bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
@@ -50,13 +71,13 @@ bun_test(
     bun_test(
         name = "bun_test_" + name.replace("-", "_"),
         size = "small",
-        srcs = [test_file],
-        bun_args = _ROW_DEADLINE + _SEPARATE_TESTS[name] + ["scripts/owner-proxy/" + test_file],
+        srcs = _SEPARATE_TEST_FILES[name],
+        bun_args = _ROW_DEADLINE + args + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
         data = _DATA,
         directory = "",
         script = None,
     )
-    for name, test_file in _SEPARATE_TEST_FILES.items()
+    for name, args in _SEPARATE_TESTS.items()
 ]
 
 bun_script_test(
