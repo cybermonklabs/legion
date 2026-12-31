@@ -441,8 +441,6 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 
 var errStopNoticeWaits = errors.New("the stop notice waits for a move of its done recipient that the record has not taken")
 
-var errStopNoticeReadsAgain = errors.New("the recipient of the stop notice shows done only in the notice's apply transaction, so the notice reads its history again")
-
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
 	id := intake.DispatchEventID(event)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
@@ -454,9 +452,8 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	}
 	var moved int64
-	decided := true
 	if recipient != nil {
-		if moved, decided, err = q.doneMovedBeforeNotice(ctx, *recipient, fact.By, fact.Seq); err != nil {
+		if moved, err = q.doneMovedBeforeNotice(ctx, *recipient, fact.By, fact.Seq); err != nil {
 			return err
 		}
 	}
@@ -482,8 +479,8 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	})
 	handlers := append(slices.Clone(q.lifecycleHandlers), holdSeq)
-	if moved > 0 || !decided {
-		handlers = append([]intake.Handler{q.stopNoticeWaits(*recipient, fact.By, fact.Seq, moved)}, handlers...)
+	if moved > 0 {
+		handlers = append([]intake.Handler{q.stopNoticeWaits(*recipient, fact.By, moved)}, handlers...)
 	}
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, handlers...)
 	if errors.Is(err, errStopNoticeWaits) {
@@ -497,39 +494,32 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
-func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, by string, seq int64) (int64, bool, error) {
-	if !recipient.Behind(seq - 1) {
-		return 0, true, nil
-	}
-	if _, raises := stopNoticeRaisesHold(recipient, by); raises {
-		return 0, false, nil
+func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, by string, seq int64) (int64, error) {
+	if _, raises := stopNoticeRaisesHold(recipient, by); raises || !recipient.Behind(seq-1) {
+		return 0, nil
 	}
 	if done, err := store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return q.stopShownDone(ctx, tx, recipient)
 	}); err != nil || !done {
-		return 0, false, err
+		return 0, err
 	}
 	moved, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, seq-1)
 	if err != nil {
-		return 0, false, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
+		return 0, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
 	}
 	if moved == nil || moved.Status == record.DoneStatus {
-		return 0, true, nil
+		return 0, nil
 	}
-	return moved.Seq, true, nil
+	return moved.Seq, nil
 }
 
-func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, seq, moved int64) intake.Handler {
-	through, waits := moved, errStopNoticeWaits
-	if moved == 0 {
-		through, waits = seq-1, errStopNoticeReadsAgain
-	}
+func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, moved int64) intake.Handler {
 	return taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) error {
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
 		}
 		current, err := q.work.records.Issue(ctx, tx, recipient.Key)
-		if err != nil || current == nil || !current.Behind(through) {
+		if err != nil || current == nil || !current.Behind(moved) {
 			return err
 		}
 		if _, raises := stopNoticeRaisesHold(*current, by); raises {
@@ -538,7 +528,7 @@ func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, seq,
 		if done, err := q.stopShownDone(ctx, tx, *current); err != nil || !done {
 			return err
 		}
-		return waits
+		return errStopNoticeWaits
 	})
 }
 
