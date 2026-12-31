@@ -460,10 +460,10 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				case "settler", "rerun":
 					got = settlerAt()
 				case "dry_run":
-					response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",
+					response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run",
 						apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil), "alice")
-					if response.Code != http.StatusConflict {
-						t.Fatalf("dry run over a live Actions failure: %d %s", response.Code, response.Body.String())
+					if code := apitest.ResponseCode(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+						t.Fatalf("dry run over a live Actions failure: %d %s, want 409 CHECK_PROVED_BY_CI", response.Code, response.Body.String())
 					}
 				}
 				if got != row.live {

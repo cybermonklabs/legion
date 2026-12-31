@@ -354,7 +354,7 @@ func TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes(t *testing.T) {
 			body := apitest.ResultBody("k1", "pass", linkedCommit, nil)
 			eventsBefore := resultEventsOn(t, database, issue)
 
-			dry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", body, "alice")
+			dry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
 			if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 				t.Errorf("the dry run appended %d result.recorded events, want none", stored)
 			}

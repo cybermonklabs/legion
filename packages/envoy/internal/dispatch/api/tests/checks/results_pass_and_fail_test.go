@@ -64,9 +64,9 @@ func (r passAndFailRig) Record(t *testing.T, role, verdict string) string {
 
 func (r passAndFailRig) retract(t *testing.T, result string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/results/"+result+"/retract",
-		map[string]any{"reason": "Recorded against the wrong build."}, "alice")
-	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
+	response := apitest.DispatchRequest(t, r.Handler, http.MethodPut, "/api/v2/results/"+result+"/state",
+		map[string]any{"state": "retracted", "reason": "Recorded against the wrong build."}, "alice")
+	if response.Code != http.StatusOK {
 		t.Fatalf("retract %s: status=%d body=%s", result, response.Code, response.Body.String())
 	}
 }

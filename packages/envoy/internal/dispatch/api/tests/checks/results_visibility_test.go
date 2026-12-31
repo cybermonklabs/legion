@@ -23,7 +23,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 		t.Helper()
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 		delete(body, "role")
-		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+		response := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", body)
 		apitest.RequireTaken(t, "record a result against the visible issue's check", response, http.StatusCreated)
 		id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 		if id == "" {
@@ -32,8 +32,8 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 		return id
 	}
 	visibleResult, hiddenResult := record(parent), record(child)
-	retract := rig.AsPerson(t, http.MethodPost, "/api/v1/results/"+hiddenResult+"/retract", map[string]any{"reason": "The reported result was mistaken."})
-	apitest.RequireTaken(t, "retract the child's result", retract, http.StatusCreated)
+	retract := rig.AsPerson(t, http.MethodPut, "/api/v2/results/"+hiddenResult+"/state", map[string]any{"state": "retracted", "reason": "The reported result was mistaken."})
+	apitest.RequireTaken(t, "retract the child's result", retract, http.StatusOK)
 	rig.MakePrivate(t)
 	for _, authorized := range []bool{true, false} {
 		read := func(path string) *httptest.ResponseRecorder {

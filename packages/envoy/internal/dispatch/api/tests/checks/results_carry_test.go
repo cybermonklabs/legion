@@ -18,7 +18,7 @@ import (
 )
 
 const carryPath = "/api/v1/issues/" + apitest.CarryIssue + "/results"
-const carryWritePath = "/api/v1/issues/" + apitest.CarryIssue + "/result-carries"
+const carryWritePath = "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"
 
 func carryBody(from, to string) map[string]any {
 	return map[string]any{
@@ -56,7 +56,7 @@ func requireCarryAt(t *testing.T, handler http.Handler, commit, id string) {
 
 func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
+	for _, path := range []string{"/api/v1/issues/" + apitest.CarryIssue + "/result-carries", carryWritePath} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			r := testserver.NewCarryRig(t, apitest.TwoChecks)
@@ -103,7 +103,7 @@ func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
 			apitest.SeedExec(t, r.Database, "the historical source pass's control",
 				`update check_results set negative_control = $1 where id = $2`, control, id)
 			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
-			for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
+			for _, path := range []string{"/api/v1/issues/" + apitest.CarryIssue + "/result-carries", carryWritePath} {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+suffix, carryBody(apitest.FormerA, apitest.FormerB))
 					requireCarryRefusal(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
@@ -271,7 +271,7 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 			r := testserver.NewCarryRig(t, apitest.TwoChecks)
 			body := carryBody(apitest.FormerA, apitest.FormerB)
 			body[row.field] = row.value
-			for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
+			for _, path := range []string{"/api/v1/issues/" + apitest.CarryIssue + "/result-carries", carryWritePath} {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
@@ -357,7 +357,8 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 		"check":  "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v2",
 		"commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
 	}
-	for _, path := range []string{owner + "/result-carries/dry-run", owner + "/result-carries"} {
+	carries := "/api/v2/issues/" + issue.Key + "/result-carries"
+	for _, path := range []string{carries + "/dry-run", carries} {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "alice").
 			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 		done := apitest.StartResultRequest(handler, request)
