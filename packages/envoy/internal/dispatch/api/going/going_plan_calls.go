@@ -149,6 +149,11 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, keptGoingField(field, nil))
 		}
+	case answer.Status == http.StatusUnauthorized:
+		if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+			return line, false, err
+		}
+		return line, false, core.Errorf(apicode.NoIdentity, "%s", core.GoingAnswerMessage(answer))
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 	case passes:
