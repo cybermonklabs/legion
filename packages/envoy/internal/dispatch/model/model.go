@@ -251,8 +251,12 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
+// made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
+// is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
 type Viewer struct {
 	Person, Session string
+	AtOwnSignIn     bool
 	Restricted      bool
 	Open            bool
 	All             bool
@@ -360,6 +364,26 @@ type Anchor struct {
 // NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
 func (a *Anchor) NamesNoBlock() bool {
 	return a != nil && (a.BlockID == nil || *a.BlockID == "")
+}
+
+// AnchorRefresh is a refresh of an anchor: the anchor that it left, the block id that it cleared, or
+// "", and whether the anchor was orphaned before it.
+type AnchorRefresh struct {
+	Anchor         Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
+// AnchorRefreshOf is the refresh that took an anchor from before to after, and whether it changed
+// the anchor's quote, orphaned flag or block id. It records the block id the refresh cleared, where
+// before named a block and after names none, and whether before was orphaned.
+func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
+	refresh := AnchorRefresh{Anchor: after, OrphanedBefore: before.Orphaned}
+	if held := before.BlockID; held != nil && *held != "" && after.BlockID == nil {
+		refresh.ClearedBlockID = *held
+	}
+	sameBlock := (before.BlockID == nil) == (after.BlockID == nil) && (before.BlockID == nil || *before.BlockID == *after.BlockID)
+	return refresh, before.Quote != after.Quote || before.Orphaned != after.Orphaned || !sameBlock
 }
 
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
@@ -1015,6 +1039,8 @@ type AskEventPayload struct {
 	Quiet           bool     `json:"quiet,omitempty"`
 	ThreadLogins    []string `json:"thread_logins,omitzero"`
 	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
 	Under           string   `json:"under,omitempty"`
 }
 
@@ -1603,7 +1629,7 @@ func (c ReferenceChanges) Truncated() bool {
 }
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
-// struct tag, the issue detail's ask rows and the map-shaped event payloads all spell it here,
+// struct tag, the issue detail's ask rows and the event payloads all spell it here,
 // and model/reference_changes_test.go pins the spelling against the struct.
 const ReferencedByCountKey = "referenced_by_count"
 
@@ -1697,6 +1723,8 @@ type CommentEventPayload struct {
 	ReferenceChangesPayload
 	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 	Under          string          `json:"under,omitempty"`
 }
 

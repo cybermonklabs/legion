@@ -55,7 +55,7 @@ func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.
 func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *testing.T) {
 	t.Parallel()
 	source := hearing(documented(specEntry), "")
-	source.choices["edit:do:3"], source.choices["edit:where"] = "change", none
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
 	source.titles = scanWritten
 	var input string
 	source.scripted.wrote = &input
@@ -67,8 +67,8 @@ func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *t
 		t.Errorf("the writer saw %s; want the chosen block alone", input)
 	}
 	for _, questions := range *source.asked {
-		if question, held := questions["edit:do:1"]; held && !strings.Contains(question.Instructions, "The board shows columns.") {
-			t.Errorf("the question of block 2 says %q; want its words", question.Instructions)
+		if _, held := questions["edit:do:1"]; held {
+			t.Errorf("a change in one place asked about each block; want one question for the block")
 		}
 	}
 }
@@ -92,7 +92,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(specEntry), "")
 			source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
-			source.scores = map[string]float64{"edit:direct": tc.direct}
+			source.scores = map[string]float64{"edit:direct": tc.direct, "edit:several": 1}
 			source.titles = written
 			if got := filledRows(t, source, Request{Words: "reword both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, tc.want) {
 				t.Fatalf("rows = %s, want %s", got, tc.want)
@@ -104,7 +104,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 func TestAMovedStepIsTakenFromItsPlaceAndPutWhereTheWordsSay(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs(checklistMarkdown, specEntry), "")
-	source.choices["edit:do:3"], source.choices["edit:where"] = "remove", "before:2"
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "move", "before:2"
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
 	want := []string{
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Freeze main."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":"Freeze main.\n2. Write the changelog."}}`,
@@ -142,7 +142,7 @@ func TestANewItemOfAListGoesRightAfterTheItemBeforeIt(t *testing.T) {
 func TestAQuoteThatStandsTwiceInTheDocumentNamesWhichOne(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs("# Board columns\n\nFast to read.\n\n## Goals\n\nFast to read.\n", specEntry), "")
-	source.choices["edit:do:3"], source.choices["edit:where"] = "change", none
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
 	source.titles = scanWritten
 	want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","occurrence":1,"quote":"Fast to read."},"body":"Says the board is also fast to scan.",` +
 		`"suggestion":{"replace_with":"Fast to read and to scan."}}`
@@ -173,7 +173,7 @@ func TestASuggestionInAProjectDocumentIsACommentOfThatDocument(t *testing.T) {
 	t.Parallel()
 	runbook := `{"id":"a-runbook","slug":"cert-runbook","name":"Cert runbook","kind":"doc","created_by":{"kind":"person","id":"ana@example.com"}}`
 	source := hearing(scripted{
-		choices: map[string]string{"route": documentText, "path:id": "a-runbook", "edit:do:2": "change", "edit:where": none},
+		choices: map[string]string{"route": documentText, "path:id": "a-runbook", "edit:block": "block:2", "edit:how": "change", "edit:where": none},
 		titles:  `{"blocks":{"3":"2. Copy it to /etc/certs/current/server.pem."},"summary":"Step 2 copies it to the current path."}`,
 		reads: map[string]string{
 			"/api/v2/projects/OPS/artifacts": `{"items":[` + runbook + `]}`,

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -46,8 +47,8 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	const rawPath = "/people/fixture-only-identity"
 	const rawBlock = "dispatch://FIXTURE-1/spec#b-fixture-only-selection"
-	created := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
-		Words: "What changed?", Context: &api.GoingContextInputForTest{Path: rawPath, Block: rawBlock},
+	created := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{
+		Words: "What changed?", Context: &going.GoingContextInputForTest{Path: rawPath, Block: rawBlock},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create run with raw context = %d %s", created.Code, created.Body)

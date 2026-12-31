@@ -27,12 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
-
-const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -135,6 +134,8 @@ func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
 var AuthTimeOfForTest = AuthTimeOf
 
 func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+
+func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
@@ -493,6 +494,8 @@ type DeliveryWriteForTest = DeliveryWrite
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var DerefForTest = Deref
+
+var DetachedFromForTest = DetachedFrom
 
 var DocumentOwnerForTest = DocumentOwner
 
@@ -961,7 +964,11 @@ const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
 var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
 
-var OwnerEventForTest = Owner.Event
+func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
+	event := own.Event(actor)
+	event.Type, event.Payload = eventType, payload
+	return event
+}
 
 type OwnerForTest = Owner
 
@@ -1624,3 +1631,38 @@ type WriteRecipientFieldsForTest = writeRecipientFields
 var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 var AdmitCallerForTest = AdmitCaller
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AppendTaskNoticeMessagesForTest = AppendTaskNoticeMessages
+
+type IssueWorkflowSnapshotForTest = IssueWorkflowSnapshot
+
+var LegionRoleTokenOfForTest = LegionRoleTokenOf
+
+type LensKindSourceReadForTest = lensKindSourceRead
+
+func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
+	return &SweepCutoff{At: f.At, Clock: f.Clock}
+}
+
+func NewTaskNoticeMessageForTest(f TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
+	return &TaskNoticeMessage{Body: f.Body, Session: f.Session}
+}
+
+const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
+
+const RequestKeyAgentTokenForTest = requestKeyAgentToken
+
+type SweepCutoffFieldsForTest struct {
+	At    time.Time
+	Clock clock.Clock
+}
+
+type TaskNoticeMessageFieldsForTest struct {
+	Body    string
+	Session string
+}
+
+type TaskNoticeMessageForTest = TaskNoticeMessage

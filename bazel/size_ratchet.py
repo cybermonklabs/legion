@@ -348,7 +348,7 @@ def compare_budget(label, budget, old, caps, problems):
 
 def compare(head, budgets, before, caps, problems, earlier):
     """A moved or changed row cannot exceed the base row or the source test's budget."""
-    moved = {}
+    moved, moved_from = {}, {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
         if label == NATIVE_REFILL or (row and native_refill_row_problem(label, row.moved_from)):
@@ -395,6 +395,9 @@ def compare(head, budgets, before, caps, problems, earlier):
         if row is not None and row != before.get(label):
             compare_budget(label, budgets[label], old.budget, caps, rises)
         problems.extend(dict.fromkeys(rises))
+        if source != label and label not in earlier and not rises:
+            moved_from[label] = source
+    return moved_from
 
 
 def files_at(base, scratch, extra_paths=()):
@@ -624,7 +627,7 @@ def native_refill_row_problem(label, source):
     return None
 
 
-def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
+def ledger(graph, budgets, rows, earlier, moved_from, problems, warnings, inherited):
     prohibited = set()
     for label, row in rows.items():
         if problem := native_refill_row_problem(label, row.moved_from):
@@ -662,7 +665,7 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
                 findings.append(f"{label}: unlisted shard_count {shards}; use at most one shard")
         else:
             if earlier is not None:
-                old_count = earlier.shards.get(label, 1)
+                old_count = earlier.shards.get(moved_from.get(label, label), 1)
                 if shards > max(1, old_count):
                     problems.append(
                         f"{label}: shard_count rose from {old_count} to {shards}"
@@ -940,6 +943,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         problems.append(str(error))
     base = files = earlier = previous_graph = None
     relative = []
+    moved_from = {}
     try:
         base = change_base()
         if not base:
@@ -970,7 +974,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 if base_rules is not None:
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
-            compare(head, budgets, before, caps, relative, earlier.budgets)
+            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
@@ -985,7 +989,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     inherited = []
     warnings = []
     if head is not None:
-        ledger(graph, budgets, head, earlier, problems, warnings, inherited)
+        ledger(graph, budgets, head, earlier, moved_from, problems, warnings, inherited)
     problems.extend(relative)
     if summary is not None:
         print(f"test size ratchet: {summary}")

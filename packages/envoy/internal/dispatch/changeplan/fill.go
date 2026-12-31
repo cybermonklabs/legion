@@ -122,9 +122,7 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 
 func (f *filler) fill() error {
 	f.byOps()
-	if err := f.bySuggestion(); err != nil {
-		return err
-	}
+	suggestible := f.suggestible()
 	maps.Copy(f.body, f.operation.Picks)
 	fields := f.fillable(f.fields())
 	slots := f.pathSlots()
@@ -145,9 +143,15 @@ func (f *filler) fill() error {
 	for _, field := range fields {
 		maps.Copy(questions, f.fieldQuestions(field))
 	}
+	if suggestible >= 0 {
+		questions[editSuggests] = noul("%s%s", askedOn, suggestsQuestion)
+	}
 	found, err := f.decide(questions)
 	if err != nil {
 		return err
+	}
+	if suggestible >= 0 && found.yes(editSuggests) {
+		return f.bySuggestion(suggestible)
 	}
 	touched := func(field field) bool { return field.required || found.yes("touch:"+field.key()) }
 	for at := range slots {
@@ -214,8 +218,11 @@ func (f *filler) fields() []field {
 	if len(f.operation.Body) != 0 && json.Unmarshal(f.operation.Body, &schema) != nil {
 		schema = nil
 	}
-	fields := f.bodyFields(schema)
+	fields := slices.DeleteFunc(f.bodyFields(schema), func(field field) bool { return field.name == goingapi.TrialMember })
 	for _, parameter := range f.operation.Query {
+		if parameter.Name == goingapi.TrialMember {
+			continue
+		}
 		var member map[string]any
 		if json.Unmarshal(parameter.Schema, &member) != nil {
 			member = map[string]any{}

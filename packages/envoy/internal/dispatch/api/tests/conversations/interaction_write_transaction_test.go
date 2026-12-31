@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,7 +156,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 	pool := database.Pool
 	installInteractionWriteProbes(t, database)
 	asker := model.Actor{Kind: "user", ID: "alice"}
-	record := func(words string) (api.GoingRequestForTest, error) {
+	record := func(words string) (apiMoveGoing.GoingRequestForTest, error) {
 		return api.ServerRecordGoingRequestForTest(server, ctx, asker, "TEST", words)
 	}
 
@@ -178,7 +179,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 	}
 	for _, moment := range []string{"before", "after"} {
 		failed, stood := failedByProbe(t, database, "going_events", moment, func() error {
-			_, err := api.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("A frame the probe fails "+moment+" its row."))
+			_, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("A frame the probe fails "+moment+" its row."))
 			return err
 		})
 		if failed != run.ID || !stood["frame"] || stood["row"] != (moment == "after") {
@@ -189,7 +190,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 			t.Errorf("the frame of run %s failed %s its row left %+v, want neither its value nor its row", run.ID, moment, held)
 		}
 	}
-	if sequence, err := api.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("The frame one transaction writes.")); err != nil || sequence != 1 {
+	if sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("The frame one transaction writes.")); err != nil || sequence != 1 {
 		t.Fatalf("append a frame of run %s: sequence %d, %v", run.ID, sequence, err)
 	}
 
@@ -200,14 +201,14 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 			insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, 'TEST', 'What did the older pod record?', now() + make_interval(secs => $1))
 			returning id::text
-		`, api.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
+		`, apiMoveGoing.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
 			t.Fatalf("record a run as a pod of the release before: %v", err)
 		}
 		return id
 	}
 	failedOlder := older()
 	if _, stood := failedByProbe(t, database, "going_events", "before", func() error {
-		_, err := api.AppendGoingEventForTest(ctx, pool, failedOlder, going.Text("A frame of the older pod's run."))
+		_, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, failedOlder, going.Text("A frame of the older pod's run."))
 		return err
 	}); !stood["node"] || !stood["frame"] {
 		t.Errorf("the frame of the older pod's run %s failed before its row stood with %v: the node and the value come first", failedOlder, stood)
@@ -219,7 +220,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 	var sequence int
 	err = heldOpen(t, database, "going_events", func() error {
 		var err error
-		sequence, err = api.AppendGoingEventForTest(ctx, pool, heldOlder, going.Text("A frame held open."))
+		sequence, err = apiMoveGoing.AppendGoingEventForTest(ctx, pool, heldOlder, going.Text("A frame held open."))
 		return err
 	}, func() {
 		second, err := pool.Acquire(ctx)
@@ -255,7 +256,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 		return counts
 	}
 	before := count(pool)
-	var recorded api.GoingRequestForTest
+	var recorded apiMoveGoing.GoingRequestForTest
 	err = heldOpen(t, database, "going_requests", func() error {
 		var err error
 		recorded, err = record("Which run is held open?")
@@ -291,12 +292,12 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *api.ServerFo
 	secondDone := make(chan error, 1)
 	err = heldOpen(t, database, "going_events", func() error {
 		var err error
-		first, err = api.AppendGoingEventForTest(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
+		first, err = apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
 		return err
 	}, func() {
 		go func() {
 			var err error
-			second, err = api.AppendGoingEventForTest(ctx, database.Pool, run.ID, going.Text("The second writer's frame."))
+			second, err = apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, going.Text("The second writer's frame."))
 			secondDone <- err
 		}()
 		apitest.WaitUntil(t, "the second writer waiting on the run's interaction row while the first held it", func() bool {

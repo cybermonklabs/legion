@@ -26,34 +26,35 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
-	judged    []int
-	reads     map[string]string
-	statuses  map[string]int
-	yes       map[string]bool
-	written   []string
-	pieces    int
-	frames    []shownFrame
-	inputs    []string
-	step      int
-	drawn     []going.RunBlock
-	nouls     map[string]float64
-	picks     map[string]string
-	denied    string
-	sure      float64
-	asked     map[string]agentloop.Question
-	faults    []error
-	steps     map[int]string
-	outside   map[string]string
-	unread    map[string]error
-	went      []OutsideRead
-	systems   []string
-	records   []string
-	states    []string
-	refused   map[string]string
-	stated    []string
-	inTurn    map[string][]string
-	lists     []func(path string) (string, bool)
-	eachReads [][]string
+	judged     []int
+	reads      map[string]string
+	statuses   map[string]int
+	yes        map[string]bool
+	written    []string
+	pieces     int
+	frames     []shownFrame
+	inputs     []string
+	step       int
+	drawn      []going.RunBlock
+	nouls      map[string]float64
+	picks      map[string]string
+	denied     string
+	sure       float64
+	asked      map[string]agentloop.Question
+	faults     []error
+	steps      map[int]string
+	outside    map[string]string
+	unread     map[string]error
+	went       []OutsideRead
+	systems    []string
+	records    []string
+	states     []string
+	refused    map[string]string
+	stated     []string
+	statedSure float64
+	inTurn     map[string][]string
+	lists      []func(path string) (string, bool)
+	eachReads  [][]string
 
 	holding     bool
 	held        []shownFrame
@@ -221,8 +222,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			var held claimState
 			_ = json.Unmarshal(state, &held)
 			index, _ := strconv.Atoi(at)
+			answer.Choice, answer.Confidence = "reports", 1
 			if index < len(held.Sentences) && slices.ContainsFunc(r.stated, func(words string) bool { return strings.Contains(held.Sentences[index], words) }) {
-				answer.Noul = 1
+				answer.Choice, answer.Confidence = plantedStates, cmp.Or(r.statedSure, 1)
 			}
 			answers[id] = answer
 			continue
@@ -478,9 +480,15 @@ func TestTheFirstLineIsTheLineTheWordsWantWithinTheBoundsOfFile(t *testing.T) {
 		line    string
 		decided bool
 	}{
-		"one new issue alone":                         {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, LineFile, true},
-		"file at its bound":                           {Reading{Writes: create, Asked: wanting(LineFile, 0.6, nil)}, LineFile, true},
-		"file under its bound":                        {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, LineDo, true},
+		"one new issue alone":  {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, LineFile, true},
+		"file at its bound":    {Reading{Writes: create, Asked: wanting(LineFile, 0.5, nil)}, LineFile, true},
+		"file under its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.45, nil)}, LineDo, true},
+		"file and a request or title at its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) {
+			a.Written[writtenAsks], a.Written[writtenTitle], a.Written[writtenReport] = 0.3, 0.1, 0.4
+		})}, LineDo, true},
+		"file and a request or title over its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) {
+			a.Written[writtenAsks], a.Written[writtenTitle], a.Written[writtenReport] = 0.32, 0.1, 0.4
+		})}, LineFile, true},
 		"file and a doubt of more":                    {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.More = 0.5 })}, LineDo, true},
 		"file and a change in the writes":             {Reading{Writes: change, Asked: wanting(LineFile, 0.9, nil)}, LineDo, true},
 		"file and words to find":                      {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Finds = 0.5 })}, LineSearch, true},
@@ -521,7 +529,7 @@ func TestFileIsTheSecondLineForWordsThatMayBeANewIssueButAreNotFiled(t *testing.
 		"a report of a fault":               {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, true},
 		"a title read as a request":         {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.13 })}, true},
 		"a title and a report at most 0.15": {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.1 })}, false},
-		"words that want file and are done": {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, true},
+		"words that want file and are done": {Reading{Writes: create, Asked: wanting(LineFile, 0.45, nil)}, true},
 		"words that are filed":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, false},
 		"a title that changes an item":      {Reading{Writes: change, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle] = 0.9 })}, false},
 		"a title of words to find":          {Reading{Writes: create, Asked: wanting(LineSearch, 0.6, func(a *Asked) { a.Written[writtenTitle], a.Finds = 0.9, 0.9 })}, false},

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -16,8 +19,13 @@ import (
 func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = anchor - 'block_id' where id = $1`, commentID); err != nil {
+		t.Fatalf("leave the comment with no block id: %v", err)
+	}
 
 	first, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
@@ -27,7 +35,7 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 		t.Fatalf("first backfill = %#v, want the comment updated", first)
 	}
 
-	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
@@ -59,7 +67,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
-	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	commentID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000002", "Target passage")
 
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update asks
@@ -73,7 +81,19 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	`, commentID); err != nil {
 		t.Fatalf("stale the comment anchor: %v", err)
 	}
-	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
+	const legacyID = "00000000-0000-4000-8000-000000000003"
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor, resolved)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Legacy comment', $2::jsonb, true)
+	`, legacyID, fmt.Sprintf(
+		`{"artifact_id":%q,"mark_id":"a mark the document never held","version":1,"quote":"Other passage","orphaned":false}`,
+		artifactID)); err != nil {
+		t.Fatalf("insert the legacy comment the backfill reads: %v", err)
+	}
+	if standing, err := quoteBlock(context.Background(), service, artifactID, "Other passage"); err != nil || standing == "" {
+		t.Fatalf("the legacy comment's quote resolves to %q (%v), so the row cannot show that the backfill passed its quote's block by", standing, err)
+	}
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
@@ -147,8 +167,8 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
 	}
 	backfill := result.report
-	if backfill.Comments != 1 {
-		t.Fatalf("backfill after the settlement = %#v, want the comment alone", backfill)
+	if backfill.Comments != 0 || backfill.Skipped != 1 {
+		t.Fatalf("backfill after the settlement = %#v, want no row pinned and the legacy comment skipped", backfill)
 	}
 
 	var encoded []byte
@@ -160,10 +180,13 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("decode comment anchor: %v", err)
 	}
 	if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
-		t.Fatalf("comment block_id after the settlement = %v, want %q", anchor.BlockID, wantBlockID)
+		t.Fatalf("comment block_id after the settlement = %v, want %q, the block of its mark that the settlement's refresh pinned", anchor.BlockID, wantBlockID)
 	}
 	if anchor.Orphaned {
 		t.Fatalf("comment anchor stayed orphaned, so the settlement never refreshed it")
+	}
+	if block := anchorBlockID(t, service, "comments", legacyID); block != "" {
+		t.Fatalf("the legacy comment names the block %q, want none: its mark is gone, so the backfill pins it nowhere", block)
 	}
 }
 
@@ -215,16 +238,127 @@ func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Own
 	})
 }
 
-func TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned(t *testing.T) {
+func anchorBlockID(t *testing.T, service *Service, table, id string) string {
+	t.Helper()
+	var block *string
+	if err := service.store.Pool.QueryRow(context.Background(),
+		"select anchor->>'block_id' from "+table+" where id = $1", id).Scan(&block); err != nil {
+		t.Fatalf("read the block id of the %s row %s: %v", table, id, err)
+	}
+	if block == nil {
+		return ""
+	}
+	return *block
+}
+
+func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "One.\n\nTwo.\n")
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
+	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = anchor - 'block_id' where id = $1`, commentID); err != nil {
+		t.Fatalf("leave the comment with no block id: %v", err)
+	}
 
-	blockID, err := service.BlockForQuote(context.Background(), artifactID, "One. Two.")
+	browserReplaceText(t, service, artifactID, "Introduction, revised.\n\nTarget passage.\n\nOther passage.\n",
+		model.Actor{Kind: "user", ID: "alice"})
+	settleCurrentGeneration(t, service, artifactID)
+	if stored := loadAnchor(t, service, "comments", commentID); !stored.Orphaned {
+		t.Fatal("the comment is not orphaned before the backfill, so this is no orphan's row")
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Fatalf("the comment names the block %q before the backfill, so the backfill would pass it by", block)
+	}
+
+	report, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
-		t.Fatalf("resolve cross-block quote: %v", err)
+		t.Fatalf("backfill anchor blocks: %v", err)
 	}
-	if blockID != "" {
-		t.Fatalf("cross-block quote block_id = %q, want empty", blockID)
+	if report.Comments != 0 || report.Skipped != 1 {
+		t.Errorf("the backfill reports %#v, want no row pinned and the orphan skipped", report)
 	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Errorf("the backfill pinned the orphaned comment to %q, want it left with no block", block)
+	}
+}
+
+func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nAlpha beta.\n")
+	commentID := insertAnchoredComment(t, service, artifactID, "beta")
+	held := blockIDOfText(t, liveTree(t, service, artifactID), "Alpha beta.")
+
+	editLiveTree(t, service, artifactID, splitKeepingOneBlockID("beta"))
+	tree := liveTree(t, service, artifactID)
+	if holders := blockIDHolders(tree, held); holders != 2 {
+		t.Fatalf("%d blocks hold %q after the peer's split, want the two halves a merged edit leaves", holders, held)
+	}
+
+	report, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill anchor blocks over the repeat: %v", err)
+	}
+	if report.Comments != 0 || report.Skipped != 1 {
+		t.Errorf("the backfill over the repeat reports %#v, want the one row skipped and none pinned", report)
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Errorf("the backfill pinned the row to %q while both halves held %q, want it left unpinned", block, held)
+	}
+
+	settleCurrentGeneration(t, service, artifactID)
+	repaired := blockIDOfText(t, liveTree(t, service, artifactID), "beta.")
+	if repaired == held {
+		t.Fatalf("the settlement left the second half under %q, want the repair to give it an id of its own", held)
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != repaired {
+		t.Errorf("after the repair the row names the block %q, want the second half's new id %q", block, repaired)
+	}
+
+	second, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill anchor blocks after the repair: %v", err)
+	}
+	if second.Comments != 0 || second.Skipped != 0 {
+		t.Errorf("the backfill after the repair reports %#v, want it to pass the pinned row by", second)
+	}
+}
+
+func splitKeepingOneBlockID(word string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for index, child := range tree.Children {
+			cut := -1
+			for run, node := range child.Children {
+				if node.Type == "text" && strings.Contains(node.Text, word) {
+					cut = run
+					break
+				}
+			}
+			if cut <= 0 {
+				continue
+			}
+			first := &pmdoc.Node{Type: child.Type, Attrs: child.Attrs, Children: child.Children[:cut]}
+			second := &pmdoc.Node{Type: child.Type, Attrs: child.Attrs, Children: child.Children[cut:]}
+			if last := first.Children[len(first.Children)-1]; last.Type == "text" {
+				last.Text = strings.TrimRight(last.Text, " ")
+			}
+			tree.Children = slices.Concat(tree.Children[:index], []*pmdoc.Node{first, second}, tree.Children[index+1:])
+			return tree
+		}
+		return tree
+	}
+}
+
+func blockIDHolders(tree *pmdoc.Node, id string) int {
+	holders := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.ID() == id {
+			holders++
+		}
+		return true
+	})
+	return holders
 }

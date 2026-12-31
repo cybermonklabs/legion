@@ -118,8 +118,8 @@ func TestAToldDecisionThatMovedKeepsWhoHoldsItThere(t *testing.T) {
 	}
 }
 
-// The root's catch-up names a decision on the root and one on a child. Each comes back once nobody read
-// it only where the daemon forgot it for this catch-up, whatever tree the child is in by then.
+// What a catch-up named comes back once nobody read it only where the daemon forgot it for this catch-up,
+// whatever tree a child is in by then.
 func TestAnUnreadCatchUpGivesBackWhatWasForgottenForIt(t *testing.T) {
 	t.Parallel()
 	const child = "INFRA-13"
@@ -173,6 +173,44 @@ func TestAnUnreadCatchUpGivesBackWhatWasForgottenForIt(t *testing.T) {
 			})
 		}
 	}
+	request := func(c *publishedCatchUp) record.KeptDecisions {
+		return record.KeptDecisions{Decisions: []record.DecisionMark{c.review.Mark()}}
+	}
+	for name, tc := range map[string]struct {
+		beforeItsSettlement func(*publishedCatchUp)
+		owed                func(c *publishedCatchUp, reason string)
+	}{
+		"another message told the request": {func(c *publishedCatchUp) { c.anotherMessageTells(request(c)) },
+			func(c *publishedCatchUp, reason string) { c.owes(reason, c.approval, c.answer) }},
+		"another message told the request, and a later request ended the approval that replaced it": {func(c *publishedCatchUp) {
+			c.anotherMessageTells(request(c))
+			c.approve(9)
+			c.requestsChanges(10)
+		}, func(c *publishedCatchUp, reason string) { c.owes(reason, record.KeptApproval{}, c.answer) }},
+		"another message told all of it": {func(c *publishedCatchUp) { c.anotherMessageTells(*c.notice.CatchUp.Kept) },
+			func(c *publishedCatchUp, _ string) { c.owesNothing() }},
+	} {
+		for _, reason := range keptUnreadReasons {
+			t.Run(name+" before its settlement, then "+reason, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				c.told()
+				tc.beforeItsSettlement(c)
+				c.settled()
+				c.ends(reason)
+				tc.owed(c, reason)
+				c.endsAgain(reason)
+			})
+		}
+	}
+}
+
+func (c *publishedCatchUp) anotherMessageTells(kept record.KeptDecisions) {
+	c.t.Helper()
+	c.write("forget what another message told", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := c.runner.records.ForgetKeptDecisions(ctx, tx, "INFRA-12", kept, c.row.ID)
+		return err
+	})
 }
 
 func TestAnUnreadCatchUpGivesBackEverythingHoweverItWasSettled(t *testing.T) {
@@ -295,6 +333,18 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced
 			func(c *publishedCatchUp) map[string]record.ParkedDecision {
 				return map[string]record.ParkedDecision{c.answer.Ref: c.answer}
 			}, false, false},
+		"a newer approval replaced the request for changes, and the next change began": {func(c *publishedCatchUp) {
+			c.approve(9)
+			c.generation()
+		}, func(c *publishedCatchUp) map[string]record.ParkedDecision {
+			return map[string]record.ParkedDecision{c.answer.Ref: c.answer}
+		}, false, false},
+		"a later request ended the approval that replaced the request for changes": {func(c *publishedCatchUp) {
+			c.approve(9)
+			c.requestsChanges(10)
+		}, func(c *publishedCatchUp) map[string]record.ParkedDecision {
+			return map[string]record.ParkedDecision{c.answer.Ref: c.answer, c.review.Ref: c.review}
+		}, false, false},
 		"a new admission found no gate for the approval's step": {func(c *publishedCatchUp) {
 			c.losesItsGates()
 			c.readmit()
@@ -372,6 +422,12 @@ func (c *publishedCatchUp) tellsWhatIsOwedAgain() {
 
 func (c *publishedCatchUp) endsOnceMore(reason string) {
 	c.t.Helper()
+	c.endsAgain(reason)
+	c.warnedOnceThatNothingWasRecorded()
+}
+
+func (c *publishedCatchUp) endsAgain(reason string) {
+	c.t.Helper()
 	owed := func() (owed []string) {
 		for _, decision := range keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12") {
 			owed = append(owed, fmt.Sprintf("%s at %s, claimed by row %d, held by %+v", decision.Ref, decision.At.UTC(), decision.ClaimedBy, decision.HeldBy))
@@ -383,12 +439,11 @@ func (c *publishedCatchUp) endsOnceMore(reason string) {
 	}
 	before := owed()
 	again := c.storedEnd(reason, c.sent.key)
-	again.id = "a-second-stored-notice-of-a-catch-up"
+	again.id = fmt.Sprintf("a-stored-notice-of-a-catch-up-after-%d", len(c.processed()))
 	c.acknowledged(c.publish(again))
 	if after := owed(); !slices.Equal(after, before) {
-		c.t.Errorf("once the catch-up ended a second time the root owes %q, want what it owed before, %q", after, before)
+		c.t.Errorf("once the catch-up ended again the root owes %q, want what it owed before, %q", after, before)
 	}
-	c.warnedOnceThatNothingWasRecorded()
 }
 
 func (c *publishedCatchUp) settlesAsAnOlderDaemon() {
@@ -428,34 +483,79 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 }
 
 // A receipt timeout queues a copy, which goes out and settles under the key of its original, twice.
+// What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
-		t.Run(reason, func(t *testing.T) {
-			t.Parallel()
-			c := newPublishedCatchUp(t)
-			c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
-			copied := *c
-			rows := catchUpRows(t, c.pool, "INFRA-12")
-			if len(rows) != 1 || c.copiesOf(c.row.ID) != 1 {
-				t.Fatalf("UNKNOWN: the outbox holds %d catch-ups, %d of them copies, want the one copy", len(rows), c.copiesOf(c.row.ID))
-			}
-			copied.row = rows[0]
-			if _, err := c.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", copied.row.ID, c.clock); err != nil {
-				t.Fatalf("let the copy be due: %v", err)
-			}
-			for range 2 {
-				copied.sendsUnfinished(notify.Published{}, nil)
-				copied.leaseEnds()
-			}
-			copied.finished()
-			if owed := keptDecisions(t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
-				t.Fatalf("UNKNOWN: the root owes %+v once the copy told it, want nothing", owed)
-			}
-			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.review)
-		})
+	for name, tc := range map[string]struct {
+		beforeTheCopy func(*publishedCatchUp) (answer record.ParkedDecision, untold int)
+		afterTheCopy  func(*publishedCatchUp)
+	}{
+		"it forgot all": {},
+		"it forgot a part": {beforeTheCopy: func(c *publishedCatchUp) (record.ParkedDecision, int) {
+			newer := c.newerAnswer()
+			c.keeps(newer)
+			return newer, 1
+		}},
+		"a later catch-up told a later answer before the end": {afterTheCopy: func(c *publishedCatchUp) {
+			later := c.answer
+			later.Ref, later.At = "dispatch://INFRA-12/ask/ask-2", c.answer.At.Add(2*time.Hour)
+			c.keeps(later)
+			c.tellsWhatIsOwedAgain()
+		}},
+	} {
+		for _, reason := range keptUnreadReasons {
+			t.Run(name+", then "+reason, func(t *testing.T) {
+				t.Parallel()
+				whatACopyForgotComesBack(t, reason, tc.beforeTheCopy, tc.afterTheCopy)
+			})
+		}
 	}
+}
+
+func (c *publishedCatchUp) keeps(decision record.ParkedDecision) {
+	c.t.Helper()
+	c.write("keep an answer", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.records.AddParkedDecision(ctx, tx, decision)
+	})
+}
+
+func whatACopyForgotComesBack(t *testing.T, reason string, beforeTheCopy func(*publishedCatchUp) (record.ParkedDecision, int), afterTheCopy func(*publishedCatchUp)) {
+	t.Helper()
+	c := newPublishedCatchUp(t)
+	c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
+	copied := *c
+	rows := catchUpRows(t, c.pool, "INFRA-12")
+	if len(rows) != 1 || c.copiesOf(c.row.ID) != 1 {
+		t.Fatalf("UNKNOWN: the outbox holds %d catch-ups, %d of them copies, want the one copy", len(rows), c.copiesOf(c.row.ID))
+	}
+	copied.row = rows[0]
+	if _, err := c.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", copied.row.ID, c.clock); err != nil {
+		t.Fatalf("let the copy be due: %v", err)
+	}
+	answer, untold := c.answer, 0
+	if beforeTheCopy != nil {
+		answer, untold = beforeTheCopy(c)
+	}
+	for range 2 {
+		copied.sendsUnfinished(notify.Published{}, nil)
+		copied.leaseEnds()
+	}
+	copied.finished()
+	if owed := keptDecisions(t, c.pool, c.runner.records, "INFRA-12"); len(owed) != untold {
+		t.Fatalf("UNKNOWN: the root owes %+v once the copy told it, want %d decisions", owed, untold)
+	}
+	if afterTheCopy != nil {
+		afterTheCopy(c)
+	}
+	c.ends(reason)
+	c.owes(reason, c.approval, answer, c.review)
+	c.endsAgain(reason)
+	c.tellsWhatIsOwedAgain()
+	c.restarts()
+	c.endsAgain(reason)
+	c.rollsBackAndForward()
+	c.endsAgain(reason)
+	c.owesNothing()
 }
 
 func (c *publishedCatchUp) leaseEnds() {

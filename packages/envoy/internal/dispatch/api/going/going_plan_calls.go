@@ -1,0 +1,208 @@
+package going
+
+import (
+	"context"
+
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func goingCallEffect(effect *goingplan.Effect) bool {
+	return effect != nil && (effect.Kind == "call" || effect.Kind == "made")
+}
+
+func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
+	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
+	effect := l.Effect
+	if l.Reversal != nil {
+		return *l.Reversal, true, nil
+	}
+	if effect.Undo == nil {
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: goingSentNotUndoneWords})
+		}
+		if len(line.Fields) == 0 {
+			line.Fields = append(line.Fields, goingplan.UndoField{Message: goingSentNotUndoneWords})
+		}
+		return line, true, s.keepCallReversal(ctx, id, model.CanonicalLogin(person.ID), signIn, l, line)
+	}
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
+	if err != nil {
+		return line, false, err
+	}
+	read, err := goingplan.ReadUndo(ctx, reader.Lookups, effect)
+	var hidden goingplan.Refusal
+	switch {
+	case errors.As(err, &hidden):
+		return line, false, nil
+	case err != nil:
+		return line, false, err
+	}
+	login := model.CanonicalLogin(person.ID)
+	if !read.Stands {
+		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
+		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+	}
+	undo, err := json.Marshal(effect.Undo.Body)
+	if effect.Undo.Body == nil {
+		undo = nil
+	}
+	if err != nil {
+		return line, false, err
+	}
+	call := goingplan.Call{Method: effect.Undo.Method, Path: effect.Undo.Path, Body: undo}
+	post := ""
+	if operation, values, err := s.GoingAPI.Resolve(*effect.Undo); err == nil {
+		post = values["id"]
+		call.Keyed = operation.Keyed
+		if operation.Since.Match {
+			_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+			if checked, err := goingapi.Path(pattern, values); err != nil || checked != effect.Read {
+				return line, false, fmt.Errorf("the Undo of row %d takes If-Match from %s, a read the row did not check", l.Row, operation.Since.Read)
+			}
+			call.IfMatch = read.Tag
+		}
+	}
+	sent, err := goingMentionsSent(ctx, s.Deps.Store.Pool, id, post)
+	if err != nil {
+		return line, false, err
+	}
+	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+		return line, false, err
+	}
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
+	if err != nil {
+		return line, false, err
+	}
+	switch {
+	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted, code == apicode.AnswerNotKept:
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, undoneGoingField(field))
+		}
+	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight:
+		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
+	case call.IfMatch != "" && code == apicode.PreconditionFailed:
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+		}
+	case goingUndoRefusalPasses(answer.Status, code):
+		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+	case passes:
+		return s.refusedGoingCall(ctx, id, login, signIn, reader, l, line, answer)
+	default:
+		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: lasting})
+		}
+	}
+	for i := range line.Fields {
+		if sent && line.Fields[i].OK {
+			line.Fields[i].Message = goingMentionsStaySentWords
+		}
+	}
+	left, err := s.goingCallLeft(ctx, id, effect, line)
+	if err != nil {
+		return line, false, err
+	}
+	line.Fields = append(line.Fields, left...)
+	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+}
+
+func (s *Server) refusedGoingCall(ctx context.Context, id, login string, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
+	read, err := goingplan.ReadUndo(ctx, reader.Lookups, l.Effect)
+	var hidden goingplan.Refusal
+	switch {
+	case errors.As(err, &hidden):
+		return line, false, nil
+	case err != nil:
+		return line, false, err
+	case !read.Stands:
+		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
+		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+	}
+	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+	for _, field := range l.Effect.Fields {
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: refused})
+	}
+	return line, true, nil
+}
+
+func keptGoingCallFields(effect *goingplan.Effect, record map[string]json.RawMessage) []goingplan.UndoField {
+	kept := keptGoingField("", nil)
+	var suggestion struct {
+		Accepted *bool `json:"accepted"`
+	}
+	if slices.Contains(effect.Compare, "suggestion") && json.Unmarshal(record["suggestion"], &suggestion) == nil && suggestion.Accepted != nil {
+		kept.Message = goingSuggestionRejectedWords
+		if *suggestion.Accepted {
+			kept.Message = goingSuggestionAcceptedWords
+		}
+		var writer goingplan.UndoWriter
+		if json.Unmarshal(record["resolved_by"], &writer) == nil && writer.ID != "" {
+			kept.By = &writer
+		}
+	}
+	fields := make([]goingplan.UndoField, 0, len(effect.Fields))
+	for _, field := range effect.Fields {
+		kept.Field = field
+		fields = append(fields, kept)
+	}
+	return fields
+}
+
+func (s *Server) keepCallReversal(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	state, err := goingrun.LockOwned(ctx, tx, id, login)
+	if err != nil {
+		return err
+	}
+	if !goingrun.Ended(state) {
+		return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
+	}
+	reason := keptGoingReason(line)
+	if strings.HasPrefix(reason, core.GoingKeptRefusedWords) {
+		reason = core.GoingKeptRefusedWords
+	}
+	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
+		return err
+	}
+	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+const (
+	goingMentionsStaySentWords   = "reversed; the mentions it sent stay sent"
+	goingSuggestionAcceptedWords = "kept; the suggestion was accepted since"
+	goingSuggestionRejectedWords = "kept; the suggestion was rejected since"
+)
+
+func goingMentionsSent(ctx context.Context, q core.Queryer, run, post string) (bool, error) {
+	if uuid.Validate(post) != nil {
+		return false, nil
+	}
+	var sent bool
+	err := q.QueryRow(ctx, `select exists (select from delivery_intents d join events e on e.id = d.event_id
+		where d.post_kind in ('comment', 'message') and d.post_id = $1::uuid and d.reason = $2
+		and e.actor->'act'->>'run' = $3)`, post, model.IntentReasonMention, run).Scan(&sent)
+	return sent, err
+}

@@ -245,6 +245,19 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
+	unread := []struct{ table, triggers string }{
+		{"issues", "issues_embeddings_enqueue search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"artifacts", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
+		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+	}
+	turn := func(way string) {
+		for _, on := range unread {
+			for _, trigger := range strings.Fields(on.triggers) {
+				SeedExec(t, database, way+" "+trigger, "alter table "+on.table+" "+way+" trigger "+trigger)
+			}
+		}
+	}
+	turn("disable")
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
 		{"the projects", `insert into projects (key, name, default_assignee)
@@ -265,6 +278,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
+	turn("enable")
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 

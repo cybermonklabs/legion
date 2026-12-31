@@ -66,7 +66,7 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			parts = append(parts, outcome.Proposal.Summary)
 			continue
 		}
-		change, said, err := fillOperation(ctx, source, catalogue, operation, request)
+		made, said, err := fillOperations(ctx, source, catalogue, operation, request)
 		var asked askError
 		if errors.As(err, &asked) {
 			left = append(left, leftOut{what: lowered(rowHead(catalogue, operation)), question: asked.question})
@@ -75,7 +75,7 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		if err != nil {
 			return Outcome{}, err
 		}
-		changes = append(changes, change)
+		changes = append(changes, made...)
 		parts = append(parts, said)
 	}
 	if len(changes) == 0 && len(left) != 0 {

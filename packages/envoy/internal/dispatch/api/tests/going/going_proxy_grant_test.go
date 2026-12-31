@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 // TestARunAskedLongAgoStillActsBehindTheProxy works a run asked an hour ago whose grant is the
@@ -20,7 +22,7 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 	api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles(`{"issues":[{"title":"Test the navigation beacon"}]}`)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
 	run := apitest.RunIDOf(path)
 	pool := api.ServerDepsForTest(w.Server).Store.Pool
 	if _, err := pool.Exec(t.Context(), `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null

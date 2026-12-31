@@ -42,6 +42,9 @@ const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_PROBE_TIMEOUT_MS = 1_000
 
+const TURN_END_MS = 1_000
+const TURN_END_HOLD_MS = 50
+
 const MOD_EVENT_BUFFER = 2_048
 
 const MOD_HOST = new URL(MOD_URL_BASE).host
@@ -293,6 +296,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   let instance: string | undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
+  let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
   const isConnected = (): boolean =>
@@ -316,6 +320,15 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     held.delete(poll)
     clearTimeout(poll.timer)
     poll.answer(queued.splice(0, queued.length))
+  }
+
+  const turnEnded = (): void => {
+    turnEndedAt = Date.now()
+    for (const poll of held) {
+      clearTimeout(poll.timer)
+      poll.answer([])
+    }
+    held.clear()
   }
 
   const answerJson = (response: ServerResponse, status: number, body: unknown): void => {
@@ -397,6 +410,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       }
       for (const event of events) {
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
+        if (event.kind === "turn-complete") turnEnded()
         stream.push(event)
       }
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
@@ -426,12 +440,16 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       } satisfies ModRequestsBody)
       return
     }
+    const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
       answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
-      timer: setTimeout(() => {
-        held.delete(poll)
-        answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
-      }, holdMs),
+      timer: setTimeout(
+        () => {
+          held.delete(poll)
+          answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
+        },
+        afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
+      ),
     }
     poll.timer.unref()
     held.add(poll)
