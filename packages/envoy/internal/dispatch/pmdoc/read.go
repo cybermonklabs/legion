@@ -51,16 +51,41 @@ type inexactNodes struct {
 	nodes map[*Node]bool
 }
 
-func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	inexact := &inexactNodes{}
-	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-		return readUnsharedText(text, copyAttrs, inexact)
+func (i *inexactNodes) count() int {
+	if i == nil {
+		return 0
 	}
-	valid, err := readValidatedDocument(frag, readText, true, inexact)
+	return i.found
+}
+
+func (i *inexactNodes) note(inexact bool) {
+	if i != nil && inexact {
+		i.found++
+	}
+}
+
+func (i *inexactNodes) nameSince(before int, node *Node) {
+	if i.count() == before {
+		return
+	}
+	if i.nodes == nil {
+		i.nodes = make(map[*Node]bool)
+	}
+	i.nodes[node] = true
+}
+
+func (i *inexactNodes) noteText(before, nodes []*Node) {
+	i.note(len(nodes) == 0 || len(before) > 0 && before[len(before)-1].Type == "text")
+}
+
+func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
+	texts := newUnsharedTexts()
+	texts.inexact = &inexactNodes{}
+	valid, err := readValidatedDocument(frag, texts.read, true, texts.inexact)
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	valid.inexact = inexact
+	valid.inexact = texts.inexact
 	return valid, nil
 }
 
@@ -68,21 +93,13 @@ func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, e
 	if txn == nil {
 		return nil, fmt.Errorf("%w: ReadInTransaction requires transaction", ErrSchema)
 	}
-	return readDocument(frag, readTextInTransaction, true)
+	return readDocument(frag, newStrictTexts().read, true)
 }
 
 type textReader func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 
 func readLiveText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return textNodesOfDelta(text.ToDelta(), copyAttrs)
-}
-
-func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-	delta, err := yTextDeltaInTransaction(text)
-	if err != nil {
-		return nil, err
-	}
-	return textNodesOfDelta(delta, copyAttrs)
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
@@ -125,18 +142,14 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 			if err != nil {
 				return nil, err
 			}
-			if inexact != nil && n.Type == "text" {
-				inexact.found++
-			}
+			inexact.note(n.Type == "text")
 			out = append(out, n)
 		case *crdt.YXmlText:
 			nodes, err := readText(c, copyAttrs)
 			if err != nil {
 				return nil, err
 			}
-			if inexact != nil && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
-				inexact.found++
-			}
+			inexact.noteText(out, nodes)
 			out = append(out, nodes...)
 		default:
 			return nil, fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
@@ -149,30 +162,32 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	foundBefore := 0
-	if inexact != nil {
-		foundBefore = inexact.found
-	}
-	served := active.Load()
-	if typ, typed := served.types[e.NodeName]; typed {
-		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
-		if inexact != nil && !equalYElementAttrs(e.GetAttributeValues(), n) {
-			inexact.found++
-		}
-	}
+	before := inexact.count()
+	n := readElementNode(e.NodeName, e.GetAttributeValues(), copyAttrs, inexact)
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, inexact)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
-	if inexact != nil && inexact.found > foundBefore {
-		if inexact.nodes == nil {
-			inexact.nodes = make(map[*Node]bool)
-		}
-		inexact.nodes[n] = true
-	}
+	inexact.nameSince(before, n)
 	return n, nil
+}
+
+func readElementNode(name string, raw map[string]any, copyAttrs bool, inexact *inexactNodes) *Node {
+	served := active.Load()
+	typ, typed := served.types[name]
+	element := raw
+	if typed && inexact != nil {
+		element = maps.Clone(raw)
+	}
+	n := &Node{Type: name, Attrs: decodeNodeAttrs(name, raw, true, copyAttrs)}
+	if typed {
+		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
+		if inexact != nil {
+			inexact.note(!equalYElementAttrs(element, n))
+		}
+	}
+	return n
 }
 
 func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
@@ -208,69 +223,52 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
-	var out []*Node
-	current := make(crdt.Attributes)
-	var run strings.Builder
-	var runAttrs crdt.Attributes
-	attrsDirty := false
+type unsharedTexts struct {
+	walk      liveWalk
+	inexact   *inexactNodes
+	out       []*Node
+	node      *Node
+	run       strings.Builder
+	copyAttrs bool
+}
 
-	flush := func() error {
-		if run.Len() == 0 {
-			return nil
-		}
-		n, err := deltaTextNode(run.String(), runAttrs, copyAttrs)
-		if err != nil {
-			return err
-		}
-		out = append(out, n)
-		run.Reset()
-		runAttrs = nil
-		return nil
-	}
+func newUnsharedTexts() *unsharedTexts {
+	r := &unsharedTexts{}
+	r.walk.openTextNode = r.open
+	r.walk.textChunk = r.chunk
+	r.walk.closeTextNode = r.close
+	return r
+}
 
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
-		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			switch {
-			case run.Len() == 0:
-				runAttrs = cloneYAttributes(current)
-			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
-				if err := flush(); err != nil {
-					return nil, err
-				}
-				runAttrs = cloneYAttributes(current)
-			}
-			attrsDirty = false
-			run.WriteString(content.Str)
-		case *crdt.ContentEmbed:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			n, err := deltaTextNode(content.Val, current, copyAttrs)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, n)
-			inexact.found++
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
-			} else {
-				current[content.Key] = content.Val
-			}
-			attrsDirty = true
-		default:
-			inexact.found++
-		}
+func (r *unsharedTexts) read(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+	r.out, r.copyAttrs = nil, copyAttrs
+	r.run.Reset()
+	if r.inexact != nil {
+		r.walk.strictRefused = false
 	}
-	if err := flush(); err != nil {
+	if err := r.walk.text(text); err != nil {
 		return nil, err
 	}
-	return out, nil
+	r.inexact.note(r.walk.strictRefused)
+	return r.out, nil
+}
+
+func (r *unsharedTexts) open(_ int, attrs crdt.Attributes) error {
+	var err error
+	r.node, err = deltaTextNode("", attrs, r.copyAttrs)
+	return err
+}
+
+func (r *unsharedTexts) chunk(chunk string) error {
+	r.run.WriteString(chunk)
+	return nil
+}
+
+func (r *unsharedTexts) close(int, int) error {
+	r.node.Text = r.run.String()
+	r.run.Reset()
+	r.out = append(r.out, r.node)
+	return nil
 }
 
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {

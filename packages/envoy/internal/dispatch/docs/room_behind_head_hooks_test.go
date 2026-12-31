@@ -298,7 +298,7 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 // its run stands in flight on the room's cursor until the commit has answered and its state is
 // held until the run is marked (appendRoomTx). A write that read the cursor and the head there
 // without waiting would read a healthy room as one another process left behind, and fork from
-// the stored document rather than from the room (forkLive). The store of a room still writing
+// the stored document rather than from the room (readFork). The store of a room still writing
 // holds less than that room - what its persistence worker has not appended yet - and takes what
 // it does hold in the order the room's update observers fired, not the order the room applied
 // them (consumeUpdateClass), so a write that forks it can read a state the document never held:
@@ -338,11 +338,11 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			}
 			write := joinedLiveWrite(ctx, artifactID)
 			cold = write.cold
-			tree, err := treeOf(write.fork)
+			valid, err := service.readWriteState(ctx, write)
 			if err != nil {
 				return err
 			}
-			forked, err = documentMarkdown(tree)
+			forked, err = documentMarkdownValid(valid)
 			return err
 		})
 	}()

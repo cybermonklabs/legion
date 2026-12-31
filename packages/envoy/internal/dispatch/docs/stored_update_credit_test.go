@@ -398,7 +398,7 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	_, typed := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
 	typedApplied := make(chan error, 1)
 	var proceedTyped chan struct{}
-	service.afterForkRead = onFirst(artifactID, func() {
+	onFirstSpeculation(t, service, func() {
 		go func() { typedApplied <- crdt.ApplyUpdateV1(room, typed, "peer") }()
 		proceedTyped = <-typedHeld
 	})
@@ -635,10 +635,6 @@ func underAnAgentWrite(t *testing.T, race agentWriteRace) (*Service, string, mod
 	return service, artifactID, raceAnAgentWrite(t, service, gated, artifactID, race)
 }
 
-// raceAnAgentWrite runs race in artifactID's room: bob, alone connected, applies race.update after
-// the agent's fork read (afterForkRead), and race.write commits and publishes. The room's own
-// append of bob's update is held (gatedAppends), so the update is still unstored once the write
-// has finished, and the write's shadow is still the room's. It answers bob.
 func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artifactID string, race agentWriteRace) model.Actor {
 	t.Helper()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -646,7 +642,7 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	room := service.srv.GetDoc(artifactID)
 	update := race.update(t, room)
 	gated.hold()
-	service.afterForkRead = onFirst(artifactID, func() {
+	onFirstSpeculation(t, service, func() {
 		if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 			t.Errorf("apply bob's update to the room: %v", err)
 		}
@@ -654,7 +650,7 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	if err := race.write(service, artifactID); err != nil {
 		t.Fatalf("the agent's write: %v", err)
 	}
-	service.afterForkRead = nil
+	service.afterFirstSpeculation.Store(nil)
 	return bob
 }
 

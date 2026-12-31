@@ -54,6 +54,35 @@ var renderedMarkTypes = map[string]bool{
 	"link": true, "strong": true, "emphasis": true, "strike_through": true, "inlineCode": true,
 }
 
+// CarriesAMarkTwice reports whether a text under node carries one rendered mark type twice, as two
+// clients that format it at once leave it. A write of such a text may store the type once, so the
+// document then holds another tree than the one written.
+func CarriesAMarkTwice(node *Node) bool {
+	twice := false
+	Walk(node, func(child *Node) bool {
+		twice = twice || rendersAMarkTwice(child.Marks)
+		return !twice
+	})
+	return twice
+}
+
+func rendersAMarkTwice(marks []Mark) bool {
+	if len(marks) < 2 {
+		return false
+	}
+	seen := make([]string, 0, len(renderedMarkTypes))
+	for _, mark := range marks {
+		if !renderedMarkTypes[mark.Type] {
+			continue
+		}
+		if slices.Contains(seen, mark.Type) {
+			return true
+		}
+		seen = append(seen, mark.Type)
+	}
+	return false
+}
+
 func sameWrittenMarks(left, right []Mark) bool {
 	if len(left) != len(right) {
 		return false

@@ -78,18 +78,17 @@ func requireNoneOfBob(t *testing.T, service *Service, artifactID string, alice, 
 	}
 }
 
-// An edit a browser commits after a write's fork read, before that read's drain delivers what the
-// room committed (OnReadPointDrainForTest), is past the read's commit position: the write's named
-// version holds none of it and names its author neither among its authors, nor as its editor, nor
-// on its edit notice, although the edit's update observer credits it before the version takes the
-// authors it lists.
 func TestAnEditCommittedAfterAWritesForkReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
-	landed := landOnReadDrain(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	var landed atomic.Bool
+	onFirstSpeculation(t, service, func() {
+		landed.Store(true)
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	})
 	agentWriteVersion(t, service, artifactID)
-	if !landed() {
-		t.Fatal("the write's fork read never reached its drain")
+	if !landed.Load() {
+		t.Fatal("the write's first operation never took its read point")
 	}
 	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice and the agent.\n\nSecond.\n")
 }

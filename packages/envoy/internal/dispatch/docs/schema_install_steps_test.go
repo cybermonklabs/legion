@@ -232,16 +232,12 @@ func editAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, re
 	return readWriteRecord(t, service, id)
 }
 
-func gainCheckMarks(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-	fragment := doc.GetXmlFragment(fragmentName)
-	want, err := pmdoc.Read(fragment)
-	if err != nil {
-		return err
-	}
-	attributes := blockByID(want, "c-first").Attrs.Block
-	attributes["subject"], attributes["program"] = "production", "dispatch"
-	transact(func(txn *crdt.Transaction) { err = pmdoc.Update(txn, fragment, want) })
-	return err
+func gainCheckMarks(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+	return rewriteInTransaction(txn, func(want *pmdoc.Node) bool {
+		attributes := blockByID(want, "c-first").Attrs.Block
+		attributes["subject"], attributes["program"] = "production", "dispatch"
+		return true
+	})
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).

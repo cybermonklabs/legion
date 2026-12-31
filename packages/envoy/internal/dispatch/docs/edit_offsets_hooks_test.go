@@ -52,13 +52,13 @@ func TestAnEditKeepsTheOffsetsOfAWholeRender(t *testing.T) {
 					if write.cold == opened {
 						t.Errorf("the write forked the stored document: %t, want %t", write.cold, !opened)
 					}
-					fresh, err := treeOf(write.fork)
+					fresh, err := service.readForkTree(ctx, write)
 					if err != nil {
-						return fmt.Errorf("read the fork: %w", err)
+						return fmt.Errorf("read what the write holds: %w", err)
 					}
-					markdown, offsets, err := documentMarkdownWithOffsets(fresh)
+					markdown, offsets, err := documentMarkdownWithOffsets(fresh.Node())
 					if err != nil {
-						return fmt.Errorf("render the fork: %w", err)
+						return fmt.Errorf("render what the write holds: %w", err)
 					}
 					captured, _, err := service.captureLiveTextAndAuthors(ctx, artifactID, nil)
 					if err != nil {

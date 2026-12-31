@@ -125,7 +125,7 @@ func (r *flowRun) eventBoundary() *int {
 func (r *flowRun) project(markID string, record MarkRecord, path marginPath) error {
 	return r.operation("ProjectMark", func() (any, error) {
 		var kept *pmdoc.Node
-		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil && write.renderingStored {
+		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil && write.rendered != nil {
 			kept = write.rendered.Tree
 		}
 		err := r.side.write(r.ctx, r.side.service, r.ids.artifact, markID, record, flowActor)

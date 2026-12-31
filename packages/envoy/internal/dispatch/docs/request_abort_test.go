@@ -409,13 +409,12 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		}},
 		{"a write's repeat of an operation from the stored history", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
-				_, err := service.rebuildFork(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}, nil)
-				return err
+				return service.foldPrivate(joined, &liveOperation{write: &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}})
 			})
 		}},
 		{"a write's repeat of an operation after its room went", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
-				_, err := service.forkFromTransaction(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+				_, err := service.writeStoredState(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
 				return err
 			})
 		}},

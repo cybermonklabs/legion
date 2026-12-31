@@ -43,6 +43,14 @@ func BenchmarkWriteFork(b *testing.B) {
 				}
 			}
 		})
+		b.Run(name+"/speculate", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := live.Speculate(forkWriteClient, nil, func(*crdt.Transaction) error { return nil }); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 		b.Run(name+"/lock/state", func(b *testing.B) {
 			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()

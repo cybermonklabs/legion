@@ -103,7 +103,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			history := historyCountOf(t, service, artifactID)
 			var finalCount int
 			var ledger *Ledger
-			service.beforePublish = func(write *liveWrite) { finalCount = write.fork.StructCount() }
+			service.beforePublish = func(write *liveWrite) { finalCount = write.spec.structs }
 			err = joinedWriteContext(loaded, service, func(joined context.Context) error {
 				ledger = ledgerFrom(joined)
 				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}
@@ -112,14 +112,14 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, err = op.change(func() error {
-						op.fork.Transact(func(txn *crdt.Transaction) { txn.GetMap("prior").Set(txn, "kept", true) })
+					err = op.change(joined, service, func(txn *crdt.Transaction) error {
+						txn.GetMap("prior").Set(txn, "kept", true)
 						return nil
 					})
 					if err != nil {
 						return err
 					}
-					current, err := service.readForkTree(op.fork)
+					current, err := op.readTree(joined, service)
 					if err != nil {
 						return err
 					}
@@ -141,33 +141,28 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					return err
 				}
 				write := joinedLiveWrite(joined, artifactID)
-				if !needsDecodeCapCheck(preload) {
-					t.Fatal("the sequential post-edit fork did not cross the cap, so the folded fallback was not exercised")
+				if write.private == preload {
+					t.Fatal("the edit kept its sequential copy, so the folded fallback was not exercised")
 				}
-				if write.clientID != preload.ClientID() || write.fork.ClientID() != preload.ClientID() {
+				if write.clientID != preload.ClientID() {
 					t.Fatal("the folded fallback changed the edit's authored client")
 				}
 				delta := write.updates[len(write.updates)-1]
 				if err := crdt.ApplyUpdateV1(canonical, delta, nil); err != nil {
 					return err
 				}
-				if err := refuseUndecodable(canonical); err != nil {
+				if err := refuseUndecodable(speculation{structs: canonical.StructCount()}); err != nil {
 					t.Fatalf("main's folded baseline and the identical delta were refused: %v", err)
-				}
-				if prior {
-					if kept, _ := write.fork.GetMap("prior").Get("kept"); kept != true {
-						t.Fatal("the folded fallback dropped the transaction's earlier operation")
-					}
 				}
 				if write.loss == nil || write.loss.client != preload.ClientID() {
 					t.Fatal("the folded fallback lost its inserted text's original client attribution")
 				}
 				if prior {
-					before := write.fork.StateVector()[write.clientID]
+					before := write.spec.forkVector[write.clientID]
 					if _, err := service.ApplyOps(joined, artifactID, replaceOp("Added", "Continued"), preloadedAgent, nil); err != nil {
 						return err
 					}
-					if after := write.fork.StateVector()[write.clientID]; after <= before {
+					if after := write.spec.forkVector[write.clientID]; after <= before {
 						t.Fatalf("the operation after the fallback advanced its client from clock %d to %d, want a later clock", before, after)
 					}
 					if write.clientID != preload.ClientID() || write.loss == nil || write.loss.client != preload.ClientID() {
@@ -193,7 +188,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 				t.Fatalf("the near-cap edit left history %+v, want %d appends after %+v without a rebuild", now, appends, history)
 			}
 			if finalCount != canonical.StructCount() {
-				t.Fatalf("the edit's fork holds %d structs, main's folded baseline plus identical deltas holds %d", finalCount, canonical.StructCount())
+				t.Fatalf("the edit leaves %d structs, main's folded baseline plus identical deltas holds %d", finalCount, canonical.StructCount())
 			}
 			want := preloadedText + "\nAdded paragraph.\n"
 			if prior {
@@ -201,6 +196,19 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			}
 			if got := storedMarkdown(t, database, artifactID); got != want {
 				t.Fatalf("the near-cap edit stored %q, want %q", got, want)
+			}
+			if prior {
+				stored, err := persist.LoadRoom(context.Background(), artifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := buildFork(crdt.NewClientID(), stored.Update)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept, _ := held.GetMap("prior").Get("kept"); kept != true {
+					t.Fatal("the folded fallback dropped the transaction's earlier operation")
+				}
 			}
 		})
 	}
@@ -226,14 +234,15 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := crdt.ApplyUpdateV1(op.fork, parked, nil); err != nil {
-			return err
-		}
-		if count := op.fork.StructCount(); count != maxUpdateItems-1 {
+		if count := op.doc.StructCount(); count != maxUpdateItems-1 {
 			t.Fatalf("the cap fixture holds %d structs, want %d before its parked item and internal skip", count, maxUpdateItems-1)
 		}
-		if stats := op.fork.PendingStats(); stats.Items != 1 {
-			t.Fatalf("the cap fixture parks %d items, want one", stats.Items)
+		_, op.spec, err = service.speculateOperation(op.write, op.doc, func(*crdt.Transaction) error { return nil }, parked)
+		if err != nil {
+			return err
+		}
+		if op.spec.structs != maxUpdateItems+1 {
+			t.Fatalf("the cap fixture encodes %d structs with its parked item, want %d: the item and an internal skip", op.spec.structs, maxUpdateItems+1)
 		}
 		op.updates = [][]byte{parked}
 		op.capRebuild = capRebuildNone

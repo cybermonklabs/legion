@@ -686,7 +686,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		if l.service.checkRendering != nil && !write.finished {
 			l.service.checkRendering("commit", write)
 		}
-		if shadow := write.newShadow(); shadow != nil {
+		if shadow := write.newShadow(l.service); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
@@ -1057,7 +1057,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	if l == nil {
 		return renderedTree{}
 	}
-	if write := l.liveWriteFor(artifactID); write != nil && write.renderingStored {
+	if write := l.liveWriteFor(artifactID); write != nil && write.rendered != nil {
 		return write.storedRendering()
 	}
 	return l.seeds[artifactID].rendered

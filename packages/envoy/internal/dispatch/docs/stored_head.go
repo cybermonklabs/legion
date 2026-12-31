@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -47,7 +48,7 @@ const (
 	publishedLossRoomTimeout = publishedLossTimeout / 2
 )
 
-func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
+func (s *Service) recordPublishedLoss(write *liveWrite) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
 		return
@@ -59,7 +60,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
-	lost, err := s.lostAtStoredHead(ctx, rooms, write, written)
+	lost, err := s.lostAtStoredHead(ctx, rooms, write)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
@@ -67,7 +68,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
 		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)
@@ -94,13 +95,14 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, wri
 			return lost, lossErr
 		}
 	}
-	if written != nil && len(write.versions) > 0 {
+	if written, err := s.speculationDocument(write); err == nil && write.cold && len(write.versions) > 0 {
 		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
 		if err != nil {
 			return nil, err
 		}
 		if stored.head == int64(write.versions[len(write.versions)-1]) && stored.generation == write.generation && deletes == write.deletes {
-			return write.loss.lost(written)
+			lost, applyErr, readErr := lostInState(write.loss, written, write.priors())
+			return lost, errors.Join(applyErr, readErr)
 		}
 	}
 	loaded, err := s.persistence.Load(ctx, room)

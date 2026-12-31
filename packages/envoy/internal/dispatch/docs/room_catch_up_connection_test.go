@@ -103,7 +103,7 @@ func (l laggingRoom) judgePublishedLoss() error {
 		generation: l.service.cursorOf(l.service.srv.GetDoc(l.room)).historyGeneration(),
 		loss:       &lossCheck{},
 	}
-	l.service.recordPublishedLoss(write, nil)
+	l.service.recordPublishedLoss(write)
 	if !write.lostVerdict || len(write.lost) != 0 {
 		return fmt.Errorf("the loss check = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 	}

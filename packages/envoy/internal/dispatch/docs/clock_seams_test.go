@@ -171,7 +171,7 @@ func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 		checked := make(chan struct{})
 		go func() {
 			defer close(checked)
-			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil)
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}})
 		}()
 		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
 		requireDueAt(t, fake, row.name+": the published write's loss check", due)
