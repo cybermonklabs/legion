@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -236,6 +237,19 @@ func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
 		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
 	}
 	return nil
+}
+
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
+// its settings lies in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
+	if route.File != "" {
+		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+	}
+	return route, env, err
 }
 
 type lastLines struct {
@@ -679,6 +693,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
+	route, env, err := host.modelRoute(life, claude, dir)
+	if err != nil {
+		return err
+	}
+	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
