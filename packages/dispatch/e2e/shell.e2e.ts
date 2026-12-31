@@ -372,6 +372,112 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
+test("a page asks for its own code and its Markdown engine before the first script has run most of its modules, and fetches each once", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Code asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const fetched: string[] = [];
+  page.on("request", (request) => fetched.push(new URL(request.url()).pathname));
+  await page.addInitScript(() => {
+    const asked: { readonly path: string; readonly stack: string }[] = [];
+    Object.assign(window, { askedBeforeRecovery: asked });
+    Error.stackTraceLimit = 100;
+    const append = Node.prototype.appendChild;
+    Node.prototype.appendChild = function appendChild<T extends Node>(this: Node, node: T): T {
+      if (
+        node instanceof HTMLLinkElement &&
+        node.rel === "modulepreload" &&
+        !("__dispatchChunkFailed" in window)
+      ) {
+        asked.push({ path: new URL(node.href).pathname, stack: new Error().stack ?? "" });
+      }
+      return append.call(this, node) as T;
+    };
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Code asked early" })).toBeVisible();
+    const { asked, entry } = await page.evaluate(() => ({
+      asked:
+        (
+          window as Window & {
+            readonly askedBeforeRecovery?: readonly {
+              readonly path: string;
+              readonly stack: string;
+            }[];
+          }
+        ).askedBeforeRecovery ?? [],
+      entry: document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "",
+    }));
+    const source = await (await context.request.get(entry)).text();
+    for (const chunk of [
+      /^\/assets\/IssuePage-[^/]+\.js$/u,
+      /^\/assets\/lib-headless-[^/]+\.js$/u,
+      /^\/assets\/markdown-serializer-[^/]+\.js$/u,
+    ]) {
+      const early = asked
+        .filter(({ path }) => chunk.test(path))
+        .map(({ stack }) => shareOfFirstScriptRun(stack, entry, source));
+      expect({ chunk: chunk.source, early }).toEqual({
+        chunk: chunk.source,
+        early: [expect.any(Number)],
+      });
+      expect(early[0], `${chunk.source} is asked at ${early[0]} of the first script`).toBeLessThan(
+        0.1
+      );
+      expect({
+        chunk: chunk.source,
+        fetched: fetched.filter((path) => chunk.test(path)).length,
+      }).toEqual({ chunk: chunk.source, fetched: 1 });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("an issue page asks for its spec's questions while its own code is still on the way", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Questions asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const { held } = await holdFirstRequest(page, /\/assets\/IssuePage-[^/]+\.js$/u);
+  try {
+    const questions = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/asks` && url.searchParams.has("document")
+      );
+    });
+    await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
+    const pageCode = await held;
+    await questions;
+    await pageCode.continue();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Questions asked early" })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+function shareOfFirstScriptRun(stack: string, entry: string, source: string): number {
+  const frames = [...stack.matchAll(/(https?:\/\/[^\s()]+):(\d+):(\d+)\)?$/gmu)].filter(
+    (frame) => frame[1] === entry
+  );
+  const outermost = frames.at(-1);
+  if (outermost === undefined) return 1;
+  const lines = source.split("\n");
+  const line = Number(outermost[2]);
+  const before = lines.slice(0, line - 1).reduce((total, text) => total + text.length + 1, 0);
+  return (before + Number(outermost[3]) - 1) / source.length;
+}
+
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {
