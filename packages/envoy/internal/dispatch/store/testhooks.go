@@ -424,18 +424,6 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 	return missingSearchIndexes(ctx, s.Pool, ranking)
 }
 
-// MeaningVectorWorkSettled answers whether the meaning vectors owe no partition and no graph, and their fill has ended or is paused.
-func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
-	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
-		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
-		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
-		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
-		return false, fmt.Errorf("read meaning vector work: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
-	}
-	return settled, nil
-}
-
 // Reset closes every connection of the shared pool and of each separate pool it has opened, as
 // pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
 // comes back, and the next Acquire opens a new one. A test copies its database with it
