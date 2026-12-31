@@ -520,22 +520,25 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 	}
 }
 
-func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
-	t.Parallel()
+func scopeBuffersInOwnDatabase(t *testing.T, count int) (production, read float64) {
+	t.Helper()
 	database := openMigratedTestStore(t, latestVersion)
 	seedScopeMarkGraph(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
-	growScopeUnrelatedComments(t, database, 1, 1024)
-	before := measureScopeMarkBuffers(t, database)
-	beforeRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
-	growScopeUnrelatedComments(t, database, 1025, 8192)
-	after := measureScopeMarkBuffers(t, database)
+	growScopeUnrelatedComments(t, database, 1, count)
+	production = measureScopeMarkBuffers(t, database)
+	return production, requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
+}
+
+func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
+	t.Parallel()
+	before, beforeRead := scopeBuffersInOwnDatabase(t, 1024)
+	after, afterRead := scopeBuffersInOwnDatabase(t, 8192)
 	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
-	afterRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
 	requireScopeBufferObservations(t, "scope read with local call recording", beforeRead, afterRead)
 	requireScopeBufferGrowth(t, "scope read with local call recording", beforeRead, afterRead)
-	t.Logf("same six reached comments; unrelated comments 1024 -> 8192; production shared hit+read buffers %.0f -> %.0f; scope read with local recorder %.0f -> %.0f; each growth bound +64", before, after, beforeRead, afterRead)
+	t.Logf("same six reached comments; 1024 and 8192 unrelated comments, each in its own database; production shared hit+read buffers %.0f and %.0f; scope read with local recorder %.0f and %.0f; each growth bound +64", before, after, beforeRead, afterRead)
 }
