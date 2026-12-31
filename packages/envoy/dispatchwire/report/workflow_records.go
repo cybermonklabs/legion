@@ -18,6 +18,7 @@ type PlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergeOf          string                 `json:"merge_of,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`
@@ -70,6 +71,7 @@ type AttemptPlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergeOf          string                 `json:"merge_of,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`
@@ -98,6 +100,7 @@ type PlanRecord struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source" enum:"default,owner"`
 	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	MergeMode           string               `json:"merge_mode,omitempty" enum:"explicit"`
 	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`

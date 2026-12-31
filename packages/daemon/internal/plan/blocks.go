@@ -138,6 +138,7 @@ func taskOf(block Block) (Task, error) {
 		authored := AuthoredTask{
 			Role: role, Agent: attributes["agent"], Model: attributes["model"],
 			Attests: strings.Fields(attributes["attests"]), PullRequest: attributes["pull_request"],
+			MergeOf: attributes["merge_of"],
 		}
 		if workspace, explicit := attributes["workspace"]; explicit {
 			authored.Workspace = &workspace
@@ -151,6 +152,9 @@ func taskOf(block Block) (Task, error) {
 		}
 		task.Authored = &authored
 		return task, nil
+	}
+	if attributes["merge_of"] != "" {
+		return Task{}, fmt.Errorf("task %s names merge_of without a task role", block.ID)
 	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {

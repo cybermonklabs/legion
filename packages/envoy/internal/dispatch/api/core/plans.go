@@ -25,6 +25,7 @@ type PlanRecordInput struct {
 	Tasks               []planTaskInput                  `json:"tasks" required:"true"`
 	Archives            []workflowstore.TaskArchive      `json:"archives,omitempty"`
 	PlanGroup           string                           `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	MergeMode           string                           `json:"merge_mode,omitempty" enum:"explicit"`
 	ProductionCheckRole *string                          `json:"production_check_role,omitempty"`
 	Cancellations       []PlanTaskCancellation           `json:"cancellations,omitempty"`
 	Transfers           []workflowstore.PlanTaskTransfer `json:"transfers,omitempty"`
@@ -45,6 +46,7 @@ type planTaskInput struct {
 	Attests     []string              `json:"attests,omitempty"`
 	Workspace   *string               `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges      *bool                 `json:"merges,omitempty"`
+	MergeOf     string                `json:"merge_of,omitempty"`
 	Repository  string                `json:"repository,omitempty"`
 	PullRequest int                   `json:"pull_request,omitempty"`
 	ChildIssue  string                `json:"child_issue,omitempty"`
@@ -60,7 +62,8 @@ func (task planTaskInput) definition() workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+		Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -69,7 +72,8 @@ func planTaskInputOf(task workflowstore.PlanTask) planTaskInput {
 	return planTaskInput{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+		Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -238,6 +242,7 @@ func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
+		MergeMode:           plan.MergeMode,
 		ProductionCheckRole: plan.ProductionCheckRole,
 		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
@@ -250,10 +255,14 @@ func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 		record.Tasks[index] = model.PlanTask{
 			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+			Repository: task.Repository, PullRequest: task.PullRequest,
 			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
 		}
+	}
+	for _, merge := range plan.LegacyMergeTasks() {
+		record.Tasks = append(record.Tasks, model.PlanTask{ID: merge.ID, BlockID: merge.BlockID, Role: merge.Role, MergeOf: merge.MergeOf})
 	}
 	return record
 }

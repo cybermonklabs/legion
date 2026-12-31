@@ -439,6 +439,9 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
+	if sent.MergeMode != "" {
+		held.MergeMode = stored.MergeMode
+	}
 	if sent.ProductionCheckRole != nil {
 		held.ProductionCheckRole = &stored.ProductionCheckRole
 	}

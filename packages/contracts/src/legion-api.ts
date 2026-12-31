@@ -1866,6 +1866,7 @@ export const LegionPlanRegisterResponse = /* @__PURE__ */ lazySchema(
       plan: z
         .object({
           version: z.number().int().positive().optional(),
+          merge_mode: z.literal("explicit").optional(),
           added: z.array(nonEmptyString).optional(),
           attempts: z
             .array(
@@ -1884,6 +1885,7 @@ export const LegionPlanRegisterResponse = /* @__PURE__ */ lazySchema(
                 role: nonEmptyString.optional(),
                 agent: nonEmptyString.optional(),
                 model: nonEmptyString.optional(),
+                merge_of: nonEmptyString.optional(),
                 steps: z.array(nonEmptyString).optional(),
                 needs: z.array(nonEmptyString).optional(),
                 running: z

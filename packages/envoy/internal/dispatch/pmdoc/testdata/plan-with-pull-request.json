@@ -34,6 +34,7 @@
             "agent": null,
             "model": null,
             "fixes_defect": null,
+            "merge_of": null,
             "blockId": "imported"
           },
           "content": [

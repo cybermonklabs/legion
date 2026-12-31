@@ -35,6 +35,17 @@ The deployment owner confirms that a compatible process is ready, fences incompa
 Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
 After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
 
+Named merge tasks have a separate activation.
+The compatible Dispatch binary registers `server_processes.named_merge_reader`, a capability independent of the document schema version.
+As the database owner, verify that a compatible API process serves, then call `begin_named_merge_activation(token)` with a new UUID.
+Continue only if it returns a UUID array, and keep those predecessor registration IDs.
+Once that call commits, the database refuses new incompatible registrations.
+Verify that every incompatible process in the deployment's inventory has stopped serving, including processes whose registrations disappeared before the migration.
+Pass the returned IDs to `finish_named_merge_activation(token, departed)` after verifying those exits.
+Dispatch refuses new explicit plan selections with `400 PLAN_INPUT` until activation.
+Before completion `cancel_named_merge_activation(token)` reopens registration.
+After completion the database permanently refuses incompatible starts, so an image rollback must use a compatible binary.
+
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
@@ -291,20 +302,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build serves manifest version 26 and creates only what version 18 reads, as `legion-envoy-v59.3.0` does.
-    A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
-    Its `role`, `agent` and `model` are readable from version 25.
-    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of them, nor `attests`: `legion-envoy-v59.3.0` creates none, and its open pages would be read-only beside a server that does.
-    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
+  - Block schema 27 creates `merge_of` and the task fields `role`, `agent`, `model`, `attests`, `pull_request` and `workspace`.
+    Send new authored task plans to a daemon that supports these fields and a Dispatch deployment that has completed [named-merge activation](#running-more-than-one-process).
+    The manifest's `since` prevents older builds from issuing writable versions of documents whose contents they cannot keep.
+    Creating `fixes_defect`, issue-tree needs and the change-request fields still requires their own writer rollout.
 
-  - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
+  - An image's `link` and `linkTitle` are read from version 26 and are staged for creation from version 28.
     A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left, until it is loaded again.
     In a document that holds one, that page is read-only, because it would drop the link; a page of this build writes there.
     A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
     A write to a document that holds one keeps every link of its text.
-    The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
-    It then takes out `pmdoc.CreateImageLinksForTest` with its calls, and the `image_links_only` member of the test hook.
-    It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
     A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.

@@ -1024,8 +1024,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
-	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
-		confirmed.Placement.Revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
+	revision := cmp.Or(confirmed.Placement.CheckoutRevision, confirmed.Placement.Revision)
+	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != revision ||
+		revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
 		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {

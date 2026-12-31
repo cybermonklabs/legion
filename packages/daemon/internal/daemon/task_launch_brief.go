@@ -53,6 +53,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
+	if p.CheckoutRevision != "" && p.CheckoutRevision != p.Revision {
+		fmt.Fprintf(&text, "\n\nStart the task workspace at input revision %s.", p.CheckoutRevision)
+	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
 	}
@@ -72,6 +75,14 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			}
 		}
 	}
+	if snapshot.Plan != nil && snapshot.Plan.MergeMode == dispatch.ExplicitMerges && p.PullRequest == 0 {
+		for _, task := range snapshot.Plan.Tasks {
+			if task.MergeOf == definition.ID {
+				fmt.Fprintf(&text, "\n\nTask %s delivers your work. If your work changes the repository, prepare or reuse its pull request before reporting.", task.ID)
+				break
+			}
+		}
+	}
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
 	}
@@ -86,6 +97,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
 			text.WriteString(r.Body)
+		}
+	}
+	for _, input := range attempt.Definition.DependencyInputs {
+		if input.Revision != "" {
+			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) at %s.", input.Issue, input.TaskKey, input.Revision)
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)

@@ -38,6 +38,7 @@ type (
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
+	MergeSource     string           `json:"merge_source,omitempty"`
 	CustodyPrevious *string          `json:"custody_previous,omitempty"`
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
@@ -177,6 +178,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 		}
 	}
 	stored := storedTaskDefinition{PlanTask: task, TaskAuthority: authority}
+	if duty, merge := w.explicitMergeDuty(task); merge {
+		stored.MergeSource = duty.serves
+	}
 	if authority.TeamIssue != "" && authority.TeamIssue != w.Issue {
 		if slot.Attempt == "" {
 			stored.CustodyPrevious = new("")
@@ -332,6 +336,9 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
+	if retained, ok := w.retainedDependencies[a.ID]; ok && task.ChildIssue == "" {
+		dependencies, ready = retained.inputs, retained.ready
+	}
 	if !ready || !slices.Equal(dependencies, a.Definition.DependencyInputs) {
 		return false
 	}
@@ -354,6 +361,9 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+	if duty, merge := w.explicitMergeDuty(task); merge {
+		return w.generatedInputs(duty)
+	}
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
 		return w.generatedInputs(duty)
 	}
@@ -381,8 +391,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return false
 	}
 	if a.Report == nil {
-		return (latest == nil || latest.Retired) &&
-			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
+		dependencies := w.dependencies[slot.Key].inputs
+		retained, kept := w.retainedDependencies[a.ID]
+		if kept {
+			dependencies = retained.inputs
+		}
+		return (latest == nil || latest.Retired) && (kept && !retained.ready ||
+			!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(dependencies, a.Definition.DependencyInputs))
 	}
 	if a.PassStands {
 		return false

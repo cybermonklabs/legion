@@ -146,9 +146,8 @@ func encodeSchema(t *testing.T, value pmdoc.BlockSchema) []byte {
 	return text
 }
 
-// The store creates plan_task's role, agent, model, fixes_defect and attests from version 25, as
-// the migrations of legion-envoy-v62.8.0 left it. This build serves its own numbers and creates none
-// of them.
+// The store carries dormant creation versions from earlier releases. The current build
+// creates the task-form fields and keeps the defect reference staged.
 //
 //nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.T) {
@@ -182,8 +181,12 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 		t.Fatalf("install the store's schema: %v", err)
 	}
 	for field, since := range creations(decodeSchema(t, pmdoc.SchemaJSON())) {
-		if since != 27 {
-			t.Errorf("this build serves plan_task.%s as created from %d, want 27", field, since)
+		want := pmdoc.BuiltSchemaVersion()
+		if field == "fixes_defect" {
+			want++
+		}
+		if since != want {
+			t.Errorf("this build serves plan_task.%s as created from %d, want %d", field, since, want)
 		}
 	}
 	served, err := json.Marshal(decodeSchema(t, pmdoc.SchemaJSON()))
@@ -197,8 +200,8 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 	if string(served) != string(wanted) {
 		t.Errorf("from the store this build serves\n%s\nwant its own manifest\n%s", served, wanted)
 	}
-	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 26 || creatable != 18 {
-		t.Errorf("this build serves schema version %d and creates up to %d, want 26 and 18", version, creatable)
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 27 || creatable != 27 {
+		t.Errorf("this build serves schema version %d and creates up to %d, want 27 and 27", version, creatable)
 	}
 }
 
@@ -237,8 +240,8 @@ func TestTheHeldPlanFieldsOpenAloneWhereTheProcessIsTold(t *testing.T) {
 		if served, want := encodeSchema(t, decodeSchema(t, pmdoc.SchemaJSON())), encodeSchema(t, step.want); string(served) != string(want) {
 			t.Errorf("%s: this build serves\n%s\nwant\n%s", step.name, served, want)
 		}
-		if step.on && pmdoc.SchemaCreatable() != 25 {
-			t.Errorf("%s: this build creates up to schema version %d, want 25", step.name, pmdoc.SchemaCreatable())
+		if creatable := pmdoc.SchemaCreatable(); creatable != 27 {
+			t.Errorf("%s: this build creates up to schema version %d, want 27", step.name, creatable)
 		}
 	}
 }

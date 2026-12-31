@@ -86,7 +86,20 @@ func (p *Plan) taskByID(id string) *PlanTask {
 	return nil
 }
 
+func (p *Plan) legacyMergeWait(task PlanTask, inputIssue, inputKey string) string {
+	if p.MergeMode != ExplicitMerges {
+		return p.LegacyMergeWaits[task.TaskKey()][inputIssue+"/"+inputKey]
+	}
+	return ""
+}
+
 func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+	if p.MergeMode == ExplicitMerges {
+		return p.mergeOf(task) != nil
+	}
+	if p.LegacyMergeSlots != nil {
+		return p.LegacyMergeSlots[task.TaskKey()] != ""
+	}
 	if task.Merges != nil {
 		return *task.Merges
 	}
@@ -99,6 +112,54 @@ func (p *Plan) SeparatelyMerges(task PlanTask) bool {
 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
 			}))
 	})
+}
+
+func (p *Plan) mergeOf(source PlanTask) *PlanTask {
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		if task.MergeOf != "" && task.MergeOf == source.ID {
+			return task
+		}
+	}
+	return nil
+}
+
+// MergeTaskFor returns the authored merge of the source in the selected plan.
+func (p *Plan) MergeTaskFor(source PlanTask) *PlanTask {
+	return p.mergeOf(source)
+}
+
+// LegacyMergeTasks names deliveries using the existing generated slots of the selected graph.
+func (p *Plan) LegacyMergeTasks() []PlanTask {
+	var tasks []PlanTask
+	if p.MergeMode == ExplicitMerges {
+		return tasks
+	}
+	for _, source := range p.Tasks {
+		if key := p.LegacyMergeSlots[source.TaskKey()]; key != "" {
+			tasks = append(tasks, PlanTask{ID: key, BlockID: key, Role: generatedMerger, MergeOf: source.ID})
+		}
+	}
+	return tasks
+}
+
+func (p *Plan) legacyMergeTask(key string) *PlanTask {
+	for _, task := range p.LegacyMergeTasks() {
+		if task.TaskKey() == key {
+			return &task
+		}
+	}
+	return nil
+}
+
+func (p *Plan) dependencyTaskByKey(key string) *PlanTask {
+	if task := p.TaskByKey(key); task != nil {
+		return task
+	}
+	if p != nil {
+		return p.legacyMergeTask(key)
+	}
+	return nil
 }
 
 // DependencyMilestone distinguishes the points at which other work can proceed.
@@ -210,7 +271,7 @@ func (g *DependencyGraph) resolve(node DependencyNode) (DependencyNode, bool) {
 		return node, true
 	}
 	plan := g.issues[node.Issue].plan
-	producer := plan.TaskByKey(node.TaskKey)
+	producer := plan.dependencyTaskByKey(node.TaskKey)
 	if producer == nil {
 		return DependencyNode{}, false
 	}
@@ -266,12 +327,16 @@ func (g *DependencyGraph) prerequisites(node DependencyNode) []DependencyNode {
 		if !plan.TaskForm() {
 			return nil
 		}
-		task := plan.TaskByKey(node.TaskKey)
+		task := plan.dependencyTaskByKey(node.TaskKey)
 		if task == nil {
 			return nil
 		}
 		if node.Milestone == TaskResult {
 			return taskPrerequisites(plan, *task)
+		}
+		if merge := plan.mergeOf(*task); merge != nil {
+			addTask(*merge, TaskResult)
+			return inputs
 		}
 		addTask(*task, TaskResult)
 		if plan.SeparatelyMerges(*task) {
@@ -293,11 +358,22 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 	}
 	needsDelivery := !task.Checking() && !task.Joins()
 	addTask := func(producer PlanTask, ready bool) {
+		if key := plan.legacyMergeWait(task, plan.Issue, producer.TaskKey()); !ready && key != "" {
+			inputs = append(inputs, DependencyNode{Issue: plan.Issue, TaskKey: key, Milestone: TaskResult})
+			return
+		}
 		milestone := TaskResult
-		if !ready && needsDelivery && plan.SeparatelyMerges(producer) {
+		if !ready && plan.LegacyMergeWaits == nil && plan.MergeMode != ExplicitMerges && needsDelivery && plan.SeparatelyMerges(producer) {
 			milestone = TaskDelivery
 		}
 		inputs = append(inputs, taskMilestone(plan.Issue, producer, milestone))
+	}
+	if source := plan.taskByID(task.MergeOf); source != nil {
+		addTask(*source, true)
+		_, checks := mergePlanTasks(plan, *source)
+		for _, check := range checks {
+			addTask(check, true)
+		}
 	}
 	for _, id := range taskNeeds(task) {
 		if producer := plan.taskByID(id); producer != nil {
@@ -310,11 +386,15 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
+		if key := plan.legacyMergeWait(task, need.Issue, need.TaskKey); key != "" {
+			inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: key, Milestone: TaskResult})
+			continue
+		}
 		milestone := neededTaskResult
 		switch {
 		case need.TaskKey == "":
 			milestone = IssueDelivery
-		case needsDelivery:
+		case plan.LegacyMergeWaits == nil && plan.MergeMode != ExplicitMerges && needsDelivery:
 			milestone = neededTaskDelivery
 		}
 		inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: need.TaskKey, Milestone: milestone})

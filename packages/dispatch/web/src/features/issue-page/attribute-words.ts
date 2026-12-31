@@ -31,6 +31,7 @@ export const BLOCK_ATTRIBUTE_TEXT = Object.freeze({
   kept_by: "kept by",
   kept_text_sum: "sum of the kept words",
   kind: "kind",
+  merge_of: "work to merge",
   merges: "merges",
   model: "model",
   multiple: "more than one answer",

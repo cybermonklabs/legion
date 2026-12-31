@@ -709,6 +709,7 @@ func (q *qrefsRun) oldStoppedNeedCommits() {
 	t := q.t
 	token, instance := q.fenceOldProcess()
 	q.stopOldAndActivate(token, instance)
+	activateComposedNamedMerges(t, q.f.board, []string{instance})
 	q.snapshot("4iii-after-old-stopped")
 	c, d := q.issue("4(iii) issue C whose task needs D", "backlog"), q.issue("4(iii) issue D", "backlog")
 	got := q.sendPlan("4iii-plan-C-needs-D-after-old-stopped", c, "dispatch://"+d.Key)
@@ -1011,7 +1012,7 @@ type qrefsRefusedStart struct {
 
 // startRefused starts d as scratchDispatch.start does, and requires the process to exit non-zero
 // without answering HTTP on its port, with the reader floor's refusal in its log.
-func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedStart {
+func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch, label, floorWords string) qrefsRefusedStart {
 	t := q.t
 	t.Helper()
 	d.socket, d.port = ownPort(t)
@@ -1052,7 +1053,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the old build: %v", err)
 	}
-	q.process("d8e9c87e", "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
+	q.process(label, "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	stopServing := func(why string) {
@@ -1095,11 +1096,11 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	log := output.String()
 	result.LogTail = qrefsTail(log, 60)
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, qrefsFloorWords) {
+		if strings.Contains(line, floorWords) {
 			result.Refusal = append(result.Refusal, line)
 		}
 	}
-	q.process("d8e9c87e", "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
+	q.process(label, "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
 	q.capture(fmt.Sprintf("4iii-start-%d", attempt), result)
 	if result.ExitCode == 0 || len(result.Answered) != 0 || len(result.Refusal) == 0 {
 		t.Fatalf("the old build's start %d: exit %d, HTTP answers %v, floor refusal lines %d; want a non-zero exit, no answer and the floor's refusal:\n%s",
@@ -1130,7 +1131,7 @@ func (q *qrefsRun) oldBuildRefused() {
 
 func (q *qrefsRun) oldStartRefused(attempt int) {
 	t := q.t
-	q.startRefused(attempt, q.oldProcess())
+	q.startRefused(attempt, q.oldProcess(), "d8e9c87e", qrefsFloorWords)
 	q.snapshot(fmt.Sprintf("4iii-after-start-%d", attempt))
 	if q.oldLive() {
 		rows, _ := q.registry()

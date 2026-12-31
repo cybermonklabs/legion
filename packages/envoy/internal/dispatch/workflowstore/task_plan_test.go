@@ -1,8 +1,10 @@
 package workflowstore
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -53,5 +55,78 @@ func TestAReaddedTaskLosesItsPreviousCancellationReason(t *testing.T) {
 	sync(prior, removed, map[string]string{"returning": nextReason})
 	if cancelled, stored := read(); !cancelled || stored == nil || *stored != nextReason {
 		t.Errorf("second cancellation: cancelled=%t reason=%v, want true and %q", cancelled, stored, nextReason)
+	}
+}
+
+func TestExplicitPlanNamesDeliveryAndRejectsInvalidMergeEdges(t *testing.T) {
+	t.Parallel()
+	work := PlanTask{ID: "work", Role: "implementer"}
+	merge := PlanTask{ID: "deliver", Role: "merger", MergeOf: "work"}
+	for _, check := range []struct {
+		name  string
+		tasks []PlanTask
+		want  string
+	}{
+		{name: "zero merges", tasks: []PlanTask{work}},
+		{name: "one merge", tasks: []PlanTask{work, merge}},
+		{name: "merger has no target", tasks: []PlanTask{work, {ID: "deliver", Role: "merger"}}, want: "must name the task it merges"},
+		{name: "missing source", tasks: []PlanTask{merge}, want: "cannot merge"},
+		{name: "duplicate delivery", tasks: []PlanTask{work, merge, {ID: "again", Role: "merger", MergeOf: "work"}}, want: "both merge"},
+		{name: "cycle through delivery", tasks: []PlanTask{
+			{ID: "work", Role: "implementer", Needs: new([]string{"deliver"})}, merge,
+		}, want: "cycle of task dependencies through merge delivery"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			err := validatePlanTasks(check.tasks, ExplicitMerges)
+			if check.want != "" {
+				if err == nil || !strings.Contains(err.Error(), check.want) {
+					t.Fatalf("validation returned %v, want %q", err, check.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := Plan{MergeMode: ExplicitMerges, Generation: 1, Tasks: check.tasks}
+			if duties := plan.generatedTasks(); len(check.tasks) == 1 && len(duties) != 0 ||
+				len(check.tasks) == 2 && (len(duties) != 1 || duties[0].role != generatedRetro) {
+				t.Fatalf("selected generated duties = %+v", duties)
+			}
+		})
+	}
+}
+
+func TestNamedMergerHoldsNextChangeUntilDeliveryStands(t *testing.T) {
+	t.Parallel()
+	const convertedKey = "generated/merger/1/default/work"
+	for _, tc := range []struct {
+		name, key                       string
+		delivered, standingReport, held bool
+	}{
+		{name: "converted merger is waiting", key: convertedKey, held: true},
+		{name: "converted merger has protected delivery", key: convertedKey, delivered: true},
+		{name: "merger with a standing report loses delivery", key: "default/deliver", standingReport: true, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := PlanTask{ID: "work", Role: "implementer"}
+			merger := PlanTask{ID: "deliver", SlotKey: tc.key, Role: "merger", MergeOf: "work"}
+			w := TaskWorkflow{
+				Plan: &Plan{Generation: 1, MergeMode: ExplicitMerges, Tasks: []PlanTask{work, merger}},
+				TaskWorkflow: report.TaskWorkflow{Tasks: []TaskSlot{
+					{ID: "work", Key: "default/work", Attempt: "reported-work"},
+					{ID: "deliver", Key: tc.key, DeliveryReady: &tc.delivered},
+				}},
+				bySlug:    map[string]int{"work": 0, "deliver": 1},
+				byAttempt: make(map[string]taskAttemptState),
+			}
+			w.addAttempt(TaskAttempt{ID: "reported-work", TaskKey: "default/work", PassStands: true})
+			if tc.standingReport {
+				w.addAttempt(TaskAttempt{ID: "reported-delivery", TaskKey: tc.key, PassStands: true})
+				w.Tasks[1].Attempt = "reported-delivery"
+			}
+			if held := w.currentChangeUnfinished(); held != tc.held {
+				t.Fatalf("the next change is held = %t, want %t for named merger %s", held, tc.held, tc.key)
+			}
+		})
 	}
 }

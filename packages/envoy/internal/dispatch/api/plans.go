@@ -161,7 +161,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
-		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
+		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks) ||
+			current != nil && current.MergeMode != input.MergeMode
 	} else if !textEdit {
 		var ok bool
 		actor, ok = s.RequireActor(w, r, input.Actor)
@@ -184,7 +185,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if graphWrite {
 			dependencies, err = s.lockPlanDependencies(ctx, tx, planLock{
 				caller: writer.CallerProject,
-				plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode},
 				carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
 					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)
@@ -289,6 +290,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			core.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
 			return
 		}
+		if previous != nil && previous.MergeMode == workflowstore.ExplicitMerges && input.MergeMode == "" {
+			core.WriteError(w, r, apicode.PlanInput, "a legacy write cannot replace the explicit merge graph")
+			return
+		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if err := previous.TransferTaskSlotKeys(tasks, input.Transfers); err != nil {
 			core.WriteError(w, r, apicode.PlanInput, err.Error())
@@ -302,7 +307,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !graphWrite && changesTaskPlanGraph(previous, planID, tasks) {
+		if !graphWrite && (changesTaskPlanGraph(previous, planID, tasks) || previous != nil && previous.MergeMode != input.MergeMode) {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
 			return
 		}
@@ -310,7 +315,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, dependencies.refusal)
 			return
 		}
-		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
+		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode}
 		if err := preparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -335,6 +340,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
+		MergeMode:           input.MergeMode,
 		ProductionCheckRole: input.ProductionCheckRole,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
 	}, actor, time.Now())
@@ -357,6 +363,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
 		core.WriteError(w, r, apicode.PlanOtherIssue, err.Error())
+		return
+	case errors.Is(err, workflowstore.ErrTaskStale):
+		s.WriteHandlerError(w, r, core.ErrReportStale)
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -541,7 +550,7 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
+	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) || write.previous != nil && write.previous.MergeMode != selected.MergeMode {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
 			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
 			return nil, nil, err
@@ -587,7 +596,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		prior, found := byID[task.ID]
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
 			prior.Checking() != task.Checking() || prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
-			!reflect.DeepEqual(prior.Merges, task.Merges) ||
+			prior.MergeOf != task.MergeOf || !reflect.DeepEqual(prior.Merges, task.Merges) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true
 		}
@@ -653,6 +662,7 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 		tasks[i].Workspace = nil
 		tasks[i].FixesDefect = ""
 		var child string
+		var mergeOf string
 		for _, attribute := range block.Attributes {
 			switch attribute.Name {
 			case "workspace":
@@ -661,10 +671,15 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 				tasks[i].FixesDefect = attribute.Value
 			case "issue":
 				child = strings.TrimPrefix(attribute.Value, "dispatch://")
+			case "merge_of":
+				mergeOf = attribute.Value
 			}
 		}
 		if child != tasks[i].ChildIssue {
 			return core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
+		}
+		if mergeOf != tasks[i].MergeOf {
+			return core.Errorf(apicode.PlanInput, "task %s merge_of must match the selected plan document", tasks[i].ID)
 		}
 	}
 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
@@ -762,6 +777,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
+		MergeMode:           held.MergeMode,
 		ProductionCheckRole: productionRole,
 		TextEditBaseVersion: input.PreviousVersion,
 	}, actor, time.Now())

@@ -37,6 +37,12 @@
         "integer"
       ]
     },
+    "merge_mode": {
+      "enum": [
+        "explicit"
+      ],
+      "type": "string"
+    },
     "plan_attempt": {
       "type": "string"
     },

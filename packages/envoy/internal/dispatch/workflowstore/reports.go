@@ -247,6 +247,20 @@ func (d TaskReportOutcome) ProducesWork() bool {
 	return (*PlanTask)(d.target.Definition()).ProducesWork()
 }
 
+// ValidTaskReportCommit lets a producer served by a named merger declare no change at a
+// recorded checkout. An unbound report or a report for an assigned pull still needs a commit.
+func (w *TaskWorkflow) ValidTaskReportCommit(task PlanTask, placement *report.Placement, facts report.Facts) bool {
+	if facts.Commit != "" {
+		return commitid.Valid(facts.Commit)
+	}
+	if !task.ProducesWork() {
+		return true
+	}
+	return facts.PullRequest == nil && task.PullRequest == 0 && placement.PullRequest == 0 &&
+		placement.Repository != "" && commitid.Valid(placement.Revision) && !commitid.Zero(placement.Revision) &&
+		w.Plan != nil && w.Plan.MergeMode == ExplicitMerges && w.Plan.mergeOf(task) != nil
+}
+
 // Decide validates the bound report and determines its task outcome. A late
 // wrong-commit submission is stale; a current non-testing checker can correct
 // bad input without replacing an existing receipt.
@@ -270,7 +284,7 @@ func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
-	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
+	if !w.ValidTaskReportCommit(*task, placement, facts) {
 		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "the task requires an exact commit")
 	}
 	if task.Checking() && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {

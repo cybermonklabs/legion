@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -731,6 +730,10 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 			return err
 		}
 		repository, err = taskLaunchRepository(workflow, workflowstore.PlanTask(attempt.Definition), requested)
+		if err == nil && workflow.Plan != nil && workflow.Plan.MergeMode == workflowstore.ExplicitMerges &&
+			taskInputCheckout(attempt, repository) != "" {
+			repository = ""
+		}
 		return err
 	})
 	if err != nil || repository == "" {
@@ -949,7 +952,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.GeneratedMerger(a.TaskKey) && initialOrFailedTaskCheckout(a.LatestLaunch(), number) {
+	if workflow.MergerSource(a) != nil && initialOrFailedTaskCheckout(a.LatestLaunch(), number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
@@ -1040,6 +1043,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if assigned == nil && a.Definition.PullRequest > 0 {
 		assigned = &report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
 	}
+	source := workflow.MergerSource(a)
+	if source != nil {
+		assigned = workflowstore.ResultPullRequest(source)
+		if assigned != nil {
+			requested = assigned.Repository
+		}
+	}
 	delivery, merge, production := workflow.ProductionMerge(a)
 	if production {
 		if delivery == nil || !commitid.Valid(merge) || commitid.Zero(merge) ||
@@ -1049,6 +1059,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
 		requested = delivery.Repository
 	}
+	useInputCheckout := workflow.Plan != nil && workflow.Plan.MergeMode == workflowstore.ExplicitMerges && !production && source == nil
 	if a.PreparedPlacement != nil && number == 1 {
 		if production || assigned == nil || assigned.Number != a.PreparedPlacement.PullRequest ||
 			!strings.EqualFold(assigned.Repository, a.PreparedPlacement.Repository) {
@@ -1057,7 +1068,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !assigned.MatchesIdentity(a.PreparedPlacement.RepositoryID, a.PreparedPlacement.PullID) {
 			return nil, core.ErrReportStale
 		}
-		return preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input)
+		var checkout string
+		if useInputCheckout {
+			checkout = taskInputCheckout(a, a.PreparedPlacement.Repository)
+		}
+		return preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input, checkout)
 	}
 	input.Repository = requested
 	var currentHead string
@@ -1148,6 +1163,15 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		place.Revision = pull.Head
 	}
+	if useInputCheckout {
+		place.CheckoutRevision = taskInputCheckout(a, place.Repository)
+		if place.CheckoutRevision != "" && place.PullRequest == 0 {
+			if input.Revision != "" && input.Revision != place.CheckoutRevision {
+				return nil, core.ErrReportStale
+			}
+			place.Revision = place.CheckoutRevision
+		}
+	}
 	if workspace != "issue" {
 		if place.Revision == "" && defaultHead.repository == place.Repository {
 			place.Revision = defaultHead.revision
@@ -1161,10 +1185,27 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	return place, nil
 }
 
+func taskInputCheckout(attempt *workflowstore.TaskAttempt, repository string) string {
+	var revision string
+	for _, input := range attempt.Definition.DependencyInputs {
+		if !strings.EqualFold(input.Repository, repository) || !commitid.Valid(input.Revision) || commitid.Zero(input.Revision) {
+			continue
+		}
+		if revision != "" && revision != input.Revision {
+			return ""
+		}
+		revision = input.Revision
+	}
+	return revision
+}
+
 func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
-	input report.Binding) (*report.Placement, error) {
-	prepared := attempt.PreparedPlacement
-	placement := prepared
+	input report.Binding, checkout string) (*report.Placement, error) {
+	prepared := *attempt.PreparedPlacement
+	if prepared.CheckoutRevision == "" {
+		prepared.CheckoutRevision = checkout
+	}
+	placement := &prepared
 	latest := attempt.LatestLaunch()
 	if latest == nil && (input.Repository == "" || input.Revision == "" || input.PullRequest == 0) ||
 		input.Repository != "" && !strings.EqualFold(input.Repository, placement.Repository) ||
@@ -1183,7 +1224,11 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		if prepared.PullID == 0 {
 			confirmed.PullID = 0
 		}
-		if confirmed != *prepared {
+		// A launch confirmed before checkout was recorded keeps its stored placement.
+		if attempt.PreparedPlacement.CheckoutRevision == "" && confirmed.CheckoutRevision == "" {
+			confirmed.CheckoutRevision = prepared.CheckoutRevision
+		}
+		if confirmed != prepared {
 			return nil, core.ErrReportStale
 		}
 		placement = latest.Placement
@@ -1224,7 +1269,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
-	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
+	if !workflow.ValidTaskReportCommit(task, placement, facts) {
 		return "", 0, nil, core.Errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
 	if source, production := workflow.ProductionSource(a); production {
@@ -1288,13 +1333,17 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return decision, serial, failed, nil
 }
 
-func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
+func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
-	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	if !merger || placement.PullRequest == 0 {
+	merger := workflow.MergerSource(attempt)
+	if merger == nil || placement.PullRequest == 0 {
 		if recordedMerge {
 			return core.Errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
+		}
+		if merger != nil && attempt.Definition.MergeOf != "" && (submitted != nil || facts.Commit != "" ||
+			merger.Report == nil || merger.Report.Commit != "" || workflowstore.ResultPullRequest(merger) != nil) {
+			return core.Errorf(apicode.RunReportInput, "an unchanged merge requires a current unchanged source and no pull request")
 		}
 		return nil
 	}
@@ -1314,29 +1363,18 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
-	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
-	if source != nil && workflow.JoinedDeliveryOwed(pull, source.Report) {
+	if workflow.JoinedDeliveryOwed(pull, merger.Report) {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
-	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
-		source := workflow.Attempt(input.Attempt)
-		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull
-	}) {
+	source := workflow.TaskResultAttempt(workflow.Slot(merger.TaskKey))
+	if source != merger || !source.Delivered || workflow.ReportedPull(source) != pull {
 		return core.ErrReportStale
 	}
-	var attributed bool
-	err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from events where issue_key = $1 and type = $2
-			and lower(payload->>'repository') = lower($3)
-			and payload @> jsonb_build_object(
-				'number', $4::int, 'head', $5::text, 'merge', $6::text,
-				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	revision, err := workflow.MergerFinalization(ctx, q, attempt)
 	if err != nil {
 		return err
 	}
-	if !attributed {
+	if revision != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
 	}
 	return nil
@@ -1426,7 +1464,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, core.Errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
+	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, launch.Placement, facts); err != nil {
 		return nil, err
 	}
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)

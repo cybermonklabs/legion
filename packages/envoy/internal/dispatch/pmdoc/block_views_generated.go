@@ -748,6 +748,25 @@ func (v PlanTaskView) ClearIssue() bool {
 	return present
 }
 
+func (v PlanTaskView) MergeOf() (string, bool) {
+	value, ok := (*v.values)["merge_of"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetMergeOf(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["merge_of"] = value
+}
+
+// ClearMergeOf removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearMergeOf() bool {
+	_, present := (*v.values)["merge_of"]
+	delete(*v.values, "merge_of")
+	return present
+}
+
 // PlanTaskMerges is the string held by the "merges" attribute. The installed manifest may add choices.
 type PlanTaskMerges string
 
