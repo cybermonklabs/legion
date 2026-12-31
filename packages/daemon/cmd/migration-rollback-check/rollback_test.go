@@ -845,6 +845,28 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
 		},
 		{
+			name:     "a store logger record whose quoted value holds an escape that slog does not write differs",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \q"`)),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \z"`)),
+			wantError: unplaced("untouched", `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \q"`) + "\n" +
+				unplaced("candidate-migrated", `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \z"`) + "\n" +
+				changed(test, compared(captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \q"`),
+					compared(captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \z"`)),
+		},
+		{
+			name:     "a store logger record whose quoted value holds an escape that slog writes as its character is the same on both schemas",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \x41"`)),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \x41"`)),
+			wantError: unplaced("untouched", `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \x41"`) + "\n" +
+				unplaced("candidate-migrated", `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \x41"`),
+		},
+		{
+			name:       "store logger records whose quoted values hold the escapes slog writes",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \\q"`)),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:14:17 INFO outbox notice queued row=2 kind="worker \\z \" \t \x00 \u2028 \U000e0001"`)),
+			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+		},
+		{
 			name: "each store logger message the previous releases write",
 			baseline: run(false, measured("01:00:44", "18.93s", captured,
 				"2026/12/31 01:00:44 WARN store: a commit's reply was lost; the store says the transaction committed",
