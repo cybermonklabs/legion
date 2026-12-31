@@ -1,4 +1,5 @@
-import type { KeptWrite } from "../writes/write-storage";
+import { NEWER_WORDS_IN_ROW } from "../writes/conflicts";
+import type { KeptState, KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
 import { keepEarlierEdit, rowLineKey } from "./kept-lines";
 import type { Line } from "./tree-lines";
@@ -7,6 +8,15 @@ const EARLIER_LABELS = new Set(["Save the words", "Undo"]);
 const POSTED = /^\/api\/(v1\/comments|v2\/asks)\/([^/]+)$/u;
 const NODE = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 const NAME = "tree-text-of-an-earlier-page";
+const NOT_SAVED: KeptState = {
+  refusal: {
+    code: NEWER_WORDS_IN_ROW,
+    kind: "api",
+    message: "newer words stand in the row",
+    status: 409,
+  },
+  status: "refused",
+};
 
 interface EarlierBody {
   readonly body?: string;
@@ -54,12 +64,22 @@ function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | un
   };
 }
 
-defineWriteKind<null>({
+defineWriteKind<string>({
   adopts: (kept) => {
     const edit = earlierEdit(kept);
     if (edit === undefined || kept.issue == null) return undefined;
-    return keepEarlierEdit(kept.login, kept.issue, edit) ? { ...kept, kind: NAME } : undefined;
+    if (keepEarlierEdit(kept.login, kept.issue, edit) !== "none") {
+      return { ...kept, detail: null, kind: NAME };
+    }
+    return {
+      ...kept,
+      detail: edit.text,
+      kind: NAME,
+      presentation: "indicator",
+      state: NOT_SAVED,
+    };
   },
-  kept: (_: unknown): _ is null => false,
+  draft: ({ detail }) => detail,
+  kept: (detail): detail is string => typeof detail === "string",
   name: NAME,
 });

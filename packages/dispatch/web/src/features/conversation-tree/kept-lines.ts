@@ -20,21 +20,28 @@ export function rowLineKey(row: string): string {
   return `${ROW_LINE_PREFIX}${row}`;
 }
 
-export function keepEarlierEdit(login: string, issueKey: string, line: Line): boolean {
+const trimmed = (words: string | undefined) => (words ?? "").trim();
+
+export type EarlierEditPlace = "row" | "saved" | "none";
+
+export function keepEarlierEdit(login: string, issueKey: string, line: Line): EarlierEditPlace {
   try {
     const storage = window.localStorage;
     const entry = keptLinesEntry(login, issueKey);
     const held = JSON.parse(storage.getItem(entry) ?? "[]") as readonly Line[];
     const before = held.find((each) => each.key === line.key);
-    if (before?.savedText !== undefined) return false;
+    if (before?.savedText !== undefined) {
+      const same = [before.savedText, before.text].some(
+        (words) => trimmed(words) === trimmed(line.text)
+      );
+      return same ? "saved" : "none";
+    }
     storage.setItem(entry, JSON.stringify([...held.filter((each) => each !== before), line]));
-    return true;
+    return "row";
   } catch {
-    return false;
+    return "none";
   }
 }
-
-const trimmed = (words: string | undefined) => (words ?? "").trim();
 
 function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boolean {
   const out = stored === undefined ? create : edit;
