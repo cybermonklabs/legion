@@ -870,6 +870,34 @@ func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	}
 }
 
+func TestABroadcastUnderAReplyGrantSendsTheGrantsKeyToItsDestination(t *testing.T) {
+	g := agentsockettest.NewGrantCase(t)
+	r := envoyopstest.New(t)
+	r.Socket = g.Server
+	r.Env["ENVOY_AGENT_SOCKET"], r.Env["ENVOY_AGENT_SOCKET_KIND"] = g.Server.Path, "go-harness"
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + g.Destination + `"},{"session_id":"` + sessionC + `"}]`})
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + g.Destination + `","state":"connected"}`})
+	ops := open(t, r)
+	in := envoyops.BroadcastInput{InvocationID: "0f8fad5b-d9cb-469f-a165-70867728950e", Message: message("hello")}
+	if _, err := ops.Broadcast(t.Context(), in); code(err) != "turn_over" || len(r.Listener.Requests()) != 0 {
+		t.Fatalf("the first Broadcast: %v, %d listener requests; want turn_over and none", err, len(r.Listener.Requests()))
+	}
+	result, err := ops.Broadcast(t.Context(), in)
+	sends := r.Requests("/v1/messages/send")
+	if len(sends) != 1 {
+		t.Fatalf("Broadcast: %v, %d sends, steps %+v; want one send, to the grant's destination", err, len(sends), result)
+	}
+	if sent := body(t, sends[0].Body); sent["target_session"] != g.Destination || sent["idempotency_key"] != g.Key {
+		t.Errorf("send body %v; want the grant's destination %s with the grant's key %s", sent, g.Destination, g.Key)
+	}
+	if len(result.Sent) != 1 || result.Sent[0].Session != g.Destination || result.Sent[0].Key != g.Key {
+		t.Errorf("sent steps %+v; want one to %s under the grant's key %s, the key a rerun must name", result.Sent, g.Destination, g.Key)
+	}
+	if len(result.Failed) != 1 || result.Failed[0].Session != sessionC || code(result.Failed[0].Err) != "refused" || result.Failed[0].Applied() != listenerclient.AppliedNo {
+		t.Errorf("failed steps %+v; want %s refused before any request", result.Failed, sessionC)
+	}
+}
+
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	data, err := json.Marshal(value)
@@ -899,6 +927,12 @@ func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
 			`{"type":"","title":"","detail":"notifications.role.example-lead is a role's topic: its mail goes to who has the role, so take the role","status":400,"code":"invalid","applied":"no","retryable":false}`},
 		{"unknown identity", &envoyops.Error{Code: envoyops.CodeUnknownIdentity, Detail: "nothing was sent", Applied: "no"},
 			`{"type":"","title":"","detail":"Nothing was sent.","code":"UNKNOWN_IDENTITY","applied":"no"}`},
+		{"a detail that starts with an identifier", &envoyops.Error{Code: envoyops.CodeSettings, Detail: "envoy_whoami named no session", Applied: "no"},
+			`{"type":"","title":"","detail":"envoy_whoami named no session.","code":"SETTINGS_INVALID","applied":"no"}`},
+		{"a listener detail that starts with a topic", &listenerclient.Error{Code: "SERVER_REFUSED", Detail: "notifications.agent.x takes direct messages only", Status: 400, Applied: "no"},
+			`{"type":"","title":"","detail":"notifications.agent.x takes direct messages only.","status":400,"code":"SERVER_REFUSED","applied":"no"}`},
+		{"a first word with a trailing colon", &envoyops.Error{Code: envoyops.CodeSettings, Detail: "envoy.json: the token is empty", Applied: "no"},
+			`{"type":"","title":"","detail":"envoy.json: the token is empty.","code":"SETTINGS_INVALID","applied":"no"}`},
 		{"slack may have posted", &slackpost.Error{Code: slackpost.PosterTimeout, Outcome: slackpost.MayHavePosted, Detail: "slack_post's poster exited 1 without an answer: the post may have landed, and posting again may post it twice"},
 			`{"type":"","title":"","detail":"slack_post's poster exited 1 without an answer: the post may have landed, and posting again may post it twice","code":"POSTER_TIMEOUT","applied":"unknown","hint":"The post may have landed, and posting again may post it twice. Look in the channel before you post again."}`},
 		{"slack refused", &slackpost.Error{Code: slackpost.SlackRefused, Outcome: slackpost.NotPosted, Detail: "the secrets broker has not granted ACME_SLACK_BOT_TOKEN: nothing was posted", SlackError: "channel_not_found"},
