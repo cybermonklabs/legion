@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,32 +20,44 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// HeldLease is Leases that keeps in Conn the connection its last Acquire answered, for a pass that
+// writes on the connection which holds its lease, or asks it whether the lease still runs.
+type HeldLease struct {
+	Leases
+	Conn *pgxpool.Conn
+}
+
+// Acquire answers Leases' connection and keeps it.
+func (l *HeldLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	conn, err := l.Leases.Acquire(ctx)
+	l.Conn = conn
+	return conn, err
+}
+
 type trackedLeases interface {
 	StartLeasePass(context.Context, *pgxpool.Conn) bool
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-const LeaseNamespace int32 = 0x4C4F4F50
-
-const (
-	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
-	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
-)
-
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const leaseHeld = `
-	select exists (
-		select 1 from pg_locks
-		where locktype = 'advisory' and granted and objsubid = 2
-		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid)`
+// LeaseHeldCondition is the SQL condition that a row of pg_locks is the lease named name, held in
+// this database: granted, and in the exclusive mode in which a pass (Exclusive) and a transaction
+// (TryTransactionLease) take it. lock is the alias of pg_locks in the caller's statement, and name
+// an SQL expression of type text, such as a parameter or a quoted literal.
+func LeaseHeldCondition(lock, name string) string {
+	return fmt.Sprintf(`%[1]s.locktype = 'advisory' and %[1]s.granted and %[1]s.mode = 'ExclusiveLock' and %[1]s.objsubid = 2
+		  and %[1]s.database = (select oid from pg_database where datname = current_database())
+		  and %[1]s.classid = %[2]d::oid and %[1]s.objid = hashtext(%[3]s)::oid`, lock, advisorystore.LeaseNamespace, name)
+}
+
+var leaseHeld = `select exists (select from pg_locks l where ` + LeaseHeldCondition("l", "$1") + `)`
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -143,9 +156,8 @@ func runExclusive(ctx context.Context, c clock.Clock, logger *slog.Logger, lease
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
 		return false
 	}
-	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
+	held, err := advisorystore.LockDutyLease(name).Try(takeCtx, conn)
 	cancelTake()
 	if err != nil {
 		if observer != nil && !conn.Conn().IsClosed() {
@@ -311,7 +323,7 @@ func (owner leaseOwner) check(ctx context.Context, observer LeaseReader, name st
 	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
 	defer cancel()
 	var held bool
-	if err := observer.QueryRow(ctx, leaseOwnerHeld, LeaseNamespace, name, owner.pid, owner.started).Scan(&held); err != nil {
+	if err := observer.QueryRow(ctx, leaseOwnerHeld, advisorystore.LeaseNamespace, name, owner.pid, owner.started).Scan(&held); err != nil {
 		return fmt.Errorf("verify ownership of lease %s: %w", name, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -387,6 +399,7 @@ func closeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgx.Conn, name, mess
 	if err := conn.Close(ctx); err != nil {
 		reportFailure(logger, name, message, err)
 	}
+	advisorystore.ReportClosed(conn)
 }
 
 func logTo(logger *slog.Logger) *slog.Logger {
@@ -451,7 +464,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
+	if err := FreeSessionUnlockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

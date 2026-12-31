@@ -26,6 +26,10 @@ An explicit coverpkg selects packages such as the standard-library packages abov
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 
+Every build takes the stamp of nats-server's gitCommit (nats_server_stamp.bzl): go test -c reads the
+module's own source, without the patch that stamps Bazel's go_library of the server, and Go's
+linker ignores the -X of a package that the binary does not link.
+
 Two more attributes, each empty by default, change what the binary counts. std_coverpkg adds
 standard-library packages to the -coverpkg that modules derives; the modules file still names
 only non-standard packages. overlay_tool names a tool, built for the platform that runs the
@@ -35,7 +39,7 @@ test -c then reads by -overlay, and beside it a private SDK at goroot/. The runn
 to that SDK so the cover subprocess, which opens source paths without applying -overlay, sees
 real replacement and added files. A repository file the JSON names is among the srcs.
 
-A target that sets neither passes the runner its ten arguments; the two arguments more and the
+A target that sets neither passes the runner its twelve arguments; the two arguments more and the
 tool come only with a target that sets one. The runner is a tool of every target's action, so any
 change to it, its handling of these two attributes too, makes Bazel build each target's binary
 again.
@@ -47,6 +51,10 @@ CPU, so three stay in use, and an action that reserves two or more is passed ove
 others come. The memory is the real reservation: it alone decides which large builds run side by
 side, so it must cover the build's peak.
 """
+
+load(":nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
+
+_NATS_SERVER_STAMP = "-X=github.com/nats-io/nats-server/v2/server.gitCommit=" + NATS_SERVER_GIT_COMMIT
 
 def _resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 1500}
@@ -77,6 +85,7 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(",".join(ctx.attr.coverpkg))
     args.add(modules.path if modules else "")
     args.add(",".join(ctx.attr.gotags))
+    args.add(_NATS_SERVER_STAMP)
 
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")

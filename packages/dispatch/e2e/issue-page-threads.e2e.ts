@@ -12,6 +12,7 @@ import type { Locator, Page, Response } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -31,9 +32,11 @@ import {
   getComment,
   getMessage,
   listComments,
+  putIssueState,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { afterPress, holdEnter } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -61,6 +64,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
@@ -135,6 +139,7 @@ import {
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import {
   type ApiRequest,
@@ -185,7 +190,7 @@ async function viewRowNames(page: Page): Promise<string[]> {
     [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
       const choice = radio.closest("label")?.cloneNode(true);
       if (!(choice instanceof Element)) return "";
-      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      for (const signal of choice.querySelectorAll("[data-signal]")) signal.remove();
       return (choice.textContent ?? "").trim();
     })
   );
@@ -1147,7 +1152,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
 test.skip("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read: the selection control in the opened record @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R16): its selection control is mounted in the opened record, under its gate THREADS, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the Threads list draws no row for the thread this test writes in.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1366,7 +1371,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
 test.skip("New thread sends a message to an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-4062: the outline draws a message thread a person wrote in until that part's read is on the base (R10), so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the outline can draw a new thread's message as one of its rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1667,8 +1672,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
 
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
   annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: a message's context row in Conversation, a message under which a node it produced stands, comes with that part's read, so this reading is skipped until it is on the base.",
+    description: "Owed on INFRA-1196: on main the outline draws no context row for a message.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1690,7 +1694,7 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the address of a comment on text opens no margin thread of that comment.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -2521,6 +2525,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     const second = await alice.newPage();
     await second.setViewportSize({ height: 900, width: 1440 });
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -2542,4 +2547,211 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   } finally {
     await alice.close();
   }
+});
+
+async function seedClosings(): Promise<{ key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  return { key, twelfth: ids.at(-12) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await holdEnter(page, backToList(page));
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await holdEnter(page, backToList(page));
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+    }
+  });
+});
+
+async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
+  const page = timestamp.page();
+  await page.evaluate(() => navigator.clipboard.writeText("pending headline copy"));
+  const selected = await timestamp.evaluate((time) => {
+    const selection = document.getSelection();
+    selection?.selectAllChildren(time);
+    return selection?.toString();
+  });
+  expect(selected).toBe("3/8/2026, 1:30:00 AM EST");
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const plain = await navigator.clipboard.readText();
+        if (!item?.types.includes("text/html")) return { plain, rich: undefined };
+        const html = await (await item.getType("text/html")).text();
+        const time = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain, rich: time?.textContent };
+      })
+    )
+    .toEqual({ plain: utc, rich: utc });
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+}
+
+// SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
+test("Threads localizes the stored session reply and keeps the human message as written", async ({
+  browser,
+}) => {
+  const utc = "2026-03-08T06:30:00Z";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Deployment window" });
+  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
+  const session = await createMessage(
+    issue.key,
+    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const sessionRoot = await createMessage(
+    issue.key,
+    { body: `Window ${utc} with \`${utc}\` and [${utc}](https://example.test).` },
+    { actor: PLANNER, as: "agent" }
+  );
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
+    await loadThreads(page, issue.key, human.id);
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", human.id);
+
+    const stamp = `time[datetime="${utc}"]`;
+    const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
+    await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
+    await expect(rootBody.locator(stamp)).toHaveCount(0);
+
+    await loadThreads(page, issue.key);
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionLine.locator(stamp), utc);
+
+    const pinnedSession = conversationItemId("message", sessionRoot.id);
+    const pinnedHuman = conversationItemId("message", human.id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
+    });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await openDetails(page);
+    const pins = pinsList(page);
+    const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
+    const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanPin.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionPin.locator(stamp), utc);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it seeds the threads of two issues and goes Back while the Inbox is loading.
+test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
+  browser,
+}) => {
+  await phase(browser, seedWithSecond, async (page, seed) => {
+    const message = seed.messages.agentsReply;
+    const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });
+    const inboxCode = Promise.withResolvers<void>();
+    const inboxResponses: Promise<Response | null>[] = [];
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        inboxResponses.push(route.request().response());
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the message's address does not focus its entry",
+        })
+        .toBe(true);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
+      await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
+        "data-thread-record",
+        seed.messages.agents
+      );
+      await expect(
+        recordEntry(page, message),
+        "the shell drew another entry rather than the message's own"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the record drawn again leaves the focus off the address's message",
+        })
+        .toBe(true);
+    } finally {
+      inboxCode.resolve();
+    }
+    const inboxResponse = await inboxResponses[0];
+    expect(inboxResponse?.ok(), "the held Inbox code loads after Back").toBe(true);
+    expect(await inboxResponse?.finished()).toBeNull();
+    await nextFrames(page);
+    await expect(
+      recordEntry(page, message),
+      "the addressed message keeps focus after the Inbox code loads"
+    ).toBeFocused();
+  });
 });

@@ -48,7 +48,9 @@ import {
   isAgentStreamTurnFrame,
   LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
+  type PublishedDispatchEvent,
   parseAgentStreamInterruptAnswer,
+  publicForm,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -10279,6 +10281,66 @@ describe("envoy OMP extension", () => {
     );
   }
 
+  test("a controller process is shown one card for the private and the public copy of one record", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?controller-record-copies"
+    );
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    const context = sessionContext("ses_controller");
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+    await subscribe.execute("", { topics: ["notifications.dispatch.record.ACME.>"] });
+    const relayed = natsState.controls.get("notifications.envoy.deliver.ses_controller");
+    if (relayed === undefined) throw new Error("the controller has no relay");
+    const canonical = "notifications.dispatch.record.ACME.ACME-7.plan.recorded";
+    const push = (id: number, subject: string, seq: number) =>
+      relayed.push(
+        JSON.stringify({
+          event_id: `evt-plan-${id}`,
+          source: "dispatch",
+          source_event_id: String(id),
+          topic: subject,
+          dedupe_key: `dispatch.${id}`,
+          issued_at: 1,
+          payload_summary: "plan.recorded",
+          payload: JSON.stringify({
+            id,
+            project: "ACME",
+            issue_key: "ACME-7",
+            seq: 7,
+            type: "plan.recorded",
+            actor: { kind: "session", id: "ses_writer" },
+            notify: false,
+            quiet: true,
+            created_at: "2026-12-26T00:00:00Z",
+            payload: { body: "the plan" },
+          }),
+          trace_id: `trace-plan-${id}`,
+        }),
+        `_INBOX.plan.${seq}`,
+        {
+          [RelayHeader.subject]: subject,
+          [RelayHeader.streamSeq]: String(seq),
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: "1",
+          [RelayHeader.storedAt]: new Date().toISOString(),
+        }
+      );
+    push(41, `private.ACME.${canonical}`, 1);
+    push(41, canonical, 2);
+    push(42, canonical, 3);
+    const shown = () =>
+      fixture.messages.map((message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id);
+    await until("the second record's card", () => shown().includes("evt-plan-42"));
+    expect(shown()).toEqual(["evt-plan-41", "evt-plan-42"]);
+  });
+
   test("a session that holds no controller role registers no controller notice lane", async () => {
     const lane = "notifications.legion.acme.controller";
     const registrations: string[][] = [];
@@ -17816,6 +17878,36 @@ describe("envoy OMP extension", () => {
       expect(parts.at(-1)?.startedAt).toBeGreaterThanOrEqual(before);
     });
 
+    test("sends a failed reply with Oh My Pi's words in its own row", async () => {
+      const { context, fixture } = await bootDirectSession("failed-reply-stream");
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const message = {
+        content: [],
+        errorMessage: "429 Too Many Requests",
+        role: "assistant",
+        stopReason: "error",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const rows = () =>
+        natsState.published
+          .filter((published) => published.subject === "agentstream.ses_delivery.frames")
+          .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
+          .filter((frame) => frame.kind === "message")
+          .map((frame) => frame.message);
+      await until("the reply sent", () => rows().some((row) => row.id === "a10"));
+      expect(rows().at(-1)).toMatchObject({
+        failure: { title: "Oh My Pi reply failed", words: "429 Too Many Requests" },
+        id: "a10",
+        parts: [],
+        role: "assistant",
+      });
+    });
+
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -19572,7 +19664,7 @@ describe("envoy OMP extension", () => {
           expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          expect(traded).toEqual(["ses_delivery"]);
+          expect(traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           restore();
           forgetBrokerClients();
@@ -20016,7 +20108,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -20259,7 +20351,7 @@ describe("envoy OMP extension", () => {
           expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
             { signedAs: "ses_delivery", path: replyPath },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           stopSink();
           broker.stop();
@@ -20301,7 +20393,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -24754,7 +24846,7 @@ describe("envoy OMP extension", () => {
         label: string,
         seq: number,
         forParent = false,
-        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+        fields?: Partial<Envelope>
       ) => {
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("parent has no relay");
@@ -24769,7 +24861,7 @@ describe("envoy OMP extension", () => {
             issued_at: 1,
             payload_summary: label,
             trace_id: `trace-${label}`,
-            ...identity,
+            ...fields,
           }),
           ack,
           {
@@ -24790,11 +24882,12 @@ describe("envoy OMP extension", () => {
             host.parent.context
           );
         }
-        await until(`${label} settled`, () =>
-          natsState.published.some(
-            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
-          )
-        );
+        return until(`${label} settled`, () => {
+          const answers = natsState.published
+            .filter(({ subject: reply }) => reply === ack)
+            .map(({ data }) => new TextDecoder().decode(data));
+          return answers.includes("done") ? answers : undefined;
+        });
       };
       await tool(host.parent, "subscribe", [shared, currentName]);
       await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
@@ -24844,9 +24937,71 @@ describe("envoy OMP extension", () => {
       await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
       expect(child.messages.join("\n")).toContain("named-stream-shared");
 
+      const plan = {
+        id: 41,
+        issue_key: "PRIV-7",
+        artifact_id: null,
+        project: "PRIV",
+        seq: 0,
+        type: "plan.recorded",
+        actor: { kind: "session", id: "legion-daemon:PRIV" },
+        notify: false,
+        quiet: false,
+        created_at: "2026-12-26T00:00:00Z",
+        payload: {
+          id: "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d",
+          issue: "PRIV-7",
+          generation: 1,
+          source: "default",
+          artifact_id: null,
+          version: null,
+          tasks: [{ id: "default", steps: ["implementer"], needs: null, attesters: null }],
+          changed: ["source", "tasks"],
+        },
+      } satisfies PublishedDispatchEvent;
+      const publishRecord = (
+        subject: string,
+        event: PublishedDispatchEvent,
+        seq: number,
+        forParent = false
+      ) =>
+        publish(subject, `dispatch-${event.id}`, seq, forParent, {
+          source: "dispatch",
+          source_event_id: String(event.id),
+          dedupe_key: `dispatch-${event.id}`,
+          payload: JSON.stringify(event),
+        });
+      const recordCards = (target: typeof child) =>
+        target.messages.filter((message) => message.includes("plan.recorded"));
+      const childRecord = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded";
+      const parentRecord =
+        "private.OTHER.notifications.dispatch.record.OTHER.OTHER-3.plan.recorded";
+      await tool(host.parent, "subscribe", ["notifications.dispatch.record.OTHER.>"]);
+      await tool(child, "subscribe", ["notifications.dispatch.record.PRIV.>"]);
+      for (const [subject, seq] of [
+        [childRecord, 13],
+        [publicForm(childRecord), 14],
+      ] as const) {
+        expect(await publishRecord(subject, plan, seq)).toEqual(["received", "done"]);
+      }
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+
+      const quietPlan = { ...plan, id: 42, quiet: true };
+      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["received", "done"]);
+      const otherPlan = {
+        ...plan,
+        id: 43,
+        issue_key: "OTHER-3",
+        project: "OTHER",
+        payload: { ...plan.payload, issue: "OTHER-3" },
+      };
+      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["received", "done"]);
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+      expect(recordCards(host.parent)).toEqual([expect.stringContaining("dispatch-43")]);
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 13);
+      await publish(childOnly, "late-child-delivery", 17);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {
@@ -25319,6 +25474,7 @@ describe("envoy OMP extension", () => {
         } else {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
+              event_id: "dispatch-removed",
               source: "dispatch",
               topic: "notifications.agent.ses_parent",
               payload: JSON.stringify({
@@ -27185,6 +27341,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_dropped");
     inbox?.push(
       JSON.stringify({
+        event_id: "dispatch-removed",
         source: "dispatch",
         topic: "notifications.agent.ses_dropped",
         payload: JSON.stringify({
@@ -27232,6 +27389,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_other");
     inbox?.push(
       JSON.stringify({
+        event_id: "dispatch-removed",
         source: "dispatch",
         topic,
         payload: JSON.stringify({
@@ -27247,6 +27405,45 @@ describe("envoy OMP extension", () => {
 
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
     expect(fixture.messages.some((m) => m.includes("Unsubscribed"))).toBe(false);
+  });
+
+  test("a subscription.removed notice without an event id leaves the subscription and holds up no later message", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?subscription-removed-without-id"
+    );
+    const fixture = createPi();
+
+    await envoyExtension(fixture.pi);
+    const context = sessionContext("ses_unnamed");
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("subscription tool was not registered");
+    const topic = legacyDispatchIssueSubject("LEGION-1", ">");
+    await subscribeTool.execute("", { topics: [topic] });
+
+    const inbox = natsState.controls.get("notifications.agent.ses_unnamed");
+    const by = { kind: "user", id: "alice" };
+    inbox?.push(
+      JSON.stringify({
+        source: "dispatch",
+        topic: "notifications.agent.ses_unnamed",
+        payload: JSON.stringify({
+          issue_key: "LEGION-1",
+          type: "subscription.removed",
+          actor: by,
+          notify: true,
+          payload: { session_id: "ses_unnamed", by, topics: [topic] },
+        }),
+      })
+    );
+    inbox?.push(peer("after-the-removal"));
+    await until("the later message", () =>
+      fixture.messages.some((message) => message.includes("after-the-removal"))
+    );
+    expect(await followedTopics(fixture.tools, context)).toContain(topic);
   });
 
   test("envoy_unsubscribe deregisters a topic while its pump waits to retry", async () => {
@@ -28570,7 +28767,7 @@ describe("an envelope that carries the role field", () => {
     };
   }
 
-  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, closeRemovedSubscriptions, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
+  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, removalIn, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
     const shown = async (query: string, envelope: object) => {
       const session = await boot(query);
       try {

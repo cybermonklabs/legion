@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
-import { bgTransparent } from "../../theme/classes";
+import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import {
@@ -16,14 +16,22 @@ import {
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
-import { kindsTyped, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
+import {
+  holdsNoWords,
+  kindsTyped,
+  type Line,
+  type LineKind,
+  saysNeedsFailsWhen,
+} from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
 
 const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 
-const LINE_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
+const LINE_LOOK = `w-full min-w-0 text-page-ink ${lineBoxFlush}`;
+
+const CHECK_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
 
 function endOf(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
   const box = event.currentTarget;
@@ -43,6 +51,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
@@ -153,6 +162,7 @@ function TreeLineView({
             look={LINE_LOOK}
             onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
+            onDatePickerOpenChange={(open) => hands.holdDatePicker(line.key, open)}
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";
@@ -169,7 +179,9 @@ function TreeLineView({
           />
         ) : (
           <span className="min-w-0 whitespace-pre-wrap text-page-ink [overflow-wrap:anywhere]">
-            {line.text}
+            {line.kind === "check" && line.text.trim() === "" && !holdsNoWords(line)
+              ? `${TREE_WORDS.failsWhen} ${line.negative}`
+              : line.text}
           </span>
         )}
         {typed.length === 0 ? null : (
@@ -191,7 +203,7 @@ function TreeLineView({
           // biome-ignore lint/plugin/native-control: the check's Fails-when line written as plain row text; the design field draws a box around it
           <textarea
             aria-label={TREE_WORDS.fields.failsWhen}
-            className={`${LINE_LOOK} basis-full pt-1 text-xs field-sizing-content`}
+            className={`${CHECK_LOOK} basis-full pt-1 text-xs field-sizing-content`}
             data-tree-negative=""
             onBlur={leaveSoon}
             onFocus={stay}

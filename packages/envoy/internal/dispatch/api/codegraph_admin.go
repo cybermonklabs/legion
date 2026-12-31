@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
@@ -351,7 +352,7 @@ func codegraphAdminWrite(resource, description string, input any, handler http.H
 		Body:        core.RequestBody{Kind: core.BodyJSON, Type: input},
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, adminRequiredRefusal,
+			core.UndeclaredKeyRefusal, access.AdminRequiredRefusal,
 			{Condition: apicode.CodegraphInputInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound},
 			{Condition: apicode.CodegraphWriteConflict, Code: apicode.AlreadyActioned},

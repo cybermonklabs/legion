@@ -9,5 +9,5 @@ body: |-
   helper asks the broker once when the broker refuses a session's name (`400 SESSION_INVALID`);
   before, it asked again without end, backing off to once a minute. `agent-secrets register`
   reports the session as refused and says to start it again under a name the broker takes
-  (`agent-secrets register --session-id <name>`).
+  (`agent-secrets register --session-id <name> --exec -- <agent>`).
 time: 2026-12-30T08:13:38Z

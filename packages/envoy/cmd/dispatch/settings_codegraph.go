@@ -25,7 +25,7 @@ import (
 const codegraphSetting = "DISPATCH_CODEGRAPH_"
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 31,
+	Order: 34,
 	Settings: []setting{
 		{Name: codegraphSetting + "OWNER_PROJECT", Required: "no", Description: "Project whose scoped admin credentials can operate the CodeGraph commands. Unset disables the operator API."},
 		{Name: codegraphSetting + "MANAGER_PROJECT", Required: "when the scheduler discovers the manager", Description: "Google Cloud project of the build manager."},

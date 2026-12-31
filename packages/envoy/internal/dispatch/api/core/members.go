@@ -15,7 +15,7 @@ const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMI
 // reads no viewer (sightDeployment) has it read here.
 func refusesAllButAnAdmin(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
 	key := ""
-	if route, ok := mountedRoute(r.Context()); ok && route.Caller.Admins == AdminCodegraphOwner {
+	if route, ok := MountedRoute(r.Context()); ok && route.Caller.Admins == AdminCodegraphOwner {
 		if actor.Credential == CodegraphGateCredential {
 			return false
 		}

@@ -30,6 +30,12 @@ var judgedEdges = []judgedEdge{
 		why:      "the event that the row names holds the same issue by a foreign key",
 	},
 	{
+		children: []string{"doc_room_state"},
+		parents:  []string{"artifacts"},
+		why: "the server draws a document's id in the transaction that stores the document, so no row names one before it is there. " +
+			"No foreign key holds the row, because it outlives a document that is removed",
+	},
+	{
 		children: []string{"issue_facts", "issue_filings"},
 		parents:  []string{"issues"},
 		on:       "nullif(",

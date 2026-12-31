@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func TestSourceBundleLegacyAttemptRetriesWithoutAccessingTheOldKey(t *testing.T) {
@@ -766,7 +767,7 @@ func TestSourceBundleCannotCloseAfterTheCheckedOwnerDies(t *testing.T) {
 				select pid from pg_catalog.pg_locks where granted and locktype = 'advisory'
 				and classid = $1::oid and objid = hashtext($2)::oid and objsubid = 2
 				and database = (select oid from pg_catalog.pg_database where datname = current_database())`,
-				duty.LeaseNamespace, name).Scan(&owner))
+				advisorystore.LeaseNamespace, name).Scan(&owner))
 			checkBeforeClosure := func(ctx context.Context) error {
 				if lost {
 					return errStop

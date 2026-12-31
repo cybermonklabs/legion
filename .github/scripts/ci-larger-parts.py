@@ -5,10 +5,13 @@
                                        them as not judged. Change nothing when LABELS holds none.
 
 A runner-bound test is a test in RUNNER_BOUND or one of its shards (<test>_shard_<n>). Each shard claims
-16 processors and must run alone on a local runner (exclusive-if-local), so one 4-processor GitHub runner
-runs them one at a time, and the 3,590 s limit of "Build and test" stops it before the last. Full CI on a
-pull request reports them as not judged: they need the build service. After the merge, main-cache.yaml
-runs them on GitHub's runners, at most HOSTED_LABELS_PER_WORKER to a job (hosted_parts(), which
+10 processors and 2,560 MB (cpu:10 and resources:memory:2560), so a 4-processor GitHub runner runs the
+shards one at a time. In Main cache run 52807069992 the 112 shards ran for 4,896 s in all, 3,995 s of it
+in the 59 that failed, and each job reached its first shard 678 to 1,028 s into "Build and test". While
+they fail so, one runner needs about 5,600 to 5,900 s, past the step's 3,590 s limit; at the 17 s mean of
+the passing shards it would need about 2,600 to 2,900 s (estimates). Full CI on a pull request reports
+them as not judged: they need the build service. After the merge, main-cache.yaml runs them on GitHub's
+runners, at most HOSTED_LABELS_PER_WORKER to a job (hosted_parts(), which
 .github/scripts/main-cache-parts.py calls).
 
 The "Select affected targets with bazel-diff" step runs this file from the tested checkout, as
@@ -21,13 +24,11 @@ import sys
 from pathlib import Path
 
 
-# The daemon test has 112 shards. One GitHub runner ran 51 of them before the limit (Full CI run
-# 52671145802 attempt 2, job 163033544985), and no successful Full CI run ran it.
+# The daemon test has 112 shards.
 RUNNER_BOUND = {'//packages/daemon/internal/daemon:daemon_test'}
 
-# A job builds the daemon test in about 920 s, then runs a passing shard in 60 to 90 s on 4 processors,
-# and stops a shard at its 120 s deadline: 14 shards take 1,880 to 2,300 s, or 2,790 s if each one stops
-# (an estimate from that run, #17151). The limit is 3,590 s.
+# In Main cache run 52807069992, each of the 8 jobs ran its 14 shards one at a time in 423 to 809 s, and
+# ended its last shard 1,101 to 1,667 s after "Build and test" started. The step's limit is 3,590 s.
 HOSTED_LABELS_PER_WORKER = 14
 
 

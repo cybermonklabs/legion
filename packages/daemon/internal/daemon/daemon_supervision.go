@@ -69,7 +69,6 @@ type supervision struct {
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
 	podWaitHeldTold         map[string]podWaitHeld
-	podOpeningHolds         map[string]*podOpeningHold
 	podUpdateBootMu         sync.Mutex
 	podUpdateBootSwept      bool
 	podUpdateBootRounds     map[string]bool
@@ -205,6 +204,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if agentRuns != nil {
 		if p.agentRuns != nil {
 			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
+			p.agentRuns.decidesClaims(sup.decideNow)
 		}
 	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
@@ -251,53 +251,52 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
 			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
 		},
-		WorkerEvent:          p.workerEvent,
-		WorkerEventsWith:     p.workerEventsWith,
-		WorkerPrompt:         p.workerPrompt,
-		WorkerRelease:        p.workerRelease,
-		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
-		CommentReviews:       cfg.Projects[cfg.Project].CommentReviews,
-		Secrets:              p.secretsEnroller,
-		Registrar:            p.secretsRegistrar,
-		StepStands:           p.stepStands,
-		RecordStartFailure:   p.recordStartFailure,
-		WaitHolds:            p.waitHolds,
-		WaitTaskCurrent:      p.waitTaskCurrent,
-		LookHolds:            p.lookHolds,
-		RetroWakeHolds:       p.retroWakeHolds,
-		RetroAfterCloseHolds: p.retroAfterCloseHolds,
-		PhaseRole:            p.phaseRole,
-		WaitsOnChildren:      p.waitsOnChildren,
-		RootHears:            p.rootHears,
-		RootTask:             p.rootTask,
-		DesignNews:           p.designNews,
-		TaskText:             p.taskText,
-		ReportTaskText:       p.reportTaskText,
-		TaskClaim:            st.HasTaskClaim,
-		TaskStartDue:         p.taskStartDue,
-		TaskProcessHeld:      st.TaskProcessHeld,
-		TaskSessionOwed:      st.TaskSessionOwed,
-		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
-			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
-			})
-		},
-		RetireBoundReports:      p.retireBoundReports,
-		ReadReportRetryStart:    p.readReportRetryStart,
-		WorkingCopy:             p.workingCopy,
-		TreeClosable:            p.treeClosable,
-		ClaimActivity:           st.ClaimActivity,
-		LaunchStarted:           p.launchStarted,
-		SessionLost:             p.sessionLost,
-		SessionStoreFault:       p.sessionStoreFault,
-		ProviderErrorRunReached: p.providerErrorRunReached,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:              p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
-		Clock:                   p.clock,
-		Log:                     log,
-		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
+		WorkerEvent:              p.workerEvent,
+		WorkerEventsWith:         p.workerEventsWith,
+		WorkerPrompt:             p.workerPrompt,
+		WorkerRelease:            p.workerRelease,
+		RoleCommits:              roleCommits(cfg.Deployment(), planRole),
+		CommentReviews:           cfg.Projects[cfg.Project].CommentReviews,
+		Secrets:                  p.secretsEnroller,
+		Registrar:                p.secretsRegistrar,
+		StepStands:               p.stepStands,
+		RecordStartFailure:       p.recordStartFailure,
+		WaitHolds:                p.waitHolds,
+		WaitTaskCurrent:          p.waitTaskCurrent,
+		LookHolds:                p.lookHolds,
+		RetroWakeHolds:           p.retroWakeHolds,
+		RetroAfterCloseHolds:     p.retroAfterCloseHolds,
+		PhaseRole:                p.phaseRole,
+		WaitsOnChildren:          p.waitsOnChildren,
+		RootHears:                p.rootHears,
+		RootTask:                 p.rootTask,
+		DesignNews:               p.designNews,
+		TaskText:                 p.taskText,
+		ReportTaskText:           p.reportTaskText,
+		TaskClaim:                st.HasTaskClaim,
+		BeforeStartCut:           p.beforeStartCut,
+		BeforeProcessStart:       p.beforeProcessStart,
+		TaskStartDue:             p.taskStartDue,
+		PodRoundWanted:           sup.wantPodRound,
+		TaskProcessHeld:          st.TaskProcessHeld,
+		TaskSessionOwed:          st.TaskSessionOwed,
+		RetireBoundReports:       p.retireBoundReports,
+		ReadReportRetryStart:     p.readReportRetryStart,
+		WorkingCopy:              p.workingCopy,
+		TreeClosable:             p.treeClosable,
+		ClaimActivity:            st.ClaimActivity,
+		LaunchStarted:            p.launchStarted,
+		SessionLost:              p.sessionLost,
+		SessionStoreFault:        p.sessionStoreFault,
+		ProviderErrorRunReached:  p.providerErrorRunReached,
+		ArchitectLaunchesFailing: p.architectLaunchesFailing,
+		SessionGone:              cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:               p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
+		Clock:                    p.clock,
+		Log:                      log,
+		ClaimWriteRefused:        p.claimWriteRefused,
+		Worker:                   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite:               pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
@@ -490,7 +489,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		if !ok {
 			continue
 		}
-		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m, false); err != nil {
 			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
 		}
 	}
@@ -556,15 +555,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	return nil
 }
 
-// outboxStopRow reads, for a person's or the controller's stop, the last id the outbox's sequence handed out,
-// written or still in a transaction: a start row at or below it was queued before the stop and does not start
-// the stopped claim (supervise.Deps.StopRow, spec R36).
+// outboxStopRow takes, for a person's or the controller's stop, an id of its own from the outbox's sequence,
+// past every id the sequence handed out before it: a start row at or below it was queued before the stop and
+// does not start the stopped claim (supervise.Deps.StopRow, spec R36).
 func outboxStopRow(st *store.Store) func(context.Context) (int64, error) {
 	return func(ctx context.Context) (int64, error) {
-		return store.ReadOnly(ctx, st.Pool(), "read the outbox's last row id for a stop", func(ctx context.Context, tx pgx.Tx) (int64, error) {
-			var row int64
-			err := tx.QueryRow(ctx, `select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0)`).Scan(&row)
-			return row, err
+		var row int64
+		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select nextval(pg_get_serial_sequence('outbox', 'id')::regclass)`).Scan(&row)
 		})
+		return row, err
 	}
 }

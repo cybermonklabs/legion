@@ -29,8 +29,9 @@ func TestAnEdgeSessionGetsTheDispatchEventItsOwningRelayProjects(t *testing.T) {
 	const session = "ses_projected_dispatch_event"
 	own := contracts.LegacyAgentSubject(session)
 	rig.owner.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(metrics.New())}
-	rig.owner.deps.consumers.admissions.admit(session, []string{relaySocketProject})
+	rig.owner.deps.consumers.admissions.admitUnstored(session, []string{relaySocketProject})()
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.owner.storeProjects(t, session, relaySocketProject)
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 

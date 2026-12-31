@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -30,11 +31,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const issueKeyCensusFile = "../../testdata/issue_key_census.txt"
@@ -154,11 +159,19 @@ type issueKeyCase struct {
 
 func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, part int) {
 	t.Parallel()
-	issues := &unbornIssues{tour: testserver.NewRouteTourServing(t, apptest.RegisterModules)}
+	issues := &unbornIssues{
+		tour:     testserver.NewRouteTourServing(t, apptest.RegisterModules),
+		tourCall: &issueKeyTourCall{parent: t},
+	}
 	cases := build(t, issues.tour)
 	low, high := issueKeyCensusPartBounds(len(cases), part)
 	for _, c := range cases[low:high] {
-		t.Run(c.name, func(t *testing.T) { c.run(t, issues) })
+		if !t.Run(c.name, func(t *testing.T) { c.run(t, issues) }) {
+			if issues.tourCall != nil && issues.tourCall.cleanupIncomplete {
+				return
+			}
+			issues.tourCall = nil
+		}
 	}
 }
 
@@ -268,7 +281,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		plan := w.ReadPlan(t, path)
 		unborn := apitest.NextIssueKey(t, tour.Database, projectOfKey(t, issue.Key))
 		ticked := true
-		input := api.GoingReviewInputForTest{
+		input := going.GoingReviewInputForTest{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
@@ -303,7 +316,55 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 }
 
 type unbornIssues struct {
-	tour *testserver.RouteTour
+	tour     *testserver.RouteTour
+	tourCall *issueKeyTourCall
+}
+
+type issueKeyTourCall struct {
+	parent            *testing.T
+	served            *api.ServerForTest
+	handler           http.Handler
+	pool              *pgxpool.Pool
+	cleanupIncomplete bool
+}
+
+func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTest, http.Handler, uint32) {
+	t.Helper()
+	if c.pool != nil {
+		c.served.SessionRecords.Forget()
+		c.pool.Reset()
+		return c.served, c.handler, issueKeyBackendPID(t, c.pool)
+	}
+	config := deps.Store.Pool.Config()
+	config.MaxConns = 1
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the census caller's one-connection pool: %v", err)
+	}
+	c.pool = opened
+	deps.Store = &store.Store{Pool: store.NewPool(opened)}
+	deps.Notices = nil
+	testcleanup.Add(c.parent, func() {
+		testwait.Returns(c.parent, "the census caller's one-connection pool to close", deps.Store.Pool.Close)
+	})
+	pid := issueKeyBackendPID(t, c.pool)
+	mux := http.NewServeMux()
+	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.handler = mux
+	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
+	return c.served, c.handler, pid
+}
+
+func issueKeyBackendPID(t *testing.T, pool *pgxpool.Pool) uint32 {
+	t.Helper()
+	conn, err := pool.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("acquire the census caller's connection: %v", err)
+	}
+	defer conn.Release()
+	return conn.Conn().PgConn().PID()
 }
 
 func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller) testserver.TourCaller {
@@ -347,11 +408,45 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.Name(), row.status)
 	}
-	call, handler, pid := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).Store.Pool.Config())
+	deps := *api.ServerDepsForTest(served)
+	reuse := served == u.tour.Served && u.tourCall != nil
+	var call *api.ServerForTest
+	var handler http.Handler
+	var pid uint32
+	if reuse {
+		call, handler, pid = u.tourCall.next(t, deps)
+	} else {
+		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+	}
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
 	sending := u.tour.Request(t, route, request, "")
 	what := row.Name() + " naming " + unborn
+	if reuse {
+		finished := make(chan struct{})
+		routeHandler := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(finished)
+			routeHandler.ServeHTTP(w, r)
+		})
+		tourCall := u.tourCall
+		testcleanup.Add(t, func() {
+			if !t.Failed() || tourCall.cleanupIncomplete {
+				return
+			}
+			idle := make(chan struct{})
+			go func() {
+				<-finished
+				api.ServerDetachedForTest(call).Wait()
+				close(idle)
+			}()
+			allowance := testwait.CleanupShare()
+			if _, joined := testwait.Within(idle, allowance); !joined {
+				tourCall.cleanupIncomplete = true
+				t.Errorf("the census request and its detached work did not finish within %s of cleanup", allowance)
+			}
+		})
+	}
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
 	var answered struct {
 		Code  string `json:"code"`
@@ -369,15 +464,19 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.Problems(t, sending, u.tour.ExpectedTie(request.As.Token), keptRun)
+	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
-	if len(row.writes) == 0 {
-		return
+	if len(row.writes) > 0 {
+		if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
+			t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
+		}
 	}
-	if later, _ := window.Since(after).Problems(t, nil, "", ""); len(later) > 0 {
-		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
+	if reuse {
+		if observed := issueKeyBackendPID(t, u.tourCall.pool); observed != pid {
+			t.Fatalf("%s changed its request backend from %d to %d during the window", what, pid, observed)
+		}
 	}
 }
 
@@ -454,7 +553,7 @@ func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
 	}
 	for _, kind := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 		if arm := route.Body.Arms[kind]; arm != nil {
-			types = append(types, reflect.TypeOf(arm))
+			types = append(types, arm)
 		}
 	}
 	return types
@@ -1045,7 +1144,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}
@@ -1169,8 +1268,8 @@ func issueKeyPathRows() []issueKeyRow {
 			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
-		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
+		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
+		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
 	}
 }
 
@@ -1194,6 +1293,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
 	}
 	claim := `{"claim": "` + testserver.ClaimTokenOf(key, "implementer") + `"}`
+	const writer = "ses-of-the-request"
 	for _, window := range []struct {
 		name    string
 		repeats int
@@ -1217,6 +1317,8 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
+		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
 		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
 		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
@@ -1249,7 +1351,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, "", "")
+				found, _ := opened.Problems(t, nil, writer, "", "")
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {

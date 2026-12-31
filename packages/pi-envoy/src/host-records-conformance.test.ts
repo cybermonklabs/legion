@@ -1,4 +1,4 @@
-import type { ConfirmedHostRecords } from "@legion/envoy-client/host/records";
+import { type ConfirmedHostRecords, hostRecord } from "@legion/envoy-client/host/records";
 import {
   recordsConformance,
   repeatLineConformance,
@@ -7,7 +7,7 @@ import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { ConfirmedJournal, earlierRow, type JournalRow } from "../test/confirmed-host";
 import { useRecordedRows } from "../test/recorded-rows";
-import { createEntryRecords, hostRecord, type RecordHost } from "./host-records";
+import { createEntryRecords, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 
 useRecordedRows();
@@ -76,6 +76,10 @@ recordsConformance({
       },
       injectRaw: (line) => {
         journal.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: [line] } });
+        return journal.save();
+      },
+      copyRecords: (records) => {
+        journal.append("custom", { customType: HOST_RECORD_ENTRY, data: { records } });
         return journal.save();
       },
       rebind: async () => {

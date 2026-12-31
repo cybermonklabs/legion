@@ -21,3 +21,13 @@ func FormatName(id string) string {
 	}
 	return ""
 }
+
+// HexLength returns the hexadecimal width of a supported Git object format.
+func HexLength(name string) (int, bool) {
+	for _, format := range contracts.CommitIDFormats {
+		if format.Name == name {
+			return format.HexLength, true
+		}
+	}
+	return 0, false
+}

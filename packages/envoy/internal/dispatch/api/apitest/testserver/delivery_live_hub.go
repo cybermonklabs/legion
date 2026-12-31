@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +37,8 @@ type HubRig struct {
 	Database *store.Store
 	Deps     core.Deps
 	Hub      *core.DeliveryHubForTest
-	Relay    *core.EventStreamRelayForTest
+	Relay    *events.EventStreamRelay
+	Notices  *apitest.NoticeHub
 	hubStore *store.Store
 	Clock    *FakeHubClock
 
@@ -49,13 +51,19 @@ type HubRig struct {
 func NewHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, TestServerOptions{})
-	return HubOn(t, handler, database, deps, newNoonHubClock(), configure)
+	return HubOn(t, handler, database, deps, NewNoonHubClock(), configure)
 }
 
 func NewStillHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, TestServerOptions{})
 	return HubOn(t, handler, database, deps, NewStillHubClock(), configure)
+}
+
+func NewDeafHubRig(t *testing.T, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	handler, database, deps := NewTestServer(t, TestServerOptions{})
+	return deafHubOnStore(t, handler, database, deps, deps.Store, clock, configure)
 }
 
 type FakeHubClock struct {
@@ -66,15 +74,15 @@ type FakeHubClock struct {
 	beforeArm func() bool
 }
 
-func noonToday() time.Time { return core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
+func NoonToday() time.Time { return core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
 
-func newNoonHubClock() *FakeHubClock {
-	offset := time.Until(noonToday())
+func NewNoonHubClock() *FakeHubClock {
+	offset := time.Until(NoonToday())
 	return &FakeHubClock{On: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(offset) })}
 }
 
 func NewStillHubClock() *FakeHubClock {
-	fake := clocktest.New(noonToday())
+	fake := clocktest.New(NoonToday())
 	return &FakeHubClock{On: fake, Fake: fake}
 }
 
@@ -142,7 +150,14 @@ func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.
 
 func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
-	rig := &HubRig{Handler: handler, Database: database, Deps: deps, hubStore: hubStore, Clock: clock}
+	rig := deafHubOnStore(t, handler, database, deps, hubStore, clock, configure)
+	rig.Notices.Run(t)
+	return rig
+}
+
+func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	rig := &HubRig{Handler: handler, Database: database, Deps: deps, Notices: apitest.NewNoticeHub(database), hubStore: hubStore, Clock: clock}
 	lifetime, cancel := context.WithCancel(context.Background())
 	served := DirectServer(deps)
 	rig.Relay = api.NewEventStreamRelayForTest(served, lifetime)
@@ -151,15 +166,18 @@ func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	hubDeps.Store = hubStore
 	hubServed := DirectServer(hubDeps)
 	(*api.ServerEventRelayForTest(hubServed)) = rig.Relay
+	(*api.ServerDeliveryChangesForTest(hubServed)) = delivery.NewChangeMover(lifetime, hubStore.Pool)
 	rig.Hub = api.NewDeliveryHubForTest(hubServed, lifetime, clock)
+	rig.Hub.Listen(rig.Notices.Hub)
 	rig.observeHub()
 	if configure != nil {
 		configure(rig.Hub)
 	}
 	rig.Stop = func() {
 		cancel()
-		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(rig.Relay))
+		testwait.Returns(t, "the hub's goroutines (each generation's intake and worker) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
+		testwait.Returns(t, "the mover's own move of the delivery changes to return once its lifetime ended", (*api.ServerDeliveryChangesForTest(hubServed)).Close)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig
@@ -221,12 +239,6 @@ func (r *HubRig) RequireNothingSentPastQuiet(t *testing.T, conn *FakeLiveConn, a
 	t.Helper()
 	r.PassQuiet(t)
 	r.RequireNothingSent(t, conn, after)
-}
-
-func (r *HubRig) SettleConnected(t *testing.T) {
-	t.Helper()
-	r.WaitFor(t, 0, "the listener's first connection", ListenerConnected)
-	r.Settle(t)
 }
 
 func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
@@ -305,20 +317,41 @@ func snapshotFreshness(heard core.DeliveryFreshnessHeardForTest) apitest.Deliver
 	return snapshot
 }
 
-func (r *HubRig) IntakeOwes() string {
+func (r *HubRig) inboxHeard() core.HubHeardForTest {
 	core.DeliveryHubMuForTest(r.Hub).Lock()
 	generation := core.DeliveryHubGenerationForTest(r.Hub)
 	core.DeliveryHubMuForTest(r.Hub).Unlock()
-	seeded := func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "events seeded"
-	}
+	inbox := core.HubGenerationInboxForTest(generation)
+	core.HubInboxMuForTest(inbox).Lock()
+	defer core.HubInboxMuForTest(inbox).Unlock()
+	return *core.HubInboxHeardForTest(inbox)
+}
+
+func (r *HubRig) WaitErrorFreeRowInInbox(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		heard := r.inboxHeard()
+		return "the hub's inbox holds no freshness row without an error", core.HubHeardErrorFreeRowForTest(&heard)
+	})
+}
+
+func (r *HubRig) IntakeOwes() string {
+	heard := r.inboxHeard()
 	switch {
-	case len(core.HubGenerationWakeChangesForTest(generation)) > 0:
-		return "a catch-up of the change log"
-	case len(core.HubGenerationConnectedForTest(generation)) > 0:
+	case core.HubHeardConnectedForTest(&heard):
 		return "the catch-up a connected listener is owed"
-	case r.Count(0, seeded) == 0:
-		return "the relay's feed, whose apply marks every view dirty"
+	case *core.HubHeardChangesForTest(&heard):
+		return "a catch-up of the change log"
+	case core.HubHeardErrorFreeRowForTest(&heard):
+		return "a freshness row without an error"
+	case core.HubHeardFreshnessRowForTest(&heard):
+		return "a read of the freshness row"
+	case *core.HubHeardEventsForTest(&heard):
+		return "a read of the event log"
+	case r.Count(0, NoteIs("events seeded")) == 0:
+		return "its start"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }
@@ -553,8 +586,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }
@@ -661,14 +697,6 @@ func AppendHubEvents(t *testing.T, rig *HubRig, count int, event model.Event) mo
 		t.Fatalf("commit %d %s events: %v", count, event.Type, err)
 	}
 	return appended
-}
-
-func (r *HubRig) WaitConnected(t *testing.T) {
-	t.Helper()
-	r.WaitFor(t, 0, "the listener's connection", ListenerConnected)
-	r.WaitForEvent(t, 0, "the hub's event feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "events seeded"
-	})
 }
 
 func (c *FakeLiveConn) Freshness(t *testing.T, what string) core.DeliveryLiveFreshness {
