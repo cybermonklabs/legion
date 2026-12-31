@@ -94,6 +94,8 @@ func followInheritedPriority(before, live map[string]json.RawMessage, item strin
 	case effect.Item == item && slices.Contains(effect.Fields, "parent"),
 		wrote && written == nil && (effect.Item == item || from(source)):
 		follow(live["resolved_priority"], live["priority_from"])
+	case slices.Contains(effect.Fields, "parent") && source != nil && (now == nil || *now != *source):
+		follow(live["resolved_priority"], live["priority_from"])
 	case wrote && effect.Item == item:
 		follow(effect.After["priority"], json.RawMessage("null"))
 	case wrote && (from(source) || from(now)):
