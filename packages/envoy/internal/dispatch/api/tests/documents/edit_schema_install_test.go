@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type schemaInstallEdit struct {
 	handler  http.Handler
+	database *store.Store
 	id       string
 	versions int
 	checks   *int
@@ -26,12 +28,12 @@ type schemaInstallEdit struct {
 func newSchemaInstallEdit(t *testing.T, installs ...pmdoc.BlockSchema) schemaInstallEdit {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	service := deps.Docs.(*docs.Service)
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An install during an edit", ":::callout{#c1}\nInside the callout.\n:::\n\nLast paragraph.\n")
 	checks := 0
 	edit := schemaInstallEdit{
-		handler: handler, id: issue.PrimaryArtifactID,
+		handler: handler, database: database, id: issue.PrimaryArtifactID,
 		versions: len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)), checks: &checks,
 	}
 	service.OnWriteSchemaCheckForTest(func() {
@@ -81,7 +83,9 @@ func TestAnEditTwoInstallsOvertakeIsTakenUnderTheSecondInstalledSchema(t *testin
 	if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
 		t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
 	}
-	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); strings.Count(markdown, "edited by an agent") != 1 || !strings.Contains(markdown, `kind="warning"`) {
-		t.Errorf("after the edit the document is %q, want the edit once in the second installed schema's spelling", markdown)
+	read := testserver.DocumentMarkdown(t, edit.handler, edit.id)
+	stored := apitest.LatestVersionText(t, edit.database, edit.id)
+	if stored != read || strings.Count(stored, "edited by an agent") != 1 || !strings.Contains(stored, `kind="warning"`) {
+		t.Errorf("after the edit the newest version is %q and a read answers %q, want both to hold the edit once in the second installed schema's spelling", stored, read)
 	}
 }
