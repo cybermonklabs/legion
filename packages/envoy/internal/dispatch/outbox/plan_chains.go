@@ -16,20 +16,6 @@ package outbox
 // a mention - holds back that destination's later events of that owner, and nothing else unless it
 // is the owner's topic family.
 //
-// A failed or backed-off owner topic holds ordinary sends of later events because sessions
-// may follow that topic and receive both copies. When the topic is due, chainSend.after makes
-// ordinary sends wait for the earlier topic's acknowledgement. Deliberate sends keep order
-// on their own destination key. Routine and deliberate copies on a session subject have
-// different keys, including role and intent routes to the same session. The publisher records
-// pending debt using the same class. The separate intent pass uses this rule (relayIntentLane).
-//
-// An incomplete recipient read also holds later ordinary copies for sessions the event has
-// neither named nor reached. The retry still discovers and sends those recipients. An explicit
-// destination already discovered by an incomplete event keeps its own chain regardless of that
-// retry. A destination already reached or refused counts by its recorded subject (recordedSet).
-// A completed role forward records the role topic. A later session copy may still be held if
-// the failed read could name that session directly.
-//
 // A copy that waits on a mention still being sent (sendState waiting) is on its session's chain
 // and holds the rest of it back, as a failed send does: nothing else may deliver the comment to
 // that session, so a later event let past it would overtake the comment there. Its event settles
@@ -59,8 +45,6 @@ func planChains(events []*batchEvent) []*chain {
 			byOwner[event.owner] = map[string]*chain{}
 			blocked[event.owner] = map[string]blocker{}
 		}
-		// Take the owner's last topic send before this event joins the chain. The ordinary
-		// copies of this event wait on earlier events, with no order among its own copies.
 		var after *chainSend
 		if topic := byOwner[event.owner][ownerTopicKey]; topic != nil {
 			after = topic.sends[len(topic.sends)-1]

@@ -302,7 +302,6 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 		if streamID == "" || msg.StreamSeq == 0 {
 			return frameGivesBack()
 		}
-		// Dispatch verifies the exact stored copy before accepting custody.
 		if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, bus.ControllerArchitectReturnRequest{
 			SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq,
 		}); err != nil {

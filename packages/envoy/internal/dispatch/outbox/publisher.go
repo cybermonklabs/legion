@@ -801,10 +801,8 @@ const (
 )
 
 type outcome struct {
-	id    int64
-	state outcomeState
-	// rowVersion binds a guarded issue notice to the version the batch read. A later
-	// publisher may have reopened that event after Dispatch accepted a returned copy.
+	id         int64
+	state      outcomeState
 	rowVersion string
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
@@ -834,11 +832,6 @@ type outcome struct {
 	owedSeq   int
 }
 
-// owedKeys records the destinations still owed after this batch. Topic-family and incomplete
-// recipient debt use the unqualified storage keys that ordinary delivery and older workers read.
-// Known recipients keep their exact delivery class even when an unrelated lookup failed.
-// A role's stored key names the role, since its holder can change before the next batch.
-// Reached, permanently refused and skipped destinations owe nothing.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}
 	if event.failure != nil {

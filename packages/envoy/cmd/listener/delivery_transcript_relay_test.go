@@ -128,9 +128,6 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 	})
 }
 
-// deliberateFrame is a stored Dispatch frame as a deliberate copy, in the broker form the bus stores.
-// The relay gives back a Dispatch copy with no class, and an ordinary copy needs the delivery epoch
-// that only the publisher adds, so a frame stored by hand is a deliberate one.
 func deliberateFrame(t *testing.T, frame []byte) []byte {
 	t.Helper()
 	var item contracts.Envelope

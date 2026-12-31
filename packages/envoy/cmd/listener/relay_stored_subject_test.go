@@ -36,8 +36,6 @@ func TestAnEdgeSessionGetsTheDispatchEventItsOwningRelayProjects(t *testing.T) {
 	client.subscribeOwn(session)
 
 	hidden := relaySocketOtherProject + "-2"
-	// A Dispatch copy on a session subject carries a class, and a copy stored by hand has no delivery
-	// epoch, so it is a deliberate one in the broker form; a classless one the relay keeps owed.
 	data := deliberateFrame(t, routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 		Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
 	}}), own, ""))

@@ -133,7 +133,6 @@ func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
-	// The bus stores and measures a deliberate copy in its broker form, so the model takes that form too.
 	return item.ForBroker()
 }
 

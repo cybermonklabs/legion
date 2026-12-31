@@ -272,8 +272,6 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.Less(t, consumer.AckFloor.Stream, stored.Sequence, "the source message is still unread")
 			}
 			require.Equal(t, bus.ControllerDeliverySearch, automaticFrame.Envelope().ControllerDelivery)
-			// Exercise a handover after the broker headers have been lost. The original
-			// stored envelope still identifies this as an automatic Search offer.
 			withoutEpoch := stored
 			withoutEpoch.HeaderBlock = nil
 

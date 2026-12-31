@@ -21,7 +21,6 @@ type servedStream struct {
 
 // servedSettingsWriter reads a stream with the settings the legacy configuration drops, and sends
 // an update that carries them back. Each wrapper of the client's JetStream context must forward
-// it to preserve the served settings on each update.
 type servedSettingsWriter interface {
 	streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error)
 	updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error)

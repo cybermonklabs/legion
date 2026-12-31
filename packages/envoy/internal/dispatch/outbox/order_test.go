@@ -1174,7 +1174,6 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	// The batch reads its issues' architects in addition to the nine ordinary lookups.
 	const lookupKinds = 10
 	if _, readsArchitects := counted.sql[issueArchitectRoutesSQL]; counted.statements != lookupKinds || !readsArchitects {
 		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t; want %d including the architect lookup",

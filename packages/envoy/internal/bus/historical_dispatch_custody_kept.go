@@ -155,7 +155,6 @@ func HistoricalKeptMailReplacement(original StoredMessage) (nats.Msg, error) {
 	return nats.Msg{Subject: KeptRoleSubject(role), Header: header, Data: data}, nil
 }
 
-// Keep the raw fields that the role reader can carry without decoding.
 func historicalKeptReplacementData(topic string, original []byte) ([]byte, error) {
 	var data bytes.Buffer
 	data.Grow(len(original))

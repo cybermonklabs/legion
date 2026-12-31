@@ -223,8 +223,6 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	})
 }
 
-// takeLapsedMentionAsPerson reproduces the rows an older writer can leave when
-// it takes a pending attempt. The current Retry endpoint opens a new attempt.
 func takeLapsedMentionAsPerson(t *testing.T, rig *relayRig, intent model.DeliveryIntent) {
 	t.Helper()
 	written, err := rig.database.Pool.Exec(t.Context(), `

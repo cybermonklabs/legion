@@ -88,8 +88,6 @@ func relayIntentDestination(
 // (model.SendTurn) - and the fence of holder's hold (intentFence), on a context with a
 // transaction-tracking mark of its own (poolguard.ForConcurrentWorker), so relays settling side
 // by side, on two chains or on one, never trip ErrNestedAcquire. Once the relay returns it
-// lets the next send proceed if the relay settled the intent, closed its send window, or found
-// it belonged to another lane. A relay that sent hands its turn on itself before its settle (api's
 // relayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context

@@ -85,10 +85,6 @@ func recordedKeyLane(key string) string {
 	return key
 }
 
-// key names the destination's subject family. A role forward uses its holder's agent subject so
-// it shares order with other routes to that session in the same delivery class. A role without
-// a resolved holder uses its own topic. Successful role delivery always records the role topic,
-// so a retry does not repeat the forward when the holder changes (planChains, resolveRoleHolders).
 func (d destination) key() string {
 	if d.intent != nil {
 		return intentKey(*d.intent, d.intentHolder)
@@ -204,14 +200,6 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
-	// made no send to this destination because a mention of this comment is
-	// still being sent to that session, and the copy behind it cannot be decided until that
-	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
-	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
-	// no attempt or publish failure is counted. The destination is still owed and holds its
-	// chain unless the relay found it belongs to a different chain. A later release taking the
-	// attempt after the batch read also leaves the send waiting (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -334,7 +322,6 @@ func (s *chainSend) sent() bool {
 // refused it for good, or the batch made no send to it at all (skipped). Every other state -
 // unsent, held, failed, lost - stops the chain where it is: no later send of it is made, and behind
 // an unsent or lost one only the sends that went out already are still settled (sendChains).
-// A reclassified delivery stays pending in its new chain and lets its old chain go on.
 func (s *chainSend) passed() bool {
 	if s.state == waiting {
 		_, orderChanged := errors.AsType[*model.IntentOrderChanged](s.err)
@@ -633,7 +620,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			var err error
 			routed = classifyOutboxRoleCopy(routed, send.event.event, send.dest.role)
 			if forward.service == nil {
-				// The pinned holder can claim a controller role after the batch reads its recipients.
 				suppressed, err = routineRoleCopyToController(ctx, deps, forward.holder, routed)
 			}
 			switch {
@@ -742,7 +728,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case errors.Is(err, bus.ErrWindowStopped), lostToContextEnd(ctx, err):
 			send.state = lost
 		case send.state == skipped, send.state == waiting:
-			// The mention decision already suppressed the copy or made it wait.
 		case errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
 			if classifyPlannedSessionCopy(send, send.envelope()).ControllerDelivery == contracts.ControllerDeliveryArchitect {
 				send.event.awaitingArchitect = architectControllerPending
@@ -751,8 +736,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case errors.Is(err, bus.ErrAutomaticDeliveryNotStarted) && errors.Is(err, bus.ErrDeliveryPermitLost):
 			send.state = waiting
 		case send.dest.intent != nil && orderChanged:
-			// The relay took a value copy and has returned. This pointer is shared with the
-			// event's destinations, so its remaining debt is recorded under the current class.
 			send.dest.intent.ControllerDelivery = orderChange.Class
 			send.state = waiting
 		case errors.Is(err, model.ErrEarlierDeliberateIntent), errors.Is(err, errMentionCopyOrderChanged),

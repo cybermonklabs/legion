@@ -686,8 +686,6 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // for roles whose hour ended, and keeps each such event again or records it undelivered. A pass
 // that failed is a failed scan's back-off. Those notices arrive over NATS and wake nothing, so the
 // expiry pass also runs by itself every keptExpiryReadEvery while nothing else wakes the holder,
-// and takes a row it backed off on the first pass after its wait. A full read or a full claim leaves
-// the holder due again. Both runs of the pass are bound to
 // the NATS connection: none starts while the client reads disconnected, one in flight ends at the
 // client's next connection event, so natsLossGrace counts a cut inside the pass from the cut, and a
 // pass that runs probeTimeout or longer, or reports a failure, probes the connection and ends as

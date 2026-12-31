@@ -482,7 +482,6 @@ func (in *transcriptInput) copyOf(kind, topic, label string) contracts.Envelope 
 		item.Source = "dispatch"
 	}
 	if item.Source == "dispatch" {
-		// Dispatch gives every copy it sends a session a class; the bus stores a deliberate one in its broker form.
 		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		item = item.ForBroker()
 	}

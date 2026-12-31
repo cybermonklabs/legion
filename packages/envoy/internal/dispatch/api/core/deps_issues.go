@@ -11,13 +11,10 @@ type IssuesDeps struct {
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
 	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
-	NewIssueLabel   string
-	NewIssueSession string
-	// ControllerHolders reads the sessions that hold a controller role now.
-	ControllerHolders func(context.Context) (map[string]struct{}, error)
-	// ControllerFeedHolder resolves the current holder of a project's controller role for feed delivery.
-	ControllerFeedHolder func(context.Context, string) (string, error)
-	// ControllerDeliveryGate enables broker-guarded delivery of automatic Search intake messages.
+	NewIssueLabel          string
+	NewIssueSession        string
+	ControllerHolders      func(context.Context) (map[string]struct{}, error)
+	ControllerFeedHolder   func(context.Context, string) (string, error)
 	ControllerDeliveryGate bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
@@ -38,7 +35,6 @@ type IssuesDeps struct {
 	// write that would leave a closed issue with an open issue below it is refused 409
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
-	ParentStatusRule ParentStatusRule
-	// ControllerFeedWrites enables the Dispatch writer after the controller feed readers are deployed.
+	ParentStatusRule     ParentStatusRule
 	ControllerFeedWrites bool
 }

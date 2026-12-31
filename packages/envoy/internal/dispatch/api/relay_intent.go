@@ -314,7 +314,6 @@ func (s *server) tryIntent(
 			return model.IntentOutcome{}, err
 		}
 		if reconciling {
-			// Failure on this request cannot establish whether the previous publisher sent it.
 			delay := retry.Delay(intent.AttemptCount + 1)
 			if _, err := s.deferHeldIntent(ctx, intent, now.Add(delay), fence); err != nil {
 				return model.IntentOutcome{}, err

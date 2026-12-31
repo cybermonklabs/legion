@@ -142,7 +142,6 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 			t.Fatalf("the resent send answered %d %s (%v), want 200", recorder.Code, recorder.Body.String(), err)
 		}
 		stored := heldCopy(t, d.client, contracts.LegacyAgentSubject(target))
-		// The stream holds the deliberate copy in the broker's form, and the route answers with the class in the API's form.
 		if answer.Duplicate || answer.ControllerDelivery != contracts.ControllerDeliveryDeliberate || !reflect.DeepEqual(answer.Envelope.ForBroker(), stored) {
 			t.Fatalf("the resent send answered duplicate %t and %+v; want no duplicate and the one stored copy whole, with the class deliberate, %+v",
 				answer.Duplicate, answer.Envelope, stored)

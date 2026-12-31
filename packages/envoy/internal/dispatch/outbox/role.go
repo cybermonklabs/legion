@@ -521,9 +521,6 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // for a role no live holder can take, so most keeps end on that one claim read, and a claim whose
 // holder is gone is released here as the route's own resolution releases it.
 //
-// The copy is handed over only when it leads the work of its class on the kept lane.
-// The cursor, claims and unfinished work remain the listener's to settle.
-//
 // The copy stays on the lane as it is and no cursor is written for it: the cursor and the drain
 // stay the authority for a holder that claims later, which is why what this batch's own handovers
 // delivered, and to which holder, is recorded (handed, keptHandovers, whose doc holds why).

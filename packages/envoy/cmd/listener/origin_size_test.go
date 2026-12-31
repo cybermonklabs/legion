@@ -71,8 +71,6 @@ func provisionOriginSizeNoticeStream(t *testing.T, url string) {
 	defer conn.Close()
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
-	// These tests exercise real atomic commits without restarting the broker.
-	// A one-replica file stream syncs a new directory before acknowledging each batch.
 	_, err = js.CreateStream(testwait.Context(t), jetstream.StreamConfig{
 		Name:               bus.Stream,
 		Subjects:           bus.StreamCarriedSubjects(),
@@ -928,8 +926,6 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "publishers."+id.New())
 		item.Source = source
 		if source == "dispatch" {
-			// A Dispatch copy on a session subject or Dispatch's form carries a class; a copy stored by hand has no
-			// delivery epoch, so it is a deliberate one, and the bus stores it in the broker form.
 			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		}
 		rig.store(t, subject, item, item.DedupeKey, subject)

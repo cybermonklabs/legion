@@ -324,8 +324,6 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 	require.NoError(t, err)
 	storedFrame, err := roleframe.Read(reissued[0].Data)
 	require.NoError(t, err)
-	// An ordinary architect can be replaced as a mailbox holder while still ranking
-	// ahead of the next architect in Dispatch. The mailbox successor has no issue role.
 	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, storedFrame, reissued[0]))
 	require.Equal(t, bus.ControllerArchitectReturnRequest{
 		SessionID: next, StreamID: registration.Delivery.StreamID, Sequence: reissued[0].Sequence,

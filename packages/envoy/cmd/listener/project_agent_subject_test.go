@@ -210,7 +210,6 @@ func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 		event := apiEvent(project+"-1", "comment.created", comment(project+"-1", "Please look."))
 		mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "role:" + role}
 		item := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, projectAgentPrevious, event, mention, id.New(), role), topic))
-		// A person's mention is deliberate, and the bus stores a deliberate copy in its broker form.
 		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		return item.ForBroker()
 	}

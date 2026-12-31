@@ -29,10 +29,6 @@ func (d Deps) laneWindow() int {
 	return d.LaneWindow
 }
 
-// batchable reports whether s is a plain publish with its class already decided. A role forward,
-// intent, reply suppression, copy decided behind a mention or copy whose topic is still open
-// goes alone. Architect copies also go alone to keep their individual return witness.
-//
 // A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
 // alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
 // copy the stream has not committed yet, where a single publish answers that the message is still in
@@ -63,7 +59,6 @@ func (s *chainSend) batchNeedsReservation() bool {
 	return bus.RequiresControllerDeliveryClass(s.dest.subject, item) && ordinaryOutboxDelivery(classifyPlannedSessionCopy(s, item))
 }
 
-// laneRun is the run of c's sends from its next that may go through the same batch publisher.
 func laneRun(c *chain, window int) []*chainSend {
 	if c.next == len(c.sends) {
 		return nil

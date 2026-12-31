@@ -792,7 +792,6 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			deliberate.Payload = `{"message":"deliver while the earlier letter waits"}`
 			deliberateSince := start
 			if replies != nil {
-				// Put the copy's original deadline inside even one outstanding claim.
 				deliberateSince = start.Add(bus.KeptRoleClaimWindow/2 - listenerRoleKeepWindow)
 			}
 			later, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), deliberate, deliberate.DedupeKey, bus.Keep{Since: deliberateSince})
@@ -866,7 +865,6 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 				require.Equal(t, letterKey, letter.MsgID)
 				require.Greater(t, letter.Sequence, uint64(2))
 				committedLetter = letter.Sequence
-				// The batch stores the committed permit, duplicate marker, and letter in order.
 				witness, err := reader.StoredMessageAt(ctx, committedLetter-2)
 				require.NoError(t, err)
 				require.True(t, strings.HasPrefix(witness.Subject, bus.ControllerDeliveryPermits))

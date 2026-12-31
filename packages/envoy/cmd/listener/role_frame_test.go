@@ -135,8 +135,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 			Before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246", Pusher: "octocat", Sender: "octocat", HeadSubject: "every field",
 		},
 	}
-	// An envelope names its controller delivery class in one of two fields, never both: a class, or the
-	// broker's mark for deliberate mail. Each form sets every field but the other form's.
 	routine := every
 	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	deliberate := every

@@ -20,9 +20,6 @@ func outboxSubjectKey(key string) string {
 	return subject
 }
 
-// guardedDestination keeps a copy that needs admission off the deliberate destination's
-// chain. A fallback that later borrows a mention's dedupe key carries that evidence only
-// after the mention settles. Its pending copy still belongs with the guarded deliveries.
 func guardedDestination(event *batchEvent, dest destination) bool {
 	item := event.item
 	if dest.envelope != nil {
@@ -65,7 +62,6 @@ func classifyOutboxRoleCopy(item contracts.Envelope, event model.Event, role str
 	}
 	switch {
 	case event.Type == model.ControllerFeedEventType:
-		// The publisher checks the canonical feed identity before exempting it.
 	case newAskAnswer(event) && slices.Contains(payloadStrings(event.Payload, "named_targets"), "role:"+role):
 		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	case event.Notify && ((event.Type != "message.created" && event.Type != "message.answered") || payloadString(event.Payload, "target") == ""):

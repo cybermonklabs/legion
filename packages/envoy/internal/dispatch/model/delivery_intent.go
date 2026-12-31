@@ -60,10 +60,7 @@ type DeliveryIntent struct {
 	NextAttemptAt *time.Time
 	// ClaimedAt is the claim on the attempt row that the relay keeps while it holds the intent:
 	// the same value the attempt row's claimed_at carries.
-	ClaimedAt *time.Time
-	// FirstTriedAt is written immediately before the first send. A crash can leave it behind
-	// before a request leaves Dispatch. A definite no-send clears only the stamp that try wrote,
-	// while the publisher still holds its fence.
+	ClaimedAt    *time.Time
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -74,13 +71,10 @@ type DeliveryIntent struct {
 	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
 	// since an unsent try may have cleared the time the selection read. The relay also sets it when
 	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
-	PastBound bool
-	// ControllerDelivery is the outbox's read-time class for ordering, empty if unclassified.
-	ControllerDelivery string
-	// ControllerDeliveryRead is true when the outbox selected a class, including an unknown class.
+	PastBound              bool
+	ControllerDelivery     string
 	ControllerDeliveryRead bool
-	// OrderTurn identifies the predecessors already enforced by the outbox's send turn.
-	OrderTurn *SendTurn
+	OrderTurn              *SendTurn
 }
 
 // GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.

@@ -368,7 +368,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// loadLookups reads the ids requested in the first selection pass, one statement per kind.
 // A read of ask followers, thread root authors, message authors, failed mentions or the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document

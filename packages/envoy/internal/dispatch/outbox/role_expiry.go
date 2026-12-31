@@ -384,7 +384,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		var refusal error
 		if refusal, keep.answer = refusedAtOnce(send(keep, keep.item)); refusal != nil {
 			judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
-			// Sent before the next event, so that the role reads its events in order.
 			if !sendStandIn(&keep) {
 				continue
 			}

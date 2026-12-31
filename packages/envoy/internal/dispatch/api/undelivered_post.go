@@ -71,7 +71,6 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 	return sent, true, nil
 }
 
-// intentFailure keeps earlier evidence that a Search or role post may have arrived.
 func intentFailure(intent model.DeliveryIntent, outcome sendOutcome) string {
 	if outcome.failure == "" {
 		return ""

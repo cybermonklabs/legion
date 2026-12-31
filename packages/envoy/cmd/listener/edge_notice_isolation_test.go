@@ -168,8 +168,6 @@ func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...
 func (rig *noticeIsolationRig) store(t *testing.T, subject, shown string, item contracts.Envelope, lane func(nonce string) (string, error)) (contracts.Envelope, []byte, uint64) {
 	t.Helper()
 	if item.Source == "dispatch" && item.DispatchDeliveryClass() == "" {
-		// A Dispatch copy on a session subject must carry a class, and a copy stored by hand has no
-		// delivery epoch, so it is a deliberate one, in the form the broker stores.
 		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	}
 	item = item.ForBroker()

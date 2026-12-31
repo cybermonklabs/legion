@@ -201,7 +201,6 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), PublishBound)
 		defer cancel()
 		if result, resolveErr := c.ResolveDeliveryPermit(record, permit); resolveErr == nil {
-			// A lost reserve reply may have left a durable binding.
 			_ = c.FinishControllerDelivery(record, permit, result)
 		}
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)

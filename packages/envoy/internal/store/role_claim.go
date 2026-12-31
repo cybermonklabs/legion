@@ -304,8 +304,6 @@ func (r *Registry) writeRoleAcquisition(ctx context.Context, roles bus.KeyValue,
 		return bus.BoundedWriteOn(ctx, roles, write)
 	}
 
-	// The controller authority can finish after the caller loses its reply. The local
-	// key-value write tracker cannot determine whether that request changed the claim.
 	sends, cancel := context.WithCancel(ctx)
 	defer cancel()
 	revision, answered, err := bus.BoundedOn(sends, roles, func() (uint64, error) {

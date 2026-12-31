@@ -302,10 +302,6 @@ func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
 			topic := contracts.RoleTopicPrefix + role
 			routine := listenerTestEnvelope(topic, "dispatch-"+tc.sourceEventID)
 			routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", tc.sourceEventID
-			// The outbox keeps a person's untargeted message for a role as routine and a named answer
-			// as deliberate (classifyOutboxRoleCopy). classifyLegacyRoleCopy classes neither of these
-			// hand-kept copies: the notice's payload carries no event id, and the legacy answer's
-			// source event id does not name the payload's.
 			routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 			routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 			if tc.authoredByHolder {
@@ -401,7 +397,7 @@ func TestADeferredRoutineNoticeWaitsWhenItsHolderClaimsControllerAtCursorAck(t *
 	controller := contracts.ControllerRoleToken("zz")
 	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
-	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine // as the outbox keeps it (classifyOutboxRoleCopy)
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 	rig.keep(role, routine)
 	rig.claim(first, dual, contracts.ControllerRoleToken("tt"), liveRoleActEntry)
@@ -485,8 +481,6 @@ func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
 	const role, holder = "kept-reviewer", "ses_kept_dual"
 	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
-	// The outbox keeps a person's untargeted message for a role as routine (classifyOutboxRoleCopy),
-	// and this payload carries none of what classifyLegacyRoleCopy reads to class a historical copy.
 	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 	keep := func(attempt int) uint64 {
@@ -1176,9 +1170,6 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	requireOneAdmittedForward(t, harness, lane.deps.delivery, gate, role, holder, handed, reservations)
 }
 
-// keptRoleAdmission serves the Dispatch worker's controller delivery operations on client from a
-// gate initialized on database, and counts the reservations made for holder: each is one guarded
-// forward to that session (bus.PublishAutomaticEnvelope), whichever forwarder made it.
 func keptRoleAdmission(t *testing.T, client *bus.Client, database *dispatchstore.Store, holder string) (*dispatchstore.ControllerDeliveryGate, *atomic.Int32) {
 	t.Helper()
 	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
@@ -1194,10 +1185,6 @@ func keptRoleAdmission(t *testing.T, client *bus.Client, database *dispatchstore
 	return gate, &reservations
 }
 
-// admitRoutineForwards turns the controller delivery gate on for both of the rig's listeners and
-// serves admission from a gate on a migrated Dispatch database, standing in for the Dispatch
-// worker. With the gate off a listener forwards no routine Dispatch copy
-// (checkRoleForwardDelivery), so a routine notice could never reach an ordinary holder.
 func (r *hourRig) admitRoutineForwards() {
 	r.t.Helper()
 	enableRoleFixtureAtomicPublishing(r.t, r.client())
@@ -1212,8 +1199,6 @@ func (r *hourRig) admitRoutineForwards() {
 	}
 }
 
-// storedForward is a copy the stream stored on a session's agent subject: the envelope, the
-// Nats-Msg-Id it was stored under and the admission epoch it carries.
 type storedForward struct {
 	stored bus.StoredMessage
 	item   contracts.Envelope
@@ -1237,7 +1222,6 @@ func decodeStoredForward(t *testing.T, stored bus.StoredMessage) storedForward {
 	return forward
 }
 
-// awaitStoredForward waits for the stream to store a copy on subject and returns the newest one.
 func awaitStoredForward(t *testing.T, client *bus.Client, subject, what string) storedForward {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1247,7 +1231,6 @@ func awaitStoredForward(t *testing.T, client *bus.Client, subject, what string) 
 	}))
 }
 
-// storedRoleForwards is every copy the stream holds on subject, oldest first, decoded.
 func storedRoleForwards(t *testing.T, client *bus.Client, subject string) []storedForward {
 	t.Helper()
 	copies, err := readStored(testwait.Context(t), client, subject)
@@ -1261,9 +1244,6 @@ func storedRoleForwards(t *testing.T, client *bus.Client, subject string) []stor
 	return forwards
 }
 
-// requireOneAdmittedForward checks that handed, the drain's forward of a routine kept copy to the
-// ordinary holder, went through admission under the holder's current epoch, and that once the
-// drain is idle the holder's subject holds that one copy from one guarded attempt.
 func requireOneAdmittedForward(t *testing.T, harness listenerDeliveryHarness, cfg *listenerDeliveryHandlerConfig, gate *dispatchstore.ControllerDeliveryGate, role, holder string, handed storedForward, reservations *atomic.Int32) {
 	t.Helper()
 	state, err := gate.State(testwait.Context(t), holder)
