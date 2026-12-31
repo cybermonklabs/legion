@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"strings"
 	"time"
@@ -33,29 +35,60 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 }
 
 // ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that the list of agents does not show them.
-func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) (string, error) {
-	if holder.Kind == "session" && !viewer.All && viewer.AnyPrivate {
-		seen, err := s.ProjectVisibleSessions(ctx, q, []string{holder.ID}, viewer)
-		if err != nil {
-			return "", err
-		}
-		if !seen[holder.ID] {
-			holder.Origin, liveTitle = nil, ""
-		}
+func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) string {
+	if holder.Kind == "session" && !s.seesHolder(ctx, q, viewer, holder.ID) {
+		holder.Origin, liveTitle = nil, ""
 	}
-	return ClaimHolder(holder, liveTitle), nil
+	return ClaimHolder(holder, liveTitle)
 }
 
 // ClaimHolderInAnswer is ClaimHolderFor the caller of r, whose handler holds no transaction open.
-func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) (string, error) {
-	if holder.Kind != "session" {
-		return ClaimHolder(holder, liveTitle), nil
+func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) string {
+	if holder.Kind == "session" && !s.callerSeesHolder(r, holder.ID) {
+		holder.Origin, liveTitle = nil, ""
 	}
+	return ClaimHolder(holder, liveTitle)
+}
+
+func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
 	r, viewer, resolved, err := s.RequestViewerOf(r)
-	if err != nil || !resolved {
-		return ClaimHolder(holder, liveTitle), err
+	if err != nil {
+		s.logUnjudgedHolder(r.Context(), err)
+		return false
 	}
-	return s.ClaimHolderFor(r.Context(), s.Database(), viewer, holder, liveTitle)
+	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, session)
+}
+
+func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
+	seen, err := s.ProjectVisibleSessions(ctx, q, []string{session}, viewer)
+	if err != nil {
+		s.logUnjudgedHolder(ctx, err)
+	}
+	return seen[session]
+}
+
+func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
+	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title, since it could not be read whether its caller sees that agent",
+		append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+}
+
+var holderRefusals = []apicode.Code{apicode.IssueClaimed, apicode.ClaimContended}
+
+func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, error) {
+	var refused struct {
+		Code  string            `json:"code"`
+		Claim *model.IssueClaim `json:"claim"`
+	}
+	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil || refused.Claim.Actor.Kind != "session" ||
+		!slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
+		s.callerSeesHolder(r, refused.Claim.Actor.ID) {
+		return body, nil
+	}
+	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })
+	if err != nil {
+		return nil, err
+	}
+	return apirefusal.RestatedProblem(body)
 }
 
 type claimConflict struct {
@@ -116,12 +149,9 @@ var ErrHolderUnjudged = errors.New("claim holder was not covered by the liveness
 
 func (s *Server) FetchHolderLiveness(ctx context.Context, q Queryer, holder model.IssueClaim, viewer model.Viewer) (holderLiveness, error) {
 	if s.Deps.Envoy == nil {
-		shown, err := s.ClaimHolderFor(ctx, q, viewer, holder.Actor, "")
-		if err != nil {
-			return holderLiveness{}, err
-		}
 		return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", shown)
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working",
+			s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
 	}
 	session, err := s.Deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -131,12 +161,8 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q Queryer, holder mode
 		if errors.Is(err, envoy.ErrUnavailable) {
 			s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-			shown, err := s.ClaimHolderFor(ctx, q, viewer, holder.Actor, "")
-			if err != nil {
-				return holderLiveness{}, err
-			}
 			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say whether %s is still working", shown)
+				"the Envoy listener did not say whether %s is still working", s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
 		}
 		return holderLiveness{}, err
 	}

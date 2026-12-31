@@ -1419,12 +1419,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each answer whose declared shape can hold a delivery passes one route layer (`hideFailureReasons`, `internal/dispatch/api/failure_reasons.go`), also a replay of a request key and a read of an earlier time.
   The reason of a failed delivery is stored as the listener or the agent gave it and can hold the agent's title, so the layer writes `the delivery failed` over each `error` and `resolve_error` of an agent that the list of agents does not show the reader (`ProjectVisibleSessions`).
-  A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a private project that the reader does not see (`HiddenRoles`).
-  A read of who may see the agent that fails, fails the answer, so the reason is never shown unjudged.
-  While nothing is private, the layer sends no statement and holds no answer back.
+  A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a project that the reader does not see (`legionclaim.RoleProjects`).
+  Where a read that decides this fails, the layer hides every reason that it asked for and logs the failure: the write behind the answer can be done already.
+  For a reader who sees every row (`access.SeesEveryRow`), the layer sends no statement and holds no answer back.
 
 - The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
+  A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
   The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.

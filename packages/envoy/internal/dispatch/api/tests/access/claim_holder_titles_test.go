@@ -9,8 +9,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const claimedAsTitle = "the sealed draft"
@@ -90,6 +94,10 @@ func TestARefusedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.
 				t.Errorf("%s while nothing is private: %q, want %q", what, sentence, full)
 			}
 		})
+		restricted := w.send(t, w.restricted, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/claim", map[string]any{}, "")
+		if restricted.Code != http.StatusConflict || strings.Contains(restricted.Body.String(), reasonTitle) {
+			t.Errorf("a claim by a restricted member while nothing is private: %d %s, want 409 without the holder's title", restricted.Code, restricted.Body)
+		}
 		if count := judged(w, w.outsider); count != 0 {
 			t.Errorf("a refused claim reads which agents its caller sees %d times while nothing is private, want none", count)
 		}
@@ -108,9 +116,8 @@ func TestARefusedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.
 	}
 }
 
-func TestAContendedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.T) {
-	t.Parallel()
-	w := newReasonWorld(t, nil, func(w *reasonWorld) { w.heldBy(t, apitest.SightHiddenSession) })
+func (w *reasonWorld) handsTheClaimOnAtEachLookup(t *testing.T) {
+	t.Helper()
 	var lookups atomic.Int32
 	w.listener.set(func(l *reasonListener) {
 		l.onLookup = func() {
@@ -121,6 +128,65 @@ func TestAContendedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testin
 			}
 		}
 	})
+}
+
+func TestARepeatedClaimGivesTheTitleOfItsFirstRefusalOnlyToWhoMaySeeItNow(t *testing.T) {
+	t.Parallel()
+	type refusal struct {
+		Code   string           `json:"code"`
+		Error  string           `json:"error"`
+		Detail string           `json:"detail"`
+		Claim  model.IssueClaim `json:"claim"`
+	}
+	type sentClaim struct {
+		what, method, path, key, first string
+		reader                         reasonReader
+	}
+	var claims []sentClaim
+	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+		w.heldBy(t, apitest.SightHiddenSession)
+		for code, title := range map[string]string{"ISSUE_CLAIMED": reasonTitle, "CLAIM_CONTENDED": claimedAsTitle} {
+			w.listener.set(func(l *reasonListener) { l.onLookup = nil })
+			if code == "CLAIM_CONTENDED" {
+				w.handsTheClaimOnAtEachLookup(t)
+			}
+			for _, write := range claimRefusals {
+				for _, reader := range []reasonReader{w.member, w.outsider, w.inside, w.agent} {
+					if write.release && reader.caller == nil {
+						continue
+					}
+					claim := sentClaim{what: code + ", " + write.name + " by " + reader.name, method: write.method,
+						path: strings.Replace(write.path, "{key}", w.Seen.Issue, 1), key: uuid.NewString(), reader: reader}
+					response := w.send(t, reader, claim.method, claim.path, map[string]any{}, claim.key)
+					claim.first = response.Body.String()
+					if refused := apitest.DecodeBody[refusal](t, response); refused.Code != code || !strings.Contains(refused.Error, "("+title+")") {
+						t.Fatalf("%s: %d %s, want %s with the title", claim.what, response.Code, claim.first, code)
+					}
+					claims = append(claims, claim)
+				}
+			}
+		}
+		w.listener.set(func(l *reasonListener) { l.onLookup = nil })
+	})
+	for _, claim := range claims {
+		again := w.send(t, claim.reader, claim.method, claim.path, map[string]any{}, claim.key)
+		body := again.Body.String()
+		refused := apitest.DecodeBody[refusal](t, again)
+		switch {
+		case again.Code != http.StatusConflict || !apitest.Replayed(again):
+			t.Errorf("%s, sent again: %d %s, want its replay", claim.what, again.Code, body)
+		case claim.reader.told && body != claim.first:
+			t.Errorf("%s, sent again: %s, want the first answer %s", claim.what, body, claim.first)
+		case !claim.reader.told && (refused.Error != core.KeptRefusalTextForTest || refused.Detail != "" && refused.Detail != refused.Error || refused.Claim.Actor.ID == ""):
+			t.Errorf("%s, sent again: %s, want the holder and no sentence about it", claim.what, body)
+		}
+	}
+}
+
+func TestAContendedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.T) {
+	t.Parallel()
+	w := newReasonWorld(t, nil, func(w *reasonWorld) { w.heldBy(t, apitest.SightHiddenSession) })
+	w.handsTheClaimOnAtEachLookup(t)
 	w.refusedClaims(t, http.StatusConflict, "CLAIM_CONTENDED", func(what string, told bool, _, sentence string) {
 		holds := " holds the claim on " + w.Seen.Issue + " "
 		if told && !strings.Contains(sentence, " ("+claimedAsTitle+")"+holds) ||

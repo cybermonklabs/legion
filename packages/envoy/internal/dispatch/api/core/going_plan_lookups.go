@@ -227,7 +227,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
+		return goingplan.Refusal{Reason: heldByAnotherWords}
 	}
 	return err
 }

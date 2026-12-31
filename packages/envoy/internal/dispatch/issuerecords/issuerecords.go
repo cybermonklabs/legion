@@ -412,7 +412,7 @@ func hideDeliveries(eventType string, fields map[string]json.RawMessage) (bool, 
 }
 
 func hideDelivery(delivery map[string]json.RawMessage) bool {
-	const failed = `"the delivery failed"`
+	const failed = `"` + contracts.HiddenDeliveryCause + `"`
 	changed := false
 	for member, shown := range map[string]string{"title": `""`, "error": failed, "resolve_error": failed} {
 		var text string

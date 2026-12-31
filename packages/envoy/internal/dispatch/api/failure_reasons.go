@@ -5,16 +5,21 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func answersDeliveries(route core.ApiRoute) bool {
@@ -29,11 +34,9 @@ func answersDeliveries(route core.ApiRoute) bool {
 		reached[reflect.TypeFor[core.AcceptedDelivery]()]
 }
 
-func hidesAgents(viewer model.Viewer) bool { return !viewer.All && viewer.AnyPrivate }
-
 func (s *server) hideFailureReasons(_ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if viewer, held := core.ViewerFrom(r.Context()); held && !hidesAgents(viewer) {
+		if viewer, held := core.ViewerFrom(r.Context()); held && access.SeesEveryRow(viewer) {
 			next(w, r)
 			return
 		}
@@ -56,9 +59,13 @@ func tagsWithoutReasons(values []string) []string {
 	var tags []string
 	for _, value := range values {
 		for tag := range strings.SplitSeq(value, ",") {
-			if inner, marked := strings.CutSuffix(strings.TrimSpace(tag), noReasonTagEnd); marked {
-				tags = append(tags, inner+`"`)
+			tag = strings.TrimSpace(tag)
+			if inner, marked := strings.CutSuffix(tag, noReasonTagEnd); marked {
+				tag = inner + `"`
+			} else if tag != "*" {
+				continue
 			}
+			tags = append(tags, tag)
 		}
 	}
 	return tags
@@ -140,48 +147,49 @@ func (s *server) judgeFailureReasons(r *http.Request, answer []byte) (shown []by
 	if len(reasons) == 0 {
 		return answer, false, nil
 	}
-	r, viewer, resolved, err := s.RequestViewerOf(r)
-	if err != nil {
-		return nil, false, err
-	}
-	if !resolved || !hidesAgents(viewer) {
+	r, viewer, resolved, unread := s.RequestViewerOf(r)
+	if unread == nil && (!resolved || access.SeesEveryRow(viewer)) {
 		return answer, false, nil
 	}
-	ctx, q := asof.WithoutCut(r.Context()), s.Database()
-	if err := readMessageTargets(ctx, q, reasons); err != nil {
-		return nil, false, err
-	}
-	var sessions, roles []string
-	for _, reason := range reasons {
-		session, role := reason.agent()
-		if session != "" {
-			sessions = append(sessions, session)
-		}
-		if role != "" {
-			roles = append(roles, role)
-		}
-	}
-	seen, err := s.ProjectVisibleSessions(ctx, q, sessions, viewer)
-	if err != nil {
-		return nil, false, err
-	}
-	hidden, err := core.HiddenRoles(ctx, q, viewer, roles)
-	if err != nil {
-		return nil, false, err
+	ctx := asof.WithoutCut(r.Context())
+	hides, unasked := s.hiddenReasons(ctx, viewer, reasons)
+	if err := errors.Join(unread, unasked); err != nil {
+		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the reasons of failed deliveries, since it could not be read which agents its caller sees",
+			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 	}
 	kept := 0
 	for _, reason := range reasons {
-		session, role := reason.agent()
-		if seen[session] || session == "" && reason.target != "" && !hidden[role] {
+		if !hides(reason) {
 			continue
 		}
 		for _, text := range reason.texts {
-			shown = append(append(shown, answer[kept:text.start]...), frameprojects.HiddenDeliveryErrorJSON...)
+			shown = append(append(shown, answer[kept:text.start]...), hiddenReasonJSON...)
 			kept = text.end
 		}
 	}
 	return append(shown, answer[kept:]...), true, nil
 }
+
+func (s *server) hiddenReasons(ctx context.Context, viewer model.Viewer, reasons []failureReason) (func(failureReason) bool, error) {
+	q := s.Database()
+	untargeted := readMessageTargets(ctx, q, reasons)
+	var sessions []string
+	for _, reason := range reasons {
+		if session, _ := reason.agent(); session != "" {
+			sessions = append(sessions, session)
+		}
+	}
+	seen, unasked := s.ProjectVisibleSessions(ctx, q, sessions, viewer)
+	return func(reason failureReason) bool {
+		session, role := reason.agent()
+		if session != "" {
+			return !seen[session]
+		}
+		return reason.target == "" || slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return !viewer.Reads(project) })
+	}, errors.Join(untargeted, unasked)
+}
+
+const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 type failureReason struct {
 	session, target, message string
@@ -338,7 +346,7 @@ func (r *failureReader) reason(of *failureReason) error {
 	if err != nil {
 		return err
 	}
-	if len(text) > len(`""`) && string(text) != frameprojects.HiddenDeliveryErrorJSON {
+	if len(text) > len(`""`) && string(text) != hiddenReasonJSON {
 		end := int(r.decoder.InputOffset())
 		of.texts = append(of.texts, jsonSpan{start: end - len(text), end: end})
 	}
