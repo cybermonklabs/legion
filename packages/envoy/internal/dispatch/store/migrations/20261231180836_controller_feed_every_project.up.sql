@@ -10,6 +10,8 @@
 -- An issue created or closed, and a change of an issue's own priority alone, reach only the
 -- issue's project: both functions take that project without planning the reads of priorities and
 -- of the issues below, as 20261231161220_controller_feed_recipient_check did for the first two.
+-- A priority created, or written with no title, rank or deletion in its transaction, reaches no
+-- project: both functions end before they read the issues that serve it.
 -- These replacements take no table lock and keep the triggers and their grants in place.
 create or replace function public.events_controller_feed_lock() returns trigger
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -21,6 +23,14 @@ begin
     perform 1 from public.projects p
     where p.key = new.payload->>'project'
     for no key update of p;
+    return null;
+  end if;
+
+  if new.type = 'priority.updated' and new.payload->>'change' is distinct from 'deleted'
+      and not (new.payload->>'change' = 'updated' and exists (
+        select 1 from public.priority_tuples t
+        where t.from_kind = 'priority' and t.from_id = new.payload->>'id' and t.kind in ('title', 'rank')
+          and t.to_kind = 'value' and t.xmin = pg_current_xact_id()::xid)) then
     return null;
   end if;
 
@@ -65,6 +75,14 @@ declare
   own_words text;
   feed record;
 begin
+  if new.type = 'priority.updated' and new.payload->>'change' is distinct from 'deleted'
+      and not (new.payload->>'change' = 'updated' and exists (
+        select 1 from public.priority_tuples t
+        where t.from_kind = 'priority' and t.from_id = new.payload->>'id' and t.kind in ('title', 'rank')
+          and t.to_kind = 'value' and t.xmin = this_xact)) then
+    return null;
+  end if;
+
   if new.type = 'issue.created' or (issue_change and not (changed ?| array['resolved_priority', 'advances'])) then
     select jsonb_agg(l.change order by l.ord), string_agg(l.line, E'\n' order by l.ord)
     into own_changes, own_words

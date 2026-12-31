@@ -1252,6 +1252,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   An issue created, and an issue closed or edited with no change of its inherited priority or of the priorities it serves, touch only the issue's project, so both triggers take that project without planning the reads of priorities and of the issues below.
+  A priority created, or written with no title, rank or deletion in its transaction, touches no project, so both triggers end before they read the issues that serve it.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
