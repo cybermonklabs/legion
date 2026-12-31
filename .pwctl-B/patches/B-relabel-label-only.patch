@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1272,7 +1272,7 @@
+ 			if err != nil {
+ 				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
+ 			}
+-			if home != "" && home != l.spec.Tree {
++			if home != "" && labelValue(home) == s.Labels[labelTree] {
+ 				return nil, r.launchOfLeftTree(ctx, l, home)
+ 			}
+ 			endsPod := s.mode() != modeSuspended && (home != l.spec.Tree || held != "")

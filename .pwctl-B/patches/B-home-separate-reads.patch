@@ -1,0 +1,36 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -78,17 +78,22 @@
+ }
+ 
+ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+-	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
+-	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+-		return read.Tree, "", err
+-	}
+-	if read.Tree != issue && !read.TreeLive {
+-		return "", "", nil
+-	}
+-	if label == labelValue(issue) && !read.OwnTreeLive {
+-		return read.Tree, "", nil
+-	}
+-	return read.Tree, read.RunsElsewhere, nil
++	home, err = r.store.IssueSandboxHome(ctx, r.project, issue)
++	if err != nil || home == "" || labelValue(home) == label {
++		return home, "", err
++	}
++	if home != issue {
++		if live, err := r.store.TreeLive(ctx, r.project, home); err != nil || !live {
++			return "", "", err
++		}
++	}
++	if label == labelValue(issue) {
++		if live, err := r.store.TreeLive(ctx, r.project, issue); err != nil || !live {
++			return home, "", err
++		}
++	}
++	held, err = r.store.IssueRunsElsewhere(ctx, r.project, issue, home)
++	return home, held, err
+ }
+ 
+ func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {

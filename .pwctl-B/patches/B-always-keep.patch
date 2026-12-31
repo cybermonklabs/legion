@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -79,6 +79,9 @@
+ 
+ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+ 	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
++	if read.Tree == "" {
++		read.Tree = issue
++	}
+ 	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+ 		return read.Tree, "", err
+ 	}

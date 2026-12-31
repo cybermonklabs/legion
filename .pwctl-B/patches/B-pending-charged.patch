@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1362,7 +1362,7 @@
+ 		if err != nil {
+ 			return fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, home, err)
+ 		}
+-		if !live {
++		if false && !live {
+ 			return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue waits to enter; a launch of tree %s waits until that wait ends",
+ 				runtime.ErrPreviousTreeInUse, l.name, home, l.spec.Tree)
+ 		}

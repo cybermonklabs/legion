@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -307,7 +307,7 @@
+ 
+ func (w *workflowRuntime) deferBehindPreviousTree(ctx context.Context, m *supervise.Machine, launch store.SavedTaskLaunch, revision int64, err error) error {
+ 	why := "another tree holds its issue's Sandbox"
+-	if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
++	if false {
+ 		why = "its issue left the tree the launch names"
+ 	} else if !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+ 		return err

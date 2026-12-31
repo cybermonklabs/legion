@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/store/tree_lifecycle.go
++++ b/packages/daemon/internal/store/tree_lifecycle.go
+@@ -381,7 +381,7 @@
+ 		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
+ 			return err
+ 		}
+-		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
++		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.TreeLive); err != nil {
+ 			return err
+ 		}
+ 		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {

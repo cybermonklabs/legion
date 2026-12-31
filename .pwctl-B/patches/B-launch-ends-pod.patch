@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1275,7 +1275,7 @@
+ 			if home != "" && home != l.spec.Tree {
+ 				return nil, r.launchOfLeftTree(ctx, l, home)
+ 			}
+-			endsPod := s.mode() != modeSuspended && (home != l.spec.Tree || held != "")
++			endsPod := s.mode() != modeSuspended && (home != l.spec.Tree || held != "" || true)
+ 			if endsPod {
+ 				if l.spec.WaitForPodRound {
+ 					pod, err := r.pinnedIssuePod(ctx, s)
