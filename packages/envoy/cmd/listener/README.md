@@ -610,6 +610,14 @@ Two pods of this build keep the durable's subject.
 A wildcard subscriber can make NATS refuse the move even while the durable reads unbound.
 After dropping its new subscription and reading again after 250 ms, the holder retries the move every 250 ms for 10 s while the durable stays unbound.
 If the move is still refused, it receives on the durable's existing subject and logs a WARN.
+Where that subject is not under this listener's reply prefix, it logs `the durable's deliver subject does not name the account that holds the stream` at ERROR instead, and again every 10 min while that lasts; `reason` says whether the pod receives there.
+If the server binds the durable to the pod's subscription, the pod receives, and its self-health check tries the move again once a minute.
+If it does not within 1.5 s, the subject lies in the store's account alone: the pod gives the subscription up, does not log `durable receiving`, and goes on trying the move.
+Meanwhile `/healthz` answers `503` with that reason and `/livez` answers `204`, so nothing restarts it: a restart would meet the same refusal.
+A try in a running term first ends the pod's own subscription, which NATS counts too, then moves the durable, and then subscribes wherever the durable delivers, all in the same receive term.
+On a move the server sends each unacknowledged message again at once, and the pod drops the copy of a message that it still has in hand.
+A copy that comes after the pod's answer gets the same answer again, since the server may have lost the first.
+While the other subscriber stays, a message sent during a try comes again after its ack wait, up to 6 s later.
 
 After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
 Another policy, or a push binding on another subject, ends its subscription, and it waits again under the same lease term.
@@ -648,7 +656,7 @@ A completed two-step clean release removes this pod's subscription evidence, so 
 A bound durable's policy is checked before any correction, even when the lease record carries `subscribed` or `stale_binding`.
 The next holder waits out another build's binding instead of receiving beside it.
 After a node was lost, an old build's failed bind can also leave its policy over this pod's dead connection's binding.
-The holder then waits until the server drops that connection: 40 to 60 s with production's ping settings, and up to 6 s more for the outstanding messages.
+The holder then waits until the server drops that connection, which took 73 s in a run with production's ping settings (20 s, two unanswered), and up to 6 s more for the outstanding messages.
 If movement remains refused for 10 s and the holder falls back to the old subject, a returning old build can receive beside it.
 A rollback that stops every pod of this build before starting the old one avoids overlapping leased and unleased builds.
 

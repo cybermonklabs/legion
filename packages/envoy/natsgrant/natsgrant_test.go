@@ -48,6 +48,26 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 // its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
 // reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
 // other entry names the stream.
+// TestAListenerHearsTheAnswerToItsLongestPublish holds the subscribe right on nats.go's own reply
+// root. A publish whose subject leaves no room for the reply prefix of its machine takes its answer
+// at _INBOX.<id> (bus.WithStoreReplies). Without the right NATS stores the message, and the listener
+// never hears that it did.
+func TestAListenerHearsTheAnswerToItsLongestPublish(t *testing.T) {
+	words := natslayout.StoreAccountWords()
+	for name, grant := range map[string]natsgrant.Permissions{
+		"a listener":                natsgrant.Listener("box", words),
+		"a webhook listener":        natsgrant.WebhookListener("box", words),
+		"a listener on a host":      natsgrant.ListenerHost("box", words),
+		"a webhook listener's host": natsgrant.WebhookListenerHost("box", words),
+		"Dispatch":                  natsgrant.Dispatch("box", words),
+		"a host's listener":         natsgrant.Host("box"),
+	} {
+		if !slices.Contains(grant.Subscribe, "_INBOX.>") {
+			t.Errorf("the grant of %s lacks the subscribe right on _INBOX.>, where the answer to a publish on a long subject comes: %q", name, grant.Subscribe)
+		}
+	}
+}
+
 func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	for _, id := range []string{"example-dispatch", "example-hub"} {
 		grant := natsgrant.Dispatch(id, storeWords)

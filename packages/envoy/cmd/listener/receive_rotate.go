@@ -17,14 +17,26 @@ import (
 
 const durableUnmovedLine = "the durable cannot move to a new deliver subject; receiving on the one it has"
 
+const durableUnnamedLine = "the durable's deliver subject does not name the account that holds the stream; this listener hears it only while it shares that account"
+
+const durableHeardByAnother = "NATS refuses to move it while another subscriber hears that subject; this listener receives there and tries the move again"
+
+const durableUnheard = "NATS refuses to move it while another subscriber hears that subject, and this listener cannot hear it; this listener receives nothing and tries the move again"
+
+const heardReads = 6
+
 var errDurableHeld = errors.New("the durable does not deliver to this pod's subscription under this build's policy")
 
 type durableClaimHeld struct {
 	subject string
 	unbound bool
+	unheard bool
 }
 
 func (e *durableClaimHeld) Error() string {
+	if e.unheard {
+		return fmt.Sprintf("%s: it delivers to %s, which this listener cannot hear", errDurableHeld, e.subject)
+	}
 	return fmt.Sprintf("%s: it delivers to %s", errDurableHeld, e.subject)
 }
 
@@ -69,7 +81,9 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 			take.bound()
 			return "", nil
 		}
-		r.logger.Warn(durableUnmovedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", corrected.Config.DeliverSubject))
+		if r.client.OwnReply(corrected.Config.DeliverSubject) {
+			r.logger.Warn(durableUnmovedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", corrected.Config.DeliverSubject))
+		}
 		return corrected.Config.DeliverSubject, nil
 	}
 	if info.NumAckPending > 0 {
@@ -87,6 +101,63 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 	return r.client.NewInbox(), nil
 }
 
+func (r *durableReceiver) unnamed(subject, reason string) {
+	r.mu.Lock()
+	due := reason != r.unnamedReason || time.Since(r.unnamedAt) >= r.timing.unnamedEvery
+	if due {
+		r.unnamedReason, r.unnamedAt = reason, time.Now()
+	}
+	r.mu.Unlock()
+	if due {
+		r.logger.Error(durableUnnamedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", subject), slog.String("reason", reason))
+	}
+}
+
+// moveAgain tries, once in each timing.moveAgain, to move a durable that a running term receives at
+// an address which is not under this listener's reply prefix. NATS refuses a move while anybody hears
+// the old address, this pod included, so the try stops hearing it first. The pod then hears wherever
+// the durable delivers, the old address again after a refusal. What is sent while nobody of this pod
+// hears comes again: after a move at once, after a refusal when its ack wait ends.
+func (r *durableReceiver) moveAgain(ctx context.Context, t *receiveTerm) error {
+	r.mu.Lock()
+	kept, due := t.subject, time.Since(t.moveTried) >= r.timing.moveAgain
+	r.mu.Unlock()
+	if !due || r.client.OwnReply(kept) {
+		return nil
+	}
+	if err := r.moveUnheard(ctx, t); err != nil && ctx.Err() == nil {
+		reason := err.Error()
+		if errors.Is(err, errDurableHeld) {
+			reason = durableHeardByAnother
+		}
+		r.unnamed(kept, reason)
+	}
+	if err := r.resubscribe(ctx); err != nil {
+		return fmt.Errorf("hear the durable again after a try to move it: %w", err)
+	}
+	return nil
+}
+
+func (r *durableReceiver) moveUnheard(ctx context.Context, t *receiveTerm) error {
+	r.rebindMu.Lock()
+	defer r.rebindMu.Unlock()
+	r.mu.Lock()
+	if r.term != t || t.sub == nil || t.bindCtx.Err() != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	old := t.sub
+	t.sub, t.judgedOn, t.moveTried = nil, nil, time.Now()
+	r.subscribed.Store(&termSubscription{})
+	r.mu.Unlock()
+	_ = old.Unsubscribe()
+	defer t.noteInHand()()
+	return r.claimDurable(ctx, r.client.NewInbox())
+}
+
+// claimDurable has the durable deliver to subject, which this pod hears. A subject that is not under
+// this listener's reply prefix may lie in the account of the store alone: then the server never binds
+// the durable to this pod's subscription, and the claim fails.
 func (r *durableReceiver) claimDurable(ctx context.Context, subject string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -101,6 +172,20 @@ func (r *durableReceiver) claimDurable(ctx context.Context, subject string) erro
 	}
 	if anotherBuildsDurable(info) || info.Config.DeliverSubject != subject {
 		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
+	}
+	if r.client.OwnReply(subject) {
+		return nil
+	}
+	for read := 0; !info.PushBound; read++ {
+		if read == heardReads {
+			return &durableClaimHeld{subject: subject, unheard: true}
+		}
+		if err := clock.Real().Sleep(ctx, durableProbeConfirm); err != nil {
+			return err
+		}
+		if info, err = r.durableNow(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }

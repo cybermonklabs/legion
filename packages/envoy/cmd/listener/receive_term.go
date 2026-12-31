@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -23,6 +24,7 @@ type receiveTerm struct {
 
 	judgedOn         *nats.Conn
 	judgedReconnects uint64
+	moveTried        time.Time
 	leave            chan struct{}
 	leaveOnce        sync.Once
 
@@ -42,6 +44,8 @@ type receiveTerm struct {
 	holding       bool
 	held          []*nats.Msg
 	unsettled     map[*nats.Msg]struct{}
+	moving        bool
+	moved         map[noteKey]notedMessage
 	handedBack    map[uint64]int
 	handBackDelay time.Duration
 	naked         int
@@ -49,10 +53,20 @@ type receiveTerm struct {
 	dropped       int
 }
 
+type noteKey struct {
+	sequence uint64
+	storedAt int64
+}
+
+type notedMessage struct {
+	answered bool
+	answer   durableReplyKind
+}
+
 func (t *receiveTerm) intake(m *nats.Msg) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
+	if t.settlesCopy(m) || t.closed {
 		return
 	}
 	if t.handedBack != nil {
@@ -62,9 +76,80 @@ func (t *receiveTerm) intake(m *nats.Msg) {
 	select {
 	case t.queue <- m:
 		t.unsettled[m] = struct{}{}
+		if t.moving {
+			t.note(m)
+		}
 	default:
 		t.logger.Warn("durable message dropped: the local queue is full", slog.Int("capacity", cap(t.queue)))
 	}
+}
+
+// noteInHand records what this pod has in hand as its durable moves, until the caller calls done. On
+// a move NATS sends each unacknowledged message again at once, and the message in hand settles its
+// copy too (settlesCopy). sentAgain takes a message out of the record when NATS has to send it once
+// more: it was given back, or its handler ended with no answer.
+func (t *receiveTerm) noteInHand() (done func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.moving, t.moved = true, make(map[noteKey]notedMessage, len(t.unsettled))
+	for m := range t.unsettled {
+		t.note(m)
+	}
+	return func() {
+		t.mu.Lock()
+		t.moving = false
+		t.mu.Unlock()
+	}
+}
+
+func (t *receiveTerm) note(m *nats.Msg) {
+	if key := noteKeyOf(m); key.sequence > 0 {
+		t.moved[key] = notedMessage{}
+	}
+}
+
+// settlesCopy reports whether m is a copy of a noted message, which no handler gets. While the noted
+// message is in hand, its own answer will settle both. A copy that comes after that answer gets the
+// same one, also in a term that ends: NATS may have lost the first, and would send the message again
+// after each ack wait. A copy has the sequence and the stored time of its message. The sequence alone
+// would not do: a stream that is made anew counts from 1 again, and its new message has to be handled.
+func (t *receiveTerm) settlesCopy(m *nats.Msg) bool {
+	if len(t.moved) == 0 {
+		return false
+	}
+	noted, copied := t.moved[noteKeyOf(m)]
+	if copied && noted.answered {
+		var client *bus.Client
+		if t.receiver != nil {
+			client = t.receiver.client
+		}
+		_ = sendDurableAnswer(client, m, noted.answer, 0)
+	}
+	return copied
+}
+
+func (t *receiveTerm) noteAnswer(m *nats.Msg, kind durableReplyKind) {
+	if len(t.moved) == 0 {
+		return
+	}
+	key := noteKeyOf(m)
+	if _, noted := t.moved[key]; noted {
+		t.moved[key] = notedMessage{answered: true, answer: kind}
+	}
+}
+
+func (t *receiveTerm) sentAgain(m *nats.Msg) {
+	if len(t.moved) > 0 {
+		delete(t.moved, noteKeyOf(m))
+	}
+}
+
+func noteKeyOf(m *nats.Msg) noteKey {
+	meta, err := m.Metadata()
+	if err != nil {
+		return noteKey{}
+	}
+	return noteKey{sequence: meta.Sequence.Stream, storedAt: meta.Timestamp.UnixNano()}
 }
 
 func (t *receiveTerm) stopHandling() {
@@ -90,6 +175,7 @@ func (t *receiveTerm) handBack(delay time.Duration) {
 }
 
 func (t *receiveTerm) handBackLocked(m *nats.Msg) {
+	t.sentAgain(m)
 	if meta, err := m.Metadata(); err == nil {
 		naks := t.handedBack[meta.Sequence.Stream]
 		if naks >= handBackNaksMax {
@@ -141,8 +227,11 @@ func (t *receiveTerm) takeQueuedLocked() []*nats.Msg {
 
 func (t *receiveTerm) settled(m *nats.Msg) {
 	t.mu.Lock()
-	delete(t.unsettled, m)
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	if _, unanswered := t.unsettled[m]; unanswered {
+		delete(t.unsettled, m)
+		t.sentAgain(m)
+	}
 }
 
 func (t *receiveTerm) publishAnswer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
@@ -159,10 +248,16 @@ func (t *receiveTerm) answer(m *nats.Msg, kind durableReplyKind, delay time.Dura
 		return nats.ErrMsgAlreadyAckd
 	}
 	err := t.publishAnswer(m, kind, delay)
-	if err == nil && kind != durableProgress {
-		delete(t.unsettled, m)
+	if err != nil || kind == durableProgress {
+		return err
 	}
-	return err
+	delete(t.unsettled, m)
+	if kind == durableNak {
+		t.sentAgain(m)
+	} else {
+		t.noteAnswer(m, kind)
+	}
+	return nil
 }
 
 func (t *receiveTerm) gather(done bool) int {

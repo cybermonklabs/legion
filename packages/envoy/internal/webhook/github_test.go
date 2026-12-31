@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -1323,46 +1324,63 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 }
 
 func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
-	client := githubStream(t)
-
-	const secret = "s"
-	ref := "refs/heads/" + strings.Repeat("a", 5000)
-	body, err := json.Marshal(map[string]any{
-		"ref":        ref,
-		"before":     strings.Repeat("0", 40),
-		"after":      strings.Repeat("1", 40),
-		"pusher":     map[string]any{"name": "octocat"},
-		"commits":    []any{},
-		"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
-	})
+	machineID := strings.Repeat("m", 255-len(bus.ListenerDurable("")))
+	if err := bus.CheckListenerMachineID(machineID); err != nil || bus.CheckListenerMachineID(machineID+"m") == nil {
+		t.Fatalf("a machine id of %d bytes is not the longest that a listener takes: %v", len(machineID), err)
+	}
+	replies := natslayout.ListenerReplies(machineID)
+	prefix, err := replies(bus.Stream)
 	if err != nil {
-		t.Fatalf("marshal push: %v", err)
+		t.Fatalf("name the listener's reply prefix: %v", err)
 	}
-	handler := GitHubHandler(secret, "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-	req.Header.Set("X-GitHub-Delivery", "delivery-long-ref")
-	req.Header.Set("X-GitHub-Event", "push")
-	req.Header.Set("X-Hub-Signature-256", githubSign(secret, body))
-	rr := httptest.NewRecorder()
+	for place, hub := range testnats.StorePlaces(prefix + ".>") {
+		t.Run(place, func(t *testing.T) {
+			_, uri := hub(t)
+			client, err := connectOwningStream(t, []string{uri}, bus.WithReplicas(1), bus.WithStoreReplies(bus.Stream, replies))
+			if err != nil {
+				t.Fatalf("connect the bus as the listener does: %v", err)
+			}
 
-	handler.ServeHTTP(rr, req)
+			const secret = "s"
+			ref := "refs/heads/" + strings.Repeat("a", 5000)
+			body, err := json.Marshal(map[string]any{
+				"ref":        ref,
+				"before":     strings.Repeat("0", 40),
+				"after":      strings.Repeat("1", 40),
+				"pusher":     map[string]any{"name": "octocat"},
+				"commits":    []any{},
+				"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+			})
+			if err != nil {
+				t.Fatalf("marshal push: %v", err)
+			}
+			handler := GitHubHandler(secret, "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+			req.Header.Set("X-GitHub-Delivery", "delivery-long-ref")
+			req.Header.Set("X-GitHub-Event", "push")
+			req.Header.Set("X-Hub-Signature-256", githubSign(secret, body))
+			rr := httptest.NewRecorder()
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stored, err := client.NextStoredMessage(ctx, "notifications.github.acme.widgets.push.branch.>", 0)
-	if err != nil {
-		t.Fatalf("read the stored push: %v", err)
-	}
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &envelope); err != nil {
-		t.Fatalf("decode the stored push: %v", err)
-	}
-	if envelope.SourceEventID != "delivery-long-ref" || len(stored.Subject) > contracts.SubjectMaxBytes {
-		t.Fatalf("stored delivery %q on a %d-byte subject, want delivery-long-ref within %d bytes",
-			envelope.SourceEventID, len(stored.Subject), contracts.SubjectMaxBytes)
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			stored, err := client.NextStoredMessage(ctx, "notifications.github.acme.widgets.push.branch.>", 0)
+			if err != nil {
+				t.Fatalf("read the stored push: %v", err)
+			}
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(stored.Data, &envelope); err != nil {
+				t.Fatalf("decode the stored push: %v", err)
+			}
+			if envelope.SourceEventID != "delivery-long-ref" || len(stored.Subject) != contracts.SubjectMaxBytes {
+				t.Fatalf("stored delivery %q on a %d-byte subject, want delivery-long-ref on the longest subject, of %d bytes",
+					envelope.SourceEventID, len(stored.Subject), contracts.SubjectMaxBytes)
+			}
+		})
 	}
 }
 

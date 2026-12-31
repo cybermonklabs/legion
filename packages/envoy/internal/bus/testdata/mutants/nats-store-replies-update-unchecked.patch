@@ -1,0 +1,15 @@
+# nats-store-replies-update-unchecked: UpdateConsumer gives a consumer any address, whether or not it names the account of the stream.
+# package: ./internal/bus/
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/UpdateConsumer/another-streams-account
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/a-correction-may-keep-the-address
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -182,7 +182,7 @@
+ 		return nil
+ 	}
+ 	refused := r.owner.refusesReader(stream, cfg.DeliverSubject)
+-	if refused == nil {
++	if refused == nil || r.owner != nil {
+ 		return nil
+ 	}
+ 	info, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
