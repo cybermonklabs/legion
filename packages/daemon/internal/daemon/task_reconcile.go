@@ -1051,7 +1051,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 }
 
 func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) bool {
-	return change.RemovedLabel && !snapshot.Labeled || change.Parked && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage")
+	return change.RemovedLabel && !snapshot.Labeled
 }
 
 func missedEventSnapshot(snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) dispatch.WorkflowSnapshot {
