@@ -77,6 +77,7 @@ import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
+  createsImageLinks,
   type HostBlockRenderer,
   writingClipboardMarkdown,
 } from "./block-schema";
@@ -114,7 +115,11 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import type { NativeLinkPath } from "./editor/schema/linked-image";
+import {
+  type NativeLinkPath,
+  withoutImageLinkRules,
+  withoutImageLinks,
+} from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -468,10 +473,13 @@ function installSelfHealingParser(ctx: Ctx): void {
 
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
-  schema.cached.domParser = creatableDomParser(schema, blockSchema);
+  const keepsImageLinks = createsImageLinks(blockSchema);
+  const domParser = creatableDomParser(schema, blockSchema);
+  schema.cached.domParser = keepsImageLinks ? domParser : withoutImageLinkRules(domParser);
   const parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
-    const doc = parse(markdown);
+    const parsed = parse(markdown);
+    const doc = keepsImageLinks ? parsed : withoutImageLinks(parsed);
     assertCreatable(blockSchema, doc.content);
     return doc;
   });

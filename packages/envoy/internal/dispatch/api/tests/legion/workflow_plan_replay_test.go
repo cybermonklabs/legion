@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+//nolint:paralleltest // it makes the process create what the manifest stages (pmdoc.CreateStagedForTest).
 func TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n")
 	planID := uuid.NewString()
