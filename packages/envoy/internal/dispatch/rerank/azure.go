@@ -98,42 +98,42 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	}
 	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(documents)})
 	if err != nil {
-		return nil, fmt.Errorf("rerank: encode request: %w", err)
+		return nil, failure(FailureRequest, fmt.Errorf("rerank: encode request: %w", err))
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure build request: %w", err)
+		return nil, failure(FailureRequest, fmt.Errorf("rerank: azure build request: %w", err))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure sign-in: %w", err)
+		return nil, failure(FailureSignIn, fmt.Errorf("rerank: azure sign-in: %w", err))
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url))
+		return nil, failure(FailureTransport, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url)))
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, azureDrainLimit))
 		response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("rerank: azure rerank: HTTP %d", response.StatusCode)
+		return nil, &Error{Kind: FailureHTTP, Status: response.StatusCode, err: fmt.Errorf("rerank: azure rerank: HTTP %d", response.StatusCode)}
 	}
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
 	err = json.NewDecoder(limited).Decode(&decoded)
 	if limited.N == 0 {
-		return nil, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit)
+		return nil, failure(FailureTooLarge, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure decode response: %w", err)
+		return nil, failure(FailureDecode, fmt.Errorf("rerank: azure decode response: %w", err))
 	}
 	order, err := azureOrder(decoded, len(documents))
 	if err != nil {
-		return nil, err
+		return nil, failure(FailureAnswer, err)
 	}
 	return ownerOrder(order, owners, len(inputs)), nil
 }

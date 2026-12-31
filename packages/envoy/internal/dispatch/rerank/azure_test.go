@@ -476,3 +476,54 @@ func TestAzureIdentityAndRoute(t *testing.T) {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
 }
+
+// A failed call is an *Error that names its kind, and the status where the service answered one
+// outside 2xx: words a log line may hold in place of the error's text, which can hold the service's.
+func TestAFailedCallNamesItsKindAndStatus(t *testing.T) {
+	const planted = "planted-secret-word"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		tokens     staticTokens
+		kind       Failure
+		want       int
+	}{
+		{name: "a 500", status: http.StatusInternalServerError, body: planted, kind: FailureHTTP, want: http.StatusInternalServerError},
+		{name: "a 429", status: http.StatusTooManyRequests, body: `{"message":"` + planted + `"}`, kind: FailureHTTP, want: http.StatusTooManyRequests},
+		{name: "a body that is not JSON", status: http.StatusOK, body: planted, kind: FailureDecode},
+		{name: "an answer past the bound", status: http.StatusOK,
+			body: `{"results":[{"index":0,"pad":"` + strings.Repeat(planted, azureResponseBodyLimit/len(planted)+1) + `"}]}`, kind: FailureTooLarge},
+		{name: "an order of no result", status: http.StatusOK, body: `{"results":[],"note":"` + planted + `"}`, kind: FailureAnswer},
+		{name: "a sign-in failure", tokens: staticTokens{err: errors.New("sign-in refused")}, kind: FailureSignIn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			cfg := AzureConfig{}
+			if tc.tokens.err != nil {
+				cfg.Tokens = tc.tokens
+			}
+			order, err := testAzureClient(t, server, cfg).Rerank(t.Context(), "q", fourInputs("text"))
+			var failed *Error
+			if order != nil || !errors.As(err, &failed) || failed.Kind != tc.kind || failed.Status != tc.want {
+				t.Fatalf("Rerank = %v, %#v; want no order and an *Error of kind %s and status %d", order, err, tc.kind, tc.want)
+			}
+			if strings.Contains(err.Error(), planted) {
+				t.Errorf("the error %q holds the service's words", err)
+			}
+		})
+	}
+	t.Run("a call that reaches no service", func(t *testing.T) {
+		client, err := NewAzure(AzureConfig{Endpoint: "http://" + testport.Refused(t), Deployment: "example-rerank", Tokens: staticTokens{token: testToken}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failed *Error
+		if _, err := client.Rerank(t.Context(), "q", fourInputs("text")); !errors.As(err, &failed) || failed.Kind != FailureTransport || failed.Status != 0 {
+			t.Fatalf("Rerank = %#v; want an *Error of kind %s and no status", err, FailureTransport)
+		}
+	})
+}

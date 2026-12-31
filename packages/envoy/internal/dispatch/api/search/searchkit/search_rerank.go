@@ -98,7 +98,7 @@ func (r searchReranking) finishPage(ctx context.Context, params SearchParameters
 	}
 	if err != nil {
 		page.RerankFallback = outcome
-		slog.Warn(searchRerankUnavailableLine, "search_id", trace.RecordID(), "outcome", outcome, "error", err)
+		slog.Warn(searchRerankUnavailableLine, searchRerankFailure(trace.RecordID(), outcome, err)...)
 	}
 	page.cut(params)
 	step.end(outcome)
@@ -221,4 +221,25 @@ func copyRerankPassage(issue *displaymodel.SearchResult, doc displaymodel.Search
 	issue.Snippet = doc.Snippet
 	issue.SnippetTree = doc.SnippetTree
 	issue.SnippetTreeTaskComments = doc.SnippetTreeTaskComments
+}
+
+// searchRerankFailure is what the warning of a rerank that gave no order says: the search, the
+// outcome, the kind of failure, and the HTTP status where the reranker's service answered one. It
+// leaves out the error's text, which can hold words that the service sent.
+func searchRerankFailure(search, outcome string, err error) []any {
+	reason, status := SearchOutcomeFailed, 0
+	var failed *rerank.Error
+	switch {
+	case outcome == core.SearchOutcomeTimedOut:
+		reason = outcome
+	case errors.Is(err, errSearchRerankOrder):
+		reason = "bad_order"
+	case errors.As(err, &failed):
+		reason, status = string(failed.Kind), failed.Status
+	}
+	attributes := []any{"search_id", search, "outcome", outcome, "reason", reason}
+	if status != 0 {
+		attributes = append(attributes, "http_status", status)
+	}
+	return attributes
 }
