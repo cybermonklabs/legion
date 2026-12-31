@@ -712,7 +712,7 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 	case !linked:
 		return false, fmt.Sprintf("ready task %s has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker",
 			slot.Key)
-	case taskAgentKey(snapshot, opened) != architect:
+	case taskAgentKey(snapshot, opened) == architect:
 		return false, ""
 	}
 	task := opened.Definition
