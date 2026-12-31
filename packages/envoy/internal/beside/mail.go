@@ -25,7 +25,7 @@ const (
 	// holdEvery is how often the listener hears that an open message is held. It sends the message
 	// again after bus.SessionConsumerAckWait of silence.
 	holdEvery = bus.SessionConsumerAckWait / 3
-	// longestAsk is the longest wait before Dispatch is asked again who wrote a message.
+	// longestAsk is the longest wait before something is sent or asked again.
 	longestAsk = 10 * time.Second
 )
 
@@ -48,10 +48,8 @@ type MailConfig struct {
 	Refused func(e listenerwire.Envelope, reason string) bool
 	// Reply answers a frame of the listener with one of the bus.RelayReply words.
 	Reply func(subject, word string)
-	// Stored reads a message from Dispatch, and answers nil where Dispatch has none for this agent.
-	// An error is no answer, and the message waits.
-	Stored   func(ctx context.Context, id string) (*StoredMessage, error)
-	AskAgain time.Duration
+	// Pictures reads the pictures that the text of a person's message names.
+	Pictures func(text string) []acp.ContentBlock
 	Log      *slog.Logger
 }
 
@@ -59,16 +57,16 @@ type MailConfig struct {
 // only when the conversation has it. It keeps nothing on disk: the session's consumer in Envoy holds
 // every message that is not confirmed.
 type Mail struct {
-	cfg  MailConfig
-	wake chan struct{}
+	cfg MailConfig
 
-	mu        sync.Mutex
-	epoch     string
-	stream    string
-	written   *uint64
-	open      map[string]*delivery
-	names     *names
-	persons   []*delivery
+	mu      sync.Mutex
+	epoch   string
+	stream  string
+	written *uint64
+	open    map[string]*delivery
+	names   *names
+	// person is closed once the newest message of a person is handed over.
+	person    chan struct{}
 	gaps      map[string]bool
 	follows   []string
 	confirmed []listenerwire.GapKey
@@ -90,19 +88,14 @@ func NewMail(cfg MailConfig) *Mail {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	if cfg.AskAgain == 0 {
-		cfg.AskAgain = time.Second
-	}
-	m := &Mail{cfg: cfg, wake: make(chan struct{}, 1), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	close(m.person)
 	m.Reconnected()
 	return m
 }
 
-// Run asks Dispatch about persons' messages and tells the listener what is held, until ctx ends.
+// Run tells the listener what is held, until ctx ends.
 func (m *Mail) Run(ctx context.Context) {
-	var asking sync.WaitGroup
-	asking.Go(func() { m.askDispatch(ctx) })
-	defer asking.Wait()
 	hold := time.NewTicker(holdEvery)
 	defer hold.Stop()
 	for {
@@ -178,15 +171,11 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 		if d.event.personsMessage() {
-			m.persons = append(m.persons, d)
-			select {
-			case m.wake <- struct{}{}:
-			default:
-			}
+			m.fromPerson(d)
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, ""))}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic))}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -246,55 +235,23 @@ func (m *Mail) holding() {
 	}
 }
 
-// askDispatch puts persons' messages in, one after the other, when Dispatch has said who wrote them.
-func (m *Mail) askDispatch(ctx context.Context) {
-	wait := m.cfg.AskAgain
-	for {
+// fromPerson takes a message that a person wrote in Dispatch. The pictures of one hold up the later ones
+// of persons, which keep their order, and nobody else's. The caller holds m.mu.
+func (m *Mail) fromPerson(d *delivery) {
+	before, handed := m.person, make(chan struct{})
+	m.person = handed
+	go func() {
+		defer close(handed)
+		message := Message{ID: d.event.version(), Blocks: textBlocks(cardText(d.envelope, d.topic))}
+		if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
+			message.Writer = "person:" + d.event.Payload.Author.ID
+			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
+		}
+		<-before
 		m.mu.Lock()
-		var d *delivery
-		if len(m.persons) > 0 {
-			d = m.persons[0]
-		}
-		m.mu.Unlock()
-		if d == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-m.wake:
-			}
-			continue
-		}
-		stored, err := m.cfg.Stored(ctx, d.event.Payload.ID)
-		if err != nil {
-			m.cfg.Log.Warn("Dispatch does not say who wrote a message; it waits", "message", d.event.Payload.ID, "error", err, "again_after", wait)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			wait = min(2*wait, longestAsk)
-			continue
-		}
-		wait = m.cfg.AskAgain
-		m.mu.Lock()
-		m.persons = m.persons[1:]
-		m.person(d, stored)
-		m.mu.Unlock()
-	}
-}
-
-func (m *Mail) person(d *delivery, stored *StoredMessage) {
-	message := Message{ID: firstOf(stored.version(), d.event.Payload.ID)}
-	switch {
-	case stored.gone():
-		m.close(d)
-		return
-	case stored.byPersonFor(m.cfg.Session):
-		message.Writer, message.Blocks = "person:"+stored.Author.ID, append(textBlocks(stored.Body), stored.Pictures...)
-	default:
-		message.Blocks = textBlocks(cardText(d.envelope, d.topic, notConfirmed))
-	}
-	m.put(d, message)
+		defer m.mu.Unlock()
+		m.put(d, message)
+	}()
 }
 
 // tellGap says once in the conversation that messages were lost, and starts no turn for it. The
