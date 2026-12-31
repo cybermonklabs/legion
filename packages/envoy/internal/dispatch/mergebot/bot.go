@@ -429,25 +429,21 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, know
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false, err
 		}
-		coolingDown = map[int]bool{}
-		var unread []Member
+		var asked []Member
 		for _, c := range candidates {
-			if head, read := known.heads[c.Number]; windowLeavesOut(seen.snapshot, c) || read && head == c.Head && known.waits[c.Number].Active {
-				coolingDown[c.Number] = true
-			} else if !read || head != c.Head {
-				unread = append(unread, c)
+			if !windowLeavesOut(seen.snapshot, c) {
+				asked = append(asked, c)
 			}
 		}
-		if len(unread) > 0 {
-			var waits map[int]StagingCooldown
-			if waits, err = b.Stagings.StagingMemberCooldowns(ctx, repo, unread); err != nil {
-				log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
-				return false, err
-			}
-			for _, c := range unread {
-				if waits[c.Number].Active {
-					coolingDown[c.Number] = true
-				}
+		var waits groupWaits
+		if waits, err = b.readWaits(ctx, repo, asked, known); err != nil {
+			log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
+			return false, err
+		}
+		coolingDown = map[int]bool{}
+		for _, c := range candidates {
+			if windowLeavesOut(seen.snapshot, c) || waits[headKey{c.Number, c.Head}] {
+				coolingDown[c.Number] = true
 			}
 		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
@@ -486,9 +482,29 @@ func windowLeavesOut(s mergewindow.Snapshot, m Member) bool {
 	return s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: m.Number, Head: m.Head})
 }
 
-type groupWaits struct {
-	heads map[int]string
-	waits map[int]StagingCooldown
+type groupWaits map[headKey]bool
+
+func (b *Bot) readWaits(ctx context.Context, repo string, members []Member, known groupWaits) (groupWaits, error) {
+	waits := make(groupWaits, len(members))
+	var unread []Member
+	for _, m := range members {
+		if active, read := known[headKey{m.Number, m.Head}]; read {
+			waits[headKey{m.Number, m.Head}] = active
+		} else {
+			unread = append(unread, m)
+		}
+	}
+	if len(unread) == 0 {
+		return waits, nil
+	}
+	read, err := b.Stagings.StagingMemberCooldowns(ctx, repo, unread)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range unread {
+		waits[headKey{m.Number, m.Head}] = read[m.Number].Active
+	}
+	return waits, nil
 }
 
 func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) (groupWaits, bool) {
@@ -513,17 +529,13 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewi
 	if len(members) == 0 {
 		return groupWaits{}, false
 	}
-	cooldowns, err := b.Stagings.StagingMemberCooldowns(ctx, repo, members)
+	known, err := b.readWaits(ctx, repo, members, nil)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
 		return groupWaits{}, false
 	}
-	known := groupWaits{heads: make(map[int]string, len(members)), waits: cooldowns}
-	for _, m := range members {
-		known.heads[m.Number] = m.Head
-	}
 	return known, slices.ContainsFunc(members, func(m Member) bool {
-		return (cooldowns[m.Number].Active || windowLeavesOut(judged, m)) != waited[m.Number]
+		return (known[headKey{m.Number, m.Head}] || windowLeavesOut(judged, m)) != waited[m.Number]
 	})
 }
 
