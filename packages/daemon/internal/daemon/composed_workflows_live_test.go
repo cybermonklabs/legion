@@ -403,7 +403,7 @@ func composedPreviousDispatchRefusesNewerContent(t *testing.T, current *scratchD
 		t.Fatalf("the previous Dispatch did not create version 1 of the compatible document: %+v", uploaded)
 	}
 	ref := dispatch.DocumentRef("ACME-1", false, "binding-md")
-	path := "/api/v2/artifacts/" + uploaded.Artifact.ID + "/versions/1?blocks=true"
+	path := "/api/v2/artifacts/" + uploaded.Artifact.ID + "/versions/1?include=blocks"
 	reader := &personHandoverRig{t: t, baseURL: old.base}
 	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-previous-refusal", base: old.base,
 		token: reader.mintPersonalToken("composed-previous-refusal", "person")}

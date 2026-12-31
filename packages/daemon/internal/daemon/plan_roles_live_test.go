@@ -71,7 +71,7 @@ func (l *planRolesLive) roleBlockStored() string {
 	case role.Attributes["type"] != "testing" || role.Attributes["model"] != planProberModel || strings.TrimSpace(role.Text) != planProberPrompt:
 		t.Fatalf("the block plan_role prober of %s reads the attributes %v and the body %q, want type=testing, model=%s and %q", id, role.Attributes, role.Text, planProberModel, planProberPrompt)
 	}
-	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 read with ?blocks=true lists plan_role prober (type=%s, model=%s, body %q) and plan_task a (steps %q)",
+	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 read with ?include=blocks lists plan_role prober (type=%s, model=%s, body %q) and plan_task a (steps %q)",
 		owner.session, id, l.key, role.Attributes["type"], role.Attributes["model"], strings.TrimSpace(role.Text), task.Attributes["steps"])
 	return id
 }
