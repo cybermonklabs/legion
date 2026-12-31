@@ -186,7 +186,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     if (waited === undefined) return
     unread.delete(help)
     if (unread.values().some(({ thread }) => thread === waited.thread)) return
-    outageOf(waited.thread).answered()
   }
   const isUnread = (thread: string, help: SettleHelp, reason: string): void => {
     if (!unread.values().some((known) => known.reason === reason)) {
