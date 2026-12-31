@@ -22,14 +22,14 @@ type Write struct {
 	IssueKey   *string
 	ArtifactID *string
 	ID         string
-	At         time.Time
 	Author     model.Actor
 	Question   bool
 	BodyPeople []string
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. Conflict leaves existing marks and versions to the participation trigger.
+// thread's participants. A new row takes its times from the stored item, so the item has to be written
+// first. Conflict leaves existing marks and versions to the participation trigger.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -49,7 +49,7 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 		bodyPeople = people
 	}
 	b.Queue("record person mentions", recordSQL, people, explicit, writer, write.ThreadID,
-		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
+		write.Kind, write.IssueKey, write.ArtifactID, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
 		if err := row.Scan(&reached, &unknown); err != nil {
@@ -92,22 +92,20 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		where c.email is not null and c.login <> $3::text
 		  and ` + accessrule.PersonSeesProjectSQL("c.email", "c.member_kind", "p") + `
 	), enrolled as (
-		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id,
-		                          read_through, replied_at, last_reply_id)
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, last_reply_id)
 		select login, $4::uuid, $5::text, project_key, $6::text,
-		       case when $6::text is null then $7::uuid end,
-		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
+		       case when $6::text is null then $7::uuid end, $8::uuid
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do nothing
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
-		select case when $10::text = 'comment' then $11::uuid end,
-		       case when $10::text = 'ask' then $11::uuid end,
-		       case when $10::text = 'message' then $11::uuid end,
-		       login, $12::jsonb
+		select case when $9::text = 'comment' then $10::uuid end,
+		       case when $9::text = 'ask' then $10::uuid end,
+		       case when $9::text = 'message' then $10::uuid end,
+		       login, $11::jsonb
 		from candidates
 		where email is not null and login <> $3::text
-		  and (login = any($13::text[]) or login in (select login from reached))
+		  and (login = any($12::text[]) or login in (select login from reached))
 		  and exists (select from project) and not exists (select from unknown)
 		on conflict do nothing
 	)

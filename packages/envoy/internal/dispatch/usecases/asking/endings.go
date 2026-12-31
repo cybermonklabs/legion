@@ -77,7 +77,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-				ID: ask.ID, At: given.At, Author: who,
+				ID: ask.ID, Author: who,
 			}, named.People, &written.People)
 		})
 		if err != nil {
