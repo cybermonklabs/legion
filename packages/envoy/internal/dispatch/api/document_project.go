@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -113,40 +112,28 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.Clock().Now()
-		close(reader.handOff.done)
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		r = core.ObserveAndClearAuthTime(r.WithContext(ctx))
+		reader.handOff <- s.Clock().Now()
+		socket.ServeHTTP(w, r)
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	reads, err := s.callerReadsRoom(r.Context(), reader, room)
+	if err != nil {
+		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	if err == nil {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
-			return reads
-		}
-	}
-	s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-	return false
+	return reads
 }
 
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
+func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
+	if err != nil || project == "" {
+		return err == nil, err
+	}
+	return s.callerReads(ctx, caller, project)
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
@@ -163,6 +150,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	if len(documents) == 0 {
 		return nil, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {

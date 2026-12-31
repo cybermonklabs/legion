@@ -66,19 +66,22 @@ type closeCheckInputs struct {
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
+	return a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired && a.equalBesideApproval(b)
+}
+
+func (a closeCheckInputs) equalBesideApproval(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
-		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
 		slices.Equal(a.supersessions, b.supersessions)
 }
 
-type closeBasisEdit struct {
+type CloseBasisEdit struct {
 	repo, parent           *string
 	namesRepo, namesParent bool
 	links                  *[]string
 }
 
-func (input StatusChangeInput) proposedCloseBasis(status string) (*closeBasisEdit, error) {
+func (input StatusChangeInput) proposedCloseBasis(status string) (*CloseBasisEdit, error) {
 	if input.ExternalLinks == nil && input.Repo == nil && input.Parent == nil {
 		return nil, nil
 	}
@@ -99,11 +102,11 @@ func (input StatusChangeInput) proposedCloseBasis(status string) (*closeBasisEdi
 	return newCloseBasisEdit(input.ExternalLinks, repo, namesRepo, parent, namesParent)
 }
 
-func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool, parent *string, namesParent bool) (*closeBasisEdit, error) {
+func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool, parent *string, namesParent bool) (*CloseBasisEdit, error) {
 	if links == nil && !namesRepo && !namesParent {
 		return nil, nil
 	}
-	edit := &closeBasisEdit{repo: repo, parent: parent, namesRepo: namesRepo, namesParent: namesParent}
+	edit := &CloseBasisEdit{repo: repo, parent: parent, namesRepo: namesRepo, namesParent: namesParent}
 	if links != nil {
 		urls := make([]string, len(*links))
 		for i, link := range *links {
@@ -122,7 +125,7 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-func (s *Server) proposedCloseBasis(ctx context.Context, q Queryer, key string, before closeCheckInputs, edit *closeBasisEdit) (moves, recheck bool, err error) {
+func (s *Server) proposedCloseBasis(ctx context.Context, q Queryer, key string, before closeCheckInputs, edit *CloseBasisEdit) (moves, recheck bool, err error) {
 	if edit == nil {
 		return false, false, nil
 	}
@@ -204,11 +207,9 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 		return inputs, model.Artifact{}, err
 	}
 	inputs.artifact = artifact.ID
-	if verified {
-		inputs.approvedVersion, inputs.approvalRequired, err = ReadVerificationApproval(ctx, q, artifact.ID)
-		if err != nil || (inputs.approvalRequired && inputs.approvedVersion == 0) {
-			return inputs, artifact, err
-		}
+	inputs.approvedVersion, inputs.approvalRequired, err = ReadVerificationApproval(ctx, q, artifact.ID)
+	if err != nil || (verified && inputs.approvalRequired && inputs.approvedVersion == 0) {
+		return inputs, artifact, err
 	}
 	err = q.QueryRow(ctx, `
 		select case when $2 then coalesce(
@@ -224,26 +225,32 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 		  left join check_result_retractions retraction on retraction.result_id = result.id
 		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
-	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
+	`, artifact.ID, !verified || inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
 	return inputs, artifact, err
 }
 
 type CloseCheckRead struct {
 	inputs       closeCheckInputs
-	Edit         *closeBasisEdit `json:"-" dispatch:"private"`
+	Edit         *CloseBasisEdit `json:"-" dispatch:"private"`
 	basisRefused bool
 	comparisons  closeCheckComparisons
 	Refusal      error `json:"-" dispatch:"private"`
 }
 
 type closeCheckComparisons struct {
-	deploys    map[string]currentDeploysAnswer
+	deploys    closeDeployReads
 	commits    map[[3]string]comparedBranchCommit
 	defaults   map[string]defaultBranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
 }
 
-func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*CloseCheckRead, error) {
+func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *CloseBasisEdit, readOnly bool) (*CloseCheckRead, error) {
+	return s.ReadProjectedCloseChecks(ctx, key, edit, readOnly, nil)
+}
+
+func (s *Server) ReadProjectedCloseChecks(
+	ctx context.Context, key string, edit *CloseBasisEdit, readOnly bool, projection *IssueStateVerification,
+) (*CloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -253,7 +260,15 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, err
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{})
+	if projection == nil {
+		if approved := read.inputs.approvedVersion; approved != 0 {
+			projection = &IssueStateVerification{Artifact: read.inputs.artifact, Approved: approved}
+		} else if projection, err = liveVerification(ctx, s.Deps.Docs, read.inputs.artifact); err != nil {
+			read.Refusal = err
+			return read, nil
+		}
+	}
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
@@ -275,12 +290,12 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *closeBas
 		read.Refusal = err
 		return read, nil
 	}
-	read.comparisons = closeCheckComparisonsOf(reader)
+	read.comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
 	return read, nil
 }
 
-func (s *Server) startCloseCheckRead(ctx context.Context, q Queryer, key string, edit *closeBasisEdit) (*CloseCheckRead, error) {
+func (s *Server) startCloseCheckRead(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*CloseCheckRead, error) {
 	if _, open, err := IssueStatus(ctx, key, PooledOwnerRead(q)); err != nil || !open {
 		return nil, err
 	}
@@ -336,11 +351,13 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	return recheck, read.Refusal
 }
 
-func closeCheckComparisonsOf(reader *ComparisonReader) closeCheckComparisons {
+func closeCheckComparisonsOf(reader *ComparisonReader, checks []displaymodel.CheckBlock) closeCheckComparisons {
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits, containing: reader.containingMerges}
+	read := closeCheckComparisons{
+		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.commits, containing: reader.containingMerges,
+	}
 	if !reader.readOnly {
 		read.defaults = reader.defaults
 	}
@@ -348,6 +365,9 @@ func closeCheckComparisonsOf(reader *ComparisonReader) closeCheckComparisons {
 }
 
 func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, read closeCheckComparisons) error {
+	if err := read.deploys.confirm(ctx, q); err != nil {
+		return err
+	}
 	for key, before := range read.containing {
 		now, err := childContainingMerges(ctx, q, key[0], key[1])
 		if err != nil {
@@ -356,18 +376,6 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, re
 		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
 			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
 		}) {
-			return ErrStaleCloseChecks
-		}
-	}
-	for repo, before := range read.deploys {
-		if before.err != nil {
-			continue
-		}
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
-			return err
-		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
 			return ErrStaleCloseChecks
 		}
 	}
@@ -458,13 +466,13 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 	return reason
 }
 
-func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *closeBasisEdit] {
-	return func(yield func(string, *closeBasisEdit) bool) {
+func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *CloseBasisEdit] {
+	return func(yield func(string, *CloseBasisEdit) bool) {
 		for _, step := range steps {
-			if !step.changesStatus() || *step.StatusAfter != "done" {
+			if !step.ChangesStatus() || *step.StatusAfter != "done" {
 				continue
 			}
-			var edit *closeBasisEdit
+			var edit *CloseBasisEdit
 			if step.Key == named {
 				edit = change.closeEdit
 			}

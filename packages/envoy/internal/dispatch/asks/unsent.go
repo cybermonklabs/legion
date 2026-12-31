@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -17,15 +18,17 @@ import (
 // their owner's lock. Once the queue went, the tables answer, and Unsent answers nothing. A nil
 // Unsent holds nothing.
 type Unsent struct {
-	writes      *writequeue.Writes
-	origins     text.Origins
-	known       map[string]known
+	writes  *writequeue.Writes
+	origins text.Origins
+	known   map[string]known
+	// added is the asks that this transaction opens, whose rows and ask.opened events no table
+	// holds before the queue goes, each with whether its node is marked.
+	added       map[string]bool
 	settled     map[string]settlement
 	settleReads map[string]*heldAnswerRead
 	parts       map[string]refs.ItemIndex
 	partReads   map[string]*refs.ItemIndexRead
 	references  map[string][]refs.Target
-	anchors     map[string][]UnsentAnchor
 	events      []*Event
 }
 
@@ -40,10 +43,11 @@ type known struct {
 	followed bool
 }
 
-// UnsentAnchor is the anchor of an open ask as a queued refresh leaves it.
+// UnsentAnchor is the anchor of an ask that the queue changes, as the queue leaves it.
 type UnsentAnchor struct {
 	ID     string
 	Anchor model.Anchor
+	Open   bool
 }
 
 // NewUnsent returns the unsent asks of a transaction whose writes wait in writes. The links of
@@ -88,6 +92,22 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
+func (u *Unsent) open(ask Ask, scope string, marked bool) {
+	if u.added == nil {
+		u.added = make(map[string]bool, 1)
+	}
+	u.added[ask.ID] = marked
+	u.change(known{ask: ask, scope: scope})
+}
+
+func (u *Unsent) isOpening(askID string) bool {
+	if u == nil {
+		return false
+	}
+	_, opening := u.added[askID]
+	return opening
+}
+
 func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
@@ -109,6 +129,8 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (s
 	var err error
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
+	} else if marked, opening := u.added[askID]; opening {
+		settled, err = planSettle(askID, change, heldAnswer{marked: marked, state: StateOpen})
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.planSettle(change)
@@ -153,6 +175,20 @@ func (u *Unsent) changedBlocks(artifactID string) map[string]Ask {
 			blocks = make(map[string]Ask, 1)
 		}
 		blocks[*kept.ask.BlockID] = kept.ask
+	}
+	return blocks
+}
+
+// OpeningBlocks returns the asks of blocks that this transaction opens, by their document.
+func (u *Unsent) OpeningBlocks() map[string][]Ask {
+	if !u.held() {
+		return nil
+	}
+	blocks := make(map[string][]Ask)
+	for id := range u.added {
+		if kept := u.known[id]; kept.ask.BlockArtifactID != nil {
+			blocks[*kept.ask.BlockArtifactID] = append(blocks[*kept.ask.BlockArtifactID], kept.ask)
+		}
 	}
 	return blocks
 }
@@ -258,22 +294,23 @@ func (u *Unsent) keepReferences(askID string, held []refs.Target) {
 	u.references[askID] = held
 }
 
-func (u *Unsent) keepAnchor(id string, anchor model.Anchor) {
-	if u.anchors == nil {
-		u.anchors = make(map[string][]UnsentAnchor, 1)
-	}
-	kept := u.anchors[anchor.ArtifactID]
-	if at := slices.IndexFunc(kept, func(ask UnsentAnchor) bool { return ask.ID == id }); at >= 0 {
-		kept[at].Anchor = anchor
-		return
-	}
-	u.anchors[anchor.ArtifactID] = append(kept, UnsentAnchor{ID: id, Anchor: anchor})
-}
-
-// Anchors returns the anchors on a document that the queue refreshes.
+// Anchors returns the anchors on a document of the asks that the queue changes, the oldest ask first.
 func (u *Unsent) Anchors(artifactID string) []UnsentAnchor {
 	if !u.held() {
 		return nil
 	}
-	return u.anchors[artifactID]
+	var quoting []Ask
+	for _, kept := range u.known {
+		if kept.changed && kept.ask.Anchor != nil && kept.ask.Anchor.ArtifactID == artifactID {
+			quoting = append(quoting, kept.ask)
+		}
+	}
+	slices.SortFunc(quoting, func(a, b Ask) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	anchors := make([]UnsentAnchor, len(quoting))
+	for index, ask := range quoting {
+		anchors[index] = UnsentAnchor{ID: ask.ID, Anchor: *ask.Anchor, Open: ask.State == StateOpen}
+	}
+	return anchors
 }

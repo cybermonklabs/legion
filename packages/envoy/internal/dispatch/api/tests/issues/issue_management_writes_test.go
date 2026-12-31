@@ -159,7 +159,7 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 // works_step alone) and the controller of another project are each refused 403
 // STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they clear a Legion child's parent
 // on either PATCH route, unlink the open children of a Legion root through either status-change
-// route, move the child under the root of another Legion tree, or move it under the root of
+// route or the state PUT, move the child under the root of another Legion tree, or move it under the root of
 // another tree the same architect manages; a person and the project's proven controller make each
 // write.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t *testing.T) {
@@ -199,6 +199,10 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t
 		{name: "unlink_children on PATCH /api/v2", shape: apitest.WholeTree, after: unlinked,
 			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Root, map[string]any{"status": "in_progress", "unlink_children": true})
+			}},
+		{name: "unlink_children on PUT /api/v2 state", shape: apitest.WholeTree, after: unlinked,
+			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
+				return as.Send(t, http.MethodPut, apitest.IssueStatePath(tree.Root), map[string]any{"state": "in_progress", "unlink_children": true})
 			}},
 		{name: "transfer away on PATCH /api/v1", shape: apitest.WholeTree, send: away("v1"), after: movedAway},
 		{name: "transfer away on PATCH /api/v2", shape: apitest.WholeTree, send: away("v2"), after: movedAway},
@@ -244,7 +248,8 @@ func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 // whose proven sessions are on, listed under the parent-status rule or not, an unproven session
 // naming the managing architect on the shared token and the proven architect of the Legion root are
 // each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status route
-// (both PATCH routes, both cascades and both marked writes) when they move a working Legion child to
+// (both PATCH routes, both cascades, both marked writes and the state PUT with and without its
+// cascade) when they move a working Legion child to
 // icebox or triage, or the architect's own Legion root to triage or backlog; a person and the
 // project's proven controller make each move.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing.T) {
@@ -254,12 +259,14 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
+			read.RequireStatusRights(t, tree.Child)
 		}
 	}
 	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
 		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
+			read.RequireStatusRights(t, tree.Root)
 		}
 	}
 	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {

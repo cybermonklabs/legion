@@ -114,7 +114,7 @@ type IssueWorkflowSnapshot struct {
 
 // WorkflowIssueFacts holds admission and relationship facts for a snapshot reader.
 type WorkflowIssueFacts struct {
-	Status    string                  `json:"status"`
+	Status    string                  `json:"status" closedset:"issue_status"`
 	Labeled   bool                    `json:"labeled"`
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
@@ -203,7 +203,7 @@ type TaskSlot struct {
 // TaskChild describes the issue bound to a task, not an arbitrary issue child.
 type TaskChild struct {
 	Issue  string `json:"issue"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 	Open   bool   `json:"open"`
 }
 

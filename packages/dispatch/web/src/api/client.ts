@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -45,7 +46,7 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -185,7 +186,9 @@ export class ApiError extends Error {
     retryAfter?: string,
     beforeKey = false
   ) {
-    super(payload.error ?? `Dispatch request failed (${status})`);
+    super(
+      typeof payload.error === "string" ? payload.error : `Dispatch request failed (${status})`
+    );
     this.name = "ApiError";
     this.code = payload.code;
     this.status = status;
@@ -503,7 +506,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isFinalGitHubProxyError(error)
+    !isFinalGitHubProxyError(error) &&
+    !isAgentHistoryNoAnswer(error)
   );
 }
 
@@ -1023,6 +1027,10 @@ function statesOfList(
     });
 }
 
+export interface MyInboxRead {
+  readonly answer: MeInbox;
+  readonly asOf: string;
+}
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1618,6 +1626,25 @@ export class DispatchApiClient {
 
   getInbox() {
     return this.read("/api/v1/inbox", {});
+  }
+
+  getMyInbox(
+    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
+  ): Promise<MyInboxRead> {
+    return this.exchange(
+      routeUrl("/api/v2/me/inbox", {}, query),
+      {},
+      undefined,
+      async (response) => {
+        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
+        if (asOf === null) {
+          throw new Error(
+            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
+          );
+        }
+        return { answer: (await response.json()) as MeInbox, asOf };
+      }
+    );
   }
 
   getAsksWaitingCount() {
@@ -2297,6 +2324,16 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(
+    query: Query<"/api/v1/reference-rows", "get">,
+    options: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/reference-rows", {}, query, options);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,

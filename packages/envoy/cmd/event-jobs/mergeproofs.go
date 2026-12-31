@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
@@ -82,7 +83,7 @@ func runMergeProofsWithEnv(ctx context.Context, dir string, in io.Reader, out io
 	scanner := bufio.NewScanner(in)
 	for line := 1; scanner.Scan(); line++ {
 		pair := strings.Fields(scanner.Text())
-		if len(pair) != 2 || !proofObjectID(pair[0]) || !proofObjectID(pair[1]) {
+		if len(pair) != 2 || !commitid.Valid(pair[0]) || !commitid.Valid(pair[1]) {
 			return fmt.Errorf("line %d: expected a first-parent and commit object ID", line)
 		}
 		pairs = append(pairs, mergePair{FirstParent: pair[0], SHA: pair[1]})
@@ -123,14 +124,6 @@ func (e *leanEnv) mergeProofCLIRepository(ctx context.Context, dir, abs string) 
 		slug = strings.TrimPrefix(u.Path, "/")
 	}
 	return strings.TrimSuffix(slug, ".git")
-}
-
-func proofObjectID(id string) bool {
-	if len(id) != 40 && len(id) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
 }
 
 func isProofSource(name string) bool {
@@ -179,25 +172,10 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 		}
 		pairs = append(pairs, pair)
 	}
-	keys := map[string]leanEnvKey{}
-	environments := map[string]resolvedLeanEnv{}
-	for _, pair := range pairs {
-		if len(objects) == 0 {
-			break
-		}
-		for _, commit := range [...]string{pair.FirstParent, pair.SHA} {
-			if commit == "" {
-				continue
-			}
-			if _, ok := environments[commit]; ok {
-				continue
-			}
-			resolved := e.resolve(ctx, read, commit)
-			if resolved.reason == "" {
-				keys[commit] = resolved.key
-			}
-			environments[commit] = resolved
-		}
+	var keys map[string]leanEnvKey
+	var environments map[string]resolvedLeanEnv
+	if len(objects) > 0 {
+		keys, environments = e.resolvePairs(ctx, read, pairs)
 	}
 	results := map[string]map[string]leanSide{}
 	for _, commit := range planCommits(pairs, keys, e.trees) {
@@ -244,11 +222,35 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 	return rows, nil
 }
 
+func (e *leanEnv) resolvePairs(ctx context.Context, read *repoRead, pairs []mergePair) (map[string]leanEnvKey, map[string]resolvedLeanEnv) {
+	keys, environments := map[string]leanEnvKey{}, map[string]resolvedLeanEnv{}
+	var known map[string]leanEnvKey
+	if shallow, err := e.git.gitOutput(ctx, read.dir, "rev-parse", "--is-shallow-repository"); err == nil && strings.TrimSpace(string(shallow)) == "false" {
+		known = map[string]leanEnvKey{}
+	}
+	for _, pair := range pairs {
+		for _, commit := range [...]string{pair.FirstParent, pair.SHA} {
+			if commit == "" {
+				continue
+			}
+			if _, ok := environments[commit]; ok {
+				continue
+			}
+			resolved := e.resolve(ctx, read, commit, known)
+			if resolved.reason == "" {
+				keys[commit] = resolved.key
+			}
+			environments[commit] = resolved
+		}
+	}
+	return keys, environments
+}
+
 func (e *leanEnv) proofChanges(ctx context.Context, read *repoRead, pair mergePair) ([]rawChange, error) {
 	if pair.FirstParent == "" {
 		return nil, errors.New("commit has no first parent")
 	}
-	if !proofObjectID(pair.FirstParent) || !proofObjectID(pair.SHA) {
+	if !commitid.Valid(pair.FirstParent) || !commitid.Valid(pair.SHA) {
 		return nil, errors.New("invalid comparison object ID")
 	}
 	out, err := e.git.gitOutput(ctx, read.dir, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "-M", "-l0", pair.FirstParent, pair.SHA, "--")
@@ -271,7 +273,7 @@ func (e *leanEnv) checkProofBlobs(ctx context.Context, read *repoRead, objects m
 	}
 	ids := make([]string, 0, len(objects))
 	for id := range objects {
-		if proofObjectID(id) {
+		if commitid.Valid(id) {
 			ids = append(ids, id)
 		}
 	}
@@ -340,7 +342,7 @@ func readProofBlob(stream *bufio.Reader, id string) (bool, error) {
 	var digest hash.Hash
 	var dst io.Writer = io.Discard
 	if fields[1] == "blob" {
-		if len(id) == 40 {
+		if commitid.FormatName(id) == "sha1" {
 			digest = sha1.New()
 		} else {
 			digest = sha256.New()

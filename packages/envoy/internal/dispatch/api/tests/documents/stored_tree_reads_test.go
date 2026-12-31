@@ -225,10 +225,6 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(),
-		`update broadcasts set created_at = now() - interval '31 days' where id = $1`, unstored); err != nil {
-		t.Fatalf("age the broadcast past the display tree fill's 30 days: %v", err)
-	}
 	builds = pmdoc.DisplayTreeBuilds()
 	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {

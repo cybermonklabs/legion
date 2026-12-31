@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -166,6 +168,119 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 	})
 }
 
+func TestAReasonedCloseAndItsSupplementAreOneDaemonStatusMove(t *testing.T) {
+	t.Parallel()
+	const name = "issue-state-reason-events.json"
+	events, others := capturedIssueEvents(t, name)
+	if len(events) != 2 || others != 0 {
+		t.Fatalf("%s holds %d issue events and %d other events, want just the close and its supplement", name, len(events), others)
+	}
+	closed, supplement := events[0], events[1]
+	if closed.typ != "issue.closed" || supplement.typ != "issue.updated" {
+		t.Fatalf("%s holds %s then %s, want issue.closed then issue.updated", name, closed.typ, supplement.typ)
+	}
+	if closed.key == "" || supplement.key != closed.key || closed.seq <= 0 || supplement.seq <= closed.seq {
+		t.Fatalf("the close names %s at %d and its supplement names %s at %d, want the same issue at distinct increasing sequences",
+			closed.key, closed.seq, supplement.key, supplement.seq)
+	}
+	if !supplement.hasChanged || supplement.changed == nil || len(supplement.changed) != 0 {
+		t.Errorf("the supplement has changed %v (present %t), want an explicit empty array", supplement.changed, supplement.hasChanged)
+	}
+
+	project, _, _ := strings.Cut(closed.key, "-")
+	raws := []json.RawMessage{closed.raw, supplement.raw}
+	var snapshots [2]struct {
+		Project string `json:"project"`
+		Payload struct {
+			Project  string          `json:"project"`
+			LastSeq  int64           `json:"last_seq"`
+			Reason   string          `json:"reason"`
+			ClosedAt *time.Time      `json:"closed_at"`
+			WriteID  json.RawMessage `json:"write_id"`
+		} `json:"payload"`
+	}
+	var issues [2]DispatchIssue
+	for i, event := range events {
+		if err := json.Unmarshal(event.raw, &snapshots[i]); err != nil {
+			t.Fatalf("read the snapshot of %s at %d: %v", event.typ, event.seq, err)
+		}
+		snapshot := snapshots[i]
+		if snapshot.Project != project || snapshot.Payload.Project != project || snapshot.Payload.LastSeq != event.seq || event.status != "done" {
+			t.Fatalf("%s at %d has project %q, payload project %q, last_seq %d and status %q, want %s, %s, %d and done",
+				event.typ, event.seq, snapshot.Project, snapshot.Payload.Project, snapshot.Payload.LastSeq, event.status, project, project, event.seq)
+		}
+		if strings.TrimSpace(snapshot.Payload.Reason) == "" || snapshot.Payload.ClosedAt == nil || snapshot.Payload.ClosedAt.IsZero() {
+			t.Fatalf("%s at %d has reason %q and closed_at %v, want a reason and a final close time",
+				event.typ, event.seq, snapshot.Payload.Reason, snapshot.Payload.ClosedAt)
+		}
+
+		fact, _, err := DecodeDispatchEvent(project, event.key, event.raw)
+		if err != nil {
+			t.Fatalf("decode %s at %d: %v", event.typ, event.seq, err)
+		}
+		issue, ok := fact.(DispatchIssue)
+		if !ok {
+			t.Fatalf("%s at %d decodes to %#v, want an issue fact", event.typ, event.seq, fact)
+		}
+		if issue.Key != closed.key || issue.Seq != event.seq || issue.Type != event.typ || issue.Status != "done" {
+			t.Errorf("%s at %d decodes to key %s, sequence %d, type %s and status %s, want %s, %d, %s and done",
+				event.typ, event.seq, issue.Key, issue.Seq, issue.Type, issue.Status, closed.key, event.seq, event.typ)
+		}
+		wantMove := i == 0
+		if issue.StatusChanged != wantMove {
+			t.Errorf("%s at %d has StatusChanged %t, want %t: only the close moves the status", event.typ, event.seq, issue.StatusChanged, wantMove)
+		}
+		change, err := StatusChangeOf(event.raw)
+		if err != nil {
+			t.Fatalf("classify %s at %d: %v", event.typ, event.seq, err)
+		}
+		if change.Seq != event.seq || change.Changed != wantMove || change.DaemonActor {
+			t.Errorf("%s at %d reads %+v, want Changed %t at its own sequence by an actor other than the daemon",
+				event.typ, event.seq, change, wantMove)
+		}
+		if i == 1 && snapshot.Payload.WriteID != nil {
+			t.Errorf("the supplement has payload write_id %s, want no second write identity", snapshot.Payload.WriteID)
+		}
+		issues[i] = issue
+	}
+	if snapshots[0].Payload.Reason != snapshots[1].Payload.Reason ||
+		!snapshots[0].Payload.ClosedAt.Equal(*snapshots[1].Payload.ClosedAt) {
+		t.Errorf("the close and supplement disagree on their reason or final closed_at: %+v, %+v", snapshots[0].Payload, snapshots[1].Payload)
+	}
+	for i := range issues {
+		issues[i].Seq = 0
+		issues[i].Type = ""
+		issues[i].StatusChanged = false
+	}
+	if !reflect.DeepEqual(issues[0], issues[1]) {
+		t.Errorf("the close and supplement decode to different issue snapshots apart from event metadata:\nclose %+v\nsupplement %+v", issues[0], issues[1])
+	}
+
+	for _, page := range []struct {
+		name     string
+		events   []json.RawMessage
+		wantMove bool
+	}{
+		{"the close", raws[:1], true},
+		{"the close and its supplement", raws, true},
+		{"the supplement alone", raws[1:], false},
+	} {
+		t.Run(page.name, func(t *testing.T) {
+			newest, err := NewestStatusChangeUpTo(page.events, supplement.seq)
+			if err != nil {
+				t.Fatalf("read the newest status change: %v", err)
+			}
+			if !page.wantMove {
+				if newest != nil {
+					t.Errorf("NewestStatusChangeUpTo = %+v, want no move from the supplement", newest)
+				}
+			} else if newest == nil || newest.Seq != closed.seq || !newest.Changed || newest.DaemonActor || newest.Status != "done" {
+				t.Errorf("NewestStatusChangeUpTo = %+v, want the close at %d to done", newest, closed.seq)
+			}
+		})
+	}
+}
+
 func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	t.Parallel()
 	raw := readDispatchEvents(t, scratchStatusWalk)
@@ -276,6 +391,40 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 			got, _, err := ReadTaskIssueLifecycle(t.Context(), read, IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: "issue.updated", Lifecycle: true})
 			if got != row.next || (err != nil) != row.refused {
 				t.Fatalf("receipt gave %+v, %v, want %+v and refused=%t", got, err, row.next, row.refused)
+			}
+		})
+	}
+}
+
+func TestTaskIssueHintNamesAParentChange(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, kind, status, changed string
+		parentChanged, priority     bool
+	}{
+		{"parent only", "issue.updated", "todo", `["parent"]`, true, false},
+		{"parent and priority", "issue.updated", "todo", `["parent","priority"]`, true, true},
+		{"close and detach", "issue.closed", "done", `["status","closed_at","parent"]`, true, false},
+		{"parent unchanged", "issue.updated", "todo", `["title"]`, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			topic := "notifications.dispatch.issue." + issue + "." + row.kind
+			raw, err := json.Marshal(envoyEnvelope{
+				EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: topic,
+				DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: issue, TraceID: "test-trace",
+				Payload: `{"id":21,"seq":3,"type":"` + row.kind + `","issue_key":"` + issue +
+					`","payload":{"key":"` + issue + `","status":"` + row.status + `","changed":` + row.changed + `}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: topic, data: raw}
+			hint, ours, err := taskIssueHint("LEGION", message, nil)
+			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
+			if !ours || err != nil || hint != want {
+				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
 			}
 		})
 	}

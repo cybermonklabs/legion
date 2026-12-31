@@ -122,10 +122,10 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	}
 }
 
-// DocumentSince is the highest since among the declared elements a document holds: the schema
-// version a client needs to represent all of it. A document of version 1 elements is 1, one that
-// also holds an element the staged manifest reads from its own version is that version, and no
-// document is 0. An element the manifest does not declare has no since, and counts for nothing.
+// DocumentSince is the highest since among the declared elements the stored text needs.
+// LiveDocumentSince also counts node attributes a client needs to represent the live document.
+// A document of version 1 elements is 1, one that also holds an element the staged manifest reads
+// from its own version is that version, and no document is 0. An undeclared element counts for nothing.
 func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", true)
 	if err != nil {
@@ -154,6 +154,182 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 		if got := DocumentSince(c.doc); got != c.want {
 			t.Errorf("DocumentSince(%s) = %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+const (
+	linkedImageMarkdown = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
+	plainImageMarkdown  = "![x](i.png \"t\")\n"
+)
+
+func manifestWithImageAttributes(t *testing.T, change func(held map[string]BlockElementVersions) map[string]BlockElementVersions) []byte {
+	t.Helper()
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatalf("decode the manifest SchemaJSON serves: %v", err)
+	}
+	index := slices.IndexFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == "image" })
+	if index < 0 {
+		t.Fatal("the manifest declares no image node")
+	}
+	value.Nodes[index].AttributeVersions = change(maps.Clone(value.Nodes[index].AttributeVersions))
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode the manifest with the image's attributes changed: %v", err)
+	}
+	return encoded
+}
+
+//nolint:paralleltest // it installs the process-wide manifest as of the version before.
+func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
+	const raises = 26
+	for _, name := range []string{"link", "linkTitle"} {
+		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
+		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {
+			t.Errorf("%s = %+v, %t; want it declared, read and created from version %d", attribute, versions, declared, raises)
+		}
+		if got, want := attribute.String(), `node attribute "image.`+name+`"`; got != want {
+			t.Errorf("the image's %s is named %q, want %q", name, got, want)
+		}
+	}
+	if versions, declared := (Element{Kind: NodeElement, Name: "image"}).Versions(); !declared || versions != (BlockElementVersions{Since: 1, CreatableSince: 1}) {
+		t.Errorf("node image = %+v, %t; want it read and created from version 1, as before its link", versions, declared)
+	}
+	if got := SchemaVersion(); got != raises {
+		t.Errorf("SchemaVersion() = %d, want %d", got, raises)
+	}
+	if got := SchemaCreatable(); got != raises {
+		t.Errorf("SchemaCreatable() = %d, want %d, the since of the image's link this build creates", got, raises)
+	}
+	linked, err := ParseForWrite(linkedImageMarkdown, nil)
+	if err != nil {
+		t.Fatalf("this build writes a linked image into no document: %v", err)
+	}
+	plain, err := ParseForWrite(plainImageMarkdown, nil)
+	if err != nil {
+		t.Fatalf("this build writes a plain image: %v", err)
+	}
+	none := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
+		Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Null[string](), Link: Some(""), LinkTitle: Some("")}},
+	}}}}}
+	for _, c := range []struct {
+		name string
+		doc  *Node
+		want int
+	}{
+		{name: "a linked image", doc: linked, want: raises},
+		{name: "a plain image", doc: plain, want: 1},
+		{name: "an image whose link and link title are the editor's empty strings", doc: none, want: 1},
+	} {
+		if got := LiveDocumentSince(c.doc); got != c.want {
+			t.Errorf("LiveDocumentSince(%s) = %d, want %d", c.name, got, c.want)
+		}
+		if got := DocumentSince(c.doc); got != 1 {
+			t.Errorf("DocumentSince(%s) = %d, want 1: a build that knows no image link reads the text", c.name, got)
+		}
+	}
+
+	restore, err := UseManifestForTest(manifestAsOf(t, raises-1))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", raises-1, err)
+	}
+	t.Cleanup(restore)
+	if versions, declared := (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).Versions(); declared {
+		t.Errorf("a build at version %d declares the image's link at %+v, which version %d adds", raises-1, versions, raises)
+	}
+	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
+	if !declared {
+		t.Fatalf("a build at version %d declares no plan_task role", raises-1)
+	}
+	if got := SchemaCreatable(); got != role.Since {
+		t.Errorf("a build at version %d creates up to %d, want %d, the since of plan_task's role", raises-1, got, role.Since)
+	}
+	if got := LiveDocumentSince(linked); got != 1 {
+		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
+	}
+	restore()
+}
+
+//nolint:paralleltest // it installs the process-wide manifest.
+func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testing.T) {
+	version := SchemaVersion()
+	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
+	if !declared || role.Since >= version || role.CreatableSince > version {
+		t.Fatalf("plan_task role = %+v, %t; want it declared, read before version %d and created by it", role, declared, version)
+	}
+	if got := SchemaCreatable(); got != version {
+		t.Fatalf("SchemaCreatable() of the shipped manifest = %d, want its version %d", got, version)
+	}
+	held, err := ParseForWrite(linkedImageMarkdown, nil)
+	if err != nil {
+		t.Fatalf("this build writes a linked image: %v", err)
+	}
+	for _, c := range []struct {
+		name   string
+		change func(map[string]BlockElementVersions) map[string]BlockElementVersions
+		staged bool
+	}{
+		{name: "the image gives no attribute versions", change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
+		{name: "the image's link and link title are created from the next version", staged: true, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			for name := range held {
+				held[name] = BlockElementVersions{Since: version, CreatableSince: version + 1}
+			}
+			return held
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			restore, err := UseManifestForTest(manifestWithImageAttributes(t, c.change))
+			if err != nil {
+				t.Fatalf("install the manifest: %v", err)
+			}
+			t.Cleanup(restore)
+			if got := SchemaCreatable(); got != role.Since {
+				t.Errorf("SchemaCreatable() = %d, want %d, the since of plan_task's role", got, role.Since)
+			}
+			if _, err := ParseForWrite(plainImageMarkdown, nil); err != nil {
+				t.Errorf("a write of a plain image = %v, want it taken", err)
+			}
+			_, err = ParseForWrite(linkedImageMarkdown, nil)
+			refusal := "this Dispatch build reads " + (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).String() + " but cannot write it yet"
+			if c.staged && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal)) {
+				t.Errorf("a write of a linked image into no document = %v, want ErrSchema saying %q", err, refusal)
+			}
+			if !c.staged && err != nil {
+				t.Errorf("a write of a linked image where the image declares no attribute = %v, want it taken", err)
+			}
+			if _, err := ParseForWrite(linkedImageMarkdown+"\nMore.\n", held); err != nil {
+				t.Errorf("a write into a document that holds the linked image already = %v, want it taken", err)
+			}
+			restore()
+		})
+	}
+	readLater := manifestWithImageAttributes(t, func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+		held["link"] = BlockElementVersions{Since: version + 1, CreatableSince: version + 1}
+		return held
+	})
+	if _, err := compileManifest(readLater); err == nil || !strings.Contains(err.Error(), `node attribute "image.link" has since`) {
+		t.Errorf("a manifest reading the image's link after its own version compiles with %v, want it refused naming the attribute", err)
+	}
+}
+
+//nolint:paralleltest // it installs a store's manifest one version below this build's as the process-wide manifest (installStoreManifest).
+func TestAStoreBelowThisBuildInstallsTheNodeAttributesOfItsVersion(t *testing.T) {
+	built := BuiltSchemaVersion()
+	var value BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, built-1), &value); err != nil {
+		t.Fatalf("decode the manifest as of version %d: %v", built-1, err)
+	}
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatalf("install a store at version %d: %v", built-1, err)
+	}
+	if got := SchemaVersion(); got != built-1 {
+		t.Errorf("SchemaVersion() over a store at version %d = %d, want %d", built-1, got, built-1)
+	}
+	if versions, declared := (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).Versions(); declared {
+		t.Errorf("a store at version %d installs the image's link at %+v, which this build reads from %d", built-1, versions, built)
+	}
+	if _, declared := (Element{Kind: NodeElement, Name: "image"}).Versions(); !declared {
+		t.Error("a store below this build installs no image node")
 	}
 }
 
@@ -294,7 +470,8 @@ func TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions(t *testi
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
 // TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
-// TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion).
+// TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion,
+// TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -1014,7 +1191,7 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 		edited, err := SetBlockAttributes(live, "task", map[string]any{"skills": []string{"testing-tasks"}})
 		holds("an edit of the skills", edited, err)
 		for _, spelling := range []string{count, count + "m"} {
-			written, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
+			written, _, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
 			holds("a write of the whole document giving it size="+spelling, written, err)
 			if err == nil && !strings.Contains(read.Markdown, "{#task"+storedForm+"}") {
 				t.Errorf("the write giving size=%s stores %q, want the size written back as%s", spelling, read.Markdown, storedForm)

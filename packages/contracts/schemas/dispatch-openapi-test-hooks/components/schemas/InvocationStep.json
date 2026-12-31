@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "none",
+        "in_flight",
+        "answered",
+        "committed",
+        "recovered"
+      ],
+      "type": "string"
+    },
+    "status": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "key",
+    "state",
+    "status"
+  ],
+  "type": "object"
+}

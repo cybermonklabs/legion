@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -46,6 +47,7 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeListenerStopping        requestOutcome = "listener_stopping"
 )
 
 const (
@@ -67,6 +69,7 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
+	finishedBodyRefused         *metrics.Counter
 	roleSend                    eventline.RoleSend
 	roleSendOwed                bool
 }
@@ -207,6 +210,10 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 }
 
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
+	var finished *finishedBodyLimitError
+	if !rec.logged && errors.As(err, &finished) {
+		rec.finishedBodyRefused.Inc()
+	}
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {
@@ -224,6 +231,8 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
+	case errors.Is(err, errListenerStopping):
+		outcome = outcomeListenerStopping
 	case notSent(err):
 		outcome = outcomeSubjectNotDeployed
 	}

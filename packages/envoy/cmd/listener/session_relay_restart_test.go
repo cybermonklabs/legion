@@ -434,6 +434,42 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	return sessionID, standIn, held, floor
 }
 
+func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
+	t.Parallel()
+	ending := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_stopped_" + id.New()
+	topic := "notifications.github.o." + id.New() + ".push"
+	standIn := startSessionStandIn(t, ending.url, sessionID, answerDone)
+	ending.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	unseen, unseenSeq := ending.storeEvent(t, topic)
+	pullAsAnEndedListener(t, ending, sessionID, unseenSeq)
+	awaitSessionConsumerStored(t, ending.harness.client.Conn, sessionID)
+	leavePullRequest(t, ending, sessionID)
+
+	stopped, ctx := make(chan struct{}), testwait.Context(t)
+	stop := sync.OnceFunc(func() {
+		go func() {
+			defer close(stopped)
+			ending.relays.stop(ctx)
+		}()
+		<-ending.relays.ctx.Done()
+	})
+	ending.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		stop()
+		return nil
+	})
+	ending.relays.setOwned(true)
+	testwait.Receive(t, "the listener's stop to end its relays", stopped)
+	requireNoConsumer(t, ending.consumers, sessionID)
+
+	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
+	next.relays.setOwned(true)
+	next.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
+	later, _ := next.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), unseen)
+	requireFrames(t, standIn.receive(t, 1), later)
+}
+
 func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")

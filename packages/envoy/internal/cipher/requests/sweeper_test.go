@@ -37,6 +37,8 @@ type listenerToken struct{}
 
 func (listenerToken) Read() (string, error) { return "listener-token", nil }
 
+func (listenerToken) Forget() {}
+
 func wakesOf(t *testing.T, m *Machine) func() []wakeCall {
 	t.Helper()
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id = 'ses-' || id where session_id is null`); err != nil {
@@ -209,11 +211,35 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	}
 }
 
+// TestSweeperDeletesOnlyExpiredGoogleAccountTokens: the sweep deletes each expired record, a
+// released token's and a reservation still pending alike, and keeps each live one of both kinds.
+func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() - interval '1 minute'),
+		       ('expired-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() - interval '1 second'),
+		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() + interval '1 hour'),
+		       ('live-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() + interval '1 minute')`); err != nil {
+		t.Fatal(err)
+	}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(t.Context())
+	var accounts []string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(account) from google_account_live_tokens`).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(accounts)
+	if want := []string{"live-pending@example-project.iam.gserviceaccount.com", "live@example-project.iam.gserviceaccount.com"}; !slices.Equal(accounts, want) {
+		t.Fatalf("accounts after sweep = %v; want only the live ones, %v", accounts, want)
+	}
+}
+
 // sweepsOfATick is how many sweeps one Tick runs, each with a failure line of its own: the count
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 9
+const sweepsOfATick = 10
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -633,8 +659,10 @@ func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.
 		Interval:      time.Hour,
 		Log:           slog.New(capture),
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+	if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_access_tokens disable trigger user;
+		insert into oauth_access_tokens (signature, request_id, request, expires_at)
 		values ('expired', 'r', '{"session":{"extra":{"session":"one-session"}}}', now() - interval '1 second');
+		alter table oauth_access_tokens enable trigger user;
 		alter table oauth_token_facts add constraint planted check (false) not valid`); err != nil {
 		t.Fatalf("seed an expired token whose facts cannot be kept: %v", err)
 	}
@@ -651,7 +679,7 @@ func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.
 			t.Errorf("%s, the tick logged %q, want %q", step.name, lines, step.line)
 		}
 		var tokens, facts int
-		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts)`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
+		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts where kind='use')`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
 			t.Errorf("%s, the tick left %d tokens and %d facts (%v), want %d and %d", step.name, tokens, facts, err, step.tokens, step.facts)
 		}
 		if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_token_facts drop constraint if exists planted`); err != nil {

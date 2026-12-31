@@ -14,12 +14,12 @@ const (
 	ciLane       = contracts.CITopicPrefix + ">"
 )
 
-func WebhookListener(machineID string) Permissions {
-	return webhookListener(Listener(machineID), topology.Declared())
+func WebhookListener(machineID string, storeWords []string) Permissions {
+	return webhookListener(Listener(machineID, storeWords), topology.Declared())
 }
 
-func WebhookListenerHost(machineID string) Permissions {
-	return webhookListener(ListenerHost(machineID), topology.Declared())
+func WebhookListenerHost(machineID string, storeWords []string) Permissions {
+	return webhookListener(ListenerHost(machineID, storeWords), topology.Declared())
 }
 
 // CICopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
@@ -35,7 +35,6 @@ func CICopyAdvisories() []string {
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
-	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
 	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
 	for _, store := range table {

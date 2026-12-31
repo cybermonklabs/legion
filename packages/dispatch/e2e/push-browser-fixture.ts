@@ -6,6 +6,7 @@ import {
   type Worker,
 } from "@playwright/test";
 import { devSignInPath } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import type { FakePush, FakePushSubscription } from "./fake-push";
 import type { PushRig } from "./push-rig";
 
@@ -20,6 +21,7 @@ async function signIn(context: BrowserContext, origin: string) {
     maxRedirects: 0,
   });
   expect(response.status(), await response.text()).toBe(302);
+  await keepTodaysConversation(context, alice);
 }
 
 async function waitForRegistration(page: Page): Promise<void> {
@@ -87,6 +89,35 @@ async function deliver(page: Page, push: unknown) {
   } finally {
     await cdp.detach();
   }
+}
+
+async function deliverShown<Push extends { readonly notification: { readonly tag: string } }>(
+  page: Page,
+  worker: Worker,
+  push: Push
+): Promise<void> {
+  const { tag } = push.notification;
+  const key = `dispatchPushShown ${tag}`;
+  await worker.evaluate(
+    ({ key, tag }) => {
+      const { registration } = self as unknown as { registration: ServiceWorkerRegistration };
+      const show = registration.showNotification;
+      registration.showNotification = async (title, options) => {
+        await show.call(registration, title, options);
+        if (options?.tag !== tag) return;
+        registration.showNotification = show;
+        Reflect.set(self, key, true);
+      };
+    },
+    { key, tag }
+  );
+  await deliver(page, push);
+  await expect
+    .poll(() => worker.evaluate((key) => Reflect.get(self, key), key), {
+      message: `the worker shows ${tag}, which a read of the notifications before that would delete`,
+    })
+    .toBe(true);
+  await worker.evaluate((key) => Reflect.deleteProperty(self, key), key);
 }
 
 interface Shown {
@@ -310,6 +341,7 @@ export {
   controlledPage,
   deliver,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,

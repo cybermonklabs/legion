@@ -168,6 +168,7 @@
       "packages/envoy/agentloop/protocols/",
       "packages/envoy/agentloop/responsessdk/",
       "packages/envoy/acpclient/",
+      "packages/envoy/acprelay/",
       "packages/envoy/legionacp/",
       "packages/envoy/awsbody/",
       "packages/envoy/checknames/",
@@ -199,6 +200,7 @@
       "packages/envoy/internal/buildversion/",
       "packages/envoy/internal/bus/",
       "packages/envoy/internal/contracts/",
+      "packages/envoy/internal/copyrules/",
       "packages/envoy/internal/ctxlock/",
       "packages/envoy/internal/dispatch/blockwire/",
       "packages/envoy/internal/dispatch/bytelru/",
@@ -210,6 +212,7 @@
       "packages/envoy/internal/dispatch/text/nuljson/",
       "packages/envoy/internal/dpopproof/",
       "packages/envoy/internal/fold/",
+      "packages/envoy/internal/frameprojects/",
       "packages/envoy/internal/googleidentity/",
       "packages/envoy/internal/id/",
       "packages/envoy/internal/metrics/",
@@ -219,6 +222,7 @@
       "packages/envoy/internal/prtext/",
       "packages/envoy/internal/redact/",
       "packages/envoy/internal/redirects/",
+      "packages/envoy/internal/roleframe/",
       "packages/envoy/internal/serverwait/",
       "packages/envoy/internal/weborigin/",
       "packages/envoy/launcherwire/",
@@ -235,6 +239,7 @@
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
       "packages/envoy/poolguard/",
+      "packages/envoy/procchildren/",
       "packages/envoy/programfile/",
       "packages/envoy/rolecaller/",
       "packages/envoy/roleholder/",
@@ -288,6 +293,48 @@
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
+    ]
+  },
+  "pi_cipher": {
+    "npm": ["@sjawhar/pi-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/pi-cipher/",
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_cipher": {
+    "npm": ["@sjawhar/claude-code-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/claude-code-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "codex_cipher": {
+    "npm": ["@sjawhar/codex-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/codex-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
     ]
   }
 }

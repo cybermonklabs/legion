@@ -1,38 +1,51 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-type streamEnds struct {
-	first, last uint64
-}
-
-func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
-	stream, err := readHeld(ctx, d, func(call context.Context) (*natsgo.StreamInfo, error) {
-		info, err := d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
-		eventline.APIError("heldDurable.readStreamEnds", "STREAM.INFO", err)
-		return info, err
-	})
+func (d *heldDurable) readStreamEnds(ctx context.Context) (bus.NotificationStreamState, bool) {
+	stream, err := readHeld(ctx, d, d.nats.NotificationStreamInfo)
 	if err != nil {
 		d.tuning.log.Error("dispatch delivery: read the stream's ends to take NATS consumer over", "name", d.name, "error", err)
-		return streamEnds{}, false
+		return bus.NotificationStreamState{}, false
 	}
-	return streamEnds{first: stream.State.FirstSeq, last: stream.State.LastSeq}, true
+	return stream, true
+}
+
+func (d *heldDurable) messageStoredAt(ctx context.Context, seq uint64) (time.Time, error) {
+	return readHeld(ctx, d, func(call context.Context) (time.Time, error) { return d.nats.MessageStoredAt(call, seq) })
+}
+
+func (d *heldDurable) settleStart(ctx context.Context, plan startPlan, stream bus.NotificationStreamState) (start uint64, wentBack, settled bool) {
+	start, wentBack, err := d.oldEnd.startAt(ctx, streamPlace{start: plan.start, handed: plan.handed}, stream, d.messageStoredAt)
+	place := []any{"name", d.name, "start_seq", plan.start, "stream_last_seq", stream.LastSeq, "answered_at", stream.Now}
+	switch {
+	case errors.Is(err, errOldEnd):
+		if d.oldEnd.due(d.holdClock.Now()) {
+			d.tuning.log.Error("dispatch delivery: NATS names an end of the stream before what a NATS consumer was handed; the take-over changes nothing and asks again",
+				append(place, "error", err)...)
+		}
+	case err != nil:
+		d.tuning.log.Error("dispatch delivery: read when the stream stored a message to take NATS consumer over", append(place, "error", err)...)
+	case wentBack:
+		d.tuning.log.Error("dispatch delivery: the stream lost messages that a NATS consumer was handed; the take-over creates it at created_at",
+			append(place, "handed_seq", plan.handed, "created_at", start)...)
+	}
+	return start, wentBack, err == nil
 }
 
 type startPlan struct {
-	start, pastEnd uint64
-	keep           bool
+	start, handed uint64
+	keep          bool
 }
 
 func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
@@ -65,29 +78,26 @@ func filterOf(config natsgo.ConsumerConfig) string {
 	return strings.Join(config.FilterSubjects, ",")
 }
 
-func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
+func takeOverStart(deployed *natsgo.ConsumerInfo, recorded, last uint64) startPlan {
+	if recorded != 0 && recorded < deployed.Config.OptStartSeq {
+		return createStart(recorded, last)
+	}
 	if startsAtTheTip(deployed) {
-		return startPlan{start: ends.last + 1}
+		return startPlan{start: last + 1, handed: last}
 	}
-	floor := bus.AckFloor(consumerPosition(deployed))
-	plan := withinStream(floor+1, ends)
-	delivered := deployed.Delivered.Stream
-	plan.keep = plan.pastEnd == 0 && delivered > floor+intakeMaxAckPending && delivered <= ends.last
-	return plan
+	start, delivered := bus.AckFloor(consumerPosition(deployed))+1, deployed.Delivered.Stream
+	if deliveredNothing(deployed) {
+		start = max(start, deployed.Config.OptStartSeq)
+	}
+	return startPlan{start: start, handed: max(start-1, delivered), keep: delivered >= start+intakeMaxAckPending}
 }
 
-func createStart(recorded uint64, ends streamEnds) startPlan {
+func createStart(recorded, last uint64) startPlan {
+	start := recorded
 	if recorded == 0 {
-		return startPlan{start: ends.last + 1}
+		start = last + 1
 	}
-	return withinStream(recorded, ends)
-}
-
-func withinStream(start uint64, ends streamEnds) startPlan {
-	if start <= ends.last+1 {
-		return startPlan{start: start}
-	}
-	return startPlan{start: min(max(ends.first, 1), ends.last+1), pastEnd: start}
+	return startPlan{start: start, handed: start - 1}
 }
 
 func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
