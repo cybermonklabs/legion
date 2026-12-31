@@ -478,8 +478,13 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			answerGitHub(t, fake, nil)
 			row.answer(t, fake)
 			var shown atomic.Bool
+			var reads atomic.Int64
 			github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
-				hidden := r.URL.Path == row.path && !shown.Load()
+				matches := r.URL.Path == row.path
+				if matches {
+					reads.Add(1)
+				}
+				hidden := matches && !shown.Load()
 				if hidden {
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -492,21 +497,30 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			if saved, counted := owedCount(t, t.Context(), pool), outcomes.counts(); saved != 1 || !maps.Equal(counted, want) {
 				t.Errorf("after GitHub's 404 %d events are kept and the counts of what was not applied are %v; want one kept and %v", saved, counted, want)
 			}
-			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).runOnce(t.Context())
-			var attempts int
-			if err := pool.QueryRow(t.Context(), `select attempts from delivery_owed_envelopes`).Scan(&attempts); err != nil {
-				t.Fatalf("the pass without a GitHub reader did not retain the event: %v", err)
-			}
-			wantAttempts := 0
-			if row.part == partPullRequest {
-				wantAttempts = 1
-			}
-			if attempts != wantAttempts || count(t, t.Context(), pool, row.stored) != 0 {
-				t.Fatalf("attempts without a GitHub reader = %d, want %d and no timeline row", attempts, wantAttempts)
-			}
 			replayAtOnce(t, pool)
+			retryState := func() (attempts int, next time.Time) {
+				t.Helper()
+				if err := pool.QueryRow(t.Context(), `select attempts, next_attempt_at from delivery_owed_envelopes`).Scan(&attempts, &next); err != nil {
+					t.Fatalf("read the kept event's retry state: %v", err)
+				}
+				return attempts, next
+			}
+			attempts, next := retryState()
+			due := time.Now()
+			leases := deliveryTestLeases(t, pool)
+			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).leasedPass(t.Context(), leases, due)
+			if gotAttempts, gotNext := retryState(); gotAttempts != attempts || !gotNext.Equal(next) {
+				t.Errorf("the pass without a reader changed the timeline retry: got attempts=%d due=%s, want attempts=%d due=%s", gotAttempts, gotNext, attempts, next)
+			}
+			if count(t, t.Context(), pool, row.stored) != 0 {
+				t.Error("the pass without a reader wrote a timeline row")
+			}
 			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
-			reconcile.runOnce(t.Context())
+			beforeReader := reads.Load()
+			reconcile.leasedPass(t.Context(), leases, due)
+			if reads.Load() == beforeReader {
+				t.Error("the pass without a reader prevented the reader from fetching its kept object in the same period")
+			}
 			if saved := owedCount(t, t.Context(), pool); saved != 1 {
 				t.Errorf("after a pass that GitHub answered with 404 too, %d events are kept, want one", saved)
 			}

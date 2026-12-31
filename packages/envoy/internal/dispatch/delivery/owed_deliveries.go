@@ -59,9 +59,10 @@ type expiredDelivery struct {
 func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) error {
 	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			select delivery_guid from delivery_owed_envelopes
+			where owed_since < $1 and (not $3 or kind = 'pr')
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
+		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly())
 	for _, delivery := range expired {
 		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
@@ -89,11 +90,14 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	for _, attempt := range waiting {
 		waitingGUIDs = append(waitingGUIDs, attempt.delivery.GUID)
 	}
+	headOnly := r.pullReplayOnly()
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
-		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
+		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes o
+		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4) and (not $6 or not exists (
+			select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($7, $8)
+		))) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs, headOnly, effectPullRequestEvent, effectPullRequestHead)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +116,9 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		cancel()
 		_, limited := githubapp.AsRateLimit(err)
 		switch {
+		case headOnly && err == nil:
+			// The head is applied. Leave the reader's remaining work and retry time alone.
+			continue
 		case settingsFollow && (merge || err != nil && !final):
 			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
 		case err == nil || final:

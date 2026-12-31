@@ -181,7 +181,7 @@ var jobs = [...]struct {
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},

@@ -180,6 +180,12 @@ func (r *Reconcile) HasApp() bool {
 
 const deliveryReconcileLease = "delivery-reconcile"
 
+const PullReplayLease = "delivery-pull-replay"
+
+func (r *Reconcile) pullReplayOnly() bool {
+	return r.replayPulls && r.withoutApp == nil && !r.HasApp()
+}
+
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	idle := !r.HasApp() && r.withoutApp == nil && !r.replayPulls
 	switch {
@@ -197,7 +203,11 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	name := deliveryReconcileLease
+	if r.pullReplayOnly() {
+		name = PullReplayLease
+	}
+	duty.ExclusiveFenced(ctx, nil, leases, name, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -339,13 +349,21 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
 	if r.withoutApp == nil {
-		_, settingsErr := GetSettings(ctx, r.pool)
-		waiting, err := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, !errors.Is(settingsErr, ErrNoSettings), nil)
-		if settingsErr == nil {
-			settingsErr = errors.New("the pull request timeline requires a GitHub reader")
+		if !r.replayPulls {
+			return
 		}
-		if err = errors.Join(err, r.oweTimelines(ctx, settingsErr, waiting)); err != nil {
-			r.logger().Error("dispatch delivery: replay owed deliveries", "error", err)
+		if _, err := duty.ExecFenced(ctx, r.pool, `
+			delete from applied_deliveries a
+			where a.effect = $1 and a.applied_at < $2 and not exists (
+				select from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			)`, effectPullRequestEvent, now.Add(-AppliedDeliveriesKept)); err != nil {
+			r.logger().Error("dispatch delivery: prune applied pull request events", "error", err)
+		}
+		if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
+			r.logger().Error("dispatch delivery: expire owed pull request events", "error", err)
+		}
+		if _, err := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, false, nil); err != nil {
+			r.logger().Error("dispatch delivery: replay owed pull request heads", "error", err)
 		}
 		return
 	}

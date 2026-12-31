@@ -172,7 +172,8 @@ It stores the pull request's IDs, head, base, state and any attribution it can d
 Name the issue in the branch or with a `Dispatch: KEY` line in the pull request body.
 If Dispatch needs commit messages to decide attribution, the row remains incomplete until a later event supplies enough information or a worker with a GitHub reader checks it.
 The pull request durable has its own position, so acknowledgements leave the shared delivery durable's workflow, deploy and merged delivery events available to a worker with a GitHub reader.
-For a kept merge, the worker can replay the pull request head while the timeline waits for a reader.
+The pull request head replay runs under its own lease.
+It leaves the saved envelope and retry schedule for work that requires a reader.
 When a worker gains a GitHub reader, it uses the shared delivery durable.
 The pull request durable retains its position so a worker without a reader can resume it.
 The two intakes order head writes by the event's update time, and a replay of the same delivery cannot overwrite the shared intake's GitHub attribution.

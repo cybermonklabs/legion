@@ -35,7 +35,9 @@ func DurableLeaseCallers(durable string) []string {
 }
 
 func IntakeLeaseCallers() []string {
-	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchPullRequestDurable)...)
+	// Each process runs one delivery consumer. Without a reader, the CI record
+	// watch takes and renews a separate hold while the pull consumer runs.
+	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), ciRecordWatchHoldName, ciRecordWatchHoldName+" renewal")
 }
 
 func DurableDuties(durable string) []string {

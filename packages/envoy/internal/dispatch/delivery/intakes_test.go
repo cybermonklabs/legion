@@ -387,14 +387,37 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.AckFloor.Stream >= seq
 	})
 	var owed int
-	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 0 {
-		t.Fatalf("an exhausted pull intake write left %d owed deliveries, want zero, err = %v", owed, err)
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("an exhausted pull intake write left %d owed deliveries, want one, err = %v", owed, err)
 	}
 	if !slices.ContainsFunc(logs(), func(line map[string]any) bool {
-		return line["level"] == "ERROR" && strings.Contains(fmt.Sprint(line["msg"]), "waiting for a later pull_request event") &&
+		return line["level"] == "INFO" && line["msg"] == eventSavedLine &&
 			strings.Contains(fmt.Sprint(line["error"]), "reject_pull_write")
 	}) {
-		t.Error("the exhausted pull intake write did not log the later event that can repair it")
+		t.Error("the exhausted pull intake write did not log the saved envelope")
+	}
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads drop constraint reject_pull_write`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('old-pull-event', $1, now() - interval '8 days'),
+		       ('old-reader-head', $2, now() - interval '8 days')
+	`, effectPullRequestEvent, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).runOnce(ctx)
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 91 and state = 'merged'`); heads != 1 {
+		t.Fatalf("the pass without a reader recovered %d merged pull request heads, want one", heads)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("the recovered head left %d owed deliveries, want one for the reader, err = %v", owed, err)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-pull-event'`); got != 0 {
+		t.Errorf("the pass without a reader left %d expired pull event effects, want none", got)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-reader-head'`); got != 1 {
+		t.Errorf("the pass without a reader left %d reader head effects, want one", got)
 	}
 	cancel()
 	testwait.Returns(t, "the stop of the CI record watch and pull request intake", stop)
