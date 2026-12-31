@@ -208,6 +208,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"workflow_tuples.to_id":      {literal: "'implementer'"},
 	"workflow_tuples.kind":       {literal: "'role'"},
 	"workflow_tuples.who":        {literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_members.issue_key": {literal: "(select key from issues order by key limit 1)"},
 	"priority_nodes.kind":        {literal: "'priority'"},
 	"priority_nodes.supertag":    {literal: "'priority'"},
 	"priority_nodes.visibility":  {literal: "'project'"},

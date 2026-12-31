@@ -79,6 +79,8 @@ func keyFillSourceRows() []keyFillClone {
 	return sources
 }
 
+var keyFillNodesGone = fmt.Sprintf(`delete from public.graph_nodes held using generate_series(1, %d) n where held.kind = 'comment' and held.id = %s::text`, keyFillDearest, keyFillSource("comments", "n"))
+
 func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	scale := keyFillScale
 	if place == keyFillLarge {
@@ -211,10 +213,16 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.keyed, fixture.scaled = true, true
 	case "priority_members", "issue_resolved":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
+	case "graph_tuples":
+		node := map[string]string{"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`, "target_project_keys": `'[]'::jsonb`, "copied_project_keys": `'[]'::jsonb`}
+		fixture.row = map[string]string{"from_kind": node["kind"], "from_id": node["id"], "kind": `'mentions'`, "to_kind": `'issue'`, "to_id": `'KEYCASE-1'`}
+		fixture.beside = []keyFillClone{{relation: "graph_nodes", row: node}}
+		fixture.sources = 2
+		fixture.cleanup = keyFillNodesGone
 	case "graph_nodes":
 		fixture.row = map[string]string{"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`}
 		fixture.sources = 2
-		fixture.cleanup = fmt.Sprintf(`delete from public.graph_nodes held using generate_series(1, %d) n where held.kind = 'comment' and held.id = %s::text`, keyFillDearest, keyFillSource("comments", "n"))
+		fixture.cleanup = keyFillNodesGone
 	case "workflow_nodes":
 		fixture.row = map[string]string{"kind": `'workflow_run'`, "id": `'fill-' || n`}
 		fixture.beside = []keyFillClone{{relation: "workflow_tuples", row: map[string]string{
@@ -285,11 +293,13 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"repo": keyFillRepository, "head_sha": keyFillCommit("n"), "base_sha": `''`,
 			"head_ref": `'refs/heads/gh-readonly-queue/main/pr-' || n || '-' || ` + keyFillCommit("n")}
 		fixture.sources = 2
+		fixture.cleanup = fmt.Sprintf(`delete from public.merge_window_merge_groups held using generate_series(1, %d) n where held.repo = %s`, keyFillDearest, keyFillRepository)
 	case "merge_bot_stagings":
 		fixture.row = map[string]string{"repo": keyFillRepository, "id": keyFillID(fill.progress, "n"), "sha": keyFillCommit("n"), "ended_at": `now()`,
 			"members": `jsonb_build_array(jsonb_build_object('number', n))`}
 		fixture.dearest = map[string]string{"members": fmt.Sprintf(`(select jsonb_agg(jsonb_build_object('number', place)) from generate_series(1, %d) place)`, keyFillScale)}
 		fixture.sources = keyFillScale + 1
+		fixture.cleanup = fmt.Sprintf(`delete from public.merge_bot_stagings held using generate_series(1, %d) n where held.repo = %s`, keyFillDearest, keyFillRepository)
 	case "merge_bot_run_causes":
 		fixture.row = map[string]string{"repo": keyFillRepository, "run": `6000000 + n`, "group_sha": keyFillCommit("n"), "verdict": `'splits'`, "named": `jsonb_build_array(n)`}
 		fixture.dearest = map[string]string{"named": fmt.Sprintf(`(select jsonb_agg(place) from generate_series(1, %d) place)`, keyFillScale)}
