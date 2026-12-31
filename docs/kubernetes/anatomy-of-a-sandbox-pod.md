@@ -314,7 +314,8 @@ A daemon that takes its tokens from the secrets broker through `token_command` i
 In a checkout pod the provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token.
 The credential refresher keeps both tokens current every minute, and the pod projects them into `workspace-init` alone.
 In a Lattice pod the same Secret holds the provisioning token and `LEGION_LATTICE_CA`.
-The refresher updates `LEGION_LATTICE_CA` each minute from the source configured for [the Lattice workspace](a-lattice-workspace.md).
+The refresher updates `LEGION_LATTICE_CA` each minute from the source configured for [the Lattice workspace](a-lattice-workspace.md) when the pod's `LEGION_LATTICE_SERVER` is the configured server.
+A pod that started with another server keeps the CA it has, and the refresher updates only its provisioning token.
 `workspace-init` and `roles` mount those certificates as `/etc/lattice/ca.crt` and a projected service-account token for the `lattice` audience as `/var/run/secrets/lattice/token`, both read-only.
 
 **Each role in namespaces of its own.**
