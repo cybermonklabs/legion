@@ -314,6 +314,7 @@ type closeRun struct {
 	blocks    []displaymodel.CheckBlock
 	answers   map[string]string
 	reasons   map[string]string
+	failures  []string
 	requested closeRequested
 	words     CheckWordsMemo
 	discovers bool
@@ -475,6 +476,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		read.run.answers[check.BlockID] = check.PassStands.Answer
 		read.run.reasons[check.BlockID] = closeCheckReason(check)
 	}
+	read.run.failures = failuresAtBasis(checks)
 	if read.run.requested, err = closeRequestedOf(ctx, key, reader); err != nil {
 		return nil, err
 	}
@@ -762,6 +764,7 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 type storedDecision struct {
 	answers  map[string]string
 	reasons  map[string]string
+	failures []string
 	wanted   closeKeySet
 	misses   closeMisses
 	unstored bool
@@ -799,6 +802,10 @@ func (d storedDecision) stale(answers map[string]string) error {
 	return ErrStaleCloseChecks
 }
 
+func (d storedDecision) placesAFailureBeyond(read []string) bool {
+	return slices.ContainsFunc(d.failures, func(failure string) bool { return !slices.Contains(read, failure) })
+}
+
 func (d storedDecision) passes() bool {
 	for _, answer := range d.answers {
 		if answer != model.PassStandsYes {
@@ -829,7 +836,7 @@ func (s *Server) decideFromStorage(ctx context.Context, key string, read *CloseC
 	for _, block := range blocks {
 		answers[block.BlockID], reasons[block.BlockID] = block.PassStands.Answer, closeCheckReason(block)
 	}
-	decided := storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}
+	decided := storedDecision{answers: answers, reasons: reasons, failures: failuresAtBasis(blocks), wanted: *reader.asked, misses: facts.misses}
 	if !remote.storageOnly || decided.misses.any() || !decided.passes() {
 		decided.unstored = !decided.misses.any() && facts.unstored.any()
 		if requested == nil {
@@ -861,7 +868,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, q Queryer, key string, re
 	if !stored.agrees(read.run.answers) {
 		return stored.stale(read.run.answers)
 	}
-	if !stored.passes() {
+	if !stored.passes() || read.Verified && stored.placesAFailureBeyond(read.run.failures) {
 		return ErrStaleCloseChecks
 	}
 	if view.snapshot.Proposed == nil || !hasMergedCloseHead(view.snapshot.Proposed.Heads) {
