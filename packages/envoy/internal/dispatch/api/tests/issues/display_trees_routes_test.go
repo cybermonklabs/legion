@@ -342,7 +342,7 @@ var storedTextReads = map[string]storedTextRead{
 // stored text of the registry stands in the Go type the route answers, including each arm of an
 // item union. For each such path, on each variant of the read, that version's emitted document
 // declares the tree beside it. A request carrying `Dispatch-Trees: 1` receives the tree
-// pmdoc.DisplayJSON makes from that text. A request without the header receives no tree.
+// pmdoc.DisplayJSONWithout makes from that text. A request without the header receives no tree.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
 // that misses a record cannot hide a route.

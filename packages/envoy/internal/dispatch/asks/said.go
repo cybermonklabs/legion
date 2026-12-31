@@ -106,7 +106,7 @@ func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential [
 // (access.ItemClause). The walks to an item's root and under root= stop at an issue that it does not read.
 func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, viewerSQL string, viewerArgument []byte) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	visibility, seen, under, topIssue := "", "", refs.IssuesUnder, refs.TopIssueOf
+	visibility, seen, topIssue, under := "", "", refs.TopIssueOf, refs.IssuesUnder
 	if viewerArgument != nil {
 		args = append(args, viewerArgument)
 		visibility = `ask_visibility as materialized (select ` + viewerSQL + ` as arg),`
@@ -116,7 +116,9 @@ func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.
 			" or " + access.ProjectClause("mine.project_key", answerViewer) + ")" +
 			` and exists (select from asks owner_ask where owner_ask.id = mine.ask_id
 			and ` + access.ItemClause("owner_ask", answerViewer) + `)`
-		under, topIssue = refs.IssuesUnderSeen(answerViewer), refs.TopIssueSeen(answerViewer)
+		// The statement binds the viewer, so it need not see every row (model.Viewer{} does not): the
+		// walks stop at an issue that answerViewer does not read.
+		topIssue, under = refs.IssueWalks(model.Viewer{}, answerViewer)
 	}
 	mine := `
 			from person_answers mine

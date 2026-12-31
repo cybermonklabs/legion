@@ -412,6 +412,10 @@ func TypedBlockIDAttribute(id string) string {
 	return `id="` + typedBlockIDReferences.Replace(id) + `"`
 }
 
+func TypedBlockAttribute(name, value string) string {
+	return name + `="` + escapeDirectiveAttribute(value) + `"`
+}
+
 func quotedTypedBlockID(value string, offset int) (string, int, error) {
 	if !strings.HasPrefix(value[offset:], `="`) {
 		return "", 0, fmt.Errorf("expected id=\"value\"")
