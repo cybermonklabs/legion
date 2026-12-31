@@ -373,9 +373,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		// A repository_ruleset delivery from the readiness App only starts the merge window's decisions
-		// (contracts.GithubReadinessEnvelope): Dispatch reads a branch's rules from GitHub where it
-		// decides on them, so no envelope carries the ruleset or GitHub's body of it.
+		// A repository_ruleset delivery from the readiness App is a wake of the merge window
+		// (contracts.GithubReadinessEnvelope): Dispatch drops each pull request's stored rules and
+		// GitHub's review decision, owes a readiness read of each pull request, and reads a branch's
+		// rules from GitHub where it decides on them, so no envelope carries the ruleset or GitHub's
+		// body of it.
 		ruleset := event == "repository_ruleset"
 		ordinary := len(obs) == 0 && event != "status" && !ruleset
 		readiness := (ruleset || options.carriesCopy(event, targetType, targetID) && (event == "status" || event == "check_run")) &&
