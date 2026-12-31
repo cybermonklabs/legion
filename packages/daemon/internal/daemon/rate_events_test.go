@@ -49,6 +49,20 @@ func readRateLane(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
+func readRateLaneAt(t *testing.T, natsURL string) {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatal("connect to the bus to declare ClickHouse's durable")
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal("open JetStream to declare ClickHouse's durable")
+	}
+	readRateLane(t, js)
+}
+
 type storedRate struct {
 	subject, msgID string
 	data           []byte

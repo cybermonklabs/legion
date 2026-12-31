@@ -34,7 +34,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -1398,20 +1397,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
-}
-
-func readRateLaneAt(t *testing.T, natsURL string) {
-	t.Helper()
-	conn, err := nats.Connect(natsURL)
-	if err != nil {
-		t.Fatalf("connect to the bus to declare ClickHouse's durable: %v", err)
-	}
-	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream to declare ClickHouse's durable: %v", err)
-	}
-	readRateLane(t, js)
 }
 
 func (d *scratchDispatch) start() {
