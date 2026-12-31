@@ -154,6 +154,26 @@ func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T)
 	})
 }
 
+func TestTheInstalledCommandDistinguishesConfigurationAndTransportFailure(t *testing.T) {
+	t.Parallel()
+	binary := buildSessionRequest(t)
+	const target = "https://example.test"
+	run := runCommand(t, binary, environment{"DISPATCH_BROKER_TOKEN_FILE": "unused"}, target)
+	if run.code != 3 || run.stdout != "" || run.stderr == "" {
+		t.Errorf("incomplete credential configuration exited %d, want 3 and a diagnostic on stderr", run.code)
+	}
+
+	env := environment{
+		"DISPATCH_BROKER_TOKEN_FILE":    t.TempDir() + "/absent-token",
+		"DISPATCH_BROKER_DPOP_KEY_FILE": t.TempDir() + "/absent-key",
+		"DISPATCH_URL":                  target,
+	}
+	run = runCommand(t, binary, env, target)
+	if run.code != 4 || run.stdout != "" || run.stderr == "" {
+		t.Errorf("failed request with a configured credential exited %d, want 4 and a diagnostic on stderr", run.code)
+	}
+}
+
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
 func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testing.T) {
 	binary := buildSessionRequest(t)
