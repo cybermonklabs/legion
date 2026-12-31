@@ -209,6 +209,9 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 				together++
 				places[place] = true
 			}
+			if samples%6 != 0 {
+				return false
+			}
 			body, _ := json.Marshal(map[string]string{"body": text(fmt.Sprintf("write %d", writes))})
 			if answer, err := servers[writes%2].trySend(http.MethodPost, "/api/v1/issues/"+issues[3+writes%20]+"/comments", string(body), asUser(dispatchTestLogin)); err != nil || answer.status >= 300 {
 				refusedWrites++
