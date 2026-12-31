@@ -750,6 +750,38 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	}
 }
 
+// A clean-up of the first-try rows that fails is logged as a failed read and hides no declaration:
+// the test refuses the delete of a built index's first-try row, and the earlier build's check, whose
+// set lacks t1_k's migration, still writes the overdue line of t1_k from its declaration, 7 hours
+// old.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckReportsADeclarationBesideAFailedCleanUp(t *testing.T) {
+	earlier, later := owingStores(t, map[string]string{
+		"29991231000001_t1.up.sql": `create table t1 (k integer); insert into t1 select generate_series(1, 10);
+			create index t1_built on t1 (k);
+			insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (0, 'public', 't1', 't1_built', now());
+			create function refuse_clean_up() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the clean-up'; end $$;
+			create trigger refuse_clean_up before delete on index_build_declarations for each row execute function refuse_clean_up()`,
+		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
+	})
+	since := owedHoursAgo(t, later, 29991231000002, 7)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
+	fake.AwaitArmed(t, "the check's wait after its first read", 1)
+	failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest)
+	if len(failed) != 1 {
+		t.Fatalf("the check wrote %d read failed lines beside the refused clean-up; want 1", len(failed))
+	}
+	if value, ok := attrOf(failed[0], "error"); !ok || errorOf(value) == nil || !strings.Contains(errorOf(value).Error(), "the test refuses the clean-up") {
+		t.Errorf("the read failed line's error is %v (present %t); want the clean-up's", value, ok)
+	}
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "beside the refused clean-up")
+	requireOverdueLines(t, records, "public.t1_built", "public.t1", time.Time{}, false, 0, "beside the refused clean-up")
+}
+
 // A database no migration run of this build has reached has no index_build_declarations, as a
 // step-on process finds it while it waits for its release prerequisites: the check reads no
 // declaration and fails no read, and writes the overdue line of t1_k, owed 7 hours by the process's

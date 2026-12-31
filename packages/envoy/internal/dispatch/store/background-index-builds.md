@@ -81,6 +81,7 @@ The job knows an index by its schema and its name held apart (`store.IndexName`)
 `platform.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`platform.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
 At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`platform.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
+A clean-up of the first-try rows (below) that fails is logged by that line too, and the lines of the declarations are still written: one can then name an index whose row the clean-up would have deleted.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
 
 **The declarations outlive a roll back.**

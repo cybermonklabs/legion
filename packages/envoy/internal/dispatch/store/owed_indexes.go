@@ -351,21 +351,18 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // try rather than a migration: this read deletes those rows once their index is built, so a later
 // drop starts a new first try. While meaning graphs wait and none of them has such a row, it writes
 // one for their queue, on the table meaning_vectors with an index name that no index has, and
-// deletes it once that no longer holds. A migration declaration never goes because its index is
-// built, so a hand drop makes it read again. RetireIndexes deletes both kinds for retired indexes.
+// deletes it once that no longer holds. Where one of those writes fails, it answers its rows
+// together with that error, and a row that the write would have deleted can be among them. A
+// migration declaration never goes because its index is built, so a hand drop makes it read again.
+// RetireIndexes deletes both kinds for retired indexes.
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
 	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return nil, err
 	}
-	if err := clearBuiltFirstTries(ctx, s.Pool); err != nil {
-		return nil, err
-	}
-	if err := s.settleMeaningGraphFirstTries(ctx); err != nil {
-		return nil, err
-	}
+	uncleared := errors.Join(clearBuiltFirstTries(ctx, s.Pool), s.settleMeaningGraphFirstTries(ctx))
 	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)
 	if err != nil {
-		return nil, fmt.Errorf("read the declared index builds: %w", err)
+		return nil, errors.Join(uncleared, fmt.Errorf("read the declared index builds: %w", err))
 	}
 	var declared []OwedIndex
 	var row OwedIndex
@@ -378,9 +375,9 @@ func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
 		declared = append(declared, row)
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read the declared index builds: %w", err)
+		return nil, errors.Join(uncleared, fmt.Errorf("read the declared index builds: %w", err))
 	}
-	return declared, nil
+	return declared, uncleared
 }
 
 type owedRound struct {
