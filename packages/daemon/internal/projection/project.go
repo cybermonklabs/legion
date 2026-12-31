@@ -498,6 +498,19 @@ func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
 	return grouped
 }
 
+func tasksByIssue(tasks []record.PlanTask) map[string][]record.PlanTask {
+	split := make(map[string][]record.PlanTask)
+	for start := 0; start < len(tasks); {
+		key, end := tasks[start].Issue, start+1
+		for end < len(tasks) && tasks[end].Issue == key {
+			end++
+		}
+		split[key] = tasks[start:end:end]
+		start = end
+	}
+	return split
+}
+
 func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	claimsByIssue := make(map[string][]*supervise.Claim)
 	for i := range claims {

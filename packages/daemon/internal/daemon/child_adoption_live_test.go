@@ -265,27 +265,10 @@ func (r *childAdoptionLive) state() api.State {
 	var state api.State
 	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, "a state snapshot without concurrent changes", func() bool {
 		var read bool
-		state, read = r.readState()
+		state, read = r.d.readState()
 		return read
 	})
 	return state
-}
-
-func (r *childAdoptionLive) readState() (api.State, bool) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
-		r.note("the state changed during a read; retrying the snapshot")
-		return api.State{}, false
-	}
-	if status != http.StatusOK {
-		r.t.Fatalf("GET the state = %d; body %s", status, body)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state, true
 }
 
 func (r *childAdoptionLive) issue(key string) api.Issue {
@@ -351,7 +334,7 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 		}
 	}()
 	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, what, func() bool {
-		state, read := r.readState()
+		state, read := r.d.readState()
 		if !read {
 			return false
 		}
@@ -734,20 +717,21 @@ func (r *childAdoptionLive) committedDescendantStopSurvivesCloseAndDetach() {
 	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's launch or recovery of its committed stop", func() bool {
 		return r.launched(architect) || r.recorded(descendant).StoppedBy != ""
 	})
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		return r.descendantStarted(descendant, architect)
+	}) {
+		got, view := r.recorded(descendant), r.issue(descendant)
+		t.Fatalf("%s was admitted after close %d while its committed stop %d at revision %d was withheld from delivery: recorded revision %d, slot %v, architect launch %t, status writes %v",
+			descendant, closeID, stopID, stopSeq, got.LastDispatchSeq, view.Slot, r.launched(architect), r.board.statusWritesOf(descendant))
+	}
 
 	got := r.recorded(descendant)
-	view := r.issue(descendant)
-	launched := r.launched(architect)
-	writes := r.board.statusWritesOf(descendant)
-	r.note("close first, stop notice withheld: %s at revision %d, Dispatch %s, stop %q at %d, slot %v, architect launch %t, status writes %v",
-		descendant, got.LastDispatchSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq, view.Slot, launched, writes)
-	if launched || view.Architect != nil || view.Slot != nil || slices.Contains(writes, "in_progress") {
-		t.Fatalf("%s was admitted after close %d while its committed stop %d at revision %d was withheld from delivery",
-			descendant, closeID, stopID, stopSeq)
-	}
-	if got.StoppedBy != ancestor || got.StopSeq != stopSeq || r.board.statusOf(descendant) != "todo" {
+	status := r.board.statusOf(descendant)
+	r.note("read back over %s with the stop notice withheld: %s at revision %d, Dispatch %s, stop %q at %d, no slot, architect launch or in_progress write",
+		liveSettle, descendant, got.LastDispatchSeq, status, got.StoppedBy, got.StopSeq)
+	if got.StoppedBy != ancestor || got.StopSeq != stopSeq || status != "todo" {
 		t.Fatalf("want %s still todo with its stop by %s at revision %d, got %s with stop by %q at %d",
-			descendant, ancestor, stopSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq)
+			descendant, ancestor, stopSeq, status, got.StoppedBy, got.StopSeq)
 	}
 }
 
@@ -780,11 +764,9 @@ func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
 	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's admission or recovery of its own label removal", func() bool {
 		return r.recorded(descendant).StoppedBy != "" || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
 	})
-	checkAdmission := func() bool {
-		view := r.issue(descendant)
-		return view.Slot != nil || view.Architect != nil || r.launched(architect) || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
-	}
-	if testwait.Holds(liveSettle, 100*time.Millisecond, checkAdmission) {
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		return r.descendantStarted(descendant, architect)
+	}) {
 		got, view := r.recorded(descendant), r.issue(descendant)
 		t.Fatalf("%s was admitted after close %d with its label-removal and restoration events withheld: recorded revision %d, slot %v, architect launch %t, status writes %v",
 			descendant, closeID, got.LastDispatchSeq, view.Slot, r.launched(architect), r.board.statusWritesOf(descendant))
@@ -798,6 +780,12 @@ func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
 		descendant, got.StopSeq, addSeq)
 }
 
+func (r *childAdoptionLive) descendantStarted(key string, architect claim.Token) bool {
+	r.t.Helper()
+	view := r.issue(key)
+	return view.Slot != nil || view.Architect != nil || r.launched(architect) || r.board.wrote(key, "in_progress")
+}
+
 func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant string) (json.RawMessage, int64, int64, int64) {
 	r.t.Helper()
 	actor := map[string]string{"kind": "user", "id": "operator"}
@@ -809,21 +797,16 @@ func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant str
 	if kind != "issue.closed" {
 		r.t.Fatalf("close of %s stored %s, want issue.closed", ancestor, kind)
 	}
-	stopID := b.nextEventIDLocked()
 	stopSeq := b.lastSeq(descendant) + 1
-	stopEvent, err := json.Marshal(map[string]any{
-		"id": stopID, "issue_key": descendant, "project": r.cfg.Project, "seq": stopSeq, "type": "issue.stopped",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"by": ancestor, "by_seq": b.lastSeq(ancestor), "cause": "label_removed"},
-	})
-	if err != nil {
-		r.t.Fatalf("encode the stop of %s on %s: %v", ancestor, descendant, err)
-	}
 	issue := b.issues[descendant]
 	issue.listedSeq = stopSeq
 	b.issues[descendant] = issue
 	b.fed[descendant] = stopSeq
-	b.putEvent(descendant, stopID, stopEvent)
+	_, stopID := b.storeNextLocked(map[string]any{
+		"issue_key": descendant, "project": r.cfg.Project, "seq": stopSeq, "type": "issue.stopped",
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"by": ancestor, "by_seq": b.lastSeq(ancestor), "cause": "label_removed"},
+	})
 	return closeEvent, closeID, stopID, stopSeq
 }
 
@@ -927,7 +910,7 @@ func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key,
 		seq = b.lastSeq(key) + 1
 	}
 	kind := "issue.updated"
-	var changed []string
+	changed := []string{}
 	if issue.status != status {
 		changed = append(changed, "status")
 		if status == record.DoneStatus {
@@ -953,7 +936,6 @@ func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key,
 	}
 	b.fed[key] = seq
 
-	eventID := b.nextEventIDLocked()
 	payload := b.issueBody(key)
 	payload["changed"] = changed
 	if labelChange != "" {
@@ -964,13 +946,9 @@ func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key,
 		payload["closed_at"] = at
 		payload["close"] = map[string]any{"disposition": "ordinary", "actor": actor}
 	}
-	raw, err := json.Marshal(map[string]any{
-		"id": eventID, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": kind,
+	raw, eventID := b.storeNextLocked(map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": kind,
 		"actor": actor, "notify": true, "created_at": at, "payload": payload,
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch update of %s at %d: %v", key, seq, err)
-	}
-	b.putEvent(key, eventID, raw)
 	return raw, eventID, kind
 }
