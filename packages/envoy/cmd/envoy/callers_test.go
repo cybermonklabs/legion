@@ -92,7 +92,13 @@ func hasFlag(cmd *cobra.Command, token string) bool {
 	if strings.HasPrefix(token, "--") {
 		return name == "help" || cmd.Flags().Lookup(name) != nil || cmd.InheritedFlags().Lookup(name) != nil
 	}
-	return name == "h" || cmd.Flags().ShorthandLookup(name) != nil || cmd.InheritedFlags().ShorthandLookup(name) != nil
+	for _, short := range name {
+		letter := string(short)
+		if letter != "h" && cmd.Flags().ShorthandLookup(letter) == nil && cmd.InheritedFlags().ShorthandLookup(letter) == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func flagToken(token string) bool {
