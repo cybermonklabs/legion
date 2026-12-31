@@ -468,7 +468,7 @@ function CompletionsChart({
 }) {
   const latest = points.at(-1);
   if (!latest) return <NoRows label="No completion history for this selection" />;
-  const unproved = points.some(({ done, total }) => done === null || total === null);
+  const unproved = points.filter(({ done, total }) => done === null || total === null).length;
   return (
     <>
       <p className="overview-section-note overview-muted">
@@ -481,6 +481,14 @@ function CompletionsChart({
           label={`Recorded issue states across the window, ending with ${pointText(latest)}.`}
         />
       </Suspense>
+      {/* The chart breaks its line at each such point, so the reason stands in view beside it. */}
+      {unproved > 0 && (
+        <p className="overview-section-note" data-unproved-points={unproved}>
+          Done count unknown at {formatCount(unproved)} {unproved === 1 ? "point" : "points"}, where
+          the line breaks.
+          {reason && <span className="overview-gap">{reason}</span>}
+        </p>
+      )}
       <details className="overview-muted">
         <summary>Read chart values</summary>
         <ul data-chart-values>
@@ -491,8 +499,6 @@ function CompletionsChart({
             </li>
           ))}
         </ul>
-        {/* The line breaks at each such point; the reason says why its count is unknown. */}
-        {unproved && reason && <p className="overview-gap">{reason}</p>}
       </details>
     </>
   );
