@@ -110,7 +110,8 @@ build_server() {
   [ -d "$src/packages/envoy/cmd/dispatch" ] || die "$name: $src holds no packages/envoy/cmd/dispatch"
   commit=$(git -C "$src" rev-parse HEAD) || die "$name: $src is no checkout"
   note "building the $name server at $commit"
-  (cd -- "$src/packages/envoy" && GOFLAGS=-buildvcs=false go build -o "$OV/dispatch-$name" ./cmd/dispatch)
+  # The build under test names its own Go version, which can be newer than the machine's.
+  (cd -- "$src/packages/envoy" && GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false go build -o "$OV/dispatch-$name" ./cmd/dispatch)
   state_set --arg n "$name" --arg c "$commit" --arg s "$(sha256_of "$OV/dispatch-$name")" '.builds[$n] = {commit: $c, sha256: $s}'
 }
 
@@ -173,7 +174,7 @@ stage() {
   state_set --arg n "$name" '.stages[$n] = true'
 }
 
-prepare_builds() {
+prepare_stack() {
   local memory=${OVERLOAD_PG_MEMORY:-/dev/shm/overload-pg}
   mkdir -p "$RUNS" "$memory"
   [ -e "$ROOT/pg" ] || ln -s "$memory" "$ROOT/pg"
@@ -191,6 +192,9 @@ effective_cache_size = ${OVERLOAD_PG_BUFFERS:-16GB}
 max_wal_size = 16GB
 checkpoint_timeout = 15min
 EOF
+}
+
+prepare_builds() {
   build_server base "$OVERLOAD_BASE_SRC"
   build_server head "$OVERLOAD_HEAD_SRC"
 }
@@ -257,7 +261,7 @@ prepare_record() {
 cmd_prepare() {
   [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
   local started=$SECONDS name
-  for name in builds seed copy credentials environment schema template record; do
+  for name in stack builds seed copy credentials environment schema template record; do
     stage "$name" "prepare_$name"
   done
   state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
