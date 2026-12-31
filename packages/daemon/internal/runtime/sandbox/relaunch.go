@@ -1264,15 +1264,31 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				return s, nil
 			}
 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
-			// patch of the tree label alone that ends no pod: no tree's role ran there before.
+			// patch of the tree label alone that ends no pod: no tree's role ran there before. A
+			// warm pod that refuses that label holds no data of the issue, so it is deleted rather
+			// than tried again by each launch.
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
-				return r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+				labelled, err := r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+				if err == nil {
+					return labelled, nil
+				}
+				if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
+					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
+				}
+				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)
+				if err := r.deleteSandbox(ctx, u); err != nil {
+					return nil, fmt.Errorf("%w; deleting it failed: %w", refusal, err)
+				}
+				r.forgetAdoption(labelValue(l.spec.Issue), s.UID)
+				r.log.Info("sandbox runtime: deleted a warm pod its issue adopted that refused its tree label",
+					"sandbox", l.name, "uid", s.UID, "issue", l.spec.Issue, "tree", tree, "err", err)
+				return nil, fmt.Errorf("%w; it is deleted, and the next try takes another warm pod or makes the issue's own Sandbox", refusal)
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
 			ops := treeLabelOps(s, l.spec.Tree)
-			home, held, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+			home, held, _, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
 			if err != nil {
 				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 			}

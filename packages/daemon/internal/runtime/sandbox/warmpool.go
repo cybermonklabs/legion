@@ -553,7 +553,7 @@ func (p *warmPool) unreserve(name string) {
 
 func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused error) {
 	ctx = context.WithoutCancel(ctx)
-	u, err := r.strandedGuest(ctx, l, "")
+	u, err := r.strandedGuest(ctx, l.name, labelValue(l.spec.Issue), "")
 	if err != nil {
 		r.log.Warn("sandbox runtime: could not read a warm pod whose adopting launch was refused; the issue's next launch takes it",
 			"sandbox", l.name, "issue", l.spec.Issue, "refused", refused, "err", err)
@@ -578,7 +578,7 @@ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused e
 			return
 		}
 		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
-		if u, err = r.strandedGuest(ctx, l, guest.UID); err != nil || u == nil {
+		if u, err = r.strandedGuest(ctx, l.name, labelValue(l.spec.Issue), guest.UID); err != nil || u == nil {
 			if err != nil {
 				r.log.Warn("sandbox runtime: could not read again a warm pod whose label for its issue's tree was refused",
 					"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "err", err)
@@ -593,19 +593,17 @@ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused e
 			"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "err", err)
 		return
 	}
-	r.pool.mu.Lock()
-	if r.pool.adopted[labelValue(l.spec.Issue)].uid == guest.UID {
-		delete(r.pool.adopted, labelValue(l.spec.Issue))
-	}
-	r.pool.mu.Unlock()
+	r.forgetAdoption(labelValue(l.spec.Issue), guest.UID)
 	r.log.Info("sandbox runtime: deleted a warm pod whose adopting launch was refused",
 		"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "refused", refused)
 }
 
-func (r *Runtime) strandedGuest(ctx context.Context, l launch, uid types.UID) (*unstructured.Unstructured, error) {
+// strandedGuest reads again the warm pod named name that the issue whose label is issueLabel adopted, and answers
+// it while it is still that warm pod with no tree's label (and of uid, where uid is set), and nil otherwise.
+func (r *Runtime) strandedGuest(ctx context.Context, name, issueLabel string, uid types.UID) (*unstructured.Unstructured, error) {
 	reading, cancel := call(ctx)
 	defer cancel()
-	u, err := r.sandboxClient().Get(reading, l.name, metav1.GetOptions{})
+	u, err := r.sandboxClient().Get(reading, name, metav1.GetOptions{})
 	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil, nil
 	}
@@ -614,10 +612,83 @@ func (r *Runtime) strandedGuest(ctx context.Context, l launch, uid types.UID) (*
 	}
 	labels := u.GetLabels()
 	if uid != "" && u.GetUID() != uid || u.GetDeletionTimestamp() != nil ||
-		labels[labelPool] != poolGuest || labels[labelIssue] != labelValue(l.spec.Issue) || labels[labelTree] != "" {
+		labels[labelPool] != poolGuest || labels[labelIssue] != issueLabel || labels[labelTree] != "" {
 		return nil, nil
 	}
 	return u, nil
+}
+
+// forgetAdoption drops the pool's record that the issue whose label is issueLabel adopted the warm pod of uid.
+func (r *Runtime) forgetAdoption(issueLabel string, uid types.UID) {
+	if r.pool == nil {
+		return
+	}
+	r.pool.mu.Lock()
+	if r.pool.adopted[issueLabel].uid == uid {
+		delete(r.pool.adopted, issueLabel)
+	}
+	r.pool.mu.Unlock()
+}
+
+// settleStrandedGuest settles warm pod u, which an issue adopted and whose launch neither labelled it with a tree
+// (ensureSandbox) nor settled it (settleRefusedAdoption): that launch's read or delete of it failed, or the daemon
+// ended first. A launch that holds the warm pod's turn settles it itself, so it is left to that launch. Otherwise it
+// is labelled for the tree the issue is in, by the rule that keeps an issue's Sandbox (sandboxHome), or deleted where
+// the issue is in no tree or the label is refused. It holds no data of the issue: no role ran in it before a launch
+// labels it with a tree.
+func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstructured) error {
+	name, issue := u.GetName(), u.GetLabels()[labelIssue]
+	if !claim.IsIssueKey(issue) {
+		return fmt.Errorf("reconcile orphans: warm pod %s names no issue (label %s=%q); kept", name, labelIssue, issue)
+	}
+	release, taken := r.tryLockPod(name)
+	if !taken {
+		return nil
+	}
+	defer release()
+	current, err := r.strandedGuest(ctx, name, issue, u.GetUID())
+	if err != nil || current == nil {
+		if err != nil {
+			return fmt.Errorf("reconcile orphans: read the warm pod %s that issue %s adopted: %w", name, issue, err)
+		}
+		return nil
+	}
+	guest, err := decodeSandbox(current)
+	if err != nil {
+		return fmt.Errorf("reconcile orphans: decode the warm pod %s: %w", name, err)
+	}
+	home, _, _, err := r.sandboxHome(ctx, issue, "")
+	if err != nil {
+		return fmt.Errorf("reconcile orphans: %w", err)
+	}
+	why := "its issue is in no tree"
+	if home != "" {
+		patching, cancel := call(ctx)
+		_, err := r.patch(patching, guest, treeLabelOps(guest, home)...)
+		cancel()
+		switch {
+		case err == nil:
+			r.log.Info("sandbox runtime: labelled a warm pod its issue adopted, which no launch labelled, for the tree its issue is in",
+				"sandbox", name, "uid", guest.UID, "issue", issue, "tree", home)
+			return nil
+		case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+			return fmt.Errorf("reconcile orphans: label the warm pod %s for tree %s: %w", name, home, err)
+		}
+		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
+		if current, err = r.strandedGuest(ctx, name, issue, guest.UID); err != nil || current == nil {
+			if err != nil {
+				return fmt.Errorf("reconcile orphans: read again the warm pod %s whose tree label was refused: %w", name, err)
+			}
+			return nil
+		}
+	}
+	if err := r.deleteSandbox(ctx, current); err != nil {
+		return fmt.Errorf("reconcile orphans: delete the warm pod %s that issue %s adopted (%s): %w", name, issue, why, err)
+	}
+	r.forgetAdoption(issue, guest.UID)
+	r.log.Info("sandbox runtime: deleted a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", guest.UID,
+		"issue", issue, "why", why)
+	return nil
 }
 
 // adoptionLabelOps are the operations of the one JSON patch of a warm pod's Sandbox at its
