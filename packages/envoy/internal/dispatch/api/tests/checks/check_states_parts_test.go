@@ -605,6 +605,79 @@ func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	})
 }
 
+func TestOnlyTheFirstRoundOfASettleLetsWritesGoFirst(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, partsBlocks("a01"))
+	settler := startedSettler(t, rig, "a settler whose issue is never free")
+	const rounds = 3
+	(*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = rounds
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	computed, publish := make(chan struct{}), make(chan struct{})
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(settler))) = func(issue string) {
+		if issue != rig.Issue {
+			return
+		}
+		select {
+		case computed <- struct{}{}:
+		case <-ctx.Done():
+		}
+		select {
+		case <-publish:
+		case <-ctx.Done():
+		}
+	}
+	another := rig.FileIssue(t, "Another issue")
+	rig.Owe(t, rig.Issue)
+	rig.Owe(t, another)
+	awaitInMemory := func(what string, want int) {
+		t.Helper()
+		testwait.Until(t, what, func() (int, bool) {
+			waiting := rig.Database.Pool.WritersInMemoryForTest()
+			return waiting, waiting == want
+		})
+	}
+	passed := make(chan time.Time, 1)
+	go func() { passed <- delivery.CheckStatesSettlerPassForTest(settler, ctx) }()
+	var letGoFirst []int
+	for round := 1; round <= rounds; round++ {
+		testwait.Receive(t, fmt.Sprintf("round %d to compute", round), computed)
+		release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Issue))
+		rig.Owe(t, rig.Issue)
+		publish <- struct{}{}
+		awaitInMemory(fmt.Sprintf("round %d to wait for its issue", round), 1)
+		found := make(chan int, 1)
+		go func() {
+			var marks int
+			write := poolguard.WithTransactionTracking(testwait.Context(t))
+			tx, err := rig.Database.Pool.BeginInTurn(store.WithTurnRequest(write), func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(rig.Issue), `select count(*) from check_states_owed where issue_key = $1`, []any{rig.Issue}, &marks)
+			})
+			if err == nil {
+				err = tx.Rollback(write)
+			}
+			if err != nil {
+				t.Errorf("the later write of round %d: %v", round, err)
+			}
+			found <- marks
+		}()
+		awaitInMemory(fmt.Sprintf("the later write of round %d", round), 2)
+		release()
+		if marks := testwait.Receive(t, fmt.Sprintf("the later write of round %d", round), found); marks > 1 {
+			letGoFirst = append(letGoFirst, round)
+		}
+	}
+	testwait.Receive(t, "the pass to end", passed)
+	if !slices.Equal(letGoFirst, []int{1}) {
+		t.Errorf("the settle let a later write go first in the rounds %v, want in the first alone", letGoFirst)
+	}
+	if left := apitest.MarksHeld(t, rig.Database, rig.Issue); len(left) != 1 {
+		t.Errorf("%d marks of the busy issue are left after its %d rounds, want the last one alone", len(left), rounds)
+	}
+	if left := apitest.MarksHeld(t, rig.Database, another); len(left) != 0 {
+		t.Errorf("%d marks of the other issue are left after the pass, want none", len(left))
+	}
+}
+
 // TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved: between two parts of a settle another process
 // takes the issue's lease, or another settle moves the serial. The settle stops with its first part
 // published, and the next one publishes each state that is left once. Only a settler writes the
