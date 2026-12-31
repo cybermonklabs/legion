@@ -39,7 +39,7 @@ const (
 	// Words the plan writer uses before the deployment has certified the serving processes.
 	qrefsFleetWords = "the deployment has not confirmed that every Dispatch process"
 	// Words of the plan writer's refusal of a new need into another issue while its creation policy is
-	// off (api/plan_dependencies.go).
+	// off (pmdoc/pointers.go).
 	qrefsCreationWords = "cannot introduce needs into other issues"
 	// Markers the driver reads: each names the one fault its red arm plants.
 	qrefsFloorBypassed = "QREFS-FLOOR-BYPASSED"
@@ -1305,7 +1305,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 
 // readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
-// issue (api/plans.go writes it with no issue key), so an issue's own event feed, which lists the
+// issue (api/issues/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
 func (q *qrefsRun) readEvents() {
 	t := q.t

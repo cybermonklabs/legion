@@ -961,7 +961,7 @@ func (s *seeding) event(issue, kind, actor, payload string, at time.Time) {
 // history's readers read (an issue event's status, a filing's tree, an ask's id), and the fields
 // that Dispatch's own event of that kind carries and that the keyword fill reads (textversions'
 // versionRules). For an issue event these are the issue's key and the title issue wrote it with,
-// which api's newIssueEventPayload writes too. For a comment they are its id (CommentID), its
+// which api's NewIssueEventPayload writes too. For a comment they are its id (CommentID), its
 // issue_key and its body. For an ask they are its issue_key and its question. The fill stops at
 // the first event that lacks a field it needs, an issue event's title, a comment's id or body, or
 // an ask's id or question, and tries that event again, at most a minute apart, with an error line

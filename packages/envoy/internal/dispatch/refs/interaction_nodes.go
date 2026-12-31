@@ -20,7 +20,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
+// run's own uuid and written by the going POST (api's RecordGoingRequest). A run stands under no
 // issue and on no node, so it answers no IssueKey and no Parent, and a route of
 // `/issues/{key}/nodes/{id}/…` finds none under any issue; its Project is the project it was asked
 // under, none for a run asked of every project. Its text is the words of the question, which its
@@ -35,7 +35,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt
 // and no frames, since a run holds as many frames as its answer wrote and a read of edges has no
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
-// readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
+// readable for one hour; then the sweep states its node gone (api's SweepGoingRequests), and every
 // read here answers it as absent.
 func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}

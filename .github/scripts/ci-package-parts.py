@@ -32,12 +32,16 @@ def inside(package, root):
     return package == root or package.startswith(root + '/')
 
 
+def api_code(package):
+    return inside(package, API) and not any(inside(package, API + tests) for tests in ('/tests', '/apitest'))
+
+
 def plan(packages):
     def touches(root):
         return any(inside(package, root) for package in packages)
 
     dispatch = PROGRAMS + '/dispatch' in packages
-    if dispatch and touches(API):
+    if dispatch and touches(API) or any(api_code(package) for package in packages):
         packages = packages | {API}
     if WEB in packages and not touches(ENVOY):
         if any(not inside(package, WEB) for package in packages):

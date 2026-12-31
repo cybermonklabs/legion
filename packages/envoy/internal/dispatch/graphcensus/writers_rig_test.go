@@ -301,7 +301,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 
 // uploadBase is the token an upload replacing the document artifact names, the one it carries
 // now, which Dispatch checks under the write's own lock (a replacement that names none is taken
-// unchecked and counted: api/unguarded_replacements.go).
+// unchecked and counted: api/core/unguarded_replacements.go).
 func (r *writersRig) uploadBase(t *testing.T, artifact string) map[string]string {
 	t.Helper()
 	document := decoded[struct {
@@ -341,7 +341,7 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 
 // sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
-// A pass starts no statement past one interval (api's sweepStopped), so the interval is long
+// A pass starts no statement past one interval (api's SweepStopped), so the interval is long
 // enough for a pass to reach the runs on a loaded machine.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
