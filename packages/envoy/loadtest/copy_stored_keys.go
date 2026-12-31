@@ -47,7 +47,7 @@ var copyStampedTables = []string{
 	"comment_list_marks", "comment_watermarks", "doc_ask_block_authors", "item_person_mentions", "question_document_revisions",
 	"question_owner_revisions", "question_version_revisions", "session_owners",
 	"artifact_version_counts", "doc_snapshots", "doc_updates", "document_search", "issue_resolved", "issues_never_appended",
-	"search_coverage_issues", "search_items",
+	"search_coverage_issues",
 }
 
 // storedKeyExpr writes a replica's value of a column of copyEmptyColumns. A replica stays in its source's
