@@ -1647,13 +1647,15 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 		apitest.RequireDeletedAnswer(t, "a Define of "+row.name+", deleted",
 			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", row.body, "alice"))
 		if after := len(rig.Stand.Requests()); after != calls {
-			t.Errorf("the refused Defines of %s made %d model calls, want none", row.name, after-calls)
+			t.Errorf("the refused Define of %s made %d model calls, want none", row.name, after-calls)
 		}
 		if after := apitest.CountRows(t, rig.Database, `select count(*) from definitions`); after != definitions {
-			t.Errorf("the refused Defines of %s moved the definitions from %d to %d", row.name, definitions, after)
+			t.Errorf("the refused Define of %s moved the definitions from %d to %d", row.name, definitions, after)
 		}
 		apitest.UnmarkDeleted(t, rig.Database, row.document)
-		rig.Define("alice", row.body)
+		if again := rig.Define("alice", row.body); again.State != core.DefinitionDefinedForTest {
+			t.Errorf("a Define of %s, with its document back, ended %+v, want %s", row.name, again, core.DefinitionDefinedForTest)
+		}
 	}
 }
 
