@@ -249,14 +249,3 @@ func (r Repository) Producer(workflow string) (Producer, bool) {
 	}
 	return Producer{}, false
 }
-
-// PublisherRef is the job_workflow_ref that the publisher's job at the default branch carries.
-func (r Repository) PublisherRef() string {
-	return r.Name + "/" + r.Publisher + "@refs/heads/" + r.DefaultBranch
-}
-
-// IsSuiteJob answers whether the settings of repo name job as one that judges a whole suite.
-func (s Settings) IsSuiteJob(repo, job string) bool {
-	repository, ok := s.Of(repo)
-	return ok && slices.Contains(repository.SuiteJobs, job)
-}
