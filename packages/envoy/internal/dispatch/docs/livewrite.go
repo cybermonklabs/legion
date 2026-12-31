@@ -888,6 +888,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 		close(write.published)
 	}
 	close(write.done)
+	s.closeOverLimit()
 }
 
 func (w *liveWrite) isPublished() bool {

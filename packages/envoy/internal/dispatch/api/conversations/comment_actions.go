@@ -388,17 +388,9 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if s.BeforeDeliveryCommit != nil {
-			if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-				return s.BeforeDeliveryCommit(r.Context(), tx, core.DeliveryWrite{
-					PostKind:  model.IntentPostComment,
-					PostID:    comment.ID,
-					IntentIDs: intentIDs,
-				})
-			}); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
+		if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	if match != nil {
