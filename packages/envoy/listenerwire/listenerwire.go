@@ -222,6 +222,9 @@ const (
 	// nothing, and the client sends it again; a relay socket it refused the client opens on another
 	// replica.
 	CodeListenerStopping = "listener_stopping"
+	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
+	// it takes at once, so it sent nothing of this one.
+	CodeRolePassBusy = "role_pass_busy"
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
@@ -276,6 +279,7 @@ var codes = map[string]struct{}{
 	CodeEdgeReleaseFailed:         {},
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
+	CodeRolePassBusy:              {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
 	CodeCheckWaitUnavailable:      {},
