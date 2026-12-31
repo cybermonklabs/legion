@@ -714,7 +714,6 @@ class SizeRatchetTest(unittest.TestCase):
             ("query disagreement", with_environment(env | {"stringDictValue": [wrong_runfile]}, inherit), baseline),
             ("missing inherited list", with_environment(env), None),
             ("wrong type", with_environment(env, inherit | {"type": "LABEL_LIST"}), None),
-            ("malformed dictionary", with_environment(env | {"stringDictValue": {"key": "value"}}, inherit), None),
             ("duplicate env attribute", with_environment(conditional, env, inherit), None),
             ("duplicate dictionary key", with_environment(env | {"stringDictValue": env["stringDictValue"] * 2}, inherit), None),
             ("duplicate literal env in flattened query", duplicate_env, baseline),
@@ -724,6 +723,10 @@ class SizeRatchetTest(unittest.TestCase):
         ):
             with self.subTest(name=name), patch("bazel_patterns.query_lines", return_value=[exact or flattened]):
                 self.check([*BASE_RULES, flattened], entries, errors=(f"{native}: native refill budget requires",))
+        malformed = with_environment(env | {"stringDictValue": {"key": "value"}}, inherit)
+        with self.assertRaisesRegex(ValueError, 'its attribute env gives stringDictValue as {"key": "value"}, which is '
+                                    "no list of entries that each hold a string key and a string value"):
+            RuleGraph([*BASE_RULES, malformed])
 
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [
@@ -1194,19 +1197,30 @@ class SizeRatchetTest(unittest.TestCase):
             self.split(base=(alias_rule(alias, FAMILY_PARTS[2]),))
 
     def test_a_split_whose_change_base_aliases_cannot_be_read_is_unknown(self):
-        for name, alias in (("an empty ruleInput", alias_rule("//pkg:odd_alias", FAMILY_PARTS[2], inputs=[])),
-                            ("no ruleInput", rule("//pkg:odd_alias", kind="alias"))):
+        unknown = (f"{FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is UNKNOWN as the source of a split, so the "
+                   "split is refused: the aliases of the change base cannot be read: the alias //pkg:odd_alias ")
+        files = self.enterContext(patch.object(size_ratchet, "tree_entry", return_value=None))
+        for name, inputs, reason in (
+                ("an empty ruleInput", [], "gives its inputs as '[]', which is no list of labels that names its actual"),
+                ("no ruleInput", None, "gives its inputs as '[]', which is no list of labels that names its actual"),
+                ("a blank label", [""], "names '\"\"' among its inputs, which is no label"),
+                ("a label of no target", ["//gone:gone_test"], "names //gone:gone_test among its inputs, which is no "
+                 "rule of the graph, no file that one makes, and no file that the change base holds")):
             with self.subTest(name=name):
                 self.split(
                     rules=(rule(WRITES, deadline=180), rule("//pkg:odd_alias", kind="alias")),
-                    base=(alias,),
-                    errors=(
-                        f"{FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is UNKNOWN as the source of a split, so "
-                        f"the split is refused: the aliases of the change base cannot be read: the alias "
-                        f"//pkg:odd_alias gives its inputs as '[]', which is no list of labels that names its actual",
-                        f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}",
-                    ),
+                    base=(alias_rule("//pkg:odd_alias", FAMILY_PARTS[2], inputs=inputs) if inputs is not None
+                          else rule("//pkg:odd_alias", kind="alias"),),
+                    errors=(unknown + reason, f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}"),
                 )
+        self.assertIn((BASE, "gone/gone_test"), [call.args for call in files.call_args_list])
+
+    def test_a_kept_alias_of_a_file_that_the_change_base_holds_is_no_alias_of_the_source(self):
+        files = self.enterContext(patch.object(
+            size_ratchet, "tree_entry", side_effect=lambda commit, path: "blob" if path == "pkg/README.md" else None))
+        self.split(rules=(rule(WRITES, deadline=180), rule("//pkg:readme", kind="alias")),
+                   base=(alias_rule("//pkg:readme", "//pkg:README.md"),))
+        self.assertEqual([call.args for call in files.call_args_list], [(BASE, "pkg/README.md")])
 
     def test_a_split_row_above_its_sources_budget_fails(self):
         self.split(

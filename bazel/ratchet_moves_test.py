@@ -151,13 +151,13 @@ class CheckSplitsTest(unittest.TestCase):
         tail = "as a rule; a split's source is gone from the head, with each alias of it"
         for name, base_rules, head_rules, problem in (
             ("the source itself", (), {self.SOURCE}, f"{refused} {self.SOURCE} {tail}"),
-            ("an alias of one branch of a select()", (rule(kept, "alias", ["//x:x_test", self.SOURCE]),), {kept},
-             f"{refused} {kept}, an alias of it at the change base, {tail}"),
+            ("an alias of one branch of a select()", (rule(kept, "alias", ["//x:x_test", self.SOURCE]), rule("//x:x_test")),
+             {kept}, f"{refused} {kept}, an alias of it at the change base, {tail}"),
             ("an alias of it at the change base", (rule(kept, "alias", [self.SOURCE]),), {kept},
              f"{refused} {kept}, an alias of it at the change base, {tail}"),
             ("an alias of that alias", (rule(kept, "alias", ["//mid:mid"]), rule("//mid:mid", "alias", [self.SOURCE])),
              {kept}, f"{refused} {kept}, an alias of it at the change base, {tail}"),
-            ("an alias of another test", (rule(kept, "alias", ["//x:x_test"]),), {kept}, None),
+            ("an alias of another test", (rule(kept, "alias", ["//x:x_test"]), rule("//x:x_test")), {kept}, None),
             ("an alias of it that the change removes", (rule(kept, "alias", [self.SOURCE]),), set(), None),
         ):
             with self.subTest(name=name):
@@ -168,30 +168,105 @@ class CheckSplitsTest(unittest.TestCase):
     def test_aliases_the_check_cannot_read_make_each_split_unknown(self):
         unknown = (f"L: {self.SOURCE}, the from of {self.ONE} and {self.TWO}, is UNKNOWN as the source of a split, so "
                    "the split is refused: the aliases of the change base cannot be read: ")
+        nothing = ("the alias //k:k names //gone:gone_test among its inputs, which is no rule of the graph, no file that "
+                   "one makes, and no file that the change base holds")
+
         def given(inputs):
             """A graph whose alias //k:k holds inputs, which a graph read from a query never holds."""
             graph = RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//x:x"])])
             graph.dependencies["//k:k"] = inputs
             return graph
 
-        for name, graph, reason in (
-            ("no rule graph", None, "no rule graph of the change base"),
-            ("inputs that are no list", given(self.SOURCE),
+        def unreadable(path):
+            raise ValueError(f"git ls-tree cannot read the tree of {BASE}: fatal: bad object")
+
+        for name, graph, holds, reason in (
+            ("no rule graph", None, None, "no rule graph of the change base"),
+            ("inputs that are no list", given(self.SOURCE), None,
              f"the alias //k:k gives its inputs as '\"{self.SOURCE}\"', which is no list of labels that names its "
              "actual"),
-            ("an input that is no label", given([7]),
-             "the alias //k:k gives its inputs as '[7]', which is no list of labels that names its actual"),
-            ("no input", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [])]),
+            ("no input", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [])]), None,
              "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
-            ("no ruleInput", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias")]),
+            ("no ruleInput", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias")]), None,
              "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
+            ("an input that is no string", given([7]), None,
+             "the alias //k:k names '7' among its inputs, which is no label"),
+            ("a blank input", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [""])]), None,
+             "the alias //k:k names '\"\"' among its inputs, which is no label"),
+            ("a relative label", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [":old_test"])]), None,
+             "the alias //k:k names '\":old_test\"' among its inputs, which is no label"),
+            ("a label with no name", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//old:"])]), None,
+             "the alias //k:k names '\"//old:\"' among its inputs, which is no label"),
+            ("a label with a .. part", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//old/..:old_test"])]),
+             None, "the alias //k:k names '\"//old/..:old_test\"' among its inputs, which is no label"),
+            ("a label of no target, and no reader of the change base's tree",
+             RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//gone:gone_test"])]), None, nothing),
+            ("a label of no target, which the change base's tree does not hold",
+             RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//gone:gone_test"])]), lambda path: False, nothing),
+            ("a change base's tree that git cannot read",
+             RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//gone:gone_test"])]), unreadable,
+             f"git ls-tree cannot read the tree of {BASE}: fatal: bad object"),
         ):
             with self.subTest(name=name):
                 found = ratchet_moves.check_splits({self.ONE: self.SOURCE, self.TWO: self.SOURCE}, {self.SOURCE},
-                                                   {self.ONE, self.TWO}, graph, "L")
+                                                   {self.ONE, self.TWO}, graph, "L", holds)
                 self.assertEqual((found.problems, found.sources), ([unknown + reason], set()))
-                one = ratchet_moves.check_splits({self.ONE: self.SOURCE}, {self.SOURCE}, {self.ONE}, graph, "L")
+                one = ratchet_moves.check_splits({self.ONE: self.SOURCE}, {self.SOURCE}, {self.ONE}, graph, "L", holds)
                 self.assertEqual(one.problems, [])
+
+    def test_aliases_of_files_of_other_repositories_and_of_select_keys_are_no_aliases_of_the_source(self):
+        """The shapes of the repository's aliases, kept at the head: bazel/tools/defs.bzl's linux_tool (a select() of
+        two other repositories' files, keyed by @rules_go platforms, //conditions:default among them),
+        bazel/clickhouse's (keyed by @platforms CPUs), a canonical @@ label, an alias of a rule of this repository,
+        one keyed by a config_setting of this repository, one of a file that a rule makes, which the check reads from
+        the graph and not from the change base's tree, and one of a file that the change base holds. None of them
+        names the source, so the split stands; an alias of the source written @@// still names it."""
+        held = {"README.md"}
+        made = {"type": "RULE", "rule": {"name": "//gen:make", "ruleClass": "genrule", "ruleOutput": ["//gen:made.txt"]}}
+        shapes = (
+            rule("//bazel/tools:jq", "alias", ["@jq_linux_amd64//:jq", "@jq_linux_arm64//:jq",
+                                                "@rules_go//go/platform:linux_amd64", "@rules_go//go/platform:linux_arm64",
+                                                "//conditions:default"]),
+            rule("//bazel/clickhouse:clickhouse", "alias", [
+                "@clickhouse_linux_arm64//:usr/bin/clickhouse", "@clickhouse_linux_amd64//:usr/bin/clickhouse",
+                "@platforms//cpu:aarch64", "@platforms//cpu:x86_64"]),
+            rule("//bazel/tools:nats_server_2_15_4", "alias", ["@@gazelle++go_deps+com_github_nats_io_nats_server_v2//:v2"]),
+            rule("//packages/daemon/internal/api:rig_binary", "alias", ["//packages/daemon/internal/api:api_test_inner"]),
+            rule("//packages/daemon/internal/api:api_test_inner", "go_test_binary"),
+            rule("//k:selected", "alias", ["//cfg:linux", "@ext//:x"]),
+            rule("//cfg:linux", "config_setting"),
+            json.dumps(made),
+            rule("//gen:made", "alias", ["//gen:made.txt"]),
+            rule("//:readme", "alias", ["//:README.md"]),
+        )
+        kept = {"//bazel/tools:jq", "//bazel/clickhouse:clickhouse", "//bazel/tools:nats_server_2_15_4",
+                "//packages/daemon/internal/api:rig_binary", "//k:selected", "//gen:made", "//:readme"}
+        asked = []
+
+        def holds(path):
+            asked.append(path)
+            return path in held
+
+        found = ratchet_moves.check_splits({self.ONE: self.SOURCE, self.TWO: self.SOURCE}, {self.SOURCE},
+                                           {self.ONE, self.TWO, *kept}, RuleGraph([rule(self.SOURCE), *shapes]), "L",
+                                           holds)
+        self.assertEqual((found.problems, found.sources, asked), ([], {self.SOURCE}, ["README.md"]))
+        back = rule("//k:back", "alias", [f"@@{self.SOURCE}"])
+        found = ratchet_moves.check_splits({self.ONE: self.SOURCE, self.TWO: self.SOURCE}, {self.SOURCE},
+                                           {self.ONE, self.TWO, *kept, "//k:back"},
+                                           RuleGraph([rule(self.SOURCE), *shapes, back]), "L", holds)
+        self.assertEqual(found.problems, [
+            f"L: {self.SOURCE}, the from of {self.ONE} and {self.TWO}, is no source of a split while the head keeps "
+            "//k:back, an alias of it at the change base, as a rule; a split's source is gone from the head, with each "
+            "alias of it"])
+        held.clear()
+        found = ratchet_moves.check_splits({self.ONE: self.SOURCE, self.TWO: self.SOURCE}, {self.SOURCE},
+                                           {self.ONE, self.TWO, *kept}, RuleGraph([rule(self.SOURCE), *shapes]), "L",
+                                           holds)
+        self.assertEqual(found.problems, [
+            f"L: {self.SOURCE}, the from of {self.ONE} and {self.TWO}, is UNKNOWN as the source of a split, so the split "
+            "is refused: the aliases of the change base cannot be read: the alias //:readme names //:README.md among "
+            "its inputs, which is no rule of the graph, no file that one makes, and no file that the change base holds"])
 
 
 class RuleGraphShapeTest(unittest.TestCase):
@@ -203,6 +278,45 @@ class RuleGraphShapeTest(unittest.TestCase):
            '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "alias", "ruleInput": [7]}}',
            '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "sh_test", "attribute": [{"stringValue": "x"}]}}',
            '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "genrule", "ruleOutput": [7]}}')
+    LIST = "list of entries that each hold a string key and a string value"
+    PAYLOADS = (
+        ({"name": "tags", "stringListValue": 7},
+         "its attribute tags gives stringListValue as 7, which is no list of strings"),
+        ({"name": "tags", "stringListValue": ["manual", 7]}, 'gives stringListValue as ["manual", 7], which is no list of'),
+        ({"name": "size", "stringValue": 7}, "its attribute size gives stringValue as 7, which is no string"),
+        ({"name": "size", "stringValue": None}, "gives stringValue as null, which is no string"),
+        ({"name": "shard_count", "intValue": "3"}, 'gives intValue as "3", which is no integer'),
+        ({"name": "shard_count", "intValue": True}, "gives intValue as true, which is no integer"),
+        ({"name": "shard_count", "intValue": 3.0}, "gives intValue as 3.0, which is no integer"),
+        ({"name": "local", "booleanValue": "false"}, 'gives booleanValue as "false", which is no boolean'),
+        ({"name": "timeout", "explicitlySpecified": 1}, "gives explicitlySpecified as 1, which is no boolean"),
+        ({"name": "data", "nodep": "no"}, 'gives nodep as "no", which is no boolean'),
+        ({"name": "data", "type": 7}, "gives type as 7, which is no string"),
+        ({"name": "data", "sourceAspectName": []}, "gives sourceAspectName as [], which is no string"),
+        ({"name": "data", "selectorList": []}, "gives selectorList as [], which is no object"),
+        ({"name": "env", "stringDictValue": {"key": "A", "value": "B"}}, f"gives stringDictValue as {{\"key\": \"A\", "
+         f"\"value\": \"B\"}}, which is no {LIST}"),
+        ({"name": "env", "stringDictValue": [{"key": "A"}]}, f"which is no {LIST}"),
+        ({"name": "env", "stringDictValue": [{"key": 1, "value": "B"}]}, f"which is no {LIST}"),
+        ({"name": "env", "stringDictValue": [{"key": "A", "value": 2}]}, f"which is no {LIST}"),
+        ({"name": "env", "stringDictValue": ["A=B"]}, f"which is no {LIST}"),
+        ({"name": "x_defs", "labelKeyedStringDictValue": [{"value": "c"}]}, f"labelKeyedStringDictValue as "
+         f"[{{\"value\": \"c\"}}], which is no {LIST}"),
+    )
+    GOOD = (
+        {"name": "tags", "type": "STRING_LIST", "stringListValue": ["manual"], "explicitlySpecified": True,
+         "nodep": False},
+        {"name": "shard_count", "type": "INTEGER", "intValue": 0},
+        {"name": "local", "type": "BOOLEAN", "booleanValue": False, "intValue": 0, "stringValue": "false"},
+        {"name": "env", "type": "STRING_DICT", "stringDictValue": [{"key": "A", "value": ""}]},
+        {"name": "x_defs", "type": "LABEL_KEYED_STRING_DICT", "labelKeyedStringDictValue": [{"key": "//a:b", "value": "c"}]},
+        {"name": "data", "type": "SELECTOR_LIST", "selectorList": {"type": "LABEL_LIST", "elements": []}},
+        {"name": "size", "type": "STRING", "stringValue": "small", "sourceAspectName": "x"},
+    )
+
+    @staticmethod
+    def attributed(*attributes):
+        return json.dumps({"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "sh_test", "attribute": attributes}})
 
     def test_a_record_of_another_shape_is_refused_as_a_value_error(self):
         RuleGraph([rule("//a:a_test"), '{"type": "SOURCE_FILE", "sourceFile": {}}'])
@@ -210,25 +324,64 @@ class RuleGraphShapeTest(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, "which is no record of a query's answer"):
                 RuleGraph([rule("//a:a_test"), line])
 
+    def test_each_attribute_payload_that_a_reader_reads_is_of_its_type(self):
+        graph = RuleGraph([rule("//a:a_test"), self.attributed(*self.GOOD)])
+        self.assertEqual(graph.values("//a:a", "tags"), ("manual",))
+        for attribute, reason in self.PAYLOADS:
+            with self.subTest(attribute=attribute), self.assertRaises(ValueError) as refused:
+                RuleGraph([rule("//a:a_test"), self.attributed(*self.GOOD, attribute)])
+            self.assertIn("which is no record of a query's answer: ", str(refused.exception))
+            self.assertIn(reason, str(refused.exception))
+
     def test_the_inventory_prints_unknown_for_a_saved_graph_that_it_cannot_read(self):
-        """bazel/test-inventory.sh run on a saved graph of one record, []: no traceback, an UNKNOWN, exit 1."""
-        here = Path(ratchet_moves.__file__).resolve().parent
+        """bazel/test-inventory.sh run on a saved graph of one record, [], and on one whose tags are 7: no traceback,
+        an UNKNOWN, exit 1. The files are read through the test's own runfiles, so one missing from its data fails."""
+        here = Path(ratchet_moves.__file__).parent
         files = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
                  "casecap/bun_timeouts.py", "casecap/go_census.py", "casecap/graph.py", "casecap/stale.py",
                  "go/go_build_tags.py", "go/go_name_lists.py")
-        with tempfile.TemporaryDirectory() as top:
-            for name in files:
-                (Path(top) / "bazel" / name).parent.mkdir(parents=True, exist_ok=True)
-                (Path(top) / "bazel" / name).write_bytes((here / name).read_bytes())
-            rules = Path(top).resolve() / "bad.rules"
-            rules.write_text("[]\n")
-            git("-C", top, "init", "-q")
-            shown = subprocess.run(["bash", "bazel/test-inventory.sh", "--rules", str(rules)], cwd=top,
-                                   capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(shown.returncode, 1, shown.stdout + shown.stderr)
-        self.assertNotIn("Traceback", shown.stdout + shown.stderr)
-        self.assertIn(f"::error::the rule graph {rules} is UNKNOWN", shown.stderr)
-        self.assertIn("which is no record of a query's answer: it is no object", shown.stderr)
+        sevens = json.dumps({"type": "RULE", "rule": {"name": "//a:a_test", "ruleClass": "sh_test", "attribute": [
+            {"name": "tags", "stringListValue": 7}]}})
+        for name, text, reason in (
+                ("a record that is no object", "[]", "it is no object"),
+                ("tags of 7", sevens, "its attribute tags gives stringListValue as 7, which is no list of strings")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as top:
+                for each in files:
+                    (Path(top) / "bazel" / each).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(top) / "bazel" / each).write_bytes((here / each).read_bytes())
+                rules = Path(top).resolve() / "bad.rules"
+                rules.write_text(f"{rule('//a:b_test')}\n{text}\n")
+                git("-C", top, "init", "-q")
+                shown = subprocess.run(["bash", "bazel/test-inventory.sh", "--rules", str(rules)], cwd=top,
+                                       capture_output=True, text=True, check=False, timeout=60)
+                self.assertEqual(shown.returncode, 1, shown.stdout + shown.stderr)
+                self.assertNotIn("Traceback", shown.stdout + shown.stderr)
+                self.assertIn(f"::error::the rule graph {rules} is UNKNOWN", shown.stderr)
+                self.assertIn(f"which is no record of a query's answer: {reason}", shown.stderr)
+
+
+class TreeEntryTest(unittest.TestCase):
+    def test_a_commit_holds_a_file_a_link_a_directory_or_nothing_at_a_path_read_literally(self):
+        """git reads a path that starts with : as pathspec magic: :x as x, and :/pkg/a.txt as pkg/a.txt. tree_entry
+        reads each path as the name of one entry."""
+        with tempfile.TemporaryDirectory() as top, contextlib.chdir(top):
+            git("init", "-q")
+            Path("pkg").mkdir()
+            Path("x").mkdir()
+            Path("pkg/README.md").write_text("x\n")
+            Path("pkg/a.txt").write_text("x\n")
+            Path("pkg/link").symlink_to("README.md")
+            Path(":x").write_text("x\n")
+            Path("x/y").write_text("x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "fixture")
+            commit = git("rev-parse", "HEAD")
+            for path, entry in (("pkg/README.md", "blob"), ("pkg/link", "blob"), ("pkg", "tree"), ("pkg/missing", None),
+                                ("pkg/[ab].txt", None), ("pkg/*.txt", None), (":x", "blob"), (":/pkg/a.txt", None)):
+                with self.subTest(path=path):
+                    self.assertEqual(ratchet_moves.tree_entry(commit, path), entry)
+            with self.assertRaisesRegex(ValueError, f"git ls-tree cannot read the tree of {'f' * 40}: "):
+                ratchet_moves.tree_entry("f" * 40, "pkg")
 
 
 class ReportTest(unittest.TestCase):

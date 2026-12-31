@@ -85,7 +85,7 @@ class Splits:
     rows: set = field(default_factory=set)
 
 
-def check_splits(moves, base_tests, head_rules, base_graph, ledger):
+def check_splits(moves, base_tests, head_rules, base_graph, ledger, base_holds=None):
     """Let several new rows of a ledger name one source as moved from, a split, where the change removes the source.
 
     moves maps the target of each new row to the label that it names. A label that two or more rows name, and that
@@ -93,9 +93,12 @@ def check_splits(moves, base_tests, head_rules, base_graph, ledger):
     base is a rule of the head (head_rules): an alias that the head keeps still runs the source under a label of the
     change base, so the source is not gone. An alias of a label is an alias rule of base_graph whose actual is that
     label or an alias of it; a query prints an alias's actual among its inputs, each branch of a select() of it, so
-    an alias that may name the source counts. Where the check cannot read the aliases of the change base, each split
-    is UNKNOWN and refused. A label that one row names, or that is no test of the change base, the ledger's own rules
-    judge. The check reads no case: which cases each new target runs is split_report's, for the pull request."""
+    an alias that may name the source counts. base_holds(path) says whether the change base's tree holds a file at
+    path, for an input that names no rule (aliases). The graph holds the main repository's rules alone, so an alias
+    of another repository that names the source is not seen. Where the check cannot read the aliases of the change
+    base, each split is UNKNOWN and refused. A label that one row names, or that is no test of the change base, the
+    ledger's own rules judge. The check reads no case: which cases each new target runs is split_report's, for the
+    pull request."""
     found, named = Splits(), defaultdict(set)
     for target, source in moves.items():
         named[source].add(target)
@@ -103,7 +106,7 @@ def check_splits(moves, base_tests, head_rules, base_graph, ledger):
     if not splits:
         return found
     try:
-        held, error = aliases(base_graph), None
+        held, error = aliases(base_graph, base_holds), None
     except ValueError as reason:
         held, error = {}, str(reason)
     head_rules = set(head_rules)
@@ -124,10 +127,24 @@ def check_splits(moves, base_tests, head_rules, base_graph, ledger):
     return found
 
 
-def aliases(graph):
-    """{label: the labels that its actual may name} of each alias rule of graph. ValueError where there is no graph,
-    or where an alias's inputs are no list of labels that names its actual: an alias always names one, so an empty
-    list (or none, which a graph reads as empty) is one that the check cannot read."""
+DEFAULT_CONDITION = '//conditions:default'
+
+
+def aliases(graph, holds=None):
+    """{label: the labels that its actual may name} of each alias rule of graph, from the inputs that a query prints
+    for it: its actual, each branch of a select() of it, and the select()'s keys. An input of another repository, a
+    file that the change base holds (holds(path)), or DEFAULT_CONDITION, the key of a select()'s default branch, is no
+    test, so it is left out: no split's source is one. The graph holds only the main repository's rules, so an alias of
+    another repository that names a test of this one back is not seen. A key of the main repository is a rule of the
+    graph, as an actual may be.
+
+    ValueError where there is no graph, where an alias gives no list of inputs (an alias always names one actual, so
+    an empty list, or none, which a graph reads as empty, is one that the check cannot read), and where an input is
+    no label, or a label of the main repository that is no rule of the graph, no file that one makes, and no file that
+    the change base holds, as a deleted or misspelled target is. Without holds, a label of the main repository that
+    names no rule and no file that a rule makes is such a label."""
+    from bazel_patterns import label_parts, path_of
+
     if graph is None:
         raise ValueError('no rule graph of the change base')
     found = {}
@@ -135,10 +152,24 @@ def aliases(graph):
         if rule.kind != 'alias':
             continue
         inputs = graph.dependencies.get(label)
-        if not isinstance(inputs, list) or not inputs or not all(isinstance(each, str) for each in inputs):
+        if not isinstance(inputs, list) or not inputs:
             raise ValueError(f'the alias {label} gives its inputs as {shown_answer(json.dumps(inputs))}, which is no '
                              'list of labels that names its actual')
-        found[label] = inputs
+        found[label] = []
+        for each in inputs:
+            parts = label_parts(each)
+            if parts is None:
+                raise ValueError(f'the alias {label} names {shown_answer(json.dumps(each))} among its inputs, which is '
+                                 'no label')
+            repository, package, name = parts
+            named = f'//{package}:{name}'
+            if repository or named == DEFAULT_CONDITION:
+                continue
+            if named in graph.dependencies:
+                found[label].append(named)
+            elif holds is None or not holds(path_of(named)):
+                raise ValueError(f'the alias {label} names {named} among its inputs, which is no rule of the graph, no '
+                                 'file that one makes, and no file that the change base holds')
     return found
 
 
@@ -708,6 +739,17 @@ def shown_answer(line):
     return repr(line) if len(line) <= 80 else f'{line[:80]!r}...'
 
 
+def tree_entry(commit, path):
+    """The type of the entry that the tree of commit has at path, as git names it (blob for a file or a symbolic link,
+    tree for a directory), or None where it has none. The path is a literal path from the top of the tree. ValueError
+    where git cannot read the tree."""
+    listed = subprocess.run(['git', '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '--full-tree', '-z', commit,
+                             '--', str(path)], capture_output=True, check=False)
+    if listed.returncode:
+        raise ValueError(f'git ls-tree cannot read the tree of {commit}: {listed.stderr.decode(errors="replace").strip()}')
+    return listed.stdout.split(b' ', 2)[1].decode() if listed.stdout else None
+
+
 def ledger_moves(base, head):
     """Each (target, source) of a row of the ledgers at commit head that names source as moved from, where the ledger
     at commit base holds no such row: a row of bazel/test-size-exceptions.tsv with a from, and a target row of
@@ -723,12 +765,7 @@ def ledger_moves(base, head):
             raise ValueError(f'{commit} is no commit of this repository')
 
     def held(commit, path):
-        listed = subprocess.run(['git', '--no-replace-objects', 'ls-tree', '--full-tree', '-z', commit, '--', str(path)],
-                                capture_output=True, check=False)
-        if listed.returncode:
-            raise ValueError(f'git ls-tree cannot read the tree of {commit}: '
-                             f'{listed.stderr.decode(errors="replace").strip()}')
-        if not listed.stdout:
+        if tree_entry(commit, path) is None:
             return None
         result = subprocess.run(['git', '--no-replace-objects', 'show', f'{commit}:{path}'], capture_output=True,
                                 check=False)

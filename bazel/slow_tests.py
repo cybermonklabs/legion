@@ -46,8 +46,8 @@ reads no case: which cases each new target runs is a report in the pull request'
 (`python3 bazel/ratchet_moves.py report BASE HEAD`), which the reviewer from another model family
 reads. A split's rows count against its source alone: no other removed test frees a limit for them.
 The row of a newly moved target covers its _shard_<n> parts, one for each further slow target that
-the change removes or cuts; a new part of a split row's target only where it runs that target's
-inner test (runs_inner_of), with that target's limit. One
+the change removes or cuts; a new part of a split row's target only where it launches that target's
+Go test binary (launches_binary_of), with that target's limit. One
 target moved from a source may keep that source's shard_count above 1. An added part of a family with
 a whole-target row at the change base needs its own moved allowance. Case limits always name the
 whole family.
@@ -608,16 +608,14 @@ def public_tests(graph):
     return ratchet_public_tests(graph)
 
 
-def runs_inner_of(graph, label, whole):
-    """Whether label and whole hold one inner test in their data: a rule tagged manual and ci-inner, the Go test binary
-    that each _shard_<n> part of a go_test of bazel/go/defs.bzl runs, as the target does."""
-    def inners(name):
-        if name not in graph.rules:
-            return set()
-        return {held for held in graph.values(name, "data")
-                if held in graph.rules and {"manual", "ci-inner"} <= set(graph.values(held, "tags"))}
+def launches_binary_of(graph, label, whole):
+    """Whether label and whole launch one Go test binary: the binary that bazel/go/wrapper.sh runs for each, as the
+    Go macros start it (casecap.go_census.launched_binary). Each _shard_<n> part of a go_test of bazel/go/defs.bzl
+    launches the binary of the target. False where the graph shows no binary that one of them launches."""
+    from casecap.go_census import launched_binary
 
-    return bool(inners(label) & inners(whole))
+    binary = launched_binary(graph, label)
+    return binary is not None and binary == launched_binary(graph, whole)
 
 
 def budgets(graph, caps, problems):
@@ -734,6 +732,14 @@ class Tree:
             return self.git("show", f"{self.commit}:{path}")
         return Path(path).read_text() if Path(path).is_file() else None
 
+    def holds(self, path):
+        """Whether the tree holds a file at path. ValueError where git cannot read the commit's tree."""
+        if self.commit:
+            from ratchet_moves import tree_entry
+
+            return tree_entry(self.commit, path) == "blob"
+        return Path(path).is_file()
+
     def paths(self):
         listing = (self.git("ls-tree", "-r", "--name-only", self.commit, "--", ".github/workflows")
                    if self.commit else self.git("ls-files", "--", ".github/workflows")) or ""
@@ -839,7 +845,7 @@ def check(graph, base_graph, head=None, base=None):
     kept = {(path_of(label), case) for label, case in rows}
     moves = {label: source[0] for (label, case), source in sources.items()
              if case == TARGET and (label, case) not in prohibited and (label, case) not in base_rows}
-    split = check_splits(moves, before.keys(), graph.rules.keys(), base_graph, EXCEPTIONS)
+    split = check_splits(moves, before.keys(), graph.rules.keys(), base_graph, EXCEPTIONS, base.holds)
     problems.extend(split.problems)
     for (label, case), (seconds, note) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -924,12 +930,12 @@ def check(graph, base_graph, head=None, base=None):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if whole != label and whole in split.rows and runs_inner_of(graph, label, whole):
+        if whole != label and whole in split.rows and launches_binary_of(graph, label, whole):
             if now.get(whole) != now[label]:
                 size, timeout, limit = now[label]
                 problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s), a _shard_<n> "
-                                f"part of {whole} that runs its inner test, whose row names the source of a split: it "
-                                "keeps that target's limit, or needs a row of its own")
+                                f"part of {whole} that launches its Go test binary, whose row names the source of a "
+                                "split: it keeps that target's limit, or needs a row of its own")
             continue
         if whole in added and whole not in split.rows and now.get(whole) == now[label] and freed > 0:
             freed -= 1

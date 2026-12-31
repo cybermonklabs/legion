@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import tempfile
+import subprocess
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -779,11 +780,17 @@ class CaseTimes(unittest.TestCase):
                 self.assertIn("no whole number of milliseconds", output.getvalue())
 
 
-def rule(label, size=None, timeout=None, shards=None, tags=(), kind="sh_test", data=()):
+def rule(label, size=None, timeout=None, shards=None, tags=(), kind="sh_test", data=(), srcs=(), args=(), env=None,
+         links=None):
+    """links: each label attribute of the rule, such as a service test's test, by name."""
     attrs = [{"name": name, "stringValue": value} for name, value in (("size", size), ("timeout", timeout)) if value]
     attrs.append({"name": "tags", "stringListValue": list(tags)})
-    if data:
-        attrs.append({"name": "data", "stringListValue": list(data)})
+    for name, held in (("data", data), ("srcs", srcs), ("args", args)):
+        if held:
+            attrs.append({"name": name, "stringListValue": list(held)})
+    if env:
+        attrs.append({"name": "env", "stringDictValue": [{"key": key, "value": value} for key, value in env.items()]})
+    attrs.extend({"name": name, "stringValue": value} for name, value in (links or {}).items())
     if shards is not None:
         attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attrs}})
@@ -842,6 +849,9 @@ class Files:
     def read(self, path):
         return self.files.get(path)
 
+    def holds(self, path):
+        return path in self.files
+
     def paths(self):
         return [path for path in self.files if path == ".bazelrc" or path.startswith(".github/workflows/")]
 
@@ -852,8 +862,36 @@ FAMILY_PARTS = (FAMILY, FAMILY + "_shard_2", FAMILY + "_shard_3")
 READS, WRITES, DEFAULT_BUDGET = "//reads:reads_test", "//writes:writes_test", "//small:small_test"
 SPLIT_ROWS = LISTED + f"{READS}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n{WRITES}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n"
 READS_INNER = READS + "_inner"
-READS_PARTS = [rule(READS, data=[READS_INNER]), rule(READS + "_shard_2", data=[READS_INNER]),
-               rule(READS_INNER, tags=("manual", "ci-inner"))]
+OTHER_INNER = "//reads:other_inner"
+WRAPPER = "//bazel/go:wrapper.sh"
+
+
+def go_part(label, inner, index, shards=2, *, shape="plain", size=None, timeout=None, data=None, inner_word=None):
+    """The rules of label as the go_test macro of bazel/go/defs.bzl declares the public test of shard index of
+    shards of its Go test binary inner, in a shape in which bazel/go/test_pipeline.bzl starts the wrapper: plain,
+    under deadline.sh, under with-tools.sh, or a timed service test with its service and runner. data replaces
+    what the test holds, and inner_word the word that names inner."""
+    words = ["--shard", str(index), str(shards), inner_word or f"$(rootpath :{inner.partition(':')[2]})", "-test.v"]
+    held = [inner] if data is None else list(data)
+    if shape == "plain":
+        return [rule(label, size, timeout, srcs=[WRAPPER], args=words, data=held)]
+    if shape == "deadline":
+        return [rule(label, size, timeout, srcs=["//bazel/sh:deadline.sh"], args=["600", f"$(rootpath {WRAPPER})", *words],
+                     data=[*held, WRAPPER])]
+    if shape == "tools":
+        return [rule(label, size, timeout, srcs=["//bazel/tools:with-tools.sh"], args=words, data=[*held, WRAPPER],
+                     env={"LEGION_WRAPPED_TEST": f"$(rlocationpath {WRAPPER})"})]
+    service, run = f"{label}_service", f"{label}_run"
+    return [rule(label, size, timeout, kind="timed_service_test", args=["600", f"$(rootpath :{service.partition(':')[2]})",
+                                                                       *words], links={"service": service}),
+            rule(service, kind="service_test_binary", tags=("ci-service-inner",), args=words, data=held,
+                 links={"test": run}),
+            rule(run, kind="sh_binary", tags=("ci-service-inner",), srcs=["//bazel/go:service-test-run.sh"],
+                 data=[*held, WRAPPER], env={"SERVICE_TEST_INNER": f"$(rlocationpath {WRAPPER})"})]
+
+
+READS_PARTS = [*go_part(READS, READS_INNER, 0), *go_part(READS + "_shard_2", READS_INNER, 1),
+               rule(READS_INNER, kind="go_test_binary", tags=("ci-inner",))]
 
 
 class Limits(unittest.TestCase):
@@ -1037,13 +1075,14 @@ class Limits(unittest.TestCase):
                 head = [rule("//pkg:new_test", shards=counts[0]), rule("//pkg:second_test", shards=counts[1])]
                 self.assertEqual(self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows}), expected)
 
-    def split(self, *, head=(), rows=SPLIT_ROWS, base=()):
+    def split(self, *, head=(), rows=SPLIT_ROWS, base=(), base_files=None):
         """One family of three targets above 60 s: two stay, and the third moves to two new rows, a part of one of
         them and a new target on the default budget, unless the case changes it. base adds rules to the change
-        base."""
+        base, and base_files files to its tree."""
         head = head or [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS, rule(WRITES), rule(DEFAULT_BUDGET, "small")]
         rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
-        return self.check(head, [*(rule(label) for label in FAMILY_PARTS), *base], {**rc, ROWS_FILE: rows}, rc)
+        return self.check(head, [*(rule(label) for label in FAMILY_PARTS), *base], {**rc, ROWS_FILE: rows},
+                          {**rc, **(base_files or {})})
 
     def test_a_removed_target_may_move_to_several_rows(self):
         self.assertEqual(self.split(), [])
@@ -1070,6 +1109,16 @@ class Limits(unittest.TestCase):
                                     for problem in problems), problems)
         with self.subTest(name="an alias of it that the change removes"):
             self.assertEqual(self.split(base=(alias_rule(alias, FAMILY_PARTS[2]),)), [])
+        readme = [*rest, rule("//pkg:readme", kind="alias")]
+        with self.subTest(name="an alias of a file that the change base holds, kept"):
+            self.assertEqual(self.split(head=readme, base=(alias_rule("//pkg:readme", "//pkg:README.md"),),
+                                        base_files={"pkg/README.md": "x\n"}), [])
+        with self.subTest(name="an alias of a file that the change base does not hold, kept"):
+            self.assertEqual(self.split(head=readme, base=(alias_rule("//pkg:readme", "//pkg:README.md"),))[0],
+                             f"bazel/slow-tests.tsv: {FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is UNKNOWN as "
+                             "the source of a split, so the split is refused: the aliases of the change base cannot be "
+                             "read: the alias //pkg:readme names //pkg:README.md among its inputs, which is no rule of the "
+                             "graph, no file that one makes, and no file that the change base holds")
 
     def test_a_split_row_above_its_sources_limit_fails(self):
         head = [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS, rule(WRITES, "medium", "long"),
@@ -1081,28 +1130,79 @@ class Limits(unittest.TestCase):
     def test_a_shard_of_a_split_target_keeps_that_targets_limit_and_never_the_freed_pool(self):
         donors = [rule(f"//other:donor_{index}_test") for index in range(3)]
         head = [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS[::2], rule(WRITES), rule(DEFAULT_BUDGET, "small"),
-                rule(READS + "_shard_2", "medium", "long", data=[READS_INNER])]
+                *go_part(READS + "_shard_2", READS_INNER, 1, size="medium", timeout="long")]
         self.assertEqual(self.split(head=head, base=donors), [
-            f"{READS}_shard_2: a new test above 60 s (medium, long, 910 s), a _shard_<n> part of {READS} that runs its "
-            "inner test, whose row names the source of a split: it keeps that target's limit, or needs a row of its own",
+            f"{READS}_shard_2: a new test above 60 s (medium, long, 910 s), a _shard_<n> part of {READS} that launches "
+            "its Go test binary, whose row names the source of a split: it keeps that target's limit, or needs a row of "
+            "its own",
         ])
         self.assertEqual(self.split(base=donors), [])
 
     def test_a_rowless_test_named_as_a_part_of_a_split_target_needs_a_row_of_its_own(self):
-        """One removed donor funds two rows. New 310 s tests named as their _shard_<n> parts that run no inner test of
-        theirs are refused as main refuses any new test above 60 s, though another removed test frees a limit; the
-        part that runs the target's inner test shares its row. A rule of the target's data that is no inner test (a
-        filegroup both hold) links no part."""
-        strangers = [READS + "_shard_3", READS + "_shard_4", WRITES + "_shard_2"]
-        fixtures = "//reads:fixtures"
-        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS, data=[READS_INNER, fixtures]), *READS_PARTS[1:],
-                rule(fixtures, kind="filegroup"), rule(WRITES), rule(DEFAULT_BUDGET, "small"),
-                rule(strangers[0], data=[fixtures]), *(rule(label) for label in strangers[1:])]
-        self.assertEqual(self.split(head=head, base=[rule("//other:spare_test")]), [
+        """One removed donor funds two rows, and another removed test frees a limit. New 310 s tests named as
+        _shard_<n> parts of a split row's target that launch no Go test binary of that target are refused as main
+        refuses any new test above 60 s: one that holds a filegroup tagged as an inner test, as the target does; one
+        that holds the target's binary and launches another; one whose wrapper's inner is no Go test binary, though a
+        later word names the target's; one whose args Bazel cannot tokenize; one whose program is no wrapper, though
+        its first word names the target's binary; and one of the other row's target, which launches through the
+        wrapper, as that target does, a program that is no Go test binary. A part that launches the target's binary,
+        which carries ci-inner alone, the tag that the Go macro gives it, shares the target's row."""
+        fixtures, runner = "//reads:fixtures", "//writes:runner"
+        strangers = {
+            READS + "_shard_3": [rule(READS + "_shard_3", srcs=["//reads:run.sh"], data=[fixtures])],
+            READS + "_shard_4": go_part(READS + "_shard_4", OTHER_INNER, 1, data=[READS_INNER, OTHER_INNER]),
+            READS + "_shard_5": [rule(READS + "_shard_5", srcs=[WRAPPER], args=["$(rootpath :run.sh)",
+                                                                                "$(rootpath :reads_test_inner)"],
+                                      data=[READS_INNER, "//reads:run.sh"])],
+            READS + "_shard_6": [rule(READS + "_shard_6", srcs=[WRAPPER], args=["'", "$(rootpath :reads_test_inner)"],
+                                      data=[READS_INNER])],
+            READS + "_shard_7": [rule(READS + "_shard_7", srcs=["//reads:run.sh"], args=["$(rootpath :reads_test_inner)"],
+                                      data=[READS_INNER])],
+            WRITES + "_shard_2": go_part(WRITES + "_shard_2", runner, 1, inner_word="$(rootpath :runner)"),
+        }
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), *go_part(READS, READS_INNER, 0, data=[READS_INNER, fixtures]),
+                *READS_PARTS[1:], rule(fixtures, kind="filegroup", tags=("manual", "ci-inner")),
+                rule(OTHER_INNER, kind="go_test_binary", tags=("ci-inner",)), rule(runner, kind="sh_binary"),
+                *go_part(WRITES, runner, 0, inner_word="$(rootpath :runner)"), rule(DEFAULT_BUDGET, "small")]
+        spare = [rule("//other:spare_test")]
+        self.assertEqual(self.split(head=[*head, *(each for rules in strangers.values() for each in rules)], base=spare), [
             f"{label}: a new test above 60 s (medium, moderate, 310 s): make it size = \"small\" with timeout "
             f"\"short\", or move a test's limit in {slow_tests.EXCEPTIONS}" for label in sorted(strangers)])
-        self.assertEqual(self.split(head=[*head[:-3], rule(strangers[0], data=[READS_INNER])],
-                                    base=[rule("//other:spare_test")]), [])
+        self.assertEqual(self.split(head=[*head, *go_part(READS + "_shard_3", READS_INNER, 2, 3)], base=spare), [])
+
+    def test_a_part_shares_its_targets_row_in_each_shape_that_the_go_macros_start_the_wrapper_in(self):
+        """deadline.sh, with-tools.sh, and a timed service test's launcher and runner pass the wrapper its words: in
+        each shape a part that launches the target's binary shares its row, and one that launches another binary
+        while it holds the target's is refused."""
+        refused = (f"{READS}_shard_3: a new test above 60 s (medium, moderate, 310 s): make it size = \"small\" with "
+                   f"timeout \"short\", or move a test's limit in {slow_tests.EXCEPTIONS}")
+        for shape in ("plain", "deadline", "tools", "timed"):
+            for launched, expected in ((READS_INNER, []), (OTHER_INNER, [refused])):
+                with self.subTest(shape=shape, launched=launched):
+                    head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(WRITES), rule(DEFAULT_BUDGET, "small"),
+                            rule(READS_INNER, kind="go_test_binary", tags=("ci-inner",)),
+                            rule(OTHER_INNER, kind="go_test_binary", tags=("ci-inner",)),
+                            *go_part(READS, READS_INNER, 0, 3, shape=shape),
+                            *go_part(READS + "_shard_2", READS_INNER, 1, 3, shape=shape),
+                            *go_part(READS + "_shard_3", launched, 2, 3, shape=shape, data=sorted({READS_INNER, launched}))]
+                    self.assertEqual(self.split(head=head, base=[rule("//other:spare_test")]), expected)
+
+    def test_a_tree_holds_a_file_where_its_commit_or_the_working_tree_has_one(self):
+        with tempfile.TemporaryDirectory() as top, contextlib.chdir(top):
+            for args in (("init", "-q"), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                          "commit", "-q", "--allow-empty", "-m", "base")):
+                subprocess.run(["git", *args], check=True, capture_output=True)
+            Path("pkg").mkdir()
+            Path("pkg/README.md").write_text("x\n")
+            subprocess.run(["git", "add", "-A"], check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q",
+                            "-m", "file"], check=True)
+            Path("pkg/new.md").write_text("x\n")
+            tree = slow_tests.Tree(subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True,
+                                                  text=True).stdout.strip())
+            self.assertEqual([tree.holds(path) for path in ("pkg/README.md", "pkg", "pkg/new.md")], [True, False, False])
+            self.assertEqual([slow_tests.Tree().holds(path) for path in ("pkg/README.md", "pkg", "pkg/new.md")],
+                             [True, False, True])
 
     def test_a_split_frees_no_limit_for_another_new_test(self):
         """A split's source counts against its rows alone: a part of another new row's target takes the limit of a

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import check_splits, consume_move, joined
+from ratchet_moves import check_splits, consume_move, joined, tree_entry
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -1004,7 +1004,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 for label, row in head.items()
                 if label not in before and row.moved_from and not native_refill_row_problem(label, row.moved_from)
             }
-            splits = check_splits(moves, earlier.budgets.keys(), graph.rules.keys(), previous_graph, str(EXCEPTIONS))
+            splits = check_splits(moves, earlier.budgets.keys(), graph.rules.keys(), previous_graph, str(EXCEPTIONS),
+                                  lambda path: tree_entry(base, path) == "blob")
             moved_from = compare(head, budgets, before, caps, relative, earlier.budgets, splits.sources)
             relative.extend(splits.problems)
             summary = (

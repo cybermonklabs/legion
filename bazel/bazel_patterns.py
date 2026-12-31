@@ -1,11 +1,12 @@
 """Native Bazel graph queries and the readers of their answers.
 
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
-ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
-tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
-test's args, named_test_args reads the one test a wrapper's `--test` names, Graph reads target
-patterns against labels already queried, values reads a rule's attribute as RuleGraph's query prints
-it, and RuleGraph reads what reaches what in the main repository from one query of every rule.
+ordered target patterns as one query, path_of reads a source label as a file's path, label_parts
+reads a whole label, bazel_args tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value
+reads a scalar flag of a test's args, named_test_args reads the one test a wrapper's `--test` names,
+Graph reads target patterns against labels already queried, values reads a rule's attribute as
+RuleGraph's query prints it, and RuleGraph reads what reaches what in the main repository from one
+query of every rule.
 """
 
 import json
@@ -86,6 +87,24 @@ def path_of(label):
         return None
     package, _, name = label[2:].partition(":")
     return f"{package}/{name}" if package else name
+
+
+LABEL = re.compile(r"(?:@@?([A-Za-z0-9_.~+-]*))?//([^:\s]*):([^:\s]+)")
+
+
+def label_parts(label):
+    """(repository, package, name) of a whole label as a query prints one: //package:name, or with @repository or
+    @@repository before it; "" is the main repository's, which @// and @@// name too. None for anything else: no
+    string, a blank, a relative label, a label with no name, or a package or name with an empty, `.` or `..` part,
+    which Bazel refuses."""
+    match = LABEL.fullmatch(label) if isinstance(label, str) else None
+    if match is None:
+        return None
+    repository, package, name = match.groups()
+    if (package and any(part in ("", ".", "..") for part in package.split("/"))) or any(
+            part in ("", ".", "..") for part in name.split("/")):
+        return None
+    return repository or "", package, name
 
 
 MANIFEST_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "scripts")
@@ -290,10 +309,39 @@ def built_gotags(gotags):
 Rule = namedtuple("Rule", "kind attrs line")
 
 
+def strings(value):
+    return isinstance(value, list) and all(isinstance(each, str) for each in value)
+
+
+def entries(value):
+    return isinstance(value, list) and all(
+        isinstance(entry, dict) and isinstance(entry.get("key"), str) and isinstance(entry.get("value"), str)
+        for entry in value)
+
+
+# Each key of an attribute that a reader of RuleGraph reads, what it holds and how to tell: bazel_patterns.values,
+# size_ratchet (given, shard_count, the native refill's shape), slow_tests, casecap (env_of, bun_timeouts.runner_env,
+# stale), go_name_lists, tools/inventory/plan.py, and the jq of bazel/test-inventory.sh. An integer is no bool.
+PAYLOADS = {
+    "stringValue": ("string", lambda value: isinstance(value, str)),
+    "stringListValue": ("list of strings", strings),
+    "stringDictValue": ("list of entries that each hold a string key and a string value", entries),
+    "labelKeyedStringDictValue": ("list of entries that each hold a string key and a string value", entries),
+    "intValue": ("integer", lambda value: type(value) is int),
+    "booleanValue": ("boolean", lambda value: type(value) is bool),
+    "explicitlySpecified": ("boolean", lambda value: type(value) is bool),
+    "nodep": ("boolean", lambda value: type(value) is bool),
+    "type": ("string", lambda value: isinstance(value, str)),
+    "sourceAspectName": ("string", lambda value: isinstance(value, str)),
+    "selectorList": ("object", lambda value: isinstance(value, dict)),
+}
+
+
 def record_problem(record):
     """Why record is no record of a query's answer that RuleGraph reads, or None: an object, whose rule, where its type
-    is RULE, is an object with a name and a ruleClass that are strings, a list of attributes that each have a name,
-    and lists of labels as its ruleInput and ruleOutput, where it has them."""
+    is RULE, is an object with a name and a ruleClass that are strings, a list of attributes that each have a name and
+    hold each key of PAYLOADS that they have as PAYLOADS says, and lists of labels as its ruleInput and ruleOutput,
+    where it has them."""
     if not isinstance(record, dict):
         return "it is no object"
     if record.get("type") != "RULE":
@@ -305,9 +353,15 @@ def record_problem(record):
     if not isinstance(attributes, list) or not all(isinstance(each, dict) and isinstance(each.get("name"), str)
                                                    for each in attributes):
         return "its attribute is no list of attributes that each have a name"
+    for attribute in attributes:
+        for key, (what, holds) in PAYLOADS.items():
+            if key in attribute and not holds(attribute[key]):
+                shown = json.dumps(attribute[key])
+                shown = shown if len(shown) <= 40 else f"{shown[:40]}..."
+                return f"its attribute {attribute['name']} gives {key} as {shown}, which is no {what}"
     for key in ("ruleInput", "ruleOutput"):
         held = rule.get(key, [])
-        if not isinstance(held, list) or not all(isinstance(label, str) for label in held):
+        if not strings(held):
             return f"its {key} is no list of labels"
     return None
 
