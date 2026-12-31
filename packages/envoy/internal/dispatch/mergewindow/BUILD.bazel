@@ -109,6 +109,7 @@ go_test(
         "ready_reviews_test.go",
         "ready_test.go",
         "rules_events_test.go",
+        "rules_replicas_test.go",
         "shared_head_own_facts_test.go",
         "shared_head_publication_test.go",
         "stack_lending_events_test.go",

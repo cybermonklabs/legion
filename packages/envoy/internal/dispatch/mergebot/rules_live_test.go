@@ -289,3 +289,39 @@ func TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement(t *testing.T) {
 		t.Fatalf("holding the current judgement the bot started %+v, want one staging of four: logs=%s", all, r.logs.String())
 	}
 }
+
+// A ruleset delivery after the window's judgment drops the rules each pull request's GitHub facts
+// were read under (the merge window's readiness wake). The bot starts no staging while a member's
+// stored facts hold no rules: the judgment it holds read them under rules that may have changed.
+// Once the facts are read again, it starts the group.
+//
+// Fails where the store starts a staging of a member whose rules a ruleset wake dropped.
+func TestMergeBotStartsNoStagingOfAMemberWhoseRulesAWakeDropped(t *testing.T) {
+	r := newStagingRig(t)
+	r.readiness.Snapshot.Rules = rulesAt("v1")
+	r.b.Rules = &liveRules{rules: rulesAt("v1")}
+	for _, p := range r.readiness.Snapshot.PullRequests {
+		if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+			values ($1,$2,$3,$4) on conflict (repo,number) do update set head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,
+			stagingRepo, p.Number, p.Head, p.GitHubReadiness); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{rules}', 'null')
+		where repo = $1 and number = 2`, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("with #2's rules dropped by a ruleset wake the bot started %+v: logs=%s", all, r.logs.String())
+	}
+	i := slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })
+	if _, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness = $2 where repo = $1 and number = 2`,
+		stagingRepo, r.readiness.Snapshot.PullRequests[i].GitHubReadiness); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if all := r.all(t); len(all) != 1 || len(all[0].Members) != 4 {
+		t.Fatalf("with #2's facts read again the bot started %+v, want one staging of four: logs=%s", all, r.logs.String())
+	}
+}

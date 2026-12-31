@@ -395,6 +395,35 @@ func TestARulesetWakeMarksEveryTaskPullRequestOfItsRepositoryUnknown(t *testing.
 	}
 }
 
+// A ruleset change can change GitHub's review decision too: the rule that required a review may be
+// gone. So the wake drops the review decision with the rules, and a task whose pull request GitHub
+// held for a review reads UNKNOWN, not NO, until a readiness read under the rules GitHub applies
+// now.
+//
+// Fails where the wake keeps a review decision of REVIEW_REQUIRED or CHANGES_REQUESTED, so the task
+// reads NO under rules that may no longer require the review.
+func TestARulesetWakeTurnsATaskHeldForAReviewUnknown(t *testing.T) {
+	t.Parallel()
+	for _, decision := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		t.Run(decision, func(t *testing.T) {
+			t.Parallel()
+			r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"}})
+			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+				set github_readiness = jsonb_set(github_readiness, '{review}', to_jsonb($2::text))
+				where repo = $1 and number = 7`, taskReadinessPushRepo, decision); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "NO" {
+				t.Fatalf("setup: with GitHub's review decision %s the task's readiness = %s, want NO", decision, got)
+			}
+			deliverRulesetWake(t, r)
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "UNKNOWN" {
+				t.Fatalf("after the ruleset change the task held for a review (%s) reads %s, want UNKNOWN", decision, got)
+			}
+		})
+	}
+}
+
 const taskReadinessPushRepo, taskReadinessPushIssue = "acme/widgets", "LINK-1"
 
 type taskReadinessPushPull struct {

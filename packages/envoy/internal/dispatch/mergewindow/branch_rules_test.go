@@ -23,15 +23,16 @@ func liveMainRules() mergewindow.GitHubReadinessRules {
 // kept answer the rules read with them. Rules of the same Version are the same rules. Rules of
 // another Version are other rules even where what they require of checks and reviews compares
 // equal: the Version counts each rule's parameters, such as the team a review rule requires, which
-// that comparison cannot see. Facts read with no Version are compared by what their rules require
-// (here a change of the merge methods alone is no change). A stack layer's rules come from its
-// trunk, rules of another branch are not compared, no observation changes, and the snapshot the
-// caller holds does not change.
+// that comparison cannot see. So facts read with no Version (by a release before the rules had
+// one) are other rules too, where what they require of checks and reviews is what the rules read
+// now require: that comparison cannot see a swap of the reviewer team either. A stack layer's rules
+// come from its trunk, rules of another branch are not compared, no observation changes, and the
+// snapshot the caller holds does not change.
 //
 // Fails where the window admits a pull request by facts read under other rules (an approval under
-// a rule of one approval taken for two, or under a rule of another reviewer team), where a stack
-// layer escapes the check, where the read marks a pull request read under the same rules or another
-// branch's rules, or where it changes an observation.
+// a rule of one approval taken for two, or under a rule of another reviewer team, with or without
+// a Version), where a stack layer escapes the check, where the read marks a pull request read under
+// the same rules or another branch's rules, or where it changes an observation.
 func TestAPullRequestReadUnderOtherRulesOfItsBranchIsUnread(t *testing.T) {
 	t.Parallel()
 	live := liveMainRules()
@@ -52,7 +53,7 @@ func TestAPullRequestReadUnderOtherRulesOfItsBranchIsUnread(t *testing.T) {
 	})
 	unversioned := pull(5, issueAt("ACME", 5), func(p *mergewindow.PullRequest) {
 		read := live
-		read.Checks.MergeMethods, read.Checks.Version = []string{"merge"}, ""
+		read.Checks.Version = ""
 		p.GitHubReadiness.Rules = &read
 	})
 	current := pull(6, issueAt("ACME", 6), func(p *mergewindow.PullRequest) {
@@ -68,7 +69,7 @@ func TestAPullRequestReadUnderOtherRulesOfItsBranchIsUnread(t *testing.T) {
 		if p.GitHubReadiness != s.PullRequests[i].GitHubReadiness {
 			t.Fatalf("the read replaced #%d's observation", p.Number)
 		}
-		stale := p.Number == 1 || p.Number == 2 || p.Number == 4
+		stale := p.Number == 1 || p.Number == 2 || p.Number == 4 || p.Number == 5
 		if slices.Contains(p.Unread, mergewindow.UnreadReviewRules) != stale {
 			t.Fatalf("#%d's unread facts are %v; want its rules unread: %t", p.Number, p.Unread, stale)
 		}
@@ -80,15 +81,13 @@ func TestAPullRequestReadUnderOtherRulesOfItsBranchIsUnread(t *testing.T) {
 		t.Fatalf("the read changed #1's observation: %+v", o)
 	}
 	heads := mergewindow.Evaluate(got, answer(got)).Heads
-	for _, n := range []int{1, 4} {
+	for _, n := range []int{1, 4, 5} {
 		if _, v := verdictOf(t, heads, n); v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fmt.Sprintf("the effective rules for #%d", n)) {
 			t.Fatalf("#%d's verdict is %+v, want Not judged for its effective rules", n, v)
 		}
 	}
-	for _, n := range []int{5, 6} {
-		if _, v := verdictOf(t, heads, n); slices.Contains(v.Unread, fmt.Sprintf("the effective rules for #%d", n)) {
-			t.Fatalf("#%d's verdict is %+v, want its effective rules read", n, v)
-		}
+	if _, v := verdictOf(t, heads, 6); slices.Contains(v.Unread, "the effective rules for #6") {
+		t.Fatalf("#6's verdict is %+v, want its effective rules read", v)
 	}
 	if p := s.PullRequests[0]; slices.Contains(p.Unread, mergewindow.UnreadReviewRules) || p.UnreadCauses != nil {
 		t.Fatalf("the read changed the caller's snapshot: unread %v, causes %v", p.Unread, p.UnreadCauses)

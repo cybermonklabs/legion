@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,6 +181,232 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 			coalesce((github_readiness->>'read_at')::timestamptz, '-infinity'), false)
 		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&owed); err != nil || !owed {
 		t.Fatalf("facts read under rules read before the ruleset wake were stored as current: owed=%t, %v", owed, err)
+	}
+}
+
+// deliverRulesetWake routes a repository_ruleset delivery of acme/widgets, which wakes the
+// window and the readiness repair (writeWindowSource).
+func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	if _, err := in.route(t.Context(), nil, wake); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settleRulesetWake moves each ruleset wake of acme/widgets an hour back, past its settle margin,
+// as if that margin had passed.
+func settleRulesetWake(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_readiness_policy_fences
+		set recorded_at = recorded_at - interval '1 hour' where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readinessRequired is the required checks of the rules #7's stored GitHub facts were read under,
+// none where they hold no rules.
+func readinessRequired(t *testing.T, r *WindowReconcile) []string {
+	t.Helper()
+	var required []string
+	if err := r.pool.QueryRow(t.Context(), `select array(select jsonb_array_elements_text(f.github_readiness#>'{rules,required}'))
+		from pull_request_window_facts f where repo = 'acme/widgets' and number = 7`).Scan(&required); err != nil {
+		t.Fatal(err)
+	}
+	return required
+}
+
+func readinessTestSubject(t *testing.T, pull map[string]any) windowGitHubPull {
+	t.Helper()
+	raw, err := json.Marshal(pull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p windowGitHubPull
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// GitHub's rules endpoint can answer the rules from before a change for a time after the ruleset
+// delivery reached Dispatch. So until a settle margin after the wake has passed, a readiness read
+// stores no facts: they stay owed to the readiness repair, which reads them once it has passed.
+//
+// Fails where a read that started after the wake, within its settle margin, stores facts under the
+// rules the endpoint still answered.
+func TestReadinessFenceRefusesRulesReadWithinTheSettleOfARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	_ = r.sweepGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a read within the settle margin of the wake stored the rules the endpoint still answered: %v", required)
+	}
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+	fake.mu.Unlock()
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
+		t.Fatalf("after the settle margin the repair stored the rules %v, want [ci-new]", required)
+	}
+}
+
+// GitHub's answers of a readiness batch (a review decision, the runs a check rollup keeps) answer
+// the rules GitHub applied when it answered. A pass reads the rules a pull request's facts are kept
+// with before it reads the facts: rules that change between the two reads leave facts that answer
+// newer rules than the ones kept with them, which the window finds other than the rules it reads
+// now, never facts kept with rules newer than the ones they answer.
+//
+// Fails where the pass reads the rules after the facts, so facts GitHub answered under the old
+// rules are kept with the new rules' Version.
+func TestReadinessReadsTheRulesBeforeThePullRequestFacts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest(number:$n0)") {
+			fake.mu.Lock()
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+			fake.mu.Unlock()
+		}
+	}
+	fake.mu.Unlock()
+	_ = r.sweepGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("facts read under the rules of ci-old are kept with the rules %v; want [ci-old], read before the facts", required)
+	}
+}
+
+// A pull request with no facts row has nothing for a ruleset wake to invalidate. A read of it that
+// started before the wake answers the rules from before the change, so the wake fences the
+// repository: no read that started before it stores facts, and the pull request stays owed to the
+// readiness repair.
+//
+// Fails where the store compares a read only with its row's own invalidation, which the row the
+// read creates after the wake does not have.
+func TestReadinessFenceRefusesAFirstReadStartedBeforeARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_facts where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	p := readinessTestSubject(t, fake.pulls[0])
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, cost := windowReadinessRepo{windowRepo: repo, trunk: "main"}, &windowPassCost{}
+	rulesStarted, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := r.readRules(ctx, repo, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost.rememberReadinessRules(repo, "main", rules, nil, rulesStarted)
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.githubReadiness(ctx, scope, p, started, cost)
+	if o == nil || o.Rules == nil {
+		t.Fatalf("setup: the read before the wake read no rules: %+v", o)
+	}
+	deliverRulesetWake(t, r)
+	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a first read that started before the ruleset wake stored facts under the rules %v", required)
+	}
+}
+
+// A failed read of the rules leaves a pull request's facts uncovered. Where a ruleset wake owes the
+// read, the facts stay owed: the readiness repair reads them again, and the read after the rules
+// answer stores them.
+//
+// Fails where the observation the failed read stores, with no rules and newer than the wake, drops
+// the pull request from the repair.
+func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.rulesRefused = true
+	fake.mu.Unlock()
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("setup: a failed rules read stored the rules %v", required)
+	}
+	fake.mu.Lock()
+	fake.rulesRefused = false
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+	fake.mu.Unlock()
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
+		t.Fatalf("after the rules answered, the repair stored the rules %v; want [ci-new], read again", required)
+	}
+}
+
+// Before a pull request's first observation the intake keeps a check status only of a check the
+// rules the window recorded require. A ruleset change can require other checks, so the wake makes
+// those recorded rules unread, and the intake keeps every status until the window records the rules
+// GitHub applies now.
+//
+// Fails where the intake still filters by the rules recorded before the change, so the status of a
+// check the change made required is dropped.
+func TestReadinessKeepsANewlyRequiredStatusAfterARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = '{pr-title}',
+		required_check_apps = '{"pr-title":[15368]}'::jsonb, merge_queue = false, reviews_read = true
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	deliverRulesetWake(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
+		t.Fatal(err)
+	}
+	var statuses []windowReadinessStatus
+	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Run == 41 }) {
+		t.Fatalf("after the ruleset wake the intake kept %+v; want new-check's run 41", statuses)
 	}
 }
 

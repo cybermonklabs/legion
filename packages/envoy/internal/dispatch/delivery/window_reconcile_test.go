@@ -106,6 +106,7 @@ type windowTestGitHub struct {
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
+	rulesRefused         bool
 	readinessReviewNode  map[string]any
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -452,8 +453,13 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		etag := state.rulesETag
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		rules, refused := state.readinessBranchRules, state.rulesRefused
 		state.mu.Unlock()
+		if refused {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "the rules read was refused"})
+			return
+		}
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
 			return
