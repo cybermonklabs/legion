@@ -173,14 +173,17 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
+func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, ref, before, after, want string
 	}{
+		{"a branch made", "refs/heads/release", "0", "5", "release uncertain=true"},
+		{"a branch moved", "refs/heads/release", "4", "5", "release uncertain=true"},
 		{"a branch deleted", "refs/heads/release", "4", "0", "release uncertain=true"},
-		{"a tag deleted", "refs/tags/release", "4", "0", ""},
 		{"a tag made", "refs/tags/release", "0", "5", ""},
+		{"a tag moved", "refs/tags/release", "4", "5", ""},
+		{"a tag deleted", "refs/tags/release", "4", "0", ""},
 	} {
 		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
 			t.Run(tc.name+", "+format, func(t *testing.T) {

@@ -94,7 +94,7 @@ func (c Contracts) SHA256ReviewHeadsGap(pod PodContract) (runtime.DriftReason, b
 	if !c.belowCapability(pod, c.SHA256ReviewHeads) {
 		return runtime.DriftReason{}, false
 	}
-	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's 64-digit head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
 		c.SHA256ReviewHeads, c.madeAt(pod))}, true
 }
 

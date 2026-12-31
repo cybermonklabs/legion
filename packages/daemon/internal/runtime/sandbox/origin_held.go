@@ -55,7 +55,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		heads = append(heads, found...)
 		again, err := read(slices.Clone(heads))
 		if mergedHeadWidthRefusal(err, workspaceWorkFrames, heads) != "" && originHoldsWhole(work, tips) {
-			r.log.Info("sandbox runtime: the pod's reader refused the read again's 64-digit merged head, and its whole answer is commits that are origin tips with no change in the working copy; none is work",
+			r.log.Info("sandbox runtime: the pod's reader refused the read again's SHA-256 merged head, and its whole answer is commits that are origin tips with no change in the working copy; none is work",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", work.Commits, "err", err)
 			held = append(held, work.Commits...)
 			work.Commits, work.Count = nil, 0
