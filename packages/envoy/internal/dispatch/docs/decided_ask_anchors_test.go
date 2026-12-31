@@ -153,6 +153,26 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			kind: MarkSuggestion, quote: "before you", change: typed("See the", "See", "Read"),
 		},
 		"a comment on an untouched paragraph": {quote: "first.", change: typed("See the", "See", "Read")},
+		"a comment in the half of a paragraph that Enter cut off, which was stored so and then deleted": {
+			quote: "the parcels", announced: 1,
+			change: func(t *testing.T, service *Service, document string) {
+				peer := newRoomPeer(t, service, document, 1, typist, nil)
+				onAsk(func(ask *pmdoc.Node) {
+					first := ask.Children[0]
+					second := &pmdoc.Node{Type: "paragraph", Children: first.Children[1:]}
+					first.Children = first.Children[:1:1]
+					ask.Children = slices.Insert(ask.Children, 1, second)
+				})(peer)
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					_, err := service.SnapshotVersion(ctx, document, editingSession)
+					return err
+				}); err != nil {
+					t.Fatalf("store a version of the cut paragraph: %v", err)
+				}
+				peer.sync()
+				onAsk(func(ask *pmdoc.Node) { ask.Children = slices.Delete(ask.Children, 1, 2) })(peer)
+			},
+		},
 		"a comment in the half of a paragraph that Enter cut": {quote: "the parcels", change: changed(func(ask *pmdoc.Node) {
 			first := ask.Children[0]
 			head, tail, _ := strings.Cut(first.Children[1].Text, " carries")

@@ -314,7 +314,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err := st.reconcileOtherBlocks(ctx, &st.reconciliation); err != nil {
 		return err
 	}
-	if len(st.reconciliation.repairs) > 0 {
+	if st.reconciliation.changedTree() {
 		if _, err := op.change(func() error {
 			_, err := rewriteLive(op.fork, st.reconciliation.repairLive)
 			return err

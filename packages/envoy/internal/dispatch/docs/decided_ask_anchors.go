@@ -28,7 +28,7 @@ type anchorToPutBack struct {
 }
 
 func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced *pmdoc.Node, whole *decidedContent) error {
-	left, restored := textblocksWithout(replaced, whole.block), textblocksWithout(whole.block, replaced)
+	left, restored := textblocksWithout(replaced, whole.standing()...), textblocksWithout(whole.written, replaced)
 	if len(restored) == 0 {
 		return nil
 	}
@@ -54,8 +54,6 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 			if at.stood.Node == nil || left[at.stood.Node.ID()] != at.stood.Node {
 				continue
 			}
-		} else if named := blockNamedBy(row.anchor); !row.anchor.Orphaned && left[named] == nil && restored[named] == nil {
-			continue
 		}
 		anchors, ids = append(anchors, at), append(ids, row.id)
 	}
@@ -66,7 +64,7 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return err
 	}
-	inPlaceOf := textblocksReplacedInPlace(replaced, whole.block)
+	inPlaceOf := textblocksReplacedInPlace(replaced, whole.written)
 	quotes := pmdoc.NewQuoteFinder(tree)
 	var back []*markPutBack
 	gone := map[string]*markPutBack{}
@@ -222,12 +220,12 @@ func onlyTextblocksOf(tree *pmdoc.Node, standing map[pmdoc.MarkRef][]pmdoc.MarkF
 	return only
 }
 
-func textblocksWithout(node, other *pmdoc.Node) map[string]*pmdoc.Node {
+func textblocksWithout(node *pmdoc.Node, others ...*pmdoc.Node) map[string]*pmdoc.Node {
 	without := map[string]*pmdoc.Node{}
 	for _, block := range everyTextblock(aloneInDocument(node)) {
 		without[block.Node.ID()] = block.Node
 	}
-	for _, block := range everyTextblock(aloneInDocument(other)) {
+	for _, block := range everyTextblock(&pmdoc.Node{Type: "doc", Children: others}) {
 		if id := block.Node.ID(); without[id] == block.Node {
 			delete(without, id)
 		}
@@ -239,9 +237,13 @@ func textblocksReplacedInPlace(replaced, whole *pmdoc.Node) map[*pmdoc.Node]*pmd
 	content, _ := pmdoc.TypedContent(replaced)
 	wholeContent, _ := pmdoc.TypedContent(whole)
 	inPlaceOf := replacedInPlace(askBlockParagraphs(content), askBlockParagraphs(wholeContent))
-	for was, now := range replacedInPlace(listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))) {
-		if len(was.Children) > 0 && len(now.Children) > 0 {
-			inPlaceOf[was.Children[0]] = now.Children[0]
+	items := map[string]*pmdoc.Node{}
+	for _, item := range listItems(askBlockLists(replaced)) {
+		items[item.ID()] = item
+	}
+	for _, item := range listItems(askBlockLists(whole)) {
+		if was := items[item.ID()]; was != nil && was.Children[0] != item.Children[0] {
+			inPlaceOf[was.Children[0]] = item.Children[0]
 		}
 	}
 	return inPlaceOf

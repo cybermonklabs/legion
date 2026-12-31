@@ -481,6 +481,220 @@ func parsedBlockOf(t *testing.T, markdown string) *pmdoc.Node {
 
 const crewAsk = ":::ask{#crew urgency=\"med\" multiple=\"false\"}\nWhich crew loads them?\n:::\n"
 
+func typedInto(change func(tree *pmdoc.Node)) func(*testing.T, *Service, string) {
+	return func(t *testing.T, service *Service, document string) {
+		newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			change(tree)
+			return tree
+		})
+	}
+}
+
+func uploadedInto(change func(tree *pmdoc.Node)) func(*testing.T, *Service, string) {
+	return func(t *testing.T, service *Service, document string) {
+		uploadVersion(t, service, document, func(string) string {
+			tree := liveTree(t, service, document)
+			change(tree)
+			pmdoc.EnsureBlockIDs(tree)
+			markdown, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return markdown
+		})
+	}
+}
+
+func TestOnlyTheLineOfADecidedOptionThatStillStandsComesBack(t *testing.T) {
+	t.Parallel()
+	write := func(morning, evening string) func(tree *pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			ask := detached(tree, "crew")
+			options := optionsOf(tree).Children
+			options[0].Children[0].Children[0].Text = morning
+			options[0].Children = append(options[0].Children, plainParagraph("Bring the long ladder."))
+			options[1].Children[0].Children[0].Text = evening
+			options[1].Children = append(options[1].Children, ask)
+		}
+	}
+	const morning, evening = "Morning: Leaves at eight from ", "Evening: Leaves at six."
+	words := write("Morning: Leaves at nine from ", "Evening: Leaves at seven.")
+	label := write("Noon: Leaves at eight from ", evening)
+	for name, change := range map[string]func(*testing.T, *Service, string){
+		"a word of each description, typed":    typedInto(words),
+		"a word of each description, uploaded": uploadedInto(words),
+		"the label of one, typed":              typedInto(label),
+		"the label of one, uploaded":           uploadedInto(label),
+		"the labels in each other's place":     typedInto(write("Evening: Leaves at eight from ", "Morning: Leaves at six.")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, parcelsDocument+"\n"+crewAsk)
+			asked, lines := blockAskOn(t, service, document, "crew").ID, optionsOf(liveTree(t, service, document)).Children
+			change(t, service, document)
+			settleCurrentGeneration(t, service, document)
+			items := optionsOf(persistedProofTree(t, service.store, document)).Children
+			if len(items) != 2 {
+				t.Fatalf("the settled ask has %d options, want two", len(items))
+			}
+			for index, want := range []string{morning + "platform two.", evening} {
+				line := items[index].Children[0]
+				if pmdoc.TextContent(line) != want || line.ID() != lines[index].Children[0].ID() || !pmdoc.StripAnchorMarks(line).Equal(pmdoc.StripAnchorMarks(lines[index].Children[0])) {
+					t.Errorf("option %d reads %q in block %s, want %q with its formatting in block %s", index+1, pmdoc.TextContent(line), line.ID(), want, lines[index].Children[0].ID())
+				}
+			}
+			if under := items[0].Children[1:]; len(under) != 1 || pmdoc.TextContent(under[0]) != "Bring the long ladder." {
+				t.Errorf("under the first option stand %d blocks, want the new paragraph alone", len(under))
+			}
+			if under := typedBlocksIn(items[1]); !slices.Equal(under, []string{"ask crew"}) {
+				t.Errorf("under the second option stand %q, want the ask that was moved there", under)
+			}
+			if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) || blockAskOn(t, service, document, "crew").ID != asked {
+				t.Errorf("the document's open asks stand on %q, want the one on \"crew\" as it was", open)
+			}
+		})
+	}
+}
+
+func TestAQuestionWrittenUnderADecidedOptionStaysOpenWhenTheOptionsLineChanges(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcels(t)
+	uploadVersion(t, service, document, func(markdown string) string {
+		return strings.Replace(markdown, eveningOption, eveningOption+openAskUnderIt, 1)
+	})
+	typeWord(newRoomPeer(t, service, document, 1, typist, nil), "Evening: Leaves at six.", "six", "seven")
+	settleCurrentGeneration(t, service, document)
+	if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, eveningOption+openAskUnderIt) {
+		t.Errorf("the settled document reads\n%s\nwant in it\n%s", markdown, eveningOption+openAskUnderIt)
+	}
+	if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) {
+		t.Errorf("the document's open asks stand on %q, want the question that was written", open)
+	}
+}
+
+func TestAQuestionThatComesBackWithItsOptionIsAskedInTheSameSettlement(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcels(t)
+	uploadVersion(t, service, document, func(markdown string) string {
+		return strings.Replace(markdown, eveningOption, eveningOption+openAskUnderIt, 1)
+	})
+	typedInto(func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[:1] })(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, []string{"ask parcels", "ask crew"}) {
+		t.Fatalf("the settled document holds %q, want the option back with its question", holds)
+	}
+	if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) {
+		t.Errorf("the document's open asks stand on %q, want the question that came back", open)
+	}
+}
+
+func TestWhatStandsUnderAnAddedOptionGoesToTheOptionBesideIt(t *testing.T) {
+	t.Parallel()
+	added := func(at int) func(tree *pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			ask := detached(tree, "crew")
+			noon := *optionsOf(tree).Children[1]
+			noon.Attrs.BlockID = pmdoc.Attr[string]{}
+			noon.Children = []*pmdoc.Node{plainParagraph("Noon: Leaves at noon."), plainParagraph("Bring the long ladder."), ask}
+			optionsOf(tree).Children = slices.Insert(optionsOf(tree).Children, at, &noon)
+		}
+	}
+	enter := func(typed, first, second string) func(tree *pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			options := optionsOf(tree)
+			evening := options.Children[1]
+			entered := *evening
+			entered.Attrs.BlockID = pmdoc.Attr[string]{}
+			entered.Children = append([]*pmdoc.Node{plainParagraph(second)}, evening.Children[1:]...)
+			evening.Children = evening.Children[:1:1]
+			evening.Children[0].Children = plainParagraph(typed + first).Children
+			options.Children = append(options.Children, &entered)
+		}
+	}
+	const atTheEnd = parcelsDocument + "\n" + crewAsk
+	withBoth := parcelsWithUnderEvening(taskUnderIt + openAskUnderIt)
+	for name, test := range map[string]struct {
+		markdown string
+		change   func(*testing.T, *Service, string)
+		option   int
+		want     []string
+	}{
+		"between two options, typed":    {markdown: atTheEnd, change: typedInto(added(1)), option: 0, want: []string{"paragraph Bring the long ladder.", "ask crew"}},
+		"between two options, uploaded": {markdown: atTheEnd, change: uploadedInto(added(1)), option: 0, want: []string{"paragraph Bring the long ladder.", "ask crew"}},
+		"before the first, typed":       {markdown: atTheEnd, change: typedInto(added(0)), option: 0, want: []string{"paragraph Bring the long ladder.", "ask crew"}},
+		"after the last, uploaded":      {markdown: atTheEnd, change: uploadedInto(added(2)), option: 1, want: []string{"paragraph Bring the long ladder.", "ask crew"}},
+		"Enter in the middle of a line": {markdown: withBoth, change: typedInto(enter("", "Evening: Leaves", " at six.")), option: 1, want: []string{"plan_task load", "ask crew"}},
+		"Enter at the start of a line, and words typed there": {
+			markdown: withBoth, change: typedInto(enter("Noon: Leaves at noon.", "", "Evening: Leaves at six.")), option: 1, want: []string{"plan_task load", "ask crew"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, test.markdown)
+			if test.markdown == withBoth {
+				requireUnderEvening(t, service, document, test.want...)
+			}
+			asked := blockAskOn(t, service, document, "crew").ID
+			blockID := anchorOn(t, service, document, MarkComment, "loads", 0)
+			test.change(t, service, document)
+			settleCurrentGeneration(t, service, document)
+			tree := persistedProofTree(t, service.store, document)
+			var lines []string
+			for index, item := range optionsOf(tree).Children {
+				lines = append(lines, pmdoc.TextContent(item.Children[0]))
+				var under []string
+				for _, block := range item.Children[1:] {
+					if block.Type == "paragraph" {
+						under = append(under, "paragraph "+pmdoc.TextContent(block))
+						continue
+					}
+					under = append(under, block.Type+" "+block.ID())
+				}
+				if want := map[int][]string{test.option: test.want}[index]; !slices.Equal(under, want) {
+					t.Errorf("under option %d stand %q, want %q", index+1, under, want)
+				}
+			}
+			if want := []string{"Morning: Leaves at eight from platform two.", "Evening: Leaves at six."}; !slices.Equal(lines, want) {
+				t.Errorf("the settled ask offers %q, want %q", lines, want)
+			}
+			if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) || blockAskOn(t, service, document, "crew").ID != asked {
+				t.Errorf("the document's open asks stand on %q, want the one on \"crew\" as it was", open)
+			}
+			key := pmdoc.MarkRef{Type: string(MarkComment), ID: anchorRowID}
+			if found := pmdoc.FindMarks(tree, []pmdoc.MarkRef{key})[key]; found.Quote != "loads" {
+				t.Errorf("the comment stands on %q, want it on its word", found.Quote)
+			}
+			requireAnchorRow(t, service, MarkComment, "loads", blockID, false)
+		})
+	}
+}
+
+func TestWhatStandsUnderAnOptionAddedToAnAskWithoutOptionsGoesBehindTheAsk(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcelsIn(t, strings.Replace(crewAsk, "#crew", "#parcels", 1)+"\n"+crewAsk+"\nClosing words.\n")
+	typedInto(func(tree *pmdoc.Node) {
+		list := parsedBlockOf(t, "- At night.\n")
+		list.Children[0].Children = append(list.Children[0].Children, plainParagraph("Bring the long ladder."), detached(tree, "crew"), parsedBlockOf(t, strings.Replace(crewAsk, "#crew", "#late", 1)))
+		firstAsk(tree).Children = append(firstAsk(tree).Children, list)
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	tree := persistedProofTree(t, service.store, document)
+	var holds []string
+	for _, block := range tree.Children {
+		if block.Type == "paragraph" {
+			holds = append(holds, pmdoc.TextContent(block))
+			continue
+		}
+		holds = append(holds, block.Type+" "+block.ID())
+	}
+	if want := []string{"ask parcels", "Bring the long ladder.", "ask crew", "ask late", "Closing words."}; !slices.Equal(holds, want) || len(typedBlocksIn(tree)) != 3 {
+		t.Fatalf("the settled document holds %q, want %q", holds, want)
+	}
+	if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew", "late"}) {
+		t.Errorf("the document's open asks stand on %q, want both questions", open)
+	}
+}
+
 func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
 	t.Parallel()
 	underTheChangedOption := func(tree, ask *pmdoc.Node) {
@@ -491,6 +705,7 @@ func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(t *testing.T, tree *pmdoc.Node)
 		holds  []string
+		open   []string
 	}{
 		"it became a decision under its own id": {
 			change: func(t *testing.T, tree *pmdoc.Node) {
@@ -500,14 +715,14 @@ func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
 		},
 		"it was moved under a decided option whose words changed": {
 			change: func(_ *testing.T, tree *pmdoc.Node) { underTheChangedOption(tree, detached(tree, "crew")) },
-			holds:  []string{"ask parcels"},
+			holds:  []string{"ask parcels", "ask crew"}, open: []string{"crew"},
 		},
 		"it was deleted, and a new one typed under a decided option whose words changed": {
 			change: func(t *testing.T, tree *pmdoc.Node) {
 				detached(tree, "crew")
 				underTheChangedOption(tree, parsedBlockOf(t, strings.Replace(crewAsk, "#crew", "#late", 1)))
 			},
-			holds: []string{"ask parcels"},
+			holds: []string{"ask parcels", "ask late"}, open: []string{"late"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -524,11 +739,11 @@ func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
 			if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, test.holds) {
 				t.Fatalf("the settled document holds %q, want %q", holds, test.holds)
 			}
-			if open := openAsksOf(t, service, document); len(open) != 0 {
-				t.Errorf("the document's open asks stand on %q, want none: their text is gone", open)
+			if open := openAsksOf(t, service, document); !slices.Equal(open, test.open) {
+				t.Errorf("the document's open asks stand on %q, want %q", open, test.open)
 			}
-			if ask := blockAskOn(t, service, document, "crew"); !settlementRetracted(ask) {
-				t.Errorf("the ask is %s with the resolution %+v, want the settlement's retraction", ask.State, ask.Resolution)
+			if ask, stays := blockAskOn(t, service, document, "crew"), slices.Contains(test.open, "crew"); settlementRetracted(ask) == stays {
+				t.Errorf("the ask is %s with the resolution %+v, want it retracted: %t", ask.State, ask.Resolution, !stays)
 			}
 		})
 	}
@@ -584,7 +799,7 @@ func TestPairingTheParagraphsOfADecidedAskCopiesEachOnce(t *testing.T) {
 	}
 	allocated := func(count int) float64 {
 		held, whole := paragraphs(count, "emphasis"), paragraphs(count, "strong")
-		return testing.AllocsPerRun(1, func() { heldOrWhole(held, whole, questionWords) })
+		return testing.AllocsPerRun(1, func() { heldOrWhole(held, whole) })
 	}
 	if few, many := allocated(100), allocated(400); many > 6*few {
 		t.Errorf("pairing 100 paragraphs with 100 allocates %v times, and 400 with 400 %v times, want about four times as many", few, many)

@@ -396,16 +396,19 @@ The three share one module, which pins their dependency versions, and one image;
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 
 - What an answered, resolved or retracted ask asks does not change: the settlement writes the decided words back into a block that asks something else (`reconcileAskBlocksWith`).
-  A paragraph or an option that still has its decided words stays as it stands, and the others come back whole from the newest of the ten latest versions in which the ask read as decided (`wholeDecidedAsk`).
+  A paragraph or an option that still has its decided words stays as it stands, and the others come back from the newest of the ten latest versions in which the ask read as decided (`wholeDecidedAsk`).
+  Of an option that still stands only the line comes back, since what stands under it is no part of the decision and can be somebody's new text, or an open ask; an option that is gone comes back with what stood under it.
+  An item is still the option of its words, else of its line's block id, else of its label, else of its place (`standingOptions`): Enter at the start of a line leaves the id with the empty half, and by its place alone an option is not certain, so what was under it comes back too.
+  An option that somebody added goes, but its line alone: what stands under it goes to the option before it, else to the one after it, else behind the ask, since one Enter in a line hangs everything under that option on such an item.
   What the write would be refused for does not come back, since each settlement would be refused again and the document would never settle: a picture comes back without its link, and where anything else is left, the plain words come back (`pmdoc.RefuseUncreatable`).
   Neither a version nor the ask's row holds a block id or a mark of a comment, so both are looked up, and only where they are certain: a link or a comment that follows a wrong one lands on other words.
-  A block takes its old id from the block index, and a list item, which that index does not hold, from the item that it replaces.
+  A block that comes back takes its old id from the block index, and a list item, which that index does not hold, gets a new one.
   Blocks of the same words take the ids that are left in the ask only where there is one for each of them.
   A typed block that stood under an option and now stands elsewhere in the document stays there, and the option comes back without it and without a list or quote that it leaves empty (`dropStanding`): a second one would be a second question to a person, or a second task.
   A comment, an ask or a suggestion takes its place again where its quote stands once in the block that comes back and once in the block it stood in, where that one still stands; else it reads orphaned.
   The block that comes back must be the one it stood in at the version that the block comes from; its position decides only where no event tells that block.
   One that was orphaned already in the version from which its block comes back, or whose quote has changed since, stays orphaned too: its quote can stand there on words that it was never on (`asof.AnchorsAtCut`).
-  An open ask whose text goes with what the settlement takes out of a decided one is retracted in that settlement.
+  All of this comes before the asks of the document are read (`putDecidedWordingsBack`), so one settlement opens, keeps and retracts asks by the text that it leaves: a question that comes back with its option would else be asked of nobody until the next edit.
   The server gives its own marks their row's id, but only the mark itself says which kind of suggestion a page made, so such a suggestion whose mark is gone stays orphaned.
   An edit that changes such an ask is taken, and an agent's answer names the asks whose words will come back (`answered_asks_reverting`).
 

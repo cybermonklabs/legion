@@ -545,7 +545,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(fmt.Errorf("store document identity update: %w", err))
 		}
 	}
-	if len(st.reconciliation.repairs) > 0 {
+	if st.reconciliation.changedTree() {
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.repairLive)
 		})

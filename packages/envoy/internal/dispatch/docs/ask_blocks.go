@@ -29,6 +29,7 @@ type askBlock struct {
 }
 
 type settlementReconciliation struct {
+	wordings         []wordingRepair
 	repairs          []blockRepair
 	events           []settlementEvent
 	retracted        []asks.Ask
@@ -271,10 +272,16 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 }
 
 func (r *settlementReconciliation) changedTree() bool {
-	return len(r.repairs) > 0
+	return len(r.wordings) > 0 || len(r.repairs) > 0
 }
 
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
+	changed := false
+	for _, wording := range r.wordings {
+		if _, written := wording.writeUnder(live); written {
+			changed = true
+		}
+	}
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
 		holders[repair.blockID] = nil
@@ -288,7 +295,6 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 		return unfound > 0
 	})
-	changed := false
 	for _, repair := range r.repairs {
 		holder := holders[repair.blockID]
 		if holder == nil {
@@ -383,6 +389,17 @@ func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, arti
 type oweCopySources func(context.Context, pgx.Tx, ...documentAsks) ([]string, error)
 
 func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, latest latestVersionRow, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
+	unsent := unsentAsks(ctx, tx)
+	rows, err := asks.OfBlocks(ctx, unsent, owner.lock, artifactID)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	// The decided words go back before the asks of the tree are read: that moves blocks, takes some out and brings
+	// some back, and the asks to open, to keep and to retract are the ones that stand afterwards.
+	wordings, err := s.putDecidedWordingsBack(ctx, tx, artifactID, tree, rows, latest, credit, issueClosed)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -396,11 +413,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		readable = append(readable, block)
 	}
 	blocks = readable
-	unsent := unsentAsks(ctx, tx)
-	rows, err := asks.OfBlocks(ctx, unsent, owner.lock, artifactID)
-	if err != nil {
-		return settlementReconciliation{}, err
-	}
 	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -421,7 +433,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
+	reconciled := settlementReconciliation{wordings: wordings, sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]
@@ -431,7 +443,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			reconciled.invalid[ask.ID] = reason
 		}
-		delete(rows, invalid.id)
 		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
 			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
 				BlockID:     invalid.id,
@@ -462,11 +473,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.copiedFrom[block.id] = source.ask.ID
 		}
 	}
-	removed := map[*pmdoc.Node]bool{}
 	for _, block := range blocks {
-		if removed[block.node] {
-			continue
-		}
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
@@ -512,7 +519,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 		reconciled.readable = append(reconciled.readable, ask.ID)
-		delete(rows, block.id)
 
 		stated := false
 		if settlementRetracted(ask) && !issueClosed {
@@ -524,48 +530,9 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.events = append(reconciled.events, settlementEvent{ask: restored})
 		}
 
-		reworded := false
-		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		previous := ask.Previous()
-		if block.asks(previous) {
+		if block.asks(ask.Previous()) {
 			credit.state.wordingSearched.Delete(ask.ID)
-		} else if decided {
-			through, _ := credit.state.wordingSearched.Load(ask.ID)
-			searched, _ := through.(int)
-			whole, err := wholeDecidedAsk(ctx, tx, artifactID, latest, searched, tree, block, ask)
-			if err != nil {
-				return settlementReconciliation{}, err
-			}
-			if whole == nil {
-				s.log().Info("dispatch: no earlier version holds a decided ask's words in a form that this build may write", "ask", ask.ID, "artifact", artifactID, "block", block.id)
-				if whole, err = plainDecidedAsk(block.node, ask); err != nil {
-					credit.state.wordingSearched.Store(ask.ID, latest.Number)
-				}
-			}
-			changed := false
-			if err == nil {
-				if err := s.putAnchorsBack(ctx, tx, artifactID, tree, block.node, whole); err != nil {
-					return settlementReconciliation{}, err
-				}
-				before := nodesUnder(block.node)
-				changed, err = putDecidedWordingBack(block.node, whole.block, ask)
-				for node := range nodesUnder(block.node) {
-					delete(before, node)
-				}
-				maps.Copy(removed, before)
-			}
-			switch {
-			case err != nil:
-				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
-			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(whole.block, ask)))
-				reworded = true
-				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
-				s.logStagedImageLinks(artifactID, whole.droppedLinks)
-			}
-		} else if !issueClosed {
+		} else if !issueClosed && ask.State == "open" {
 			var edited *asks.Event
 			if ask, edited, err = asks.Reword(ctx, unsent, owner.lock, ask.ID, asks.Wording{
 				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency, Settled: true,
@@ -580,7 +547,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		if !stated {
 			kept = shown(ask)
 		}
-		if reworded {
+		if slices.ContainsFunc(wordings, func(wording wordingRepair) bool { return wording.blockID == block.id }) {
 			reconciled.events = append(reconciled.events, settlementEvent{event: repaired})
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), nil)
 		} else {
