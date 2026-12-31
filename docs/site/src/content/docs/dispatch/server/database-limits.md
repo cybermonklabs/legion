@@ -82,7 +82,8 @@ Dispatch charges the database time of a request to one caller as the request end
 It builds the request's access-log line at the same time.
 If the log's queue is full and drops that line, the charge stays.
 Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics`, the dashboard's pages and the dashboard files of the process's own build, are charged to no one.
-A request under `/assets/` for a file that this build does not have has a line and is charged when Dispatch looks for the file among those of other builds, which the database keeps.
+A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
+It is charged to its `address`, since Dispatch reads no sign-in for it.
 It only measures: it refuses no request for the time its caller spent.
 The caller is the first of these that applies:
 
