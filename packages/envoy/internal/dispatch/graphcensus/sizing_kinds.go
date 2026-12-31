@@ -514,7 +514,7 @@ func storeKinds() []StoreKind {
 			" retirement by artifact_removed",
 	}, {
 		// Counted off api's newFinding and writeReasoningNodes, a finding written with its lens
-		// (invokeLens) or on its own (addLensFinding): the visibility, state and project, the part_of
+		// (invokeLens) or on its own (addLensFindingFrom): the visibility, state and project, the part_of
 		// and the text value, and graphstore.AuthorFacts' authored_by and aliases, which a finding
 		// written with its lens shares with that write.
 		Name: "lens_finding", MovedBy: movedWithLenses, Nodes: 1, Tuples: 8, Assumed: 10 * sizingWindowDays,
@@ -532,7 +532,7 @@ func storeKinds() []StoreKind {
 			" words, its constrained_by, and its source's constraint node with that node's visibility, state, source" +
 			" and reference",
 	}, {
-		// Counted off api's writeConstraint and writeReasoningNodes: the visibility, state and project,
+		// Counted off api's writeConstraintFrom and writeReasoningNodes: the visibility, state and project,
 		// the part_of its issue, one value of each field the body names (constraintAttributes), and
 		// graphstore.AuthorFacts' authored_by and aliases; and the constrained_by the requirement's
 		// pointer write appends (POST .../nodes/{id}/pointers).
@@ -542,7 +542,7 @@ func storeKinds() []StoreKind {
 			" reference or a measurement, its value and where it was taken, its authored_by, at most two aliases of" +
 			" its author, and the constrained_by of the requirement it forced",
 	}, {
-		// Counted off api's writeRisk and writeReasoningNodes, which the pre-mortem conversion
+		// Counted off api's writeRiskFrom and writeReasoningNodes, which the pre-mortem conversion
 		// (api.ConvertPremortem) writes its risks through too: the visibility, state and project, the
 		// part_of its lens, the heading, early_warning and prevention values the route requires, and
 		// graphstore.AuthorFacts' authored_by and aliases, with one prevented_by.
