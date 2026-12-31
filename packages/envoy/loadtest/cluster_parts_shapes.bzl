@@ -128,4 +128,13 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "fleet-marked",
     "rollout-marked",
     "end-run",
+    "campaign-end-start",
+    "campaign-end-ends",
+    "campaign-end-waits",
+    "campaign-end-clock",
+    "campaign-end-deletes",
+    "campaign-end-nodes",
+    "campaign-end-instances",
+    "campaign-end-names",
+    "campaign-end-unknown",
 ]

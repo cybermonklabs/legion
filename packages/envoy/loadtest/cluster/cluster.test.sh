@@ -4608,7 +4608,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -15330,6 +15330,8 @@ source "$here/test-fleet.sh"
 source "$here/test-end-run.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-long-run.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-campaign-end.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-campaign-end.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"
