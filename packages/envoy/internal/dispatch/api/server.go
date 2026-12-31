@@ -584,6 +584,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}}
 	registerGoingRunEvents(s, deps)
 	s.BrokerTokenCheck = s.brokerTokenStillLive
+	s.NameSteps = s.withOtherInvocationSteps
 	registerIssueMapsState(s)
 	registerQuestionsState(s, deps)
 	registerCheckStatesState(s)

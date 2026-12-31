@@ -294,7 +294,6 @@ type HeldRequestKey struct {
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
-	NameSteps        NameSteps                         `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
@@ -415,8 +414,8 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Set("Content-Type", form.ContentType())
 		}
 		body = replayed
-		if held.NameSteps != nil && *held.Status >= http.StatusBadRequest {
-			if refusal, named := held.NameSteps(r, headers, body); named {
+		if s.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+			if refusal, named := s.NameSteps(r, headers, body); named {
 				body = refusal
 			}
 		}
