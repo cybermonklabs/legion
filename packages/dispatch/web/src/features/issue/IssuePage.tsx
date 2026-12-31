@@ -60,6 +60,7 @@ import {
   useConversationPage,
   useThreadsRuledOut,
 } from "./conversation-switch";
+import { ConversationTab } from "./conversation-tab-code";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -75,9 +76,6 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
-const ConversationTab = React.lazy(() =>
-  import("../conversation/ConversationTab").then((module) => ({ default: module.ConversationTab }))
-);
 const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
 );
