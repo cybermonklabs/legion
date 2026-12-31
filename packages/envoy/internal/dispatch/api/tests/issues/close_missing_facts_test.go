@@ -261,8 +261,12 @@ func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *
 					t.Errorf("the close on the %s left %d stored merges for %s#70 at %s, want one", path, got, closeTools, closeLinkedToolsMerge)
 				}
 			}
-			if got := reads.Load() - before; got != 1 {
-				t.Errorf("the close on the %s read %s#70 from GitHub %d times, want once", path, closeTools, got)
+			wantReads := int64(1)
+			if path == closeByVerifiedPost && mode != "stored" && results == closeLinkedPassAlone {
+				wantReads = closeAttempts(path)
+			}
+			if got := reads.Load() - before; got != wantReads {
+				t.Errorf("the close on the %s read %s#70 from GitHub %d times, want %d, one in each attempt", path, closeTools, got, wantReads)
 			}
 		}
 		return rig

@@ -2426,8 +2426,12 @@ func closeUnusedRequestFactRig(storeFails, storedPass bool) func(t *testing.T, p
 		}
 		before := compares.Load()
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-			if got := compares.Load() - before; got != 1 {
-				t.Errorf("the %s compared main with %s %d times, want once", path, older, got)
+			wantCompares := int64(1)
+			if storeFails && !storedPass && path != closeByDryRun {
+				wantCompares = closeAttempts(path)
+			}
+			if got := int64(compares.Load() - before); got != wantCompares {
+				t.Errorf("the %s compared main with %s %d times, want %d, one in each attempt", path, older, got, wantCompares)
 			}
 			want := int64(0)
 			if !storeFails && path != closeByDryRun {

@@ -380,16 +380,20 @@ func TestALaterCloseAsksWhetherACommitLandedSinceAVerifiedClose(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTurningCloseRig(t, tc.project)
-			var moved atomic.Bool
-			(*api.ServerResultsPrefetchedForTest(rig.Served)) = func() {
-				if moved.CompareAndSwap(false, true) {
-					apitest.SeedEvents(t, rig.Database, rig.Issue, 1, 0)
+			var confirmations atomic.Int64
+			(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
+				if confirmations.Add(1)%2 == 1 {
+					rig.retractsOlderPass(t)
+				} else {
+					apitest.SeedExec(t, rig.Database, "the retraction goes again", `delete from check_result_retractions`)
 				}
+				return nil
 			}
-			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseRevisionStale)
-			if !moved.Load() {
-				t.Fatal("premise: the first close read no checks")
+			testserver.WantCloseError(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.IssueChecksChanged)
+			if got := confirmations.Load(); got != core.CloseCheckAttempts {
+				t.Fatalf("premise: the first close confirmed %d reads, want each of its %d", got, core.CloseCheckAttempts)
 			}
+			(*api.ServerCloseConfirmingForTest(rig.Served)) = nil
 			if got := rig.storedNos(t); got != 0 {
 				t.Errorf("the verified close stored %d answers that main lacks %s, want none", got, closeTurnLanded)
 			}

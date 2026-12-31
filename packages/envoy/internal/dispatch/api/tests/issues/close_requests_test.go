@@ -1254,7 +1254,7 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 				and type in ($2, $3)`, rig.issue, model.IssuePullRequestAttributionChanged.Type(), delivery.FinalizedEventType); got != 0 {
 				t.Errorf("the verified close appended %d merge attribution or finalization events, want none", got)
 			}
-			rig.check(t, closePath("verified_post"), answer)
+			rig.check(t, closeByVerifiedPost, answer)
 		})
 	}
 }
