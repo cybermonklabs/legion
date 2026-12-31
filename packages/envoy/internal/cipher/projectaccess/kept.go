@@ -23,8 +23,6 @@ const keptLogEvery = time.Minute
 
 const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
 
-const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
-
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
 const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
@@ -88,7 +86,7 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	}
 	if registry != nil {
 		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
-			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
+			"Member-kind reads answered from the store while Dispatch could not be asked, at most one a minute per person: full, served; restricted, none or unreadable, refused.")
 		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
 			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
 	}
@@ -121,10 +119,8 @@ const (
 	keptStale      = "stale"
 )
 
-const keptFullMaxAge time.Duration = 0
-
-func (c *Client) keptAnswerExpired(at time.Time, maxAge time.Duration) bool {
-	return at.IsZero() || (maxAge > 0 && c.now().Sub(at) >= maxAge)
+func (c *Client) keptAnswerExpired(at time.Time) bool {
+	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
 type keptKindWithinKey struct{}
@@ -143,7 +139,7 @@ func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
 }
 
-func (c *Client) keptKind(ctx context.Context, person string, cause error, maxAge time.Duration) (string, error) {
+func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
 	readCtx, cancel := keptKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
@@ -161,24 +157,18 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error, maxAg
 	default:
 		kept = keptLabel(member.Kind)
 	}
-	if kept == keptFull && c.keptAnswerExpired(member.AsOf, maxAge) {
-		kept = keptStale
+	if kept == keptFull && member.AsOf.IsZero() {
+		kept = keptUnreadable
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
 		c.kept.kindUnchecked.Inc([2]string{"kept", kept})
-		switch kept {
-		case keptFull:
+		if kept == keptFull {
 			c.kept.log.Warn(KeptFullMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano), "error", cause)
-		case keptStale:
-			c.kept.log.Warn(KeptStaleMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano),
-				"age", c.now().Sub(member.AsOf).Round(time.Second).String(), "error", cause)
 		}
 	}
 	switch {
 	case kept == keptFull:
 		return MemberFull, nil
-	case kept == keptStale:
-		return "", fmt.Errorf("%w; the member kind kept for %s is outside the broker's serving bound of %s while Dispatch cannot be asked", cause, person, maxAge)
 	case readErr != nil && kept == keptUnreadable:
 		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
 	}
@@ -452,7 +442,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	default:
 		kept = keptUnreadable
 	}
-	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt, KeptAnswerTTL) {
+	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
 		kept = keptStale
 	}
 	if noted(c, c.kept.projectNoted, key, kept) {

@@ -254,15 +254,16 @@ func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name      string
+		member    string
 		makeTrade func(*testing.T, func(*oauth.Config)) memberTrade
 	}{
-		{"pod-without-a-project", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
+		{"pod-without-a-project", "full", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
 			f := newPersonPodFixture(t, configure)
 			form := f.adasPodForm(t, "pod-uid-ada", agentSession)
 			form.Set(oauthwire.FormMember, "true")
 			return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: form, key: newKey(t)}}
 		}},
-		{"machine-login-without-a-project", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
+		{"machine-login-without-a-project", "", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
 			f, key := newExchangeFixture(t, configure), newKey(t)
 			form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
 			return memberTrade{exchangeFixture: f, narrowingTrade: narrowingTrade{form: form, key: key}}
@@ -281,6 +282,12 @@ func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
 			status, body := trade.exchange(t, trade.form, trade.key)
 			if status != http.StatusOK || body["access_token"] == nil {
 				t.Fatalf("trade two hours into the Dispatch outage = %d %v; want a token from the last full answer", status, body["error"])
+			}
+			if row.member != "" {
+				rights, _ := body[oauthwire.ExtraAuthority].(map[string]any)
+				if got := rights["member"]; got != row.member {
+					t.Errorf("the token's rights say member = %v; want %q", got, row.member)
+				}
 			}
 		})
 	}

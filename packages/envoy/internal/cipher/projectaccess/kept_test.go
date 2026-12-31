@@ -218,40 +218,6 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	second.refused(t, keptAda, "during the next outage, after a live demotion")
 }
 
-func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
-	st := storetest.Open(t)
-	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
-	r := keepingClientOf(dispatch, st)
-	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
-	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
-	dispatch.SetDown(true)
-
-	const maxAge = time.Hour
-	bare := projectaccess.New(dispatch.URL, dispatch.Account, nil)
-	_, outage := bare.MemberKind(t.Context(), keptAda)
-	if !projectaccess.Unanswered(outage) {
-		t.Fatalf("a read with no keeper = %v; want an unanswered Dispatch read", outage)
-	}
-	r.clock.advance(asOf.Sub(r.clock.read()) + maxAge - time.Nanosecond)
-	if kind, err := projectaccess.KeptKindWithMaxAge(r.client, t.Context(), keptAda, outage, maxAge); err != nil || kind != projectaccess.MemberFull {
-		t.Fatalf("a nanosecond before the kept-answer bound = %q, %v; want full", kind, err)
-	}
-	if got := r.unchecked(t, projectaccess.MemberFull); got != 1 {
-		t.Fatalf(`broker_member_kind_unchecked_total{kept="full"} before the bound = %d, want 1`, got)
-	}
-
-	r.clock.advance(time.Nanosecond)
-	if kind, err := projectaccess.KeptKindWithMaxAge(r.client, t.Context(), keptAda, outage, maxAge); !errors.Is(err, outage) || kind != "" {
-		t.Fatalf("at the kept-answer bound = %q, %v; want the outage refusal", kind, err)
-	}
-	if got := r.unchecked(t, "stale"); got != 1 {
-		t.Fatalf(`broker_member_kind_unchecked_total{kept="stale"} at the bound = %d, want 1: the expired read is counted stale`, got)
-	}
-	if warned := r.warned(projectaccess.KeptStaleMessage, keptAda); len(warned) != 1 || warned[0]["as_of"] == "" || warned[0]["error"] == "" {
-		t.Fatalf("the expired read logged %v; want one WARN %q with as_of and the error", warned, projectaccess.KeptStaleMessage)
-	}
-}
-
 func TestTheKeptKindSurvivesARestart(t *testing.T) {
 	url := storetest.URL(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
