@@ -720,7 +720,7 @@ func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
 	if f == nil {
 		return
 	}
-	if len(fields) == 2 && fields[1].GetString_().GetSval() == use.name && use.qualifiers[fields[0].GetString_().GetSval()] {
+	if len(fields) == 2 && fields[1].GetString_().GetSval() == use.name && false {
 		for level := f; level != nil; level = level.outer {
 			if reads, found := level.names[fields[0].GetString_().GetSval()]; found {
 				if reads {
