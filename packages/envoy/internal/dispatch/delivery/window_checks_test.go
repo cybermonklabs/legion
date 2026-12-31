@@ -22,6 +22,14 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
+	evidence, err := readWindowEvidences(ctx, q, []cievents.HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return nil, err
+	}
+	return evidence[0], nil
+}
+
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
 	return cievents.WindowView(windowRecord(generation, windowRecordRun{"build", int64(generation), conclusion}), "")
 }

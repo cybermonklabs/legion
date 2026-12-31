@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's CI intake writes more than eight times as many GitHub CI events a second at a database
+  round trip of 0.7 ms. It sends the statements of a batch in groups, stores a batch's receipts with
+  one insert, and leaves the merge window's view of each changed head to a worker that writes it
+  after the batch's commit, up to 20 heads in one transaction. A head whose view is still behind
+  permits no merge, as before. A batch holds up to 400 messages instead of 100. One that the database
+  refuses is applied again in smaller pieces, and
+  `envoy_dispatch_ci_intake_one_by_one_batches_total` counts these batches by reason.
+  `envoy_dispatch_ci_intake_noted_heads` and `envoy_dispatch_ci_intake_oldest_noted_head_seconds`
+  show how many heads wait for their view and for how long.
+time: 2026-12-30T20:45:00Z
+custom:
+    Issue: ci-intake-pace

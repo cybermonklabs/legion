@@ -298,8 +298,10 @@ func payloadKind(payload string) string {
 // to the holder. A parked repair answer that names its object records its read (RecordParkedRead).
 //
 // Where Postgres refuses a statement of a group, or another transaction stored a row or a claim of
-// it first, the batch goes back to the savepoint before its first group and applies the messages
-// from there one by one. back is then the reason (BackRefused, BackOvertaken), and otherwise "". Any
+// it first, the batch goes back to the savepoint before its first group. From there a batch of more
+// than batchPiece messages is applied in pieces of that many, each as a batch of its own, and a
+// smaller one message by message, so one refused message sends at most its own piece the slow way.
+// back is then the reason (BackRefused, BackOvertaken) of the first return, and otherwise "". Any
 // other error, a lock conflict among them, is the whole batch's, which the caller hands back: its
 // transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Registry, batch []Raw) (results []Result, back string, err error) {
@@ -310,25 +312,43 @@ func ApplyBatch(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Regi
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
 		return nil, "", err
 	}
-	apply := &batchApply{pool: pool, tx: tx, registry: registry, messages: messages, results: make([]Result, len(batch)),
-		after: map[string]int{}}
+	results = make([]Result, len(messages))
+	if back, err = applyMessages(ctx, pool, tx, registry, messages, results); err != nil {
+		return nil, back, err
+	}
+	return results, back, nil
+}
+
+const batchPiece = 100
+
+func applyMessages(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Registry, messages []decoded, results []Result) (back string, err error) {
+	apply := &batchApply{pool: pool, tx: tx, registry: registry, messages: messages, results: results, after: map[string]int{}}
 	err = apply.inGroups(ctx)
 	if err == nil {
-		return apply.results, "", nil
+		return "", nil
 	}
 	gone, ok := errors.AsType[*goneBack](err)
 	if !ok || ctx.Err() != nil || lockConflict(ctx, err) {
-		return nil, "", err
+		return "", err
 	}
 	if _, restoreErr := tx.Exec(ctx, restoreBatch); restoreErr != nil {
-		return nil, "", errors.Join(err, restoreErr)
+		return "", errors.Join(err, restoreErr)
 	}
-	for at := apply.saved; at < len(messages); at++ {
-		if apply.results[at], err = applyOne(ctx, tx, registry, messages[at], false); err != nil {
-			return nil, gone.reason, err
+	for at := apply.saved; at < len(messages); {
+		if len(messages) <= batchPiece {
+			if results[at], err = applyOne(ctx, tx, registry, messages[at], false); err != nil {
+				return gone.reason, err
+			}
+			at++
+			continue
 		}
+		end := min(at+batchPiece, len(messages))
+		if _, err := applyMessages(ctx, pool, tx, registry, messages[at:end], results[at:end]); err != nil {
+			return gone.reason, err
+		}
+		at = end
 	}
-	return apply.results, gone.reason, nil
+	return gone.reason, nil
 }
 
 type decoded struct {

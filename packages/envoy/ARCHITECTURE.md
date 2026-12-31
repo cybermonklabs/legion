@@ -898,10 +898,33 @@ The four share one module, which pins their dependency versions, and one image; 
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Do not delete the first two as a repair either: each of those lanes stops until an operator creates its consumer again.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub each object that a later event proves owed, each commit status of an open pull request's head that a recorded gap in the lane holds, and each object whose copy is proved lost, and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A batch holds up to 400 messages, because its check of the position and its waits for the disk cost the same for each size (`ciFetchMax`).
+  The intake applies it in groups of statements, one round trip a group, because the database's round trip and not its work limits how many events a second it writes (`cievents/apply_group.go`).
+  A handler with a `Plan` gives its reads, its decision and its writes apart, and names the keys of every row that it reads or writes.
+  A message goes into the round after the highest round of all earlier messages that share a key with it, so each message still reads what the messages before it in the stream wrote.
+  A `Plan` that leaves out a key makes two messages of one row read the same old state, so a new read or write of a handler needs its key.
+  A message stands alone, between the groups, where its kind has no handler, more than one, or one without a `Plan`.
+  The first group starts with a savepoint.
+  Where the database refuses a statement of a group, or another transaction stored a row between the batch's read and its write, the intake goes back to that savepoint and applies the messages from there in pieces of 100, and one at a time in a piece that goes back again, so one refused message costs its batch time and no other message its apply.
+  A lock conflict does not go back: it ends the batch, which is delivered again.
+  Neighbouring receipts are one insert, and of two copies of a receipt only the first goes into it.
+  The locks of all their objects are taken before it, in the order of the keys, because the insert copies the claim that the repair holds on an object: a claim that is given back meanwhile must not stay on the new receipt.
+  A receipt that names no stream for its copy comes from a listener before the dedicated streams, and is accepted only on `ENVOY_NOTIFICATIONS`, so its copy is on that stream too.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+
+- The merge window's view of a head is not part of the batch in which the CI intake writes the head's events.
+  The intake's loop notes each head that a committed batch changed, and one worker beside the loops writes the views of up to 20 noted heads at a time (`delivery/ci_event_window_views.go`).
+  The views of a round are one transaction with a savepoint for each view, because a commit's wait for the disk costs more than a view (`delivery/ci_event_window_round.go`).
+  The round holds the rows of its views until it commits, and the merge window's own writes lock the same rows in another order.
+  So only the first view of a round waits for a lock as long as it takes.
+  A later view gives way after 10 ms: the round commits what it has, and that view is the first of the next round.
+  PostgreSQL also looks for a deadlock from the side of a write that has waited `deadlock_timeout` for a row of the round, and would end that write if the round waited too at that moment, so a round older than half of that time takes no further lock.
+  The deferred trigger of a view's cause locks its pull request's facts, so the round runs it with its view and not at the commit, where it would wait while the round holds every row.
+  A view that is behind its record permits no merge, because `pull_request_serving_window_checks` shows a view only while its `ci_head_evidence` generation is the record's.
+  The noted heads are in memory only, so each bind of `dispatch-ci` reads the open heads whose view is behind and notes them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.

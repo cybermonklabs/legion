@@ -502,6 +502,9 @@ func TestABatchAppliesAsItsMessagesOneByOne(t *testing.T) {
 	for n := range 24 {
 		same(fmt.Sprintf("batch %d", n), maker.batch(50))
 	}
+	for n := range 3 {
+		same(fmt.Sprintf("batch of 400 %d", n), maker.batch(400))
+	}
 	seen := map[string]int{}
 	for _, table := range recordTables {
 		seen[table] = len(rowsOf(t, grouped, table))
@@ -606,6 +609,59 @@ func TestABadEventOfABatchIsSetAsideAlone(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne applies 400 events of which the database
+// refuses one. The batch goes back and is applied in pieces of 100: three of them in groups, and only
+// the piece of the refused event with a savepoint for each message, and one more to park that event.
+// Mutant: the whole batch is applied message by message (401 savepoints).
+func TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	activatedLongAgo(t, database.Pool)
+	if _, err := database.Pool.Exec(t.Context(), "alter table ci_check_runs add constraint refuse_run check (check_run_id <> 3000005)"); err != nil {
+		t.Fatal(err)
+	}
+	sent := &storetest.SentStatements{}
+	pool := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1)).Pool
+	var seq sequence
+	var raws []Raw
+	for batch := range int64(4) {
+		raws = append(raws, hundredEvents(t, batch+1, &seq)...)
+	}
+	const bad = 249
+
+	from := sent.RoundTripCount()
+	results, back := applyAsTheIntake(t, pool, registryOfTheFive(), raws)
+	alone := 0
+	for _, trip := range sent.RoundTripsSince(from) {
+		for _, statement := range trip.Statements {
+			if strings.HasPrefix(statement.SQL, "savepoint sp_") {
+				alone++
+			}
+		}
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("the recorder could not read the wire: %v", blind)
+	}
+	if back != BackRefused {
+		t.Errorf("the batch went back for %q, want %q", back, BackRefused)
+	}
+	if alone != 101 {
+		t.Errorf("400 messages took %d savepoints, want one for each of the 100 in the refused event's piece and one to park that event", alone)
+	}
+	for i, result := range results {
+		row, parked := readParked(t, database.Pool, testEpoch, raws[i].StreamSeq)
+		if i == bad {
+			if !parked || row.reason != ParkedPoison || !strings.Contains(row.errText, "refuse_run") {
+				t.Errorf("the refused event: parked %t as %+v, want it parked with the constraint's error", parked, row)
+			}
+			continue
+		}
+		if parked || len(result.Applied) != 1 || !result.Applied[0].Changed {
+			t.Errorf("event %d = %s, parked %t, want it stored", i, resultText(result), parked)
+		}
+	}
 }
 
 func applyInterrupted(t *testing.T, pool *store.Pool, raws []Raw, delivery string, interrupt func()) ([]Result, string) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -31,8 +32,8 @@ type CIWindow struct {
 
 // RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
 // it, for each open pull request whose current head sha is (pull_request_heads): the view of the
-// record reader holds of the head (readWindowView's), each in its own transaction from pool
-// (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
+// record reader holds of the head (readWindowView's), and the journal's rows of its check runs, in
+// one transaction from pool (writeRound).
 // Where w's approval check is configured and the view's newest run of its name is not the one the
 // held view holds, by id, status and conclusion, or the held view holds none, the write also asks
 // one direct read of the pull request (askWindowApprovalCheckRead), whose own guards ask at most
@@ -73,18 +74,35 @@ func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader ciev
 	if readClock == nil {
 		readClock = time.Now
 	}
-	ctx = withWindowReadAt(ctx, readClock())
+	var writes []viewWrite
 	for n, i := range at {
 		if !records[n].head.Known {
 			continue
 		}
-		var refused bool
-		errs[i] = w.recordPulls(context.WithValue(ctx, windowRefusedKey{}, &refused), pool, refs[n], pulls[i], records[n])
-		if errs[i] == nil && refused {
-			var evidence json.RawMessage
-			evidence, errs[i] = readWindowEvidence(ctx, pool, refs[n].Repo, refs[n].SHA)
-			moved[i] = errs[i] == nil && !bytes.Equal(evidence, records[n].view.Evidence)
+		for _, number := range pulls[i] {
+			writes = append(writes, viewWrite{head: i, ref: refs[n], number: number, read: records[n]})
 		}
+	}
+	w.writeViews(withWindowReadAt(ctx, readClock()), pool, writes)
+	refused := map[int]viewWrite{}
+	for _, write := range writes {
+		errs[write.head] = errors.Join(errs[write.head], write.err)
+		if write.refused {
+			refused[write.head] = write
+		}
+	}
+	maps.DeleteFunc(refused, func(i int, _ viewWrite) bool { return errs[i] != nil })
+	if len(refused) == 0 {
+		return moved, errs
+	}
+	at, refs = slices.Sorted(maps.Keys(refused)), nil
+	for _, i := range at {
+		refs = append(refs, refused[i].ref)
+	}
+	evidence, err := readWindowEvidences(ctx, pool, refs)
+	for n, i := range at {
+		errs[i] = err
+		moved[i] = err == nil && !bytes.Equal(evidence[n], refused[i].read.view.Evidence)
 	}
 	return moved, errs
 }
@@ -119,26 +137,13 @@ func openPullsAt(ctx context.Context, pool *store.Pool, heads []cievents.HeadRef
 	return pulls, nil
 }
 
-func (w CIWindow) recordPulls(ctx context.Context, pool *store.Pool, ref cievents.HeadRef, numbers []int, read windowRead) error {
-	var errs []error
-	for _, number := range numbers {
-		if err := w.recordPull(ctx, pool, ref.Repo, number, ref.SHA, read.view); err != nil {
-			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", ref.Repo, number, ref.SHA, err))
-		}
-		if err := journalWindowCheckRuns(ctx, pool, ref.Repo, number, ref.SHA, read.head); err != nil {
-			errs = append(errs, fmt.Errorf("journal the check runs of %s#%d at %s: %w", ref.Repo, number, ref.SHA, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string, number int, sha string, view cievents.WindowChecks) error {
+func (w CIWindow) recordPull(ctx context.Context, tx pgx.Tx, repo string, number int, sha string, view cievents.WindowChecks) (askErr, err error) {
 	var ask func(pgx.Tx) error
 	if w.ApprovalCheck.Name != "" {
 		i := slices.IndexFunc(view.Runs, func(run cievents.RunRef) bool { return run.Name == w.ApprovalCheck.Name })
-		held, found, err := heldWindowRun(ctx, pool, repo, number, sha, w.ApprovalCheck.Name)
+		held, found, err := heldWindowRun(ctx, tx, repo, number, sha, w.ApprovalCheck.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if i >= 0 && (!found || held != view.Runs[i]) {
 			run := view.Runs[i]
@@ -152,8 +157,8 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 			}
 		}
 	}
-	_, err := recordWindowObservation(ctx, pool, repo, number, sha, view, ask)
-	return err
+	_, askErr, err = writeWindowObservation(ctx, tx, repo, number, sha, view, ask)
+	return askErr, err
 }
 
 func heldWindowRun(ctx context.Context, q store.Queryer, repo string, number int, sha, name string) (cievents.RunRef, bool, error) {

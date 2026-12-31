@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	ciFetchMax           = 100
+	ciFetchMax           = 400
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
@@ -97,7 +97,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
 		oneByOne: registry.NewCounter("envoy_dispatch_ci_intake_one_by_one_batches_total",
-			"Batches of CI-lane messages that went back to their savepoint and were applied one message at a time, by reason (refused or overtaken)"),
+			"Batches of CI-lane messages that went back to their savepoint, by reason (refused or overtaken). A batch of up to 100 messages is then applied one message at a time, and a larger one in pieces of 100"),
 		repairAnswers: cievents.RepairAnswers(registry),
 	}
 }
@@ -110,9 +110,13 @@ func ciBatchSize(n int) string {
 		return "2-9"
 	case n < 50:
 		return "10-49"
-	case n < ciFetchMax:
+	case n < 100:
 		return "50-99"
-	default:
+	case n == 100:
 		return "100"
+	case n < ciFetchMax:
+		return "101-399"
+	default:
+		return "400"
 	}
 }
