@@ -28,11 +28,14 @@ func TestAnImportedLaunchOfTheReleaseBeforeMatchesItsResumedSession(t *testing.T
 	placeOf := func(branch string) *report.Placement {
 		return source.placement(issue, task, store.LegacyTaskRun{Generation: 1, Task: "a", Kind: "step", Place: 1, Branch: branch})
 	}
-	if got := placeOf(""); got.Workspace != "issue" || got.PlaceKey != claim.IssueBranch(issue) || got.Repository != repository.String() {
+	// The key Dispatch holds an imported issue launch to is the issue's branch on the wire
+	// (envoy workflowstore/task_import.go validateContinuingLaunch): legion/<issue>.
+	const issueBranch = "legion/LEGION-72"
+	if got := placeOf(""); got.Workspace != "issue" || got.PlaceKey != issueBranch || got.Repository != repository.String() {
 		t.Fatalf("the import placed a run with no branch at %+v, want the issue workspace on %s, the key Dispatch holds an imported issue launch to",
-			got, claim.IssueBranch(issue))
+			got, issueBranch)
 	}
-	identity := claim.TaskLaunch{Issue: issue, Task: importedTaskKey(task.WorkflowTask), Attempt: "imported-attempt", Launch: 1}
+	identity := claim.TaskLaunch{Issue: issue, Task: "default/a", Attempt: "imported-attempt", Launch: 1}
 	for _, tc := range []struct {
 		name  string
 		place *report.Placement
@@ -40,10 +43,10 @@ func TestAnImportedLaunchOfTheReleaseBeforeMatchesItsResumedSession(t *testing.T
 		match bool
 	}{
 		{name: "the import's place of a run with no branch matches the resumed session", place: placeOf(""), match: true},
-		{name: "the import's place of a run on the issue's branch matches the resumed session", place: placeOf(claim.IssueBranch(issue)), match: true},
+		{name: "the import's place of a run on the issue's branch matches the resumed session", place: placeOf(issueBranch), match: true},
 		{name: "the import's place held by this generation matches the native place of the issue", place: placeOf(""), held: true, match: true},
-		{name: "a run in its own worktree does not match the issue's session", place: placeOf(claim.IssueBranch(issue) + ".a")},
-		{name: "another issue's branch does not match", place: placeOf(claim.IssueBranch("LEGION-71"))},
+		{name: "a run in its own worktree does not match the issue's session", place: placeOf("legion/LEGION-72.a")},
+		{name: "another issue's branch does not match", place: placeOf("legion/LEGION-71")},
 		{name: "a key naming the task, not a copy, does not match",
 			place: &report.Placement{Workspace: "issue", PlaceKey: identity.Task, Repository: repository.String()}},
 	} {
@@ -77,7 +80,7 @@ func TestAnImportedLaunchOfTheReleaseBeforeMatchesItsResumedSession(t *testing.T
 // the issue's branch stays its verification branch entry, as it does for a native one placed on the issue.
 func TestAnImportedIssueLaunchKeepsItsVerificationBranch(t *testing.T) {
 	t.Parallel()
-	const issue, repository = "LEGION-72", "example-org/source"
+	const issue, repository, issueBranch = "LEGION-72", "example-org/source", "legion/LEGION-72"
 	var source legacyTaskWorkflow
 	source.Issue.GitHubRepo = repository
 	task := legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{ID: "a", Role: "implementer", Merges: new(false)},
@@ -91,21 +94,24 @@ func TestAnImportedIssueLaunchKeepsItsVerificationBranch(t *testing.T) {
 		want  bool
 	}{
 		{name: "the import's place of a run with no branch", place: source.placement(issue, task, runOn("")), want: true},
-		{name: "the import's place of a run on the issue's branch", place: source.placement(issue, task, runOn(claim.IssueBranch(issue))), want: true},
+		{name: "the import's place of a run on the issue's branch", place: source.placement(issue, task, runOn(issueBranch)), want: true},
 		{name: "the native place of the issue", place: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: repository}, want: true},
-		{name: "a run in its own worktree", place: source.placement(issue, task, runOn(claim.IssueBranch(issue)+".a"))},
+		{name: "a run in its own worktree", place: source.placement(issue, task, runOn("legion/LEGION-72.a"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			key := importedTaskKey(task.WorkflowTask)
+			const key = "default/a"
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue,
 				Plan:     &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task.WorkflowTask}},
 				Tasks:    []dispatch.WorkflowTaskSlot{{ID: task.ID, Role: task.Role, Key: key, Attempt: "imported-attempt"}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: "imported-attempt", TaskKey: key, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: tc.place}}}},
 			}
 			got := nonmergingIssueBranches(snapshot)
-			if found := len(got) == 1 && got[0].branch == claim.IssueBranch(issue) && got[0].repository == repository; found != tc.want || len(got) > 1 {
-				t.Fatalf("the verification branches of %+v are %+v, want the issue's branch: %t", *tc.place, got, tc.want)
+			if tc.want && (len(got) != 1 || got[0].branch != issueBranch || got[0].repository != repository) {
+				t.Fatalf("the verification branches of %+v are %+v, want %s of %s alone", *tc.place, got, issueBranch, repository)
+			}
+			if !tc.want && len(got) != 0 {
+				t.Fatalf("the verification branches of %+v are %+v, want none", *tc.place, got)
 			}
 		})
 	}
