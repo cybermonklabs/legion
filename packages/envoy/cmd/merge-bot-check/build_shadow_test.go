@@ -667,6 +667,54 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 	}
 }
 
+// A record group that names a staging the journal does not hold, with #999, which GitHub does not
+// know, FAILs live and from the recording: the collector reads GitHub's pull requests of the
+// members the window's stage-mode stagings tested alone, so #999 does not stop the read.
+func TestBuildShadowReadsThePullRequestsOfTheWindowsStagingsAlone(t *testing.T) {
+	l := newShadowLive(t, nil)
+	l.mu.Lock()
+	l.fixture.Session.Groups = append(l.fixture.Session.Groups, shadowRecordGroup{
+		Stagings: []shadowRecordStaging{{ID: shadowAbsent, Commit: sha("5a5a"), Result: "passed"}},
+		Members:  []shadowRecordMember{{Number: 999, Head: sha("9999")}},
+		Counted:  true,
+	})
+	l.fixture.ReaderComments[1].Body += " It names staging " + shadowAbsent + " too."
+	l.session = []byte(recordJSON(t, l.fixture.Session))
+	l.fixture.SessionSource.SHA256 = sha256Hex(string(l.session))
+	l.mu.Unlock()
+	got, err := l.collect(t)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	out := checkBuildShadow(got, l.o)
+	want := []string{
+		"the session's record names staging " + shadowAbsent + ", but the journal holds no stage-mode group " + shadowAbsent +
+			" on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z",
+		"the record holds 2 counted groups, 1 of them with a fault; at least 25 must count with none",
+	}
+	if !slices.Equal(out.failures, want) || len(out.unknown) != 0 {
+		t.Fatalf("live read gives failures %q and unknowns %q, want the failures %q alone", out.failures, out.unknown, want)
+	}
+	if slices.Contains(l.reads, "/repos/acme/widgets/pulls/999?") {
+		t.Errorf("read #999, which no stage-mode staging of the window tested: %q", l.reads)
+	}
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(recordJSON(t, got)), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	code, text := replayRecord(t, "build-shadow", recorded)
+	var live strings.Builder
+	for _, line := range out.summary {
+		live.WriteString(line + "\n")
+	}
+	for _, line := range out.failures {
+		live.WriteString("FAIL: " + line + "\n")
+	}
+	if code != 1 || text != live.String() {
+		t.Fatalf("--from-file of the live record gives exit %d and\n%s\nwant exit 1 and the live read's output\n%s", code, text, live.String())
+	}
+}
+
 // A live read that cannot read the session's record, the stagings, the bot's groups, the audit
 // log, a whole GitHub list, a member's pull request, the releases, or the planted fault's or the
 // reader's comments gives no record to judge, so the command reads UNKNOWN. A group that Dispatch
