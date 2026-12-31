@@ -1366,7 +1366,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
 test.skip("New thread sends a message to an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
   annotation: {
     description:
-      "Owed on INFRA-1196: on main the outline drew a new thread's message as one of its rows in 12 of 21 runs.",
+      "Owed on INFRA-1196: on main the outline can draw a new thread's message as one of its rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
