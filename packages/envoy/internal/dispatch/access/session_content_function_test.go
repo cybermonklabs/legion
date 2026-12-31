@@ -329,14 +329,14 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		return viewer
 	}
-	for person, asked := range map[string]int{alice: 2, bob: 1} {
+	for person, asked := range map[string]int{alice: 3, bob: 1} {
 		viewer := resolve(person)
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
 			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50*asked {
-				t.Errorf("under %s, %s's read over fifty sessions made %d calls, want %d a session: session_content_visible, which asks session_clause_visible for a full member", mode, person, len(calls), asked)
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls, want %d a session: session_content_visible, which for a full member asks session_clause_visible, which asks dispatch_session_recorded", mode, person, len(calls), asked)
 			}
 		}
 	}
