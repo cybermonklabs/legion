@@ -156,6 +156,9 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on an issue: key "+issue+"; body "+words {
 		t.Fatalf("the row is a %q row that says %q; want the comment route's call with the words the writer wrote", row.Class, row.Says)
 	}
+	if !run.Plan.Rows[0].Undoable {
+		t.Fatalf("the comment's row says it cannot be undone, and its route declares an Undo")
+	}
 	w.Approve(t, path)
 	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
 	var posted int
@@ -165,6 +168,15 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	}
 	if posted != 1 {
 		t.Fatalf("%d comments by Alice on %s say %q; want the one the plan posted", posted, issue, words)
+	}
+	w.RequireRunOffersUndo(t, path)
+	apitest.RequireCommandStatus(t, "undo the comment", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1 and body = $2 and deleted_at is null`,
+		issue, words).Scan(&posted); err != nil {
+		t.Fatal(err)
+	}
+	if posted != 0 {
+		t.Fatalf("after Undo %d comments on %s still say %q; want the plan's comment deleted", posted, issue, words)
 	}
 }
 

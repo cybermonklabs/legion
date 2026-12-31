@@ -83,11 +83,21 @@ func (c CommandCallRun) EditBeforeTheWrite(t *testing.T, comment, words string) 
 	return edits
 }
 
+func (w CommandWitness) RequireRunOffersUndo(t *testing.T, path string) {
+	t.Helper()
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res); !run.Undoable {
+		t.Fatalf("the run at %s offers no Undo, and a route it called declares one: %s", path, res.Body)
+	}
+}
+
 func (c CommandCallRun) Undo(t *testing.T) goingplan.UndoLine {
 	t.Helper()
 	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
 		t.Fatal(err)
 	}
+	c.W.RequireRunOffersUndo(t, c.Path)
 	res := apitest.ReverseCommand(c.W.Alice, c.Path)
 	apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 	outcome := apitest.DecodeBody[goingplan.Undo](t, res)
