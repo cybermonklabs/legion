@@ -389,7 +389,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		return
 	}
 	if len(pending) > 0 {
-		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
+		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut())
 		return
 	}
 	if !last.read && run.unreached(pod) {
