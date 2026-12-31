@@ -41,7 +41,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
-			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub)
+			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub).
+			ReplayPullRequestsWithoutReader(hasIntakes && runner.allows(jobDeliveryIntakes))
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 		reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
@@ -97,9 +98,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				state.exitBoot()
 			}
 			stopIntakes = stop
-			if intakeGitHub != nil {
-				runner.recordJob(jobDeliveryIntakes)
-			}
+			runner.recordJob(jobDeliveryIntakes)
 		}
 		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {

@@ -747,11 +747,11 @@ on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
-at `delivery_reconcile`, which checks the same App's access and does the work of the events that
-[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
-A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
-failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
+The delivery intake has no entry of its own.
+With a GitHub App, `delivery_reconcile` checks its access and does the work of the events [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A worker with NATS and a database but no GitHub reader still stores pull request events and replays any pull request events it kept.
+Without the App, the reconcile pass records no GitHub read attempt.
+A failed read by a worker using the broker reader appears in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub

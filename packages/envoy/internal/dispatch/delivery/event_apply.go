@@ -67,7 +67,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 	if err != nil {
 		failures = append(failures, err)
 	}
-	if payload["action"] != "closed" || fencedOut(ctx) {
+	if payload["action"] != "closed" || a.github == nil || fencedOut(ctx) {
 		return false, failures
 	}
 	if settings != nil && isMerge(payload) {

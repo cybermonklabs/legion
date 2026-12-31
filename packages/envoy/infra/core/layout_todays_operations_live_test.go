@@ -612,6 +612,7 @@ func todayPushConsumers(kind string) []todayPush {
 			{label: bus.DispatchDeliveryDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
 			{label: bus.DispatchJobDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
 			{label: bus.DispatchLegionStateDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
+			{label: bus.DispatchPullRequestDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchPullRequestDurable, filter: "notifications.github.*.*.pr.*", subject: "notifications.github.acme.repo.pr.1", acks: true},
 			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
 			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
 			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),

@@ -2201,7 +2201,7 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   An acknowledgement of a message the listener should fold and never will writes `give_up` and no `ack`: one that is no envelope, an envelope with no repair message, a body that does not decode, or an answer a record's bounds refused (`bus.ErrTooLarge`).
   Every other acknowledgement writes `ack`: of an answer folded, and of a message that holds nothing for the listener to fold, which is a lane control, a replay, an answer with no body, one that names nothing the record keeps, or one of a kind the listener does not fold.
 
-- Dispatch, on `delivery-events`, the delivery intake's durable (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
+- Dispatch, on `delivery-events` and `delivery-pull-requests`, the delivery intake's durables (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
   Every acknowledgement writes `ack` (`intakeDelivery.acknowledge`), and every hand-back, with a delay or without, writes `nak` (`publishHandBack`).
   The event intake writes `give_up` and no `ack` for a message of which it gives a part up (`fateOf`, `Intake.settle`).
   It also writes `give_up` for an event that the merge window could not apply and that it parked, because no later pass applies that event: the repair pass reads from GitHub what it names.

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -1139,6 +1140,15 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
+const (
+	pullTakeoverTest   = "TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub"
+	pullTakeoverNumber = 91
+)
+
+var pullTakeoverDone = fmt.Sprintf(`select exists (select from pull_request_heads
+	where repo = 'acme/deploy' and number = %d and pull_request_id = %d and state = 'merged')`,
+	pullTakeoverNumber, pullTakeoverNumber)
+
 var workerTakeovers = []workerTakeover{
 	{name: "search-text-versions-fill", otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
 	{name: api.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
@@ -1178,6 +1188,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
+	{name: "delivery-consumer-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest},
+	{name: "delivery-intake-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest, fenced: true, doneSQL: pullTakeoverDone},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
@@ -1228,6 +1240,63 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("takeover row %q has no worker lease or hold", name)
+	}
+}
+
+//nolint:paralleltest // the case cap measures the takeover, without a wait for Dispatch process slots.
+func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	natsServer, natsURL := multiprocessNATS(t)
+	makeCIStateBucket(t, natsURL)
+	nc := testnats.Connect(t, natsURL)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &dispatchPair{database: database, natsServer: natsServer}
+	rig := workerTakeoverRig{t: t, database: database, js: js}
+	const durable = bus.DispatchPullRequestDurable
+	const holdName = "delivery-intake-" + durable
+
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
+	c.waitHealthy(t)
+	reading := testwait.ReadingContext(t)
+	before := testwait.Until(t, "C to bind the pull request durable", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && len(deliveryOutcomeFor(c, durable).bound) > 0
+	})
+
+	c.signal(t, syscall.SIGSTOP)
+	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
+	waitFrozen(t, c, 5*time.Second)
+	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
+	testwait.Until(t, "C's durable to count the pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending+uint64(info.NumAckPending) > 0
+	})
+	if rig.sqlBool(pullTakeoverDone) || !workerHoldIs(t, database, holdName, before.hold.holder) {
+		t.Fatal("C did not leave a pending pull event under its live hold")
+	}
+	c.signal(t, syscall.SIGKILL)
+	c.WaitExit(t, "SIGKILL")
+
+	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
+	d.waitHealthy(t)
+	testwait.Until(t, "D to bind under a new fenced hold", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && binding.hold.holder != before.hold.holder &&
+			len(deliveryOutcomeFor(d, durable).bound) > 0 &&
+			rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, holdName)
+	})
+	testwait.Until(t, "D to acknowledge C's pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending == 0 && info.NumAckPending == 0
+	})
+	if !rig.sqlBool(pullTakeoverDone) {
+		t.Fatal("D acknowledged C's pending pull event without storing the pull request")
 	}
 }
 

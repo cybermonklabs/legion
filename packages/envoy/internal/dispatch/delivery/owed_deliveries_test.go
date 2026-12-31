@@ -492,6 +492,19 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			if saved, counted := owedCount(t, t.Context(), pool), outcomes.counts(); saved != 1 || !maps.Equal(counted, want) {
 				t.Errorf("after GitHub's 404 %d events are kept and the counts of what was not applied are %v; want one kept and %v", saved, counted, want)
 			}
+			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).runOnce(t.Context())
+			var attempts int
+			if err := pool.QueryRow(t.Context(), `select attempts from delivery_owed_envelopes`).Scan(&attempts); err != nil {
+				t.Fatalf("the pass without a GitHub reader did not retain the event: %v", err)
+			}
+			wantAttempts := 0
+			if row.part == partPullRequest {
+				wantAttempts = 1
+			}
+			if attempts != wantAttempts || count(t, t.Context(), pool, row.stored) != 0 {
+				t.Fatalf("attempts without a GitHub reader = %d, want %d and no timeline row", attempts, wantAttempts)
+			}
+			replayAtOnce(t, pool)
 			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
 			reconcile.runOnce(t.Context())
 			if saved := owedCount(t, t.Context(), pool); saved != 1 {

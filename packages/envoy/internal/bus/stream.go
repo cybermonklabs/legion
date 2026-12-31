@@ -403,6 +403,10 @@ func IsLegionReportSubject(topic string) bool {
 // (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
+// DispatchPullRequestDurable preserves the shared delivery durable's position when the
+// worker can record pull request events but cannot read GitHub.
+const DispatchPullRequestDurable = "delivery-pull-requests"
+
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
 // no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
