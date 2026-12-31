@@ -34,8 +34,9 @@ type GroupResult struct {
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
 // alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
-// names the works of a new run at the same commit, and RunAgainNamed, OutsideCancel and Stalled
-// are those of GroupResult.
+// names the works of a run with no result, which a new run at the same commit follows, or which
+// ends the group as StagingCancelledThrice; RunAgainNamed, OutsideCancel and Stalled are those of
+// GroupResult.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -52,11 +53,14 @@ type GroupOutcome struct {
 // DecideGroupOutcome decides what follows one ended run of s. A stalled run ends the group. A
 // member not ready at the run's end leaves with the layers above it, and the others take the
 // run's outcome; after a run with no result, or when no member is left, they go to the next group.
-// A run with no result runs again, and the third such end of a work that s.Cancels counts ends the
-// group. A passed run, or a failure that no member can have caused, merges the group. Each member
-// that a failed test proves as its only possible cause leaves, and the others run again together.
-// With no proven cause the group splits in two, in board order. A group of one unit cannot split:
-// with no proven cause it runs once more alone on main, and leaves when that run fails too.
+// A run with no result runs again, and the third run with no result, counted from s.Pushes
+// whichever works gave none (noResultRuns), ends the group. A failed run that runs again names the
+// jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
+// failed targets name a cancel. A passed run, or a failure that no member can have caused, merges
+// the group. Each member that a failed test proves as its only possible cause leaves, and the
+// others run again together. With no proven cause the group splits in two, in board order. A
+// group of one unit cannot split: with no proven cause it runs once more alone on main, and leaves
+// when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -69,20 +73,17 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	if len(notReady) > 0 && (r.NoResult || len(rest) == 0) {
 		return GroupOutcome{Verdict: StagingNotReady, Left: notReady}
 	}
-	runAgain := func(o GroupOutcome) GroupOutcome {
-		works := slices.Compact(slices.Sorted(slices.Values(r.RunAgain)))
-		for _, count := range s.Cancels {
-			if count >= CancelLimit {
-				o.Verdict = StagingCancelledThrice
-				o.Left = stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, run, strings.Join(works, ", "), r.RunAgainNamed)
-				return o
-			}
-		}
+	runAgain := func(o GroupOutcome, works []string) GroupOutcome {
+		works = slices.Compact(slices.Sorted(slices.Values(works)))
 		o.RunAgain, o.RunAgainNamed, o.OutsideCancel = works, r.RunAgainNamed, r.OutsideCancel
+		if noResultRuns(s, r.Push.N) >= CancelLimit {
+			o.Verdict = StagingCancelledThrice
+			o.Left = stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, run, strings.Join(works, ", "), r.RunAgainNamed)
+		}
 		return o
 	}
 	if r.NoResult {
-		return runAgain(GroupOutcome{})
+		return runAgain(GroupOutcome{}, r.RunAgain)
 	}
 	if r.Passed {
 		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
@@ -98,7 +99,11 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 			o.Verdict, o.Left = StagingNotReady, notReady
 			return o
 		}
-		return runAgain(o)
+		works := append(slices.Clone(r.Cause.NoResult), r.RunAgain...)
+		if len(works) == 0 {
+			works = []string{CancelledInFailedTargetsWork}
+		}
+		return runAgain(o, works)
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range record.Named {
@@ -152,26 +157,39 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
+// noResultRuns counts the runs of s with no result up to its push n: that push's run, and each
+// earlier one that made a push for an outside cancel or to run again.
+func noResultRuns(s Staging, n int) int {
+	runs := 1
+	for _, p := range s.Pushes {
+		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) {
+			runs++
+		}
+	}
+	return runs
+}
+
 func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error) {
 	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
 }
 
+// applyGroupOutcome carries out o. Before a run again, and before the third run with no result
+// ends the group, it records the run's works (ObserveCancels): the first works stored for a push
+// are its recovery, and a pod that stored none of its own ends nothing.
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
 	reason := PushRunsAgain
 	if o.OutsideCancel {
 		reason = PushOutsideCancel
 	}
-	if o.Verdict == "" {
-		counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, o.RunAgain, o.RunAgainNamed, reason)
+	if o.Verdict == "" || o.Verdict == StagingCancelledThrice {
+		_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, o.RunAgain, o.RunAgainNamed, reason)
 		if err != nil {
 			return false, err
 		}
 		if !ok {
 			return true, nil
 		}
-		s.Cancels = counts
-		o = DecideGroupOutcome(s, r)
 	}
 	var ended bool
 	var err error
