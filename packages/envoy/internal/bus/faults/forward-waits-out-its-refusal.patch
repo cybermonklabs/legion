@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -2708,7 +2708,7 @@
+@@ -2705,7 +2705,7 @@
  	}
  	bounded, stop := f.watch.bound(deadlineCtx)
  	defer stop()

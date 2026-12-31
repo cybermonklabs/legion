@@ -4,18 +4,23 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
+const heardErrorsKept = 256
+
 type heardErrors struct {
-	mu     sync.Mutex
-	newest *heardError
+	mu             sync.Mutex
+	oldest, newest *heardError
+	kept           int
 }
 
 type heardError struct {
 	conn     *nats.Conn
 	err      error
+	at       time.Time
 	followed chan struct{}
 	next     *heardError
 }
@@ -23,29 +28,75 @@ type heardError struct {
 func (h *heardErrors) mark() *heardError {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.newestLocked()
+}
+
+func (h *heardErrors) newestLocked() *heardError {
 	if h.newest == nil {
 		h.newest = &heardError{followed: make(chan struct{})}
+		h.oldest = h.newest
 	}
 	return h.newest
 }
 
-func (h *heardErrors) hear(conn *nats.Conn, err error) {
+func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	heard := &heardError{conn: conn, err: err, followed: make(chan struct{})}
-	if last := h.newest; last != nil {
-		last.next = heard
-		close(last.followed)
-	}
+	last := h.newestLocked()
+	heard := &heardError{conn: conn, err: err, at: time.Now(), followed: make(chan struct{})}
+	last.next = heard
+	close(last.followed)
 	h.newest = heard
+	if h.kept++; h.kept > heardErrorsKept {
+		h.oldest, h.kept = h.oldest.next, heardErrorsKept
+	}
+	return heard.at
+}
+
+type sendMark struct {
+	conn      *nats.Conn
+	at        time.Time
+	lastError error
+	oldest    *heardError
+}
+
+func (h *heardErrors) markSend(conn *nats.Conn) *sendMark {
+	lastError := conn.LastError()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.newestLocked()
+	return &sendMark{conn: conn, at: time.Now(), lastError: lastError, oldest: h.oldest}
+}
+
+// refusalsFrom is the time from which the client heard this send's own refusals. It is not known
+// while the client has yet to handle the connection's last error from before the send: until then,
+// each refusal that it handles is older than the send.
+func (sent *sendMark) refusalsFrom() (from time.Time, known bool) {
+	if sent.lastError == nil {
+		return sent.at, true
+	}
+	heardOnly, end := context.WithCancel(context.Background())
+	end()
+	_, handled, unheard := sent.oldest.refusalBetween(heardOnly, sent.conn, nil, sent.lastError, func(error) bool { return false })
+	if unheard != nil {
+		return time.Time{}, false
+	}
+	if next := handled.at.Add(1); next.After(sent.at) {
+		return next, true
+	}
+	return sent.at, true
 }
 
 func (heard *heardError) following(ctx context.Context, conn *nats.Conn) (*heardError, error) {
 	for {
 		select {
 		case <-heard.followed:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		default:
+			select {
+			case <-heard.followed:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 		if heard = heard.next; heard.conn == conn {
 			return heard, nil

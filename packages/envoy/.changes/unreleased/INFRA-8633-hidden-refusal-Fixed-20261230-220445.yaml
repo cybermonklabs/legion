@@ -12,6 +12,9 @@ body: |-
   A refused subscription no longer counts as accepted when another refusal hides its own. When the
   server refuses a publish together with the listener's role lane subscription, that refusal no longer
   keeps the lane from opening or moves its subscription to another queue group.
+
+  A message that the listener publishes just after its grant was widened is no longer dropped because
+  of a refusal that the server sent before that message.
 time: 2026-12-30T22:04:45Z
 custom:
     Issue: INFRA-8633

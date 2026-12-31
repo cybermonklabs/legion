@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -395,5 +396,150 @@ func TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal(t *testing.T) {
 	server.Regrant(t, testnats.GrantedUser{Public: public, Grant: refusingGrant()})
 	if !client.readDeployedSubjects(testwait.Context(t), conn, refusedRequestBound) {
 		t.Fatal("the read that the stream's absence answered counts as refused: the older refusal answered it")
+	}
+}
+
+type storedPublisher struct {
+	client  *Client
+	server  *testnats.Granted
+	public  string
+	hold    *testnats.ReplyHold
+	subject string
+}
+
+func startRefusedStoredPublisher(t *testing.T, options ...ConnectOption) *storedPublisher {
+	t.Helper()
+	seed, public := testnats.User(t)
+	p := &storedPublisher{public: public, subject: contracts.AgentSubject(contracts.NoProject, "ses_hidden_refusal")}
+	refusing := refusingGrant()
+	refusing.Publish.Deny = append(refusing.Publish.Deny, p.subject)
+	p.server = testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: refusing})
+	js, err := testnats.Connect(t, p.server.AdminURL).JetStream()
+	if err != nil {
+		t.Fatalf("open the admin's JetStream: %v", err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the stream: %v", err)
+	}
+	p.hold = testnats.StartReplyHold(t, p.server.URL())
+	p.client, err = Connect([]string{p.hold.URL()}, append(options, WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(p.client.Close)
+	return p
+}
+
+type publishAnswer struct {
+	Ack StoredAck
+	Err error
+}
+
+func (p *storedPublisher) publish(t *testing.T) <-chan publishAnswer {
+	ctx, answered := testwait.Context(t), make(chan publishAnswer, 1)
+	go func() {
+		ack, err := p.client.PublishStoredAck(ctx, p.subject, contracts.Envelope{EventID: "evt_hidden_refusal", Topic: p.subject}, "hidden-refusal")
+		answered <- publishAnswer{Ack: ack, Err: err}
+	}()
+	return answered
+}
+
+func drawRefusal(t *testing.T, conn *nats.Conn, subject string) {
+	t.Helper()
+	if err := conn.Publish(subject, nil); err != nil {
+		t.Fatalf("publish the refused message to %s: %v", subject, err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the refused message to %s: %v", subject, err)
+	}
+	if publishDenial(conn.LastError(), subject) == nil {
+		t.Fatalf("the connection's last error is %v, want the refusal of %s", conn.LastError(), subject)
+	}
+}
+
+type heldRefusal struct {
+	subject string
+	release func()
+	handled <-chan error
+}
+
+func holdRefusal(t *testing.T, conn *nats.Conn, subject string) *heldRefusal {
+	t.Helper()
+	release, handled := holdErrors(t, conn)
+	drawRefusal(t, conn, subject)
+	return &heldRefusal{subject: subject, release: release, handled: handled}
+}
+
+func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		hidden bool
+	}{
+		{name: "it is the connection's last error"},
+		{name: "another refusal hides it", hidden: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := startRefusedStoredPublisher(t)
+			conn := p.client.Connection()
+			older := []*heldRefusal{holdRefusal(t, conn, p.subject)}
+			if row.hidden {
+				older = append(older, holdRefusal(t, conn, hidingSubject))
+			}
+			p.server.Regrant(t, testnats.GrantedUser{Public: p.public, Grant: refusingGrant()})
+
+			held := p.hold.Hold(p.subject)
+			answered := p.publish(t)
+			testwait.Receive(t, "the hold to withhold the stream's acknowledgement", held.Withheld())
+			for _, refusal := range older {
+				refusal.release()
+				if got := testwait.Receive(t, "the client to handle the refusal of "+refusal.subject, refusal.handled); publishDenial(got, refusal.subject) == nil {
+					t.Fatalf("the client handled %v, want the refusal of %s", got, refusal.subject)
+				}
+				testwait.Quiet(t, "an answer to the stored publish before its acknowledgement", answered, 500*time.Millisecond,
+					"an older refusal of the subject that counts ends the publish once the client has handled it")
+			}
+			p.hold.Drop()
+			want := StoredAck{Sequence: 1, Duplicate: true, Resent: true}
+			if got := testwait.Receive(t, "the stored publish's answer after the drop took its acknowledgement", answered); got.Err != nil || got.Ack != want {
+				t.Fatalf("the publish that the stream stored = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
+			}
+		})
+	}
+}
+
+func TestAStoredPublishsOwnRefusalEndsItBesideAnother(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		older, hidden bool
+	}{
+		{name: "another refusal hides it", hidden: true},
+		{name: "the client has not handled an older one", older: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := startRefusedStoredPublisher(t, WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
+			conn := p.client.Connection()
+			release, _ := holdErrors(t, conn)
+			if row.older {
+				drawRefusal(t, conn, p.subject)
+			}
+			before := conn.LastError()
+			answered := p.publish(t)
+			testwait.Eventually(t, "the server to refuse the stored publish", func() bool {
+				last := conn.LastError()
+				return !SameError(last, before) && publishDenial(last, p.subject) != nil
+			})
+			if row.hidden {
+				drawRefusal(t, conn, hidingSubject)
+			}
+			release()
+			got := testwait.Receive(t, "the refused publish to end: its limit runs on a clock that the row never moves", answered)
+			if !errors.Is(got.Err, ErrPublishDenied) || errors.Is(got.Err, ErrUnacknowledged) {
+				t.Fatalf("the stored publish that NATS refused = %v, want ErrPublishDenied and not ErrUnacknowledged", got.Err)
+			}
+		})
 	}
 }

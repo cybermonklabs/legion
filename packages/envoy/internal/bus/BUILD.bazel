@@ -566,6 +566,7 @@ go_test(
     tags = ["manual"],
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -588,6 +589,7 @@ _CONTROLS = [(
     ("any-refusal-refuses-the-send", "TestACoreSendBesideAnotherRefusalIsJudgedByItsOwn/granted", "the granted subscription, with a refused publish behind it: accepted false"),
     ("refused-lane-asks-no-other-queue", "TestARoleLaneBesideAnotherRefusalOpensInTheQueueItsGrantAllows/shared_queue_refused", "shared queue refused, with a refused publish behind the subscription:"),
     ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal", "counts as refused: the older refusal answered it"),
+    ("older-refusal-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/another_refusal_hides_it", "an answer to the stored publish before its acknowledgement yielded"),
 ]]
 
 # keep
