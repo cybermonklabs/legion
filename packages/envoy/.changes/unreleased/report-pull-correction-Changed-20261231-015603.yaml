@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The launcher wire contract specifies that a correction to a saved task report uses a new file and key. The original file stays as it was saved.
-time: 2026-12-31T01:56:03Z
-custom:
-  Issue: report-pull-correction
