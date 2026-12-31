@@ -222,9 +222,20 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	}
 	claiming, cancel := s.Clock().WithTimeout(s.PostContext(), definitionClaimWait)
 	defer cancel()
+	waiting, stopWaiting := context.WithCancel(claiming)
+	defer stopWaiting()
+	defer context.AfterFunc(ctx, stopWaiting)()
+	conn, err := s.Deps.Store.Pool.Acquire(waiting)
+	if err == nil {
+		defer conn.Release()
+		err = ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", cmp.Or(ctx.Err(), err))
+	}
 	run := definitionRun{id: id, person: person, model: s.Deps.RewriteDefine.Config.Model}
 	var ended bool
-	err := s.Deps.Store.Pool.QueryRow(claiming, `
+	err = conn.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,
@@ -306,7 +317,7 @@ func (s *server) resumeStoppedDefinitions(ctx context.Context) {
 		if sweepStopped(ctx) {
 			return
 		}
-		if err := s.resumeDefinition(ctx, row.ID, row.Person); err != nil {
+		if err := sweepPassError(ctx, s.resumeDefinition(ctx, row.ID, row.Person)); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", append([]any{"definition", row.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}

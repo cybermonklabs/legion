@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Two parts of Dispatch's background passes no longer start a database statement after the time of
+  their pass is over. The repair of the search vectors' owners stops 4.5 s before that time, so an
+  owner that it did not finish still goes to the end of the queue. And a Define that stopped is not
+  taken up again when the pass, or the request of the person who waits for it, ended while the
+  server waited for a free database connection.
+time: 2026-12-31T06:15:00Z
+custom:
+  Issue: INFRA-7369
