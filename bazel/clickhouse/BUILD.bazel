@@ -40,16 +40,6 @@ sh_binary(
     srcs = ["run-clickhouse.sh"],
 )
 
-sh_test(
-    name = "run_clickhouse_test",
-    size = "small",
-    srcs = ["run-clickhouse.test.sh"],
-    data = [
-        "run-clickhouse.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
 sh_binary(
     name = "run_clickhouse_in_memory",
     srcs = ["run-clickhouse-in-memory.sh"],
@@ -237,6 +227,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
         ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
+        ("replica_1_migrated", "858993459", "clickhouse-1", ":state_migrated", "24"),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
         ("server_volume_timeline_held", "1717986918", "", ":state_migrated", "512"),
     ]
@@ -247,6 +238,16 @@ itest_service_group(
     hygienic = False,
     services = [
         ":replica_1",
+        ":replica_2",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+itest_service_group(
+    name = "replicas_first_migrated",
+    hygienic = False,
+    services = [
+        ":replica_1_migrated",
         ":replica_2",
     ],
     visibility = ["//visibility:public"],

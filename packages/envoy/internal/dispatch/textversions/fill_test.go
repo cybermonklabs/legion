@@ -191,6 +191,76 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 	}
 }
 
+// TestAHeldHorizonsWakesDoNotHurryTheFill: a write that drew an event id stays open below a
+// committed event, and the fill is woken every 250 ms, as a process's own read of the log wakes it
+// then. The fill passes only on its schedule (rereadBackoff). Once the write commits, the next wake
+// starts a pass at once, on a clock that stands still. The write is open for less than the hold
+// lasts with no renewal, so the hold stands however slowly the renewals answer.
+func TestAHeldHorizonsWakesDoNotHurryTheFill(t *testing.T) {
+	t.Parallel()
+	const (
+		wakeEvery = 250 * time.Millisecond
+		heldFor   = 8 * time.Second
+	)
+	if lasts := holdOptions.TTL - holdOptions.Margin; lasts <= heldFor {
+		t.Fatalf("the hold lasts %v with no renewal, so it can end in the %v that the write is open", lasts, heldFor)
+	}
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	commitComment(t, database, broker, textversionstest.Issue)
+	fake := clocktest.New(fakeStart)
+	waits, wakes := make(chan time.Duration, 1000), make(chan (<-chan struct{}), 1)
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock = fake
+		setBeforeWait(t, config, func(due time.Duration) {
+			select {
+			case wakes <- config.Events:
+			default:
+			}
+			waits <- due
+		})
+	})
+	wake := testwait.Receive(t, "the fill to wait after its first pass", wakes)
+	if due := testwait.Receive(t, "the wait after the fill's first pass", waits); due != 0 {
+		t.Fatalf("the fill waits %v after it caught up, want a wake alone", due)
+	}
+
+	holding, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = holding.Rollback(context.Background()) }()
+	if _, err := holding.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify) values (0, 'test.held', '{"kind":"system","id":"test"}', '{}', false)`); err != nil {
+		t.Fatalf("open an event write: %v", err)
+	}
+	above := commitComment(t, database, broker, textversionstest.Issue).id
+	fill.Wake()
+	deadline := fakeStart.Add(testwait.Receive(t, "the wait after the pass that the commit woke", waits))
+	passes := 1
+	for fake.Now().Before(fakeStart.Add(heldFor)) {
+		fake.Advance(wakeEvery)
+		if !fake.Now().Before(deadline) {
+			deadline = fake.Now().Add(testwait.Receive(t, "the wait after the pass that the clock started", waits))
+			passes++
+		}
+		fill.Wake()
+		testwait.Until(t, "the fill to take its wake (the wakes that stand)", func() (int, bool) { return len(wake), len(wake) == 0 })
+	}
+	if passes += len(waits); passes != 4 {
+		t.Fatalf("the fill made %d passes in the %v that the write was open, want 4: at once and after 1, 2 and 4 s", passes, heldFor)
+	}
+	if rows := textversionstest.RowsOf(t, database, above); rows != 0 {
+		t.Fatalf("the fill wrote %d rows of an event above an open write", rows)
+	}
+
+	if err := holding.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the write that held the horizon: %v", err)
+	}
+	fill.Wake()
+	testwait.Until(t, "the rows of the event that the horizon passed, with the clock standing still", func() (int, bool) {
+		rows := textversionstest.RowsOf(t, database, above)
+		return rows, rows == 1
+	})
+}
+
 func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -847,9 +917,9 @@ func holderText(holder uuid.UUID) string {
 var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
+	unpaced := func(context.Context, time.Duration) error { return nil }
+	fill := NewFiller(database.Pool, horizon, clock.Real(), unpaced, database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill
 }
 
