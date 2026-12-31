@@ -362,9 +362,13 @@ async function sample(
         path: new URL(row.url).pathname + new URL(row.url).search,
         start: (row.start - zero) * 1000,
       }));
-      console.log(
-        `CARDGAP ${JSON.stringify({ dist: LABEL, page, profile: profile.name, run, ...explainGap(cpuEvents as unknown as GapEvent[], origin, gapRows, read.card, dist === undefined ? undefined : DISTS[dist]) })}`
-      );
+      try {
+        console.log(
+          `CARDGAP ${JSON.stringify({ dist: LABEL, page, profile: profile.name, run, ...explainGap(cpuEvents as unknown as GapEvent[], origin, gapRows, read.card, dist === undefined ? undefined : DISTS[dist]) })}`
+        );
+      } catch (error) {
+        console.log(`CARDGAPERROR ${JSON.stringify({ dist: LABEL, error: String((error as Error).stack ?? error).slice(0, 600), page, run })}`);
+      }
     }
     if (origin !== undefined) {
       const zero = origin;

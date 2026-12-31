@@ -120,7 +120,13 @@ function shortSource(source: string): string {
 
 const labels = new Map<string, string>();
 
-function labelOf(dist: string | undefined, frame: CallFrame): string {
+function labelOf(dist: string | undefined, raw: CallFrame): string {
+  const frame: CallFrame = {
+    columnNumber: raw.columnNumber ?? -1,
+    functionName: raw.functionName ?? "",
+    lineNumber: raw.lineNumber ?? -1,
+    url: raw.url ?? "",
+  };
   const key = `${frame.url}:${frame.lineNumber}:${frame.columnNumber}:${frame.functionName}`;
   const known = labels.get(key);
   if (known !== undefined) return known;
