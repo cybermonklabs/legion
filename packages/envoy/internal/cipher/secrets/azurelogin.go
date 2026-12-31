@@ -48,13 +48,9 @@ func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if !m.releasesProjectedToken(req) {
 		return m.mintServiceAccountToken(ctx, req, identity)
 	}
-	data, err := os.ReadFile(cmp.Or(m.TokenFile, DefaultAzureTokenFile))
+	token, err := projectedToken(cmp.Or(m.TokenFile, DefaultAzureTokenFile), "Azure")
 	if err != nil {
-		return Minted{}, fmt.Errorf("%w: read Azure projected token file", ErrMintUpstream)
-	}
-	token := strings.TrimSpace(string(data))
-	if !oidc.LooksLikeJWT(token) {
-		return Minted{}, fmt.Errorf("%w: Azure projected token is not a JWT", ErrMintUpstream)
+		return Minted{}, err
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(token[strings.IndexByte(token, '.')+1 : strings.LastIndexByte(token, '.')])
 	if err != nil {
@@ -82,6 +78,18 @@ func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token expiry cannot be encoded", ErrMintUpstream)
 	}
 	return Minted{Value: encoded, Expires: expires}, nil
+}
+
+func projectedToken(file, who string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("%w: read %s projected token file", ErrMintUpstream, who)
+	}
+	token := strings.TrimSpace(string(data))
+	if !oidc.LooksLikeJWT(token) {
+		return "", fmt.Errorf("%w: %s projected token is not a JWT", ErrMintUpstream, who)
+	}
+	return token, nil
 }
 
 // Metadata is the tenant and client ids Mint would release for req, read from the stored value

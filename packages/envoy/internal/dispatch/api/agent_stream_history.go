@@ -63,7 +63,7 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
 		waited := r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil))
-		if err := s.callerStillResolves(waited); err != nil {
+		if err := s.CallerStillResolves(waited); err != nil {
 			s.WriteAuthenticationError(w, r, socketCheckRefusal(err))
 			return
 		}
