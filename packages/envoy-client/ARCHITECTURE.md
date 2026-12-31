@@ -707,7 +707,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The service pushes a message only to a session that it counts as `live`.
   So once the host has heard that no heartbeat stands, the library reads the mail of each role that it holds as after a push, every 90 seconds, until one stands.
   A heartbeat stands once the service has taken it: one that is refused, or that is not sent since the presence does not fit, does not.
-  One stands also where its answer comes after the next one has gone out, unless that one has been refused before.
+  One stands also where its answer comes after the next one has gone out, for 10 seconds after it went out itself and unless the next one has been refused before.
   A wait that the service named for this read holds here too.
 
 - The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
