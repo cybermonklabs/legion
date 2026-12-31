@@ -85,7 +85,7 @@ func TestAnOrdinaryRetainedFactLeavesAStagedJoinToDispatch(t *testing.T) {
 		{name: "prior generation", prior: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, attempt := legacyImplementerStart(t)
+			f, _ := legacyImplementerStart(t)
 			key, generation := f.issue.Key, f.issue.Generation
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				_, err := tx.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
@@ -112,10 +112,6 @@ func TestAnOrdinaryRetainedFactLeavesAStagedJoinToDispatch(t *testing.T) {
 				return f.engine.WriteIssue(ctx, tx, *issue)
 			})
 
-			if tc.prior {
-				assertRecoveredImplementationStart(t, f, attempt)
-				return
-			}
 			assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
 			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "d", stepPlace(1), record.StepWaitJoin)
 		})

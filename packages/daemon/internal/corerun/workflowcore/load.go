@@ -140,10 +140,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if slices.ContainsFunc(s.Tasks, func(task workflow.Task) bool { return task.Wait == workflow.WaitJoin }) {
-		if err := tx.QueryRow(ctx, `select exists (select 1 from task_workflow_imports
-			where issue = $1 and project = $2 and generation = $3)`,
-			issue.Key, issue.Project, int64(issue.Generation)).Scan(&s.DispatchOwnsJoinStarts); err != nil {
-			return workflow.State{}, fmt.Errorf("read task import ownership of %s at generation %d: %w", issue.Key, issue.Generation, err)
+		if err := tx.QueryRow(ctx, `select exists (select 1 from task_workflow_imports where issue = $1 and project = $2)`,
+			issue.Key, issue.Project).Scan(&s.DispatchOwnsJoinStarts); err != nil {
+			return workflow.State{}, fmt.Errorf("read task import ownership of %s: %w", issue.Key, err)
 		}
 	}
 	switch e.Kind {
