@@ -300,7 +300,7 @@ func (l *Layout) CarryStream(text string, opts CarryOptions) (answer CarryStream
 	if want := int(l.ends[len(l.ends)-1]) + 1; len(text) != want && (text != "" || len(l.ends) != 1 || l.flags[0]&blockEmptyParagraph == 0) {
 		return stream, fmt.Errorf("carry layout does not describe its rendering")
 	}
-	if cause := l.wholeCause; cause != "" {
+	if cause := l.carryWholeCause(); cause != "" {
 		return stream, &CarryWholeError{Cause: cause}
 	}
 	units, held := l.carryUnits()
@@ -342,7 +342,7 @@ func (l *Layout) CarryStream(text string, opts CarryOptions) (answer CarryStream
 			labelsChanged = true
 		}
 	}
-	escaped := l.footnotes
+	escaped := l.footnotes.set
 	if labelsChanged {
 		escaped = footnoteLabelsOf(labels)
 	}
@@ -370,7 +370,7 @@ func (l *Layout) CarryStream(text string, opts CarryOptions) (answer CarryStream
 		browserDrops = browserDrops || unit != nil && unit.browserDrops
 		other := markers.next(flags & blockMarkerClass)
 		flip := other != (flags&blockOtherListMarker != 0)
-		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes, escaped)
+		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
 		if unit != nil && unit.extra().leading != nil && (index == 0) != (survivors == 1) {
 			variant := unit.extra().leading
 			if variant.err != nil {

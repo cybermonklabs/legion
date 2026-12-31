@@ -41,6 +41,20 @@ func (out *operationTouch) name(held roomName) {
 	}
 }
 
+func (out *operationTouch) rewrote(before, after *pmdoc.Node) {
+	for index, block := range after.Children {
+		if block.Equal(before.Children[index]) {
+			continue
+		}
+		id := block.ID()
+		out.ids[id] = struct{}{}
+		if held, renamed := out.renamed[id]; renamed {
+			delete(out.renamed, id)
+			out.name(held)
+		}
+	}
+}
+
 func (w *liveWrite) nameAsTheRoomDoes(touched *operationTouch) {
 	if len(w.roomNames) == 0 {
 		return

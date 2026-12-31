@@ -123,10 +123,11 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					rendered, err := renderedDocumentOf(pmdoc.ServedSchema(), current)
+					markdown, offsets, layout, err := documentRenderingValidWithLayout(current)
 					if err != nil {
 						return err
 					}
+					rendered := renderedTree{tree: current.Node(), markdown: markdown, offsets: offsets, layout: layout, schema: pmdoc.ServedSchema()}
 					if err := service.recordLiveOperation(joined, &op, preloadedAgent, rendered, false, publishedRendering{}); err != nil {
 						return err
 					}
@@ -246,7 +247,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		}
 		op.updates = [][]byte{parked}
 		op.capRebuild = capRebuildNone
-		return service.recordLiveOperation(joined, &op, preloadedAgent, &pmdoc.RenderedDocument{}, false, publishedRendering{})
+		return service.recordLiveOperation(joined, &op, preloadedAgent, renderedTree{}, false, publishedRendering{})
 	})
 	if !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the folded cap fallback with one parked item returned %v, want ErrDocumentTooLarge", err)

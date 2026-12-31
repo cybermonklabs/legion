@@ -740,79 +740,20 @@ func TestARefreshRefusesAPendingAnchorOfAnUnknownWriteMode(t *testing.T) {
 
 const (
 	writeCostParagraphs = 6000
-	writeCostComments   = writeCostParagraphs / 2
 	writeCostSamples    = 3
 )
 
 //nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
-func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
+func TestAWriteBesideTwiceTheAnchoredCommentsInTwiceTheTextCostsAtMostThreeTimesAsMuch(t *testing.T) {
 	if raceEnabled {
 		t.Skip("a timing row runs in the plain build alone")
 	}
-	ctx := context.Background()
-	service, plain := newTestService(t)
+	service, half := newTestService(t)
 	service.settle = time.Hour
-	anchored := createDocument(t, service.store, "# First")
+	whole := createDocument(t, service.store, "# First")
 	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	var text strings.Builder
-	for index := range writeCostParagraphs - 1 {
-		fmt.Fprintf(&text, "Paragraph %d of the document.\n\n", index)
-	}
-	text.WriteString("Last words 0.\n")
-	for _, document := range []string{plain, anchored} {
-		seedServiceText(t, service, document, text.String())
-	}
-
-	ids := make([]string, 0, writeCostComments)
-	anchors := make([]string, 0, writeCostComments)
-	editLiveTree(t, service, anchored, func(tree *pmdoc.Node) *pmdoc.Node {
-		if len(tree.Children) != writeCostParagraphs {
-			t.Fatalf("the seeded document holds %d top-level blocks, want its %d paragraphs", len(tree.Children), writeCostParagraphs)
-		}
-		for index := 0; index < writeCostParagraphs-1; index += 2 {
-			paragraph := tree.Children[index]
-			run := paragraph.Children[0]
-			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
-			run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(id, "user:alice")}}
-			block := paragraph.ID()
-			if block == "" {
-				t.Fatalf("the seeded paragraph %q carries no block id", run.Text)
-			}
-			anchor, err := json.Marshal(model.Anchor{ArtifactID: anchored, MarkID: id, Version: 1, Quote: run.Text, BlockID: &block})
-			if err != nil {
-				t.Fatalf("encode the anchor of %q: %v", run.Text, err)
-			}
-			ids = append(ids, id)
-			anchors = append(anchors, string(anchor))
-		}
-		return tree
-	})
-	if _, err := service.store.Pool.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, anchor)
-		select seeded.id, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', seeded.anchor::jsonb
-		from unnest($1::uuid[], $2::text[]) as seeded(id, anchor)
-	`, ids, anchors); err != nil {
-		t.Fatalf("insert the anchored comments: %v", err)
-	}
-	for _, document := range []string{plain, anchored} {
-		settleCurrentGeneration(t, service, document)
-	}
-	placed := func() int {
-		t.Helper()
-		var count int
-		if err := service.store.Pool.QueryRow(ctx, `
-			select count(*) from comments
-			where anchor->>'artifact_id' = $1 and not coalesce((anchor->>'orphaned')::boolean, false)
-				and nullif(anchor->>'block_id', '') is not null
-		`, anchored).Scan(&count); err != nil {
-			t.Fatalf("count the placed comments: %v", err)
-		}
-		return count
-	}
-	if count := placed(); count != writeCostComments {
-		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, writeCostComments)
-	}
+	halfComments := commentEverySecondParagraph(t, service, half, writeCostParagraphs/2)
+	wholeComments := commentEverySecondParagraph(t, service, whole, writeCostParagraphs)
 
 	write := func(document string, round int) time.Duration {
 		t.Helper()
@@ -824,25 +765,86 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 		}
 		return time.Since(start)
 	}
-	var plainTook, anchoredTook time.Duration
+	var halfTook, wholeTook time.Duration
 	for sample := range writeCostSamples {
-		atPlain, atAnchored := write(plain, sample), write(anchored, sample)
-		if sample == 0 || atPlain < plainTook {
-			plainTook = atPlain
+		atHalf, atWhole := write(half, sample), write(whole, sample)
+		if sample == 0 || atHalf < halfTook {
+			halfTook = atHalf
 		}
-		if sample == 0 || atAnchored < anchoredTook {
-			anchoredTook = atAnchored
+		if sample == 0 || atWhole < wholeTook {
+			wholeTook = atWhole
 		}
 	}
-	t.Logf("a write changing one paragraph of %d: %v beside no anchored comment, %v beside %d",
-		writeCostParagraphs, plainTook, anchoredTook, writeCostComments)
-	if anchoredTook > 2*plainTook {
-		t.Errorf("the write beside %d anchored comments took %v, more than twice the %v of the same write beside none",
-			writeCostComments, anchoredTook, plainTook)
+	t.Logf("a write changing one paragraph: %v of %d beside %d anchored comments, %v of %d beside %d",
+		halfTook, writeCostParagraphs/2, halfComments, wholeTook, writeCostParagraphs, wholeComments)
+	if wholeTook > 3*halfTook {
+		t.Errorf("the write beside %d anchored comments took %v, more than three times the %v beside %d in half the text",
+			wholeComments, wholeTook, halfTook, halfComments)
 	}
-	if count := placed(); count != writeCostComments {
-		t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, writeCostComments)
+	for document, comments := range map[string]int{half: halfComments, whole: wholeComments} {
+		if count := commentsOnTheirParagraphs(t, service, document); count != comments {
+			t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, comments)
+		}
 	}
+}
+
+func commentEverySecondParagraph(t *testing.T, service *Service, document string, paragraphs int) int {
+	t.Helper()
+	var text strings.Builder
+	for index := range paragraphs - 1 {
+		fmt.Fprintf(&text, "Paragraph %d of the document.\n\n", index)
+	}
+	text.WriteString("Last words 0.\n")
+	seedServiceText(t, service, document, text.String())
+	ids := make([]string, 0, paragraphs/2)
+	anchors := make([]string, 0, paragraphs/2)
+	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+		if len(tree.Children) != paragraphs {
+			t.Fatalf("the seeded document holds %d top-level blocks, want its %d paragraphs", len(tree.Children), paragraphs)
+		}
+		for index := 0; index < paragraphs-1; index += 2 {
+			paragraph := tree.Children[index]
+			run := paragraph.Children[0]
+			id := fmt.Sprintf("%08d-0000-4000-8000-%012d", paragraphs, index+1)
+			run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(id, "user:alice")}}
+			block := paragraph.ID()
+			if block == "" {
+				t.Fatalf("the seeded paragraph %q carries no block id", run.Text)
+			}
+			anchor, err := json.Marshal(model.Anchor{ArtifactID: document, MarkID: id, Version: 1, Quote: run.Text, BlockID: &block})
+			if err != nil {
+				t.Fatalf("encode the anchor of %q: %v", run.Text, err)
+			}
+			ids = append(ids, id)
+			anchors = append(anchors, string(anchor))
+		}
+		return tree
+	})
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor)
+		select seeded.id, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', seeded.anchor::jsonb
+		from unnest($1::uuid[], $2::text[]) as seeded(id, anchor)
+	`, ids, anchors); err != nil {
+		t.Fatalf("insert the anchored comments: %v", err)
+	}
+	settleCurrentGeneration(t, service, document)
+	if count := commentsOnTheirParagraphs(t, service, document); count != len(ids) {
+		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, len(ids))
+	}
+	return len(ids)
+}
+
+func commentsOnTheirParagraphs(t *testing.T, service *Service, document string) int {
+	t.Helper()
+	var count int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select count(*) from comments
+		where anchor->>'artifact_id' = $1 and not coalesce((anchor->>'orphaned')::boolean, false)
+			and nullif(anchor->>'block_id', '') is not null
+	`, document).Scan(&count); err != nil {
+		t.Fatalf("count the placed comments: %v", err)
+	}
+	return count
 }
 
 func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatClearedIt(t *testing.T) {

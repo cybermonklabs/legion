@@ -589,14 +589,18 @@ type invalidAskBlock struct {
 	reason error
 }
 
-func validateEditedAskBlocks(before, after *pmdoc.Node) error {
-	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
+func validateEditedAskBlocksSparse(before, after *pmdoc.SparseDocument) error {
+	return refuseChangedAsksSparse(before, after, readAskBlockStrictly, nodeToken)
 }
 
 func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
+	return refuseChangedAsksSparse(pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), check, fingerprint)
+}
+
+func refuseChangedAsksSparse(before, after *pmdoc.SparseDocument, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
 	var held map[string]string
 	var refusal, walkErr error
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after.WalkRead(func(node *pmdoc.Node) bool {
 		if refusal != nil || walkErr != nil {
 			return false
 		}
@@ -629,10 +633,10 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	return refusal
 }
 
-func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
+func askFingerprints(doc *pmdoc.SparseDocument, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	doc.WalkRead(func(node *pmdoc.Node) bool {
 		if err != nil {
 			return false
 		}
@@ -646,16 +650,20 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 }
 
 func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
+	return addedAskBlockIDsSparse(pmdoc.WholeDocument(before), pmdoc.WholeDocument(after))
+}
+
+func addedAskBlockIDsSparse(before, after *pmdoc.SparseDocument) map[string]struct{} {
 	held := readableAskBlockIDs(before)
 	typed := map[string]string{}
-	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+	before.WalkRead(func(node *pmdoc.Node) bool {
 		if node.Type == "decision" || node.Type == "reading" {
 			typed[node.ID()] = node.Type
 		}
 		return true
 	})
 	added := map[string]struct{}{}
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after.WalkRead(func(node *pmdoc.Node) bool {
 		id := node.ID()
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
@@ -674,9 +682,9 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	return added
 }
 
-func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+func readableAskBlockIDs(doc *pmdoc.SparseDocument) map[string]struct{} {
 	ids := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	doc.WalkRead(func(node *pmdoc.Node) bool {
 		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
 				ids[node.ID()] = struct{}{}
@@ -687,10 +695,10 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
+func addedAskBlocksSparse(before, after *pmdoc.SparseDocument) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after.WalkRead(func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
@@ -705,6 +713,110 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 		return true
 	})
 	return added
+}
+
+func droppedAskBlocksSparse(before, after *pmdoc.SparseDocument) map[string]struct{} {
+	kept := map[string]struct{}{}
+	walkReadBlocks(after, func(block *pmdoc.Node) {
+		pmdoc.WalkAskBlocks(block, func(id string) {
+			if id != "" {
+				kept[id] = struct{}{}
+			}
+		})
+	})
+	var dropped map[string]struct{}
+	walkReadBlocks(before, func(block *pmdoc.Node) {
+		pmdoc.WalkAskBlocks(block, func(id string) {
+			if id == "" {
+				return
+			}
+			if _, held := kept[id]; held {
+				return
+			}
+			if dropped == nil {
+				dropped = map[string]struct{}{}
+			}
+			dropped[id] = struct{}{}
+		})
+	})
+	return dropped
+}
+
+func walkReadBlocks(doc *pmdoc.SparseDocument, visit func(*pmdoc.Node)) {
+	for index := range doc.Blocks() {
+		if block, read := doc.Block(index); read {
+			visit(block)
+		}
+	}
+}
+
+func sparseAskBlockOrder(doc *pmdoc.SparseDocument) []string {
+	var ids []string
+	walkReadBlocks(doc, func(block *pmdoc.Node) {
+		pmdoc.WalkCreditedBlocks(block, func(id string) { ids = append(ids, id) })
+	})
+	return ids
+}
+
+func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, bool, error) {
+	schema := pmdoc.ServedSchema()
+	for _, index := range sparse.census.RepairBlocks() {
+		if err := sparse.fill(index); err != nil {
+			return nil, false, false, err
+		}
+	}
+	if err := fillFirstCreditedHolders(sparse); err != nil {
+		return nil, false, false, err
+	}
+	outsideSchema := false
+	sparse.doc.WalkRead(func(node *pmdoc.Node) bool {
+		outsideSchema = node.ID() == "" && pmdoc.IsTypedBlock(node.Type)
+		return !outsideSchema
+	})
+	before := sparseAskBlockOrder(sparse.doc)
+	next, repairs, err := pmdoc.EnsureBlockIDsSparse(sparse.doc, sparse.census)
+	if err != nil {
+		return nil, false, false, err
+	}
+	sparse.doc = next
+	repaired := repairs > 0
+	if len(before) == 0 {
+		return nil, repaired, outsideSchema, nil
+	}
+	after := sparseAskBlockOrder(next)
+	if pmdoc.ServedSchema() != schema {
+		return nil, repaired, outsideSchema, nil
+	}
+	return stampedAskBlocks(before, after), repaired, outsideSchema, nil
+}
+
+func fillFirstCreditedHolders(sparse *sparseBatch) error {
+	var repeated []string
+	walkReadBlocks(sparse.doc, func(block *pmdoc.Node) {
+		pmdoc.WalkCreditedBlocks(block, func(id string) {
+			if id != "" && sparse.census.Count(id) > 1 {
+				repeated = append(repeated, id)
+			}
+		})
+	})
+	if len(repeated) == 0 {
+		return nil
+	}
+	finder := sparse.finder(sparse.doc)
+	for _, id := range repeated {
+		index, held, err := finder.BlockIndex(id, false)
+		if err != nil {
+			return err
+		}
+		live, stands := sparse.doc.LiveIndex(index)
+		if !held || !stands {
+			return fmt.Errorf("%w: the census counts %d carriers of block id %q, and the document places none of them", pmdoc.ErrStandIn, sparse.census.Count(id), id)
+		}
+		if err := sparse.fill(live); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {

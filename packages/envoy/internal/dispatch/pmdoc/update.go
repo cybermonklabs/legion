@@ -43,10 +43,11 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
 // does not compare the top-level blocks and the table rows that the edit left alone. before is what
-// ReadUnshared read from frag, and neither may have changed since. runs leads from the top-level
-// blocks of before to those of want, as Layout.Splice takes them: of wrong runs only a wrong number
-// of blocks is noticed. Then, and where before was made another way, the whole document is compared.
-func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) error {
+// ReadUnshared or FillFrom read from frag, and neither may have changed since. runs leads from the
+// top-level blocks of before to those of want, as Layout.Splice takes them: of wrong runs only a
+// wrong number of blocks is noticed. Then, and where before was made another way, the whole
+// document is compared.
+func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before *SparseDocument, runs []BlockRun, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
@@ -62,16 +63,16 @@ func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before
 // other blocks than they count - is refused rather than written. A written block that is a
 // stand-in, holding none of its block's content, is refused (ErrStandIn).
 //
-// before is what ReadUnsharedInTransaction read from frag, and neither may have changed since: the
-// rows of a changed table that the edit left alone are then not compared. The zero document, or one
-// that was read another way, compares every row.
+// before is what ReadUnsharedInTransaction or FillFrom read from frag, and neither may have changed
+// since: the rows of a changed table that the edit left alone are then not compared. A nil document,
+// or a block that was read another way, compares every row.
 //
 // It refuses an element this build may not create yet and a `minutes` value it may not set over
 // the blocks it writes, as Update does: the element is looked for first in the blocks the write
 // replaces or deletes and the kept blocks want holds read, and a `minutes` value is paired by its
 // block's place in the whole document the write stores; only those refusals read the document the
 // fragment holds.
-func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidSparseDocument) error {
+func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, before *SparseDocument, runs []BlockRun, want ValidSparseDocument) error {
 	doc := want.doc.node()
 	if err := updateShape(txn, frag, doc); err != nil {
 		return err
@@ -95,14 +96,14 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, before
 	if err := refuseSetMinutesIn(written, document, after); err != nil {
 		return err
 	}
-	if refuseUncreatableElements(written, heldNear(frag, children, runs)) != nil {
-		if err := refuseUncreatableElements(written, document); err != nil {
+	if refuseUncreatableElements(written, heldNear(frag, children, runs), want.valid.layout) != nil {
+		if err := refuseUncreatableElements(written, document, nil); err != nil {
 			return err
 		}
 	}
 	elements := changedElements(frag, runs)
 	var buffers writeBuffers
-	if before.inexact != nil && len(before.doc.Children) == held {
+	if before.Blocks() == held {
 		buffers.unchanged = map[*Node]*crdt.YXmlElement{}
 	}
 	at, next, old := 0, 0, 0
@@ -115,8 +116,8 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, before
 			old += run.Blocks
 		case BlockChanged:
 			for range run.Blocks {
-				if buffers.unchanged != nil && elements[old] != nil {
-					addUnchangedRows(buffers.unchanged, elements[old], before.doc.Children[old], children[next], before.inexact.nodes)
+				if table, inexact, read := before.readFrom(old); read && buffers.unchanged != nil && elements[old] != nil {
+					addUnchangedRows(buffers.unchanged, elements[old], table, children[next], inexact)
 				}
 				if err := writeBlock(txn, frag, at, elements[old], children[next], &buffers); err != nil {
 					return err
@@ -269,8 +270,8 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
-func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
-	if before.inexact == nil {
+func unchangedElements(frag *crdt.YXmlFragment, before *SparseDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
+	if before == nil || before.slots == nil || before.slots.inexact == nil {
 		return nil
 	}
 	old, next := before.doc.Children, want.Children
@@ -287,11 +288,13 @@ func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []Blo
 		for range run.Blocks {
 			switch run.Edit {
 			case BlockKept:
-				if !before.inexact.nodes[old[was]] {
+				if block, inexact, read := before.readFrom(was); read && !inexact[block] {
 					unchanged[next[now]] = elements[was]
 				}
 			case BlockChanged:
-				addUnchangedRows(unchanged, elements[was], old[was], next[now], before.inexact.nodes)
+				if block, inexact, read := before.readFrom(was); read {
+					addUnchangedRows(unchanged, elements[was], block, next[now], inexact)
+				}
 			}
 			if run.Edit != BlockInserted {
 				was++

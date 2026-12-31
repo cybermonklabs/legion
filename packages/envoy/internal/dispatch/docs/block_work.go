@@ -24,6 +24,12 @@ func (c *blockWorkScope) countWholeLocked(site, cause string) {
 	c.service.blockWork().wholeDocument(site, cause)
 }
 
+func (c *blockWorkScope) countWhole(site, cause string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.countWholeLocked(site, cause)
+}
+
 func (w *liveWrite) blockWork() *blockWorkRecorder {
 	if w == nil || w.scope == nil {
 		return nil

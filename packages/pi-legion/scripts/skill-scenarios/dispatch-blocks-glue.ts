@@ -399,6 +399,14 @@ export const READ_BACK_GLUE = {
         "EditOutcome.Written": /^Written\s+string\b/,
       },
     },
+    sparse: {
+      source: "dispatch-blocks-docs-with-sparse-read-back.go",
+      declares: {
+        "editBatch.readBack":
+          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.SparseDocument, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
+        "EditOutcome.Written": /^Written\s+string\b/,
+      },
+    },
     undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: {} },
   },
   refusal: namedRefusal("read-back glue"),
@@ -835,6 +843,31 @@ export const MARK_GLUE = {
   refusal: namedRefusal("mark glue"),
 } as const satisfies Glue;
 
+export const OUTCOME_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_outcome.go",
+  declarations: {
+    "editBatch.outcome": declaredFunction("editBatch.outcome"),
+  },
+  forms: {
+    document: {
+      source: "dispatch-blocks-docs-with-document-outcome.go",
+      declares: {
+        "editBatch.outcome":
+          /^func \(\w+ editBatch\) outcome\(\w+ int\) \(EditOutcome, pmdoc\.ValidDocument, error\)/,
+      },
+    },
+    sparse: {
+      source: "dispatch-blocks-docs-with-sparse-outcome.go",
+      declares: {
+        "editBatch.outcome":
+          /^func \(\w+ editBatch\) outcome\(\w+ int\) \(EditOutcome, pmdoc\.ValidSparseDocument, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("outcome glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -849,6 +882,7 @@ type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type OutcomeGlue = SourceOf<typeof OUTCOME_GLUE>;
 type MarkGlue = SourceOf<typeof MARK_GLUE>;
 
 export function writtenAskGlue(
@@ -971,6 +1005,14 @@ export function markGlue(
   return formSource(MARK_GLUE, module, commit, docs);
 }
 
+export function outcomeGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): OutcomeGlue {
+  return formSource(OUTCOME_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   SPLIT_ROOT_GLUE,
@@ -992,6 +1034,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
   MARK_GLUE,
+  OUTCOME_GLUE,
 ];
 
 export type ParserBuildForms = {
@@ -1017,6 +1060,7 @@ export type ParserBuildForms = {
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
   markGlue: MarkGlue;
+  outcomeGlue: OutcomeGlue;
 };
 
 export type ParserBuildSelection = {
@@ -1067,6 +1111,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      outcomeGlue: outcomeGlue(module, commit, code.docs),
       markGlue: markGlue(module, commit, code.docs),
     },
     declares,
@@ -1121,6 +1166,7 @@ export function parserOverlay(
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(OUTCOME_GLUE.placed, forms.outcomeGlue),
     placed(MARK_GLUE.placed, forms.markGlue),
   ]);
   const templates = path.resolve(import.meta.dir, "../../../envoy");

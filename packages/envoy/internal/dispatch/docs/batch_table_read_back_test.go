@@ -32,7 +32,8 @@ func (b *comparedBatch) replace(t *testing.T, at int, table *pmdoc.Node) {
 	next := &pmdoc.Node{Type: "doc", Children: slices.Clone(b.last.Children)}
 	next.Children[1+at] = table
 	found := matchBlocks{first: 1 + at, last: 1 + at, blocks: len(next.Children)}
-	paired := b.backs.replaced(b.last, next, found)
+	was, now := pmdoc.WholeDocument(b.last), pmdoc.WholeDocument(next)
+	paired := b.backs.replaced(was, now, found)
 	for _, check := range []struct {
 		name        string
 		pair, whole func(*pmdoc.Node) error
@@ -40,8 +41,8 @@ func (b *comparedBatch) replace(t *testing.T, at int, table *pmdoc.Node) {
 		{"read", paired.read, blockReader(b.whole.of).read},
 		{"shape", paired.shape, blockReader(b.whole.of).shape},
 	} {
-		block, broke, err := replacementBroke(b.last, next, found, check.pair)
-		wantBlock, wantBroke, wantErr := replacementBroke(b.last, next, found, check.whole)
+		block, broke, err := replacementBroke(was, now, found, check.pair)
+		wantBlock, wantBroke, wantErr := replacementBroke(was, now, found, check.whole)
 		if got, want := fmt.Sprint(block, broke, err), fmt.Sprint(wantBlock, wantBroke, wantErr); got != want {
 			t.Errorf("%s: the %s check of the pair answers %q, want %q as the whole tables do", b.name, check.name, got, want)
 		}
@@ -55,18 +56,19 @@ func (b *comparedBatch) replace(t *testing.T, at int, table *pmdoc.Node) {
 func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	t.Helper()
 	want = pmdoc.SettleDerived(b.first, b.last, b.whole.of)
-	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last))
+	first, last := pmdoc.WholeDocument(b.first), pmdoc.WholeDocument(b.last)
+	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(first, last))
 	read = !slices.ContainsFunc(b.last.Children, func(block *pmdoc.Node) bool {
 		return block.Type == "table" && b.whole.of(block).Block == nil
 	})
 	if read && !paired.EqualWithBlockIDs(want) {
 		t.Errorf("%s: the tables settle otherwise than the whole tables do", b.name)
 	}
-	batch, err := settleBatchTree(editBatch{beforeTree: b.first, tree: b.last, backs: b.backs})
+	batch, err := settleBatchTree(editBatch{beforeTree: first, tree: last, backs: b.backs})
 	if err != nil {
 		t.Fatalf("%s: settle the batch: %v", b.name, err)
 	}
-	if read && !batch.tree.Equal(want) {
+	if read && !batch.tree.Equal(pmdoc.WholeDocument(want)) {
 		t.Errorf("%s: the batch settles its tables otherwise than the whole tables do", b.name)
 	}
 	return want, read

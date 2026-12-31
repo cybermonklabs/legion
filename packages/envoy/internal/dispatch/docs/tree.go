@@ -196,10 +196,6 @@ func parseFragmentInputReferring(markdown string, opensDocument bool, footnotes 
 	return uploadedInput(pmdoc.ParseFragmentReferring(markdown, opensDocument, footnotes, budget, live))
 }
 
-func parseFragmentIntoInputReferring(markdown, parent string, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragmentIntoReferring(markdown, parent, footnotes, budget, live))
-}
-
 func opensDocument(tree *pmdoc.Node, position int) bool {
 	if position == 0 {
 		return true
@@ -235,6 +231,7 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
+	stored.schema = stored.layout.Schema()
 	stored.stagedLinks = upload.read.DroppedImageLinks
 	return upload, nil
 }
@@ -289,12 +286,17 @@ func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 	return out
 }
 
-func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil, nil)
-}
-
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin *crdt.YMap) ([]byte, error) {
 	return encodeDocumentTreeInto(crdt.New(), tree, held, margin)
+}
+
+func encodeDocumentTreeState(tree *pmdoc.Node) ([]byte, *versionState, error) {
+	doc := crdt.New()
+	update, err := encodeDocumentTreeInto(doc, tree, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return update, versionStateOf(doc), nil
 }
 
 // encodeDocumentTreeInto writes margin and tree, holding held, into doc, a new document, and
@@ -459,14 +461,6 @@ func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering,
 		return nil, err
 	}
 	return layoutRenderingWith(schema, markdown, offsets, layout), nil
-}
-
-func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
-	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
-	if err != nil {
-		return nil, err
-	}
-	return &pmdoc.RenderedDocument{Tree: tree.Node(), Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {

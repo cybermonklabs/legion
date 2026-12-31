@@ -25,6 +25,10 @@ func (e *ErrInvalidCheckBranches) Error() string {
 }
 
 func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
+	return refuseCheckBranchesSparse(nodes, pmdoc.WholeDocument(prior))
+}
+
+func refuseCheckBranchesSparse(nodes []*pmdoc.Node, prior *pmdoc.SparseDocument) error {
 	var held map[string]string
 	for _, node := range nodes {
 		value, ok := pmdoc.CheckOf(node).Branches()
@@ -33,7 +37,7 @@ func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
 		}
 		if held == nil {
 			held = make(map[string]string)
-			for _, before := range checkBlockNodes(prior) {
+			for _, before := range checkBlockNodesSparse(prior) {
 				if value, ok := pmdoc.CheckOf(before).Branches(); ok {
 					held[before.ID()] = value
 				}

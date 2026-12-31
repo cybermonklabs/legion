@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -302,6 +303,16 @@ func recordRemovedMarkBlocks(
 	before *pmdoc.Node,
 	was, now map[pmdoc.MarkRef]bool,
 ) (map[pmdoc.MarkRef]markRecord, error) {
+	return recordRemovedMarks(removed, was, now, func(gone []pmdoc.MarkRef) (pmdoc.MarkPlaces, error) {
+		return pmdoc.PlaceMarks(before, gone)
+	})
+}
+
+func recordRemovedMarks(
+	removed map[pmdoc.MarkRef]markRecord,
+	was, now map[pmdoc.MarkRef]bool,
+	place func([]pmdoc.MarkRef) (pmdoc.MarkPlaces, error),
+) (map[pmdoc.MarkRef]markRecord, error) {
 	if removed == nil {
 		removed = make(map[pmdoc.MarkRef]markRecord)
 	}
@@ -321,23 +332,12 @@ func recordRemovedMarkBlocks(
 	if len(gone) == 0 {
 		return removed, nil
 	}
-	found := pmdoc.FindMarks(before, gone)
-	ranges := make([]pmdoc.Range, 0, len(gone))
-	marks := make([]pmdoc.MarkRef, 0, len(gone))
-	for _, ref := range gone {
-		hit, ok := found[ref]
-		if !ok {
-			continue
-		}
-		marks = append(marks, ref)
-		ranges = append(ranges, hit.Range)
-	}
-	blocks, _, err := pmdoc.BlockIDsForRanges(before, ranges)
+	places, err := place(gone)
 	if err != nil {
 		return removed, fmt.Errorf("read the blocks of the marks a write removed: %w", err)
 	}
-	for index, ref := range marks {
-		removed[ref] = markRecord{kind: markRemoved, at: blocks[index], quote: anchorQuote(found[ref].Quote)}
+	for ref, found := range places.Found {
+		removed[ref] = markRecord{kind: markRemoved, at: places.Blocks[ref], quote: anchorQuote(found[0].Quote)}
 	}
 	return removed, nil
 }
@@ -362,16 +362,20 @@ type changedAnchor struct {
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, decided, false, true)
+	return s.refreshAnchorsOf(ctx, tx, artifactID, pmdoc.WholeDocument(tree), actor, decided, false, true)
 }
 
 func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true, true)
+	return s.refreshAnchorsOf(ctx, tx, artifactID, pmdoc.WholeDocument(tree), actor, "", true, true)
 }
 
-func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
+func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, document *pmdoc.SparseDocument, actor model.Actor, decided string, settled, unversioned bool) error {
 	var surviving []string
 	if settled {
+		tree, err := document.Whole()
+		if err != nil {
+			return fmt.Errorf("read the marks the settled document %s holds: %w", artifactID, err)
+		}
 		surviving = anchorMarkIDs(tree)
 	}
 	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, surviving)
@@ -381,49 +385,33 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
 		return mark.id == decided && anchorTable(mark.markType) == "comments"
 	})
-	var found map[pmdoc.MarkRef][]pmdoc.MarkFound
-	var blocks []pmdoc.RangeBlock
-	var placed map[pmdoc.MarkRef]int
-	var ids map[string]struct{}
-	if len(anchors) > 0 {
-		keys := make([]pmdoc.MarkRef, len(anchors))
-		for index, mark := range anchors {
-			keys[index] = mark.markRef()
-		}
-		found = pmdoc.FindMarkPlaces(tree, keys)
-		ranges := make([]pmdoc.Range, 0, len(found))
-		placed = make(map[pmdoc.MarkRef]int, len(found))
-		for ref, places := range found {
-			placed[ref] = len(ranges)
-			ranges = append(ranges, places[0].Range)
-		}
-		if blocks, ids, err = pmdoc.BlockIDsForRanges(tree, ranges); err != nil {
-			return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
-		}
+	places, err := s.anchorPlaces(ctx, artifactID, document, anchors)
+	if err != nil {
+		return err
 	}
 	live := joinedLiveWrite(ctx, artifactID)
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		refreshed := mark.anchor
-		places := found[mark.markRef()]
+		found := places.Found[mark.markRef()]
 		var record markRecord
 		if live != nil {
 			record, _ = live.markRecordOf(mark)
 		}
-		if len(places) > 0 {
-			record = markRecord{kind: markFound, at: blocks[placed[mark.markRef()]], quote: anchorQuote(places[0].Quote)}
+		if len(found) > 0 {
+			record = markRecord{kind: markFound, at: places.Blocks[mark.markRef()], quote: anchorQuote(found[0].Quote)}
 		}
 		if !mark.closed {
-			refreshed.Orphaned = len(places) == 0
-			if len(places) > 0 && (!unversioned || (!settled && len(places) == 1)) {
+			refreshed.Orphaned = len(found) == 0
+			if len(found) > 0 && (!unversioned || (!settled && len(found) == 1)) {
 				refreshed.Quote = record.quote
 			}
 		}
 		onOtherWords := (mark.closed || record.kind == markRemoved) && record.quote != mark.anchor.Quote
-		if len(places) > 1 || onOtherWords {
+		if len(found) > 1 || onOtherWords {
 			record = markRecord{kind: markUnknown}
 		}
-		refreshed.BlockID = anchorBlockAfter(record, mark.closed, mark.anchor.BlockID, ids)
+		refreshed.BlockID = anchorBlockAfter(record, mark.closed, mark.anchor.BlockID, places.IDs)
 		refresh, moved := model.AnchorRefreshOf(mark.anchor, refreshed)
 		if !moved {
 			continue
@@ -559,6 +547,51 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		return queue()
 	})
+}
+
+func (s *Service) anchorPlaces(ctx context.Context, artifactID string, document *pmdoc.SparseDocument, anchors []anchoredMark) (pmdoc.MarkPlaces, error) {
+	if len(anchors) == 0 {
+		return pmdoc.MarkPlaces{}, nil
+	}
+	keys := make([]pmdoc.MarkRef, len(anchors))
+	for index, mark := range anchors {
+		keys[index] = mark.markRef()
+	}
+	if tree, err := document.Whole(); err == nil {
+		places, err := pmdoc.PlaceMarks(tree, keys)
+		if err != nil {
+			return pmdoc.MarkPlaces{}, fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
+		}
+		return places, nil
+	}
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		return pmdoc.MarkPlaces{}, fmt.Errorf("refresh document %s's anchors: its sparse source has no joined write", artifactID)
+	}
+	held := make([]string, 0, 2*len(anchors))
+	for _, mark := range anchors {
+		if mark.anchor.BlockID != nil {
+			held = append(held, *mark.anchor.BlockID)
+		}
+		if record, recorded := write.markRecordOf(mark); recorded {
+			held = append(held, record.at.ID)
+		}
+	}
+	doc, err := s.operationDocument(ctx, write)
+	if err != nil {
+		return pmdoc.MarkPlaces{}, err
+	}
+	var places pmdoc.MarkPlaces
+	_, _, _, err = s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
+		write.blockWork().streamedPass("anchors")
+		var err error
+		places, err = pmdoc.StreamMarkPlaces(txn, txn.GetXmlFragment(fragmentName), keys, held)
+		return err
+	})
+	if err != nil {
+		return pmdoc.MarkPlaces{}, fmt.Errorf("read the anchored marks of %s: %w", artifactID, err)
+	}
+	return places, nil
 }
 
 func (anchor changedAnchor) commentEvent(comments map[string]model.CommentEventPayload, actor model.Actor) (model.Event, error) {

@@ -135,7 +135,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)
 		}
 	}
-	stampAskBlockIDs(start.node)
+	pmdoc.EnsureBlockIDs(live)
 	batch, err := skillScenariosBatch(start, ops)
 	if err != nil {
 		return EditOutcome{}, nil, err
@@ -146,12 +146,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, err
 		}
 	}
-	next := batch.tree
-	pmdoc.EnsureBlockIDs(next)
-	if err := validateEditedAskBlocks(start.node, next); err != nil {
-		return EditOutcome{}, nil, &ErrInvalidAskBlock{Reason: err}
-	}
-	outcome, written, err := batch.outcome(len(ops))
+	outcome, written, err := skillScenariosOutcome(live, batch, len(ops))
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -166,7 +161,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })
 	}
 	if after != before {
-		if err := refuseWrittenText(start.node, written.Node(), before, after); err != nil {
+		if err := refuseWrittenText(live, written.Node(), before, after); err != nil {
 			return EditOutcome{}, nil, err
 		}
 	}

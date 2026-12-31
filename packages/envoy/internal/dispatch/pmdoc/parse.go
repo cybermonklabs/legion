@@ -184,7 +184,7 @@ func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenRea
 
 func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
 	budget := NewWriteBudget()
-	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget)
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -205,7 +205,7 @@ func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIn
 		return nil, nil, WrittenReadBack{}, err
 	}
 	doc, _ = WithoutImageLinks(doc)
-	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found)
+	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -221,7 +221,9 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	dropNewImageLinks([]*Node{doc}, nil, nil)
+	if err := dropNewImageLinks([]*Node{doc}, nil, nil, nil); err != nil {
+		return nil, WrittenReadBack{}, err
+	}
 	EnsureBlockIDs(doc)
 	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
@@ -246,12 +248,12 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // ParseFragmentReadingDefinitions reports whether the fragment read a link reference definition,
 // including when the parse refuses the fragment.
 func ParseFragmentReadingDefinitions(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, found bool, err error) {
-	doc, _, found, err = parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	doc, _, found, err = parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
 	return doc, found, err
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	doc, _, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	doc, _, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
 	return doc, err
 }
 
@@ -280,25 +282,32 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	})
 }
 
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, stands *StandIns, found bool, err error) {
+func parseForWriteHoldingLayout(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
+	doc, _, _, err := parseForWriteHolding(markdown, live, held, readFrontmatter, within, leading, budget, layout)
+	return doc, err
+}
+
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (doc *Node, stands *StandIns, found bool, err error) {
 	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
 	found = definitions.found
 	if err != nil {
 		return nil, nil, found, err
 	}
-	dropNewImageLinks([]*Node{doc}, held, budget)
-	doc, stands, err = identifiedForWrite(doc, live, held, found)
+	if err := dropNewImageLinks([]*Node{doc}, held, layout, budget); err != nil {
+		return nil, nil, found, err
+	}
+	doc, stands, err = identifiedForWrite(doc, live, held, found, layout)
 	return doc, stands, found, err
 }
 
-func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, error) {
+func identifiedForWrite(doc, live, held *Node, found bool, layout *Layout) (*Node, *StandIns, error) {
 	if err := writtenContentError(doc); err != nil {
 		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
 		return nil, nil, err
 	}
 	doc = settledWithoutDefinitions(doc, found)
@@ -674,11 +683,17 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 }
 
 func ParseInlineHolding(markdown string, budget *WriteBudget, live *Node) (nodes []*Node, err error) {
+	return parseInlineHolding(markdown, budget, live, nil)
+}
+
+func parseInlineHolding(markdown string, budget *WriteBudget, live *Node, layout *Layout) (nodes []*Node, err error) {
 	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	dropNewImageLinks(nodes, live, budget)
-	if err := refuseUncreatableFragment(nodes, func() *Node { return live }); err != nil {
+	if err := dropNewImageLinks(nodes, live, layout, budget); err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatableIn(nodes, func() *Node { return live }, false, layout); err != nil {
 		return nil, err
 	}
 	return nodes, nil

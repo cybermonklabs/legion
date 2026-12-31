@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -284,14 +285,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			kept: without(1, 2), blocks: 6,
 		},
 		{
-			name: "a paragraph retyped by the plain transform",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return RetypeBlock(doc, doc.Children[1].ID(), "callout", map[string]any{"kind": "note"})
-			},
-			kept: without(1), blocks: 7,
-		},
-		{
-			name: "a paragraph retyped by the validated document",
+			name: "a paragraph retyped",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				return valid.RetypeBlock(doc.Children[1].ID(), "callout", map[string]any{"kind": "note"})
 			},
@@ -313,17 +307,27 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		},
 		{
 			name: "a task item checked",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return SetTaskChecked(doc, quoteRange(t, doc, "one").From, true)
+			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
+				return valid.SetTaskChecked(quoteRange(t, doc, "one").From, true)
 			},
 			kept: without(2), blocks: 7,
+			check: func(t *testing.T, _, out *Node) {
+				if checked, task := attrsOf[ListItemAttrs](listItemOfText(t, out, "one").Attrs.Core).Checked.Get(); !task || !checked {
+					t.Fatalf("the task item holds checked=%t, task=%t; want a checked task", checked, task)
+				}
+			},
 		},
 		{
 			name: "a heading's level set",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return SetHeadingLevel(doc, quoteRange(t, doc, "Title").From, 2)
+			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
+				return valid.SetHeadingLevel(quoteRange(t, doc, "Title").From, 2)
 			},
 			kept: without(0), blocks: 7,
+			check: func(t *testing.T, _, out *Node) {
+				if level := HeadingLevel(out.Children[0]); level != 2 {
+					t.Fatalf("the heading's level is %d, want 2", level)
+				}
+			},
 		},
 		{
 			name: "blocks inserted into a typed block",
@@ -442,6 +446,282 @@ func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
 			}
 			if !doc.EqualWithBlockIDs(before) || renderedMarkdown(t, doc) != rendered {
 				t.Fatalf("the refused operation changed its input: it renders %q, want %q", renderedMarkdown(t, doc), rendered)
+			}
+		})
+	}
+}
+
+func movedSparse(valid ValidSparseDocument, id string, target Range, after bool) (*SparseDocument, error) {
+	out, _, _, err := valid.MoveBlock(id, target, after)
+	return out, err
+}
+
+const sparseOperationFixture = "Zero.\n\n" +
+	"One.\n\n" +
+	"| A | B |\n| --- | --- |\n| a1 | b1 |\n| a2 | b2 |\n\n" +
+	":::callout{#c1 kind=\"note\" title=\"T\"}\nCallout body.\n:::\n\n" +
+	"Four.\n\n" +
+	"- x\n- y\n"
+
+func wholeOfSparse(out *SparseDocument, whole *Node) *Node {
+	root := out.node()
+	rebuilt := &Node{Type: root.Type, Attrs: root.Attrs, Children: make([]*Node, len(root.Children))}
+	for index, child := range root.Children {
+		if child.unfilled() {
+			rebuilt.Children[index] = whole.Children[child.standInIndex()]
+			continue
+		}
+		rebuilt.Children[index] = child
+	}
+	return rebuilt
+}
+
+type sparseOperation func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error)
+
+//nolint:paralleltest // Both operation arms must mint the same newly inserted block IDs.
+func TestASparseDocumentAnswersEachOperationAsItsWholeDocumentDoes(t *testing.T) {
+	id := func(whole *Node, index int) string { return whole.Children[index].ID() }
+	for _, test := range []struct {
+		name   string
+		read   []int
+		run    sparseOperation
+		runs   []BlockRun
+		blocks []int
+	}{
+		{
+			name: "a replace inside a read paragraph",
+			read: []int{1, 3},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.Splice(quoteRange(t, whole, "One"), inlineReplacement("Uno"))
+			},
+			runs:   []BlockRun{{BlockKept, 1}, {BlockChanged, 1}, {BlockKept, 4}},
+			blocks: []int{1},
+		},
+		{
+			name: "a block inserted after a read paragraph",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				boundary, err := valid.BlockBoundary(idRange(t, whole, id(whole, 1)), true)
+				if err != nil {
+					return nil, err
+				}
+				return valid.InsertAt(boundary, parsedFragment(t, "Inserted.\n"))
+			},
+			runs:   []BlockRun{{BlockKept, 2}, {BlockInserted, 1}, {BlockKept, 4}},
+			blocks: []int{2},
+		},
+		{
+			name: "a table row inserted",
+			read: []int{2},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				out, _, err := valid.InsertTableRows(quoteRange(t, whole, "a1"), "| a3 | b3 |\n", true, nil, NewWriteBudget())
+				return out, err
+			},
+			runs:   []BlockRun{{BlockKept, 2}, {BlockChanged, 1}, {BlockKept, 3}},
+			blocks: []int{2},
+		},
+		{
+			name: "a table row deleted",
+			read: []int{2},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.DeleteTableRow(id(whole, 2), 1)
+			},
+			runs:   []BlockRun{{BlockKept, 2}, {BlockChanged, 1}, {BlockKept, 3}},
+			blocks: []int{2},
+		},
+		{
+			name: "a table column deleted",
+			read: []int{2},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.DeleteTableColumn(id(whole, 2), 1)
+			},
+			runs:   []BlockRun{{BlockKept, 2}, {BlockChanged, 1}, {BlockKept, 3}},
+			blocks: []int{2},
+		},
+		{
+			name: "a read paragraph retyped",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.RetypeBlock(id(whole, 1), "callout", map[string]any{"kind": "note"})
+			},
+			runs:   []BlockRun{{BlockKept, 1}, {BlockChanged, 1}, {BlockKept, 4}},
+			blocks: []int{1},
+		},
+		{
+			name: "blocks inserted into a read typed block",
+			read: []int{3},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				out, _, err := valid.InsertInto("c1", func(string) (*Node, error) { return parsedFragment(t, "Added.\n"), nil })
+				return out, err
+			},
+			runs:   []BlockRun{{BlockKept, 3}, {BlockChanged, 1}, {BlockKept, 2}},
+			blocks: []int{3},
+		},
+		{
+			name: "a read block deleted",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.DeleteBlockKeeping(id(whole, 1), nil)
+			},
+			runs: []BlockRun{{BlockKept, 1}, {BlockDeleted, 1}, {BlockKept, 4}},
+		},
+		{
+			name: "a read paragraph deleted by its whole text",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				out, _, err := valid.DeleteTextblock(quoteRange(t, whole, "One."))
+				return out, err
+			},
+			runs: []BlockRun{{BlockKept, 1}, {BlockDeleted, 1}, {BlockKept, 4}},
+		},
+		{
+			name: "a read block moved in front of another read block",
+			read: []int{0, 4},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return movedSparse(valid, id(whole, 4), idRange(t, whole, id(whole, 0)), false)
+			},
+			runs:   []BlockRun{{BlockInserted, 1}, {BlockKept, 4}, {BlockDeleted, 1}, {BlockKept, 1}},
+			blocks: []int{0},
+		},
+		{
+			name: "a list item moved inside a read list",
+			read: []int{5},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				list := whole.Children[5]
+				return movedSparse(valid, list.Children[1].ID(), idRange(t, whole, list.Children[0].ID()), false)
+			},
+			runs:   []BlockRun{{BlockKept, 5}, {BlockChanged, 1}},
+			blocks: []int{5},
+		},
+		{
+			name: "a table index out of range",
+			read: []int{2},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.DeleteTableRow(id(whole, 2), 9)
+			},
+		},
+		{
+			name: "a move onto a place inside the moved block",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return movedSparse(valid, id(whole, 1), quoteRange(t, whole, "One"), true)
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sequentialBlockIDs(t)
+			whole, err := Parse(sparseOperationFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := cloneNode(whole)
+			_, _, layout := measuredReadbackLayout(t, whole)
+			wholeValid, err := ValidateDocument(whole, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mint := func() func() string {
+				next := 0
+				return func() string {
+					next++
+					return fmt.Sprintf("operation-%d", next)
+				}
+			}
+			SetBlockIDGenerator(mint())
+			wholeOut, wholeErr := test.run(t, whole, wholeValid.Sparse())
+			sparse := sparseValidationDocument(t, whole, test.read...)
+			sparseInput := slices.Clone(sparse.node().Children)
+			sparseValid, err := layout.ValidateSparseDocument(sparse, "test")
+			if err != nil {
+				t.Fatalf("the sparse document reading %v was refused: %v", test.read, err)
+			}
+			SetBlockIDGenerator(mint())
+			sparseOut, sparseErr := test.run(t, whole, sparseValid)
+			if !whole.EqualWithBlockIDs(before) {
+				t.Fatal("an operation changed the whole document it was given")
+			}
+			if !slices.Equal(sparse.node().Children, sparseInput) {
+				t.Fatal("an operation changed the top-level blocks of the sparse document it was given")
+			}
+			for _, index := range test.read {
+				if !sparse.node().Children[index].EqualWithBlockIDs(before.Children[index]) {
+					t.Fatalf("an operation changed read block %d of the sparse document it was given", index)
+				}
+			}
+			if (wholeErr == nil) != (sparseErr == nil) || wholeErr != nil && wholeErr.Error() != sparseErr.Error() {
+				t.Fatalf("the whole document answered %v and the sparse one %v", wholeErr, sparseErr)
+			}
+			if wholeErr != nil {
+				if test.runs != nil {
+					t.Fatalf("the operation refused: %v", wholeErr)
+				}
+				return
+			}
+			wholeTree, err := wholeOut.Whole()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !wholeTree.EqualWithBlockIDs(wholeOfSparse(sparseOut, whole)) {
+				t.Fatal("the sparse document's answer, with its unread blocks put back, differs from the whole document's")
+			}
+			runs, blocks := sparseOut.Runs(len(whole.Children))
+			if !slices.Equal(runs, test.runs) {
+				t.Fatalf("the sparse answer's runs are %v, want %v", runs, test.runs)
+			}
+			var want []*Node
+			for _, index := range test.blocks {
+				want = append(want, sparseOut.node().Children[index])
+			}
+			if !slices.Equal(blocks, want) {
+				t.Fatalf("the sparse answer's runs carry %d blocks, want the blocks at %v", len(blocks), test.blocks)
+			}
+		})
+	}
+}
+
+func TestASparseOperationRefusesWhatOnlyAnUnreadBlockAnswers(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		read []int
+		run  sparseOperation
+	}{
+		{
+			name: "a replace inside an unread block",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				return valid.Splice(quoteRange(t, whole, "Four"), inlineReplacement("IV"))
+			},
+		},
+		{
+			name: "a block inserted beside a place inside an unread block",
+			read: []int{1},
+			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
+				_, err := valid.BlockBoundary(quoteRange(t, whole, "Four"), true)
+				return nil, err
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			whole, err := Parse(sparseOperationFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, layout := measuredReadbackLayout(t, whole)
+			wholeValid, err := ValidateDocument(whole, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := test.run(t, whole, wholeValid.Sparse()); err != nil {
+				t.Fatalf("the whole document refused: %v", err)
+			}
+			sparseValid, err := layout.ValidateSparseDocument(sparseValidationDocument(t, whole, test.read...), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := test.run(t, whole, sparseValid); !errors.Is(err, ErrStandIn) || errors.Is(err, ErrSchema) {
+				t.Fatalf("the sparse document reading %v answered %v, want ErrStandIn and no schema refusal", test.read, err)
 			}
 		})
 	}

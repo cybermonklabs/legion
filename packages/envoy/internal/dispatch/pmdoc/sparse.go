@@ -16,9 +16,10 @@ import (
 var ErrStandIn = errors.New("a block this needs was not read into the sparse document")
 
 type standIn struct {
-	live  int32
-	size  int32
-	moved bool
+	live    int32
+	size    int32
+	moved   bool
+	tracked bool
 }
 
 func (s *standIn) equal(o CoreAttrs) bool {
@@ -56,7 +57,21 @@ func (n *Node) standInSize() int {
 }
 
 type sparseSlots struct {
-	filled map[*Node]*standIn
+	filled  map[*Node]*standIn
+	inexact *inexactNodes
+}
+
+func (d *SparseDocument) readFrom(index int) (block *Node, inexact map[*Node]bool, ok bool) {
+	block, read := d.Block(index)
+	if !read || d.slots == nil || d.slots.inexact == nil {
+		return nil, nil, false
+	}
+	if d.slots.filled != nil {
+		if slot := d.slots.filled[block]; slot == nil || !slot.tracked {
+			return nil, nil, false
+		}
+	}
+	return block, d.slots.inexact.nodes, true
 }
 
 func (d *SparseDocument) slot(child *Node) *standIn {

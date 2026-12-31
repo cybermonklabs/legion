@@ -67,7 +67,7 @@ func TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate(t *testing.T) {
 				t.Fatalf("%s: write with the whole compare: %v", name, err)
 			}
 			if err := skipping.TransactE(func(txn *crdt.Transaction) error {
-				return pmdoc.UpdateEditedDocument(txn, skippingFragment, before, runs, want, held)
+				return pmdoc.UpdateEditedDocument(txn, skippingFragment, before.Sparse().Document(), runs, want, held)
 			}); err != nil {
 				t.Fatalf("%s: write without the unchanged rows: %v", name, err)
 			}

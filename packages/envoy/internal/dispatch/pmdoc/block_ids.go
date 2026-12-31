@@ -9,9 +9,11 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
@@ -73,41 +75,23 @@ func EnsureBlockIDs(tree *Node) bool {
 	return ensureBlockIDs(tree, MintBlockID) > 0
 }
 
-// WithBlockIDs repairs block ids without changing nodes shared with another tree.
+// WithBlockIDs answers tree with each missing or repeated block id minted on a copy of its node,
+// since another tree can share tree's own nodes.
 func WithBlockIDs(tree *Node) *Node {
-	return withBlockIDs(tree, make(map[string]struct{}))
-}
-
-func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
-	if node == nil {
+	if tree == nil {
 		return nil
 	}
-	out := node
-	if id := blockIDToStamp(node, seen, MintBlockID); id != "" {
-		copied := *node
-		copied.Attrs = copied.Attrs.withID(id)
-		out = &copied
-	}
-	copiedChildren := false
-	for index, child := range node.Children {
-		if next := withBlockIDs(child, seen); next != child {
-			if out == node {
-				copied := *node
-				out = &copied
-			}
-			if !copiedChildren {
-				out.Children = slices.Clone(node.Children)
-				copiedChildren = true
-			}
-			out.Children[index] = next
-		}
-	}
-	return out
+	repaired, _ := stampBlockIDsCopy(tree, claimedBlockIDs{}, MintBlockID)
+	return repaired
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
+	return repeatedBlockID(held, written, named)
+}
+
+func repeatedBlockID(held, written map[string]int, named *Node) error {
 	var repeated error
 	walkBlockIDs(named, func(id string) bool {
 		if written[id] > 1 && written[id] > held[id] {
@@ -187,10 +171,15 @@ func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
 // repeating any storable blockId in tree. Existing repeats that an edit did not decide belong to
 // settlement and are left unchanged.
 func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
+	WholeDocument(tree).StampMissingBlockIDs(BlockIDCensus{}, nodes...)
+}
+
+// StampMissingBlockIDs is StampMissingBlockIDs over d, whose unread blocks hold the ids census counts.
+func (d *SparseDocument) StampMissingBlockIDs(census BlockIDCensus, nodes ...*Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	seen := blockIDSet(tree)
+	seen := d.takenBlockIDs(census)
 	for _, root := range nodes {
 		Walk(root, func(node *Node) bool {
 			if node.Type == "doc" || isInlineNodeType(node.Type) {
@@ -207,10 +196,15 @@ func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
 // StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
 // not repeat any storable blockId in tree or any id minted earlier in the call.
 func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
+	WholeDocument(tree).StampFreshBlockIDs(BlockIDCensus{}, nodes...)
+}
+
+// StampFreshBlockIDs is StampFreshBlockIDs over d, whose unread blocks hold the ids census counts.
+func (d *SparseDocument) StampFreshBlockIDs(census BlockIDCensus, nodes ...*Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	seen := blockIDSet(tree)
+	seen := d.takenBlockIDs(census)
 	for _, node := range nodes {
 		if node == nil {
 			continue
@@ -219,19 +213,45 @@ func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
 	}
 }
 
-func blockIDSet(tree *Node) map[string]struct{} {
-	seen := make(map[string]struct{})
-	walkBlockIDs(tree, func(id string) bool {
+func (d *SparseDocument) takenBlockIDs(census BlockIDCensus) blockIDClaims {
+	seen := make(claimedBlockIDs)
+	walkBlockIDs(d.node(), func(id string) bool {
 		seen[id] = struct{}{}
 		return true
 	})
-	return seen
+	return censusBlockIDs{claimedBlockIDs: seen, census: census}
 }
 
-func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
-	seen := make(map[string]struct{})
+type blockIDClaims interface {
+	claim(string) bool
+}
+
+type claimedBlockIDs map[string]struct{}
+
+func (s claimedBlockIDs) claim(id string) bool {
+	if _, duplicate := s[id]; duplicate {
+		return false
+	}
+	s[id] = struct{}{}
+	return true
+}
+
+type censusBlockIDs struct {
+	claimedBlockIDs
+	census BlockIDCensus
+}
+
+func (s censusBlockIDs) claim(id string) bool {
+	return s.census.Count(id) == 0 && s.claimedBlockIDs.claim(id)
+}
+
+func ensureBlockIDs(tree *Node, mint func() string) int {
+	return ensureBlockIDsSeen(tree, claimedBlockIDs{}, mint)
+}
+
+func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
 	Walk(tree, func(node *Node) bool {
-		if id := blockIDToStamp(node, seen, mint); id != "" {
+		if id, replace := claimBlockID(node, seen, mint); replace {
 			node.Attrs = node.Attrs.withID(id)
 			stamped++
 		}
@@ -240,27 +260,20 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	return stamped
 }
 
-func blockIDToStamp(node *Node, seen map[string]struct{}, mint func() string) string {
-	if node.Type == "doc" || isInlineNodeType(node.Type) {
-		return ""
+func claimBlockID(node *Node, seen blockIDClaims, mint func() string) (string, bool) {
+	if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
+		return "", false
 	}
-	if id, ok := storedBlockID(node); ok {
-		if _, duplicate := seen[id]; !duplicate {
-			seen[id] = struct{}{}
-			return ""
-		}
+	if id, ok := storedBlockID(node); ok && seen.claim(id) {
+		return id, false
 	}
-	return mintUniqueBlockID(seen, mint)
+	return mintUniqueBlockID(seen, mint), true
 }
 
-func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
+func mintUniqueBlockID(seen blockIDClaims, mint func() string) string {
 	for {
-		id := mint()
-		if id != "" && strings.IndexByte(id, 0) < 0 {
-			if _, duplicate := seen[id]; !duplicate {
-				seen[id] = struct{}{}
-				return id
-			}
+		if id := mint(); id != "" && strings.IndexByte(id, 0) < 0 && seen.claim(id) {
+			return id
 		}
 	}
 }

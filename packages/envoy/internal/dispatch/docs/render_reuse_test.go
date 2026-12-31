@@ -360,8 +360,8 @@ func (sh *renderShadow) forkRead() {
 			sh.failf("the read point's rendering (%d bytes) is not the state's rendering (%s)", len(write.pointRendering.markdown), describeRendering(markdown))
 		}
 	}
-	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
-		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.rendered.Markdown), describeRendering(markdown))
+	if write.rendered != nil && (markdown == nil || write.rendered.markdown != *markdown) {
+		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.rendered.markdown), describeRendering(markdown))
 	}
 	sh.reads = append(sh.reads, read)
 	action := sh.onForkRead
@@ -407,8 +407,8 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	}
 	if write.rendered == nil {
 		t.Error("the operation left the write no rendering")
-	} else if write.rendered.Markdown != *after {
-		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(*after))
+	} else if write.rendered.markdown != *after {
+		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
 	sh.lastAfter = after

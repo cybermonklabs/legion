@@ -69,6 +69,18 @@ func sameTransactionQuoteError(got, want error) bool {
 	return reflect.TypeOf(got) == reflect.TypeOf(want) && got.Error() == want.Error()
 }
 
+func batchPreconditionToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, precondition model.EditPrecondition) (string, error) {
+	batch, err := (&Service{}).newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "", true)
+	if err != nil {
+		return "", err
+	}
+	document, err := batch.token()
+	if err != nil {
+		return "", err
+	}
+	return batch.checkPrecondition(document, precondition)
+}
+
 func TestTransactionPreconditionsEqualWholeEncoding(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("# Heading\n\n[去吧](https://example.com/one)\n\n- first\n- second\n")
@@ -100,7 +112,7 @@ func TestTransactionPreconditionsEqualWholeEncoding(t *testing.T) {
 	} {
 		want, wantErr := checkEditPrecondition(valid.Node(), precondition)
 		if err := doc.TransactE(func(txn *crdt.Transaction) error {
-			got, gotErr := checkStreamedEditPrecondition(txn, fragment, precondition)
+			got, gotErr := batchPreconditionToken(txn, fragment, precondition)
 			if got != want || !sameTransactionQuoteError(gotErr, wantErr) {
 				t.Fatalf("precondition %+v: token %q, %v; want %q, %v", precondition, got, gotErr, want, wantErr)
 			}
@@ -218,7 +230,7 @@ func BenchmarkTransactionEditFindAndToken(b *testing.B) {
 							if _, err := pmdoc.NewLiveFinder(txn, fragment).Quote("unique target", nil, nil); err != nil {
 								return err
 							}
-							_, err := checkStreamedEditPrecondition(txn, fragment, precondition)
+							_, err := batchPreconditionToken(txn, fragment, precondition)
 							return err
 						}
 						if _, err := valid.QuoteFinder().Find("unique target", nil, nil); err != nil {

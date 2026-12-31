@@ -585,7 +585,7 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree, nil)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

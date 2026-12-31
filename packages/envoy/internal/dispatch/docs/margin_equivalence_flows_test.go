@@ -126,7 +126,7 @@ func (r *flowRun) project(markID string, record MarkRecord, path marginPath) err
 	return r.operation("ProjectMark", func() (any, error) {
 		var kept *pmdoc.Node
 		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil && write.rendered != nil {
-			kept = write.rendered.Tree
+			kept = write.rendered.tree
 		}
 		err := r.side.write(r.ctx, r.side.service, r.ids.artifact, markID, record, flowActor)
 		if err != nil {
@@ -135,7 +135,7 @@ func (r *flowRun) project(markID string, record MarkRecord, path marginPath) err
 		r.marginWrites++
 		if r.side.margin {
 			took := readRendering
-			if kept != nil && joinedLiveWrite(r.ctx, r.ids.artifact).rendered.Tree == kept {
+			if kept != nil && joinedLiveWrite(r.ctx, r.ids.artifact).rendered.tree == kept {
 				took = reusedRendering
 			}
 			if took != path {

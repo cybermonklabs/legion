@@ -20,8 +20,6 @@ func (*blockWorkRecorder) loadedState(string) {}
 
 func (*Service) blockWork() *blockWorkRecorder { return nil }
 
-func (*Service) startBlockWork() {}
-
 type shadowMeasureCounts struct{}
 
 func (*shadowMeasureCounts) took(string) {}

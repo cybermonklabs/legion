@@ -10,12 +10,8 @@ var ErrUnknownBlockType = errors.New("unknown typed block")
 
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
-func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
-	return retypeBlock(doc, blockID, typeName, attributes, func(out *Node) error { return validateTransformed(out, doc) })
-}
-
-// RetypeBlock is RetypeBlock over d's validated tree: it validates only the top-level blocks the
-// retype changed, and takes the elements of d's unread blocks from d's layout.
+// RetypeBlock makes a paragraph or a typed block a block of type typeName. It validates only the
+// top-level blocks the retype changed, and takes the elements of d's unread blocks from d's layout.
 func (d ValidDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*Node, error) {
 	return retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
 }

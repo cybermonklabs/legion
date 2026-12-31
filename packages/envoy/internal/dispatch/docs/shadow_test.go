@@ -204,6 +204,10 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	}
 }
 
+func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
+	return encodeDocumentTreeHolding(tree, nil, nil)
+}
+
 func documentOf(t *testing.T, markdown string) *crdt.Doc {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)

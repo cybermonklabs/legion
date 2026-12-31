@@ -21,15 +21,28 @@ func dropImageLinks(tree *Node) (links int) {
 	return links
 }
 
-func dropNewImageLinks(written []*Node, held *Node, budget *WriteBudget) {
+func dropNewImageLinks(written []*Node, held *Node, layout *Layout, budget *WriteBudget) error {
 	made := &Node{Children: written}
-	if createsElement(imageLinkElement) || ImageLinks(made) == 0 || ImageLinks(held) > 0 {
-		return
+	if createsElement(imageLinkElement) || ImageLinks(made) == 0 {
+		return nil
+	}
+	if stands, err := holdsImageLink(held, layout); stands || err != nil {
+		return err
 	}
 	links := dropImageLinks(made)
 	if budget != nil {
 		budget.droppedImageLinks += links
 	}
+	return nil
+}
+
+func holdsImageLink(held *Node, layout *Layout) (bool, error) {
+	if ImageLinks(held) > 0 {
+		return true, nil
+	}
+	unread := make(map[Element]bool)
+	err := layout.heldUncreatable(held, unread)
+	return unread[imageLinkElement], err
 }
 
 func ImageLinks(tree *Node) (links int) {
