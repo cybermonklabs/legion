@@ -3665,7 +3665,7 @@ function serverStanding(pid: number): Standing | null {
 }
 const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
 
-type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server";
+type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server" | "a-resume-without-a-server";
 const SWITCHES = "session-switches.jsonl";
 const PARTS_MEET_LATER_MS = 1_500;
 
@@ -3686,12 +3686,51 @@ async function registered({ rig }: Scenarios, session: string): Promise<Json | n
   return answer.ok ? ((await answer.json()) as Json) : null;
 }
 
-/** A terminal whose session is another one than that in which its process began. `host` has the process, `next` is its session now. */
+interface Terminal {
+  /** The host with the process. */
+  readonly host: Host;
+  /** The session that the process has now. */
+  readonly next: Host;
+  readonly first: Standing[];
+  readonly tookMailBetween: boolean | null;
+  /** The server died before the session changed, and Claude Code can have started a new one by itself since. */
+  readonly died?: { readonly at: number; readonly switchedAt: number; readonly serverCameAt: number | null };
+}
+
+/** Kills the server, and gives the time. No server runs when it returns. */
+async function serverDies(host: Host): Promise<number> {
+  await killServers(host);
+  const at = Date.now();
+  await Bun.sleep(SETTLE_MS);
+  if (serversOf(host).length > 0) throw new Refusal("Claude Code started the server by itself before the session changed");
+  return at;
+}
+
+/** When the first server of the plugin runs again. */
+async function serverComes(host: Host): Promise<number | null> {
+  for (const end = Date.now() + HEARS_MS; Date.now() < end; await Bun.sleep(100))
+    if (serversOf(host).length > 0) return Date.now();
+  return null;
+}
+
+/** The session that Claude Code's own word names as the one after a `/clear`. */
+async function sessionNamedAtTheClear(dir: string): Promise<string> {
+  for (const end = Date.now() + HEARS_MS; Date.now() < end; await Bun.sleep(50)) {
+    const named = jsonl(readFileSync(join(dir, SWITCHES), "utf8")).find(
+      ({ hook_event_name, source }) => hook_event_name === "SessionStart" && source === "clear"
+    );
+    if (named !== undefined) return named.session_id as string;
+  }
+  throw new Refusal("Claude Code named no session after the /clear");
+}
+
+/** A terminal whose session is another one than that in which its process began. `writes` has the person write to the session that comes. */
 async function terminalThatMoved(
   scenarios: Scenarios,
   dir: string,
-  moved: Moved
-): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null; killedAt?: number }> {
+  moved: Moved,
+  writes: (session: string) => Promise<void>
+): Promise<Terminal> {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
   // Claude Code's own word on each start and each end of a session.
@@ -3702,14 +3741,14 @@ async function terminalThatMoved(
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
   if (moved === "a-clear-without-a-server") {
-    await killServers(host);
-    const killedAt = Date.now();
-    await Bun.sleep(SETTLE_MS);
-    const before = serversOf(host).length;
+    const at = await serverDies(host);
+    const switchedAt = Date.now();
+    const came = serverComes(host);
+    // The person's message goes out as soon as the new session has a name, so before a new server can speak for it.
+    const written = sessionNamedAtTheClear(dir).then(writes);
     const next = await sessionAfterClear(scenarios, host, "/clear", false);
-    if (before + serversOf(host).length > 0) throw new Refusal("Claude Code started the server by itself at the /clear");
-    await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
-    return { host, next, first, tookMailBetween: null, killedAt };
+    await written;
+    return { host, next, first, tookMailBetween: null, died: { at, switchedAt, serverCameAt: await came } };
   }
   const next = await sessionAfterClear(
     scenarios,
@@ -3737,6 +3776,14 @@ async function terminalThatMoved(
   const ofTheNext = serverStandings(next);
   if ((await registered(scenarios, host.id)) !== null)
     throw new Refusal("The listener still lists the session that the /resume opens");
+  if (moved === "a-resume-without-a-server") {
+    await writes(host.id);
+    const at = await serverDies(next);
+    const switchedAt = Date.now();
+    const came = serverComes(next);
+    await next.prompt(`/resume ${host.id}`);
+    return { host: next, next: host, first: ofTheNext, tookMailBetween: null, died: { at, switchedAt, serverCameAt: await came } };
+  }
   await next.prompt(`/resume ${host.id}`);
   await Bun.sleep(QUIET_MS);
   await orRefuse("The listener does not list the resumed session", async () => (await registered(scenarios, host.id)) !== null);
@@ -3759,7 +3806,6 @@ const completionsOf = async (host: Host, messageId: string): Promise<string[]> =
 async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
   const { model, relay } = scenarios;
   const own = join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`);
-  const { host, next, first, tookMailBetween, killedAt: diedAt } = await terminalThatMoved(scenarios, own, moved);
   const asked = model.requests.length;
   const hasIt = (which: string): boolean => {
     const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
@@ -3769,15 +3815,17 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   type Name = keyof typeof words;
   const ids: Partial<Record<Name, string>> = {};
   const notSent: Partial<Record<Name, string>> = {};
-  const isTaken = async (name: Name): Promise<boolean> => {
+  const states: Partial<Record<Name, string[]>> = {};
+  const take = async (name: Name, session: string): Promise<boolean> => {
     await relay
-      .post(relay.rig.dispatch, `/api/v1/agents/${next.id}/messages`, { body: words[name], delivery: "steer" }, true)
+      .post(relay.rig.dispatch, `/api/v1/agents/${session}/messages`, { body: words[name], delivery: "steer" }, true)
       .then(
         async ({ id }) => {
           // Dispatch stores a message to a session without the plugin's part in Claude Code, and marks its delivery as failed.
           await Bun.sleep(FAILS_WITHIN_MS);
           const { message } = await relay.messageThread(id as string);
           const deliveries = message.deliveries as Json[];
+          states[name] = deliveries.map(({ state }) => String(state));
           if (deliveries.length > 0 && deliveries.every(({ state }) => state === "failed"))
             notSent[name] = String(deliveries.at(-1)!.error).slice(0, 300);
           else ids[name] = id as string;
@@ -3786,11 +3834,26 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       );
     return ids[name] !== undefined;
   };
+  // The plugin's two parts have met once the session's new server offers "steer".
+  const partsMet: { at: number | null } = { at: null };
+  const watched: Promise<unknown>[] = [];
+  const watchTheMeeting = (session: string, killed?: string): void => {
+    const isMet = async (): Promise<boolean> => {
+      const entry = await registered(scenarios, session).catch(() => null);
+      return entry !== null && entry.client_instance_id !== killed && (entry.capabilities ?? []).includes("steer");
+    };
+    watched.push(soon(isMet, COMES_AGAIN_MS).then((hasMet) => (partsMet.at = hasMet ? Date.now() : null)));
+  };
+  const { host, next, first, tookMailBetween, died } = await terminalThatMoved(scenarios, own, moved, async (session) => {
+    watchTheMeeting(session);
+    await take("meanwhile", session);
+  });
+  const isTaken = (name: Name): Promise<boolean> => take(name, next.id);
   const cameAfterMs: Json = {};
   const comes = async (name: Name, since: number): Promise<void> => {
     cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
   };
-  const isTakenBefore = diedAt === undefined ? await soon(() => isTaken("before"), COMES_WITHIN_MS) : null;
+  const isTakenBefore = died === undefined ? await soon(() => isTaken("before"), COMES_WITHIN_MS) : null;
   const isNoted = async (name: Name): Promise<boolean> => (await completionsOf(next, ids[name]!)).length > 0;
   if (isTakenBefore) {
     await comes("before", Date.now());
@@ -3799,27 +3862,15 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
   const killed = (await registered(scenarios, next.id).catch(() => null))?.client_instance_id;
-  if (diedAt === undefined) await killServers(host);
-  const killedAt = diedAt ?? Date.now();
-  await isTaken("meanwhile");
-  const serversAtTheMessage = serversOf(host).length;
-  await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
+  if (died === undefined) await killServers(host);
+  const killedAt = died?.at ?? Date.now();
+  if (died === undefined) {
+    await isTaken("meanwhile");
+    await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
+  }
   const { cameByItself, isStarted } = await serverStartedAgain(host);
-  const backAt = Date.now();
-  const firstSeen = async (read: () => boolean | Promise<boolean>): Promise<number | null> =>
-    (await soon(read, COMES_WITHIN_MS)) ? Date.now() - backAt : null;
-  // The new server has the message once it answers the listener. The plugin's two parts have met once the server offers "steer".
-  const order = Promise.all([
-    firstSeen(() =>
-      relay.deliveries.some(
-        (each) => each.session === next.id && String(each.data).includes(words.meanwhile) && relay.answers(each).length > 0
-      )
-    ),
-    firstSeen(async () => {
-      const entry = await registered(scenarios, next.id).catch(() => null);
-      return entry !== null && entry.client_instance_id !== killed && (entry.capabilities ?? []).includes("steer");
-    }),
-  ]);
+  const backAt = died?.serverCameAt ?? Date.now();
+  if (died === undefined) watchTheMeeting(next.id, killed);
   await Bun.sleep(SETTLE_MS);
   const second = serverStandings(host);
   await host.capture("the-server-is-back");
@@ -3829,7 +3880,13 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const sentAt = Date.now() - FAILS_WITHIN_MS;
   if (ids.after !== undefined) await comes("after", sentAt);
   await meanwhileComes;
-  const [serverHasItAfterMs, partsMetAfterMs] = await order;
+  await Promise.all(watched);
+  // A server has the message once it answers the listener.
+  const answers = relay.deliveries
+    .filter((each) => each.session === next.id && String(each.data).includes(words.meanwhile))
+    .flatMap((each) => relay.answers(each).map(({ at }) => at as number));
+  const serverHasItAfterMs = answers.length === 0 ? null : Math.min(...answers) - backAt;
+  const partsMetAfterMs = partsMet.at === null ? null : partsMet.at - backAt;
   await soon(async () => {
     for (const name of Object.keys(ids) as Name[]) if (hasIt(words[name]) && !(await isNoted(name))) return false;
     return true;
@@ -3851,7 +3908,8 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const inTheSession = await look();
   const seen: Json = {
     moved,
-    serversAtTheMessage,
+    serverCameAfterTheSwitchMs: died === undefined || died.serverCameAt === null ? null : died.serverCameAt - died.switchedAt,
+    states,
     switches: jsonl(readFileSync(join(own, SWITCHES), "utf8")).map(({ hook_event_name, source, reason, session_id }) => ({
       event: hook_event_name,
       why: source ?? reason,
@@ -3886,11 +3944,10 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const refuseWhatNeverHappened = (): void => {
     if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
       throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
-    if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
-    if (serversAtTheMessage > 0) throw new Refusal(`A server ran when the person sent the message: ${said}`);
+    if (died === undefined && cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
     if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
   };
-  if (diedAt !== undefined) {
+  if (died !== undefined) {
     refuseWhatNeverHappened();
     // The new server must have the message well before it hears what the plugin's other part kept from the time without a server.
     if (inTheSession.meanwhile.isRead && serverHasItAfterMs === null)
@@ -4197,6 +4254,7 @@ export async function claudeServerAwayAfterAClear(
       ["two-clears", 10_000],
       ["a-branch", 10_000],
       ["a-clear-without-a-server", 10_000],
+      ["a-resume-without-a-server", 10_000],
     ] as const
   ).filter(([moved]) => only === undefined || only === moved);
   if (ways.length === 0) throw new Refusal(`HOST_RECORDS_MOVED names no way of this row: ${only}`);
