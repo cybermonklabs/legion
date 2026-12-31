@@ -403,17 +403,16 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return core.LockPatchOwners(ctx, tx, mutation.Item)
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return err
-	}
-	if err := core.LockPatchOwners(ctx, tx, mutation.Item); err != nil {
-		return err
-	}
 	issue, err := s.LoadIssue(ctx, tx, mutation.Item)
 	if err != nil {
 		return err
