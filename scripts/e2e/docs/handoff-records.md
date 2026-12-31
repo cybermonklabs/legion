@@ -10,8 +10,10 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 
 Run on Linux with Go, Git, Jujutsu 0.38 or later, `awk`, Bun, and Python 3.
 Run `bun install` at the checkout root before running the script.
-Supply a running PostgreSQL server through `LEGION_TEST_PG_DSN`. The role needs permission to create and drop databases, and the server needs the `pgvector` extension for Dispatch migrations.
-Use a loopback address. The script rejects a remote database before it builds the driver or starts the broker.
+Supply a running PostgreSQL server through `LEGION_TEST_PG_DSN`.
+The role needs permission to create and drop databases, and the server needs the `pgvector` extension for Dispatch migrations.
+Use a loopback address.
+The script rejects a remote database before it builds the driver or starts the broker.
 The proof starts its own JetStream broker, as in [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 Set `LEGION_E2E_NATS_BIN` to use an existing `nats-server` binary.
 The four checks use [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh).
@@ -27,15 +29,21 @@ It requires `bun` on `PATH` and `node_modules` at the checkout root.
 
 The driver builds `packages/envoy/cmd/dispatch`, starts it on its own database, and creates a project with seven fixture issues.
 The body-size cases use the shipped `dispatch` CLI with an isolated home.
-The CLI and the direct write use `POST /api/v2/issues/<KEY>/handoffs`. A body over the limit returns HTTP 413 `REQUEST_TOO_LARGE`.
-`GET /api/v2/issues/<KEY>/handoffs` lists the records. The latest read adds `phase=implement&sort=-version&limit=1&include=body`.
-The reviewer's CLI uses a broker token bound to its registered session. Dispatch's access log identifies that session on the list request and `GET /api/v2/handoffs/<ID>`.
+The CLI and the direct write use `POST /api/v2/issues/<KEY>/handoffs`.
+A body over the limit returns HTTP 413 `REQUEST_TOO_LARGE`.
+`GET /api/v2/issues/<KEY>/handoffs` lists the records.
+The latest read adds `phase=implement&sort=-version&limit=1&include=body`.
+The reviewer's CLI uses a broker token bound to its registered session.
+Dispatch's access log identifies that session on the list request and `GET /api/v2/handoffs/<ID>`.
 
 The runtime cases connect Dispatch to the private JetStream broker and boot the daemon with its broker credential.
 The planner, tester, and first implementation cases begin with a registered legacy worker.
-The fixture uses the retained run's original position, entry, and process when it saves the source for import. The handover event wakes the daemon to import it through Dispatch.
-The retained worker completes through `POST /legion/v1/handoff/complete` with a grant minted for its registered session. The daemon forwards the saved report under that session.
-Dispatch supplies the successor launches. The test registers workers over the daemon's worker stream and joins each task prompt to its saved launch.
+The fixture uses the retained run's original position, entry, and process when it saves the source for import.
+The handover event wakes the daemon to import it through Dispatch.
+The retained worker completes through `POST /legion/v1/handoff/complete` with a grant minted for its registered session.
+The daemon forwards the saved report under that session.
+Dispatch supplies the successor launches.
+The test registers workers over the daemon's worker stream and joins each task prompt to its saved launch.
 
 The `completion head` step seeds its two issues in the store on the default plan, both in `done`.
 Each issue retains three retired claims, one each for the planner, tester and reviewer, with distinct sessions and ended runs at entry 1.
@@ -62,6 +70,7 @@ The program prints the completion that call would send as one line of JSON.
 
 The fixture uses a local GitHub REST stand-in for repository and pull request facts.
 The fake runtime provisions workspaces and records process starts.
-The worker shims connect to the daemon. The fixture seeds the retained claims, the tester's pull request facts, and the completed issues used by `completion-head.ts`.
+The worker shims connect to the daemon.
+The fixture seeds the retained claims, the tester's pull request facts, and the completed issues used by `completion-head.ts`.
 
 `HANDOFF_RECORDS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
