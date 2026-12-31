@@ -275,3 +275,29 @@ func TestAnOldBlockWithItsOwnUploadedBlockRefusesFromThreeQuartersOfTheWords(t *
 		})
 	}
 }
+
+func TestAnUploadTellsACommentsParagraphFromOneWithTheSameWords(t *testing.T) {
+	t.Parallel()
+	const (
+		own, ownNow     = "One two three four five six seven eight nine ten eleven twelve.", "One two three four five six seven eight nine ten eleven more."
+		rival, rivalNow = "Red blue green grey five six seven eight nine ten eleven twelve.", "Rose blue green grey five six seven eight nine ten eleven twelve."
+	)
+	service := newOnePlaceService(t)
+	for _, row := range []struct{ name, live, quote, find, with, drawn string }{
+		{"the first of two equal paragraphs, and an upload that changes another one", "Intro.\n\nblue sky\n\nblue sky\n\nTail.\n", "blue",
+			"Tail.", "Tail, changed.", "Intro. | [blue] sky | blue sky | Tail, changed."},
+		{"changed and moved to the end, and a paragraph with most of its words changed too", "Intro.\n\n" + own + "\n\n" + rival + "\n\nTail.\n", "One two",
+			own + "\n\n" + rival + "\n\nTail.", rivalNow + "\n\nTail.\n\n" + ownNow,
+			"Intro. | " + rivalNow + " | Tail. | [One two] three four five six seven eight nine ten eleven more."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocumentOnOccurrence(t, service, row.live, row.quote, 0, onePlaceOpenComment)
+			d.upload(t, row.find, row.with)
+			d.requireDrawn(t, "after the upload", row.drawn)
+			for range 2 {
+				d.settle(t)
+				d.require(t, onePlaceWant{drawn: row.drawn, quote: row.quote})
+			}
+		})
+	}
+}
