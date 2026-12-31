@@ -680,6 +680,16 @@ func (r *roomRendering) position(live *crdt.Doc) uint64 {
 	return seq
 }
 
+func (r *roomRendering) blockCount(live *crdt.Doc) (blocks int) {
+	live.View(func(*crdt.ApplyView) {
+		blocks = len(r.blocks)
+		if r.rendering != nil {
+			blocks = max(blocks, len(r.rendering.offsets))
+		}
+	})
+	return blocks
+}
+
 func (r *roomRendering) dropLogBase(live *crdt.Doc) {
 	live.Transact(func(*crdt.Transaction) {})
 	r.deliver.Lock()

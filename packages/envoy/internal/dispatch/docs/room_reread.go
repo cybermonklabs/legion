@@ -79,15 +79,11 @@ type roomReread struct {
 	started atomic.Bool
 	work    *roomwork.Queue[roomWorkKey, roomWork]
 	keeper  *roomKeeper
-	locks   *roomLockWaits
 }
 
 func newRoomReread(service *Service) *roomReread {
 	r := &roomReread{
-		service: service,
-		asked:   make(chan struct{}, 1),
-		keeper:  newRoomKeeper(service),
-		locks:   newRoomLockWaits(service.store),
+		service: service, asked: make(chan struct{}, 1), keeper: newRoomKeeper(service),
 	}
 	limit := math.MaxInt
 	if service.roomCap <= math.MaxInt-issueWorkPlaces {
