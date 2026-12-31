@@ -83,6 +83,32 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 	}
 }
 
+// AnswerCommentListV2 answers a list of comments that etag names: with 304 to a request that holds it,
+// else with the answer kept for it, else with the list that read gives, which is kept where basis
+// allows it. route and owner are the kept answer's. read reads for the request's own viewer, whose
+// sight etag names: a list for a later one would be kept under a sight that is not its own.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
+	if AnswerNotModified(w, r, etag) {
+		return
+	}
+	kept := ListAnswerKeyFor(r, route, owner, etag)
+	if s.ListAnswers.Answer(w, kept) {
+		return
+	}
+	list, err := read()
+	if err != nil {
+		w.Header().Del("ETag")
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	encoded, err := EncodeListAnswer(list)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+}
+
 func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= CompressibleMinimum {
