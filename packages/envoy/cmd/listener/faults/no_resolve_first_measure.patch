@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -151,9 +151,6 @@
+ 			return "", nil, errBadEndpointRequest(refusal)
+ 		}
+ 	}
+-	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+-		return "", nil, d.refusedSend(err)
+-	}
+ 	ended, err := beginReports(d)
+ 	if err != nil {
+ 		return "", nil, err

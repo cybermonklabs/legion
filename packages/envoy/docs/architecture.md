@@ -392,6 +392,8 @@ See [readiness](../cmd/listener/README.md#readiness-healthz) for the first-readi
 See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out) for which failures the process waits out.
 
 With `ENVOY_DISPATCH_ENDPOINTS=on` (off by default), the listener beside Dispatch also answers five NATS request subjects, with the functions of the `/v1` routes: `interests_list`, `interests_unfollow`, `sends_resolve`, `sessions_successors` and `sessions_roles`.
+Before it reads the session, `sends_resolve` refuses a message that `POST /v1/messages/send` refuses there for its size or its source: one that leaves less than 8 KiB of the max payload free, one under another publisher's source, and, with the source check on, a forged source or sender.
+It answers `bad_request` with the route's words.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.

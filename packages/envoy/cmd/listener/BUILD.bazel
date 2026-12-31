@@ -60,6 +60,7 @@ _DISPATCH_ROLE_ROUTE = [
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
+    "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct",
     "TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffOfASendPastTheBoundIsRefused",
@@ -2320,6 +2321,9 @@ _FANOUT_CONTROLS = [
     ("no_handoff_measure", "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn", "want it refused as too large with nothing stored"),
     ("no_send_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/send_to_a_stopped_agent", "finished-body refusal: status"),
     ("no_resolve_handoff_measure", "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn/limit_true", "a hand-off past the finished body, limit on"),
+    ("no_resolve_first_measure", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/no_room_for_the_origin_header", "the resolve of the same send to"),
+    ("no_resolve_source_rule", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_sender", "the resolve of the same send to"),
+    ("no_resolve_publisher_source", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_source_with_the_source_check_off", "the resolve of the same send to"),
     ("no_role_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/role_marked_send_to_a_finished_role", "finished-body refusal: status"),
     ("no_kept_send_measure", "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody", "kept for its next holder: status 202, want 413"),
     ("no_kept_widths", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status"),

@@ -143,6 +143,17 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
+	if refusal, _ := routeSourceRefusal(d.client, request.Envelope.Source, request.Envelope.SourceSession, request.Subject); refusal != "" {
+		return "", nil, errBadEndpointRequest(refusal)
+	}
+	if request.Envelope.Source != "dispatch" {
+		if refusal := publisherSourceRefusal(request.Envelope.Source); refusal != "" {
+			return "", nil, errBadEndpointRequest(refusal)
+		}
+	}
+	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+		return "", nil, d.refusedSend(err)
+	}
 	ended, err := beginReports(d)
 	if err != nil {
 		return "", nil, err
@@ -163,15 +174,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
 	decision, err := decideSend(ctx, d, &target, duty)
-	if errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrTooLarge) {
-		var finished *finishedBodyLimitError
-		if errors.As(err, &finished) {
-			d.finishedBodyRefused.Inc()
-		}
-		return "", nil, errBadEndpointRequest(err.Error())
-	}
 	if err != nil {
-		return "", nil, err
+		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
 		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
@@ -191,6 +195,18 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
 	}
 	return answered(connection, answer)
+}
+
+// refusedSend makes err the request's own fault where the send route answers it with a 400 or a 413.
+func (d *listenerDeps) refusedSend(err error) error {
+	if !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
+		return err
+	}
+	var finished *finishedBodyLimitError
+	if errors.As(err, &finished) {
+		d.finishedBodyRefused.Inc()
+	}
+	return errBadEndpointRequest(err.Error())
 }
 
 func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.SendsResolveReadRequest) (string, any, error) {
