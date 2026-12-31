@@ -11,6 +11,7 @@ from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
 from casecap.bun_timeouts import (
+    applies,
     apply_bootstrap_bounds,
     check,
     command_timeout,
@@ -455,7 +456,12 @@ class FilesRunTest(TestCase):
 
     TRACKED = {"pkg/package.json", "pkg/a.test.ts", "pkg/b.test.ts", "pkg/e2e/c.test.ts", "pkg/src/main.ts",
                "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts", "pkg/xa.test.ts", "pkg/setup.ts",
-               "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/helper.ts", "pkg/other/sub/c.test.ts"}
+               "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/helper.ts", "pkg/other/sub/c.test.ts",
+               "pkg/sub2/f.test.ts", "pkg/sub/deep/d.test.ts"}
+    MANY = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:sub/a.test.ts", "//pkg:sub/b.test.ts", "//pkg:sub/helper.ts",
+            "//pkg:sub/deep/d.test.ts", "//pkg:other/sub/c.test.ts", "//pkg:sub2/f.test.ts", "//other:d.test.ts"]
+    TESTS = {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts",
+             "pkg/other/sub/c.test.ts", "pkg/sub2/f.test.ts"}
     MANIFEST = json.dumps({"scripts": {"test": "bun test --path-ignore-patterns=e2e/**", "lint": "biome check ."}})
     CAPPED = ("bun-runner", "bun-case-cap")
 
@@ -486,28 +492,91 @@ class FilesRunTest(TestCase):
         """Bun reads a word that starts with ./, ../ or / as a path, not as a filter a path holds:
         it runs that one file, whatever its name, or the test files under that directory."""
         files = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:sub/a.test.ts", "//pkg:sub/b.test.ts",
-                 "//pkg:sub/helper.ts", "//pkg:other/sub/c.test.ts", "//other:d.test.ts"]
+                 "//pkg:sub/helper.ts", "//pkg:other/sub/c.test.ts", "//pkg:sub2/f.test.ts", "//other:d.test.ts"]
         for words, run in (
             (["./a.test.ts"], {"pkg/a.test.ts"}),
             (["./sub"], {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts"}),
             (["./sub/"], {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts"}),
             (["./sub/helper.ts"], {"pkg/sub/helper.ts"}),
             (["../other/d.test.ts"], {"other/d.test.ts"}),
-            (["."], {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts",
-                     "pkg/other/sub/c.test.ts"}),
             (["./sub", "--path-ignore-patterns", "sub/b.test.ts"], {"pkg/sub/a.test.ts"}),
             (["./a.test.ts", "--path-ignore-patterns=a.test.ts"], set()),
-            (["./a.test.ts", "other"], {"pkg/a.test.ts", "pkg/other/sub/c.test.ts"}),
         ):
             with self.subTest(words=words):
                 self.assertEqual(self.runs(["bun", "test", *words], files), run)
         self.assertEqual(self.runs(["bun", "test", "./a.test.ts", "./sub/b.test.ts"], ["//pkg:a.test.ts"]),
                          {"pkg/a.test.ts"})
 
-    def test_the_value_of_a_flag_is_no_path_word(self):
-        data = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:setup.ts"]
-        self.assertEqual(self.runs(["bun", "test", "--preload", "./setup.ts", "a.test.ts"], data),
-                         {"pkg/a.test.ts", "pkg/xa.test.ts"})
+    def test_once_one_word_is_a_path_every_word_is_a_path(self):
+        """Where one word is a path word, Bun 1.4.4 reads each word that is no flag and no flag's
+        value as a path from its working directory, and skips one that names nothing."""
+        for words, run in (
+            (["./a.test.ts", "sub"], {"pkg/a.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}),
+            (["./a.test.ts", "b.test"], {"pkg/a.test.ts"}),
+            (["./sub", "a.test"], {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}),
+            (["a.test.ts", "./sub"], {"pkg/a.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}),
+            (["./a.test.ts", "sub/helper.ts"], {"pkg/a.test.ts", "pkg/sub/helper.ts"}),
+            (["./a.test.ts", "other"], {"pkg/a.test.ts", "pkg/other/sub/c.test.ts"}),
+            (["./a.test.ts", "."], self.TESTS),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], self.MANY), run)
+
+    def test_dot_and_dot_dot_alone_are_filters(self):
+        """Bun reads `.` alone as a filter that every test file's path holds, and `..` alone as a
+        filter that none holds (it fails), not as the directory either names."""
+        self.assertEqual(self.runs(["bun", "test", "."], self.MANY), self.TESTS)
+        self.assertEqual(self.runs(["bun", "test", ".."], self.MANY), set())
+        self.assertEqual(self.runs(["bun", "test", "sub"], self.MANY),
+                         {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts", "pkg/other/sub/c.test.ts",
+                          "pkg/sub2/f.test.ts"})
+
+    def test_a_bare_parallel_takes_no_value(self):
+        """Bun 1.4.4 takes the value of --parallel only after `=`."""
+        self.assertEqual(self.runs(["bun", "test", "--parallel", "./a.test.ts"], self.MANY), {"pkg/a.test.ts"})
+        self.assertEqual(self.runs(["bun", "test", "--parallel=2", "./a.test.ts"], self.MANY), {"pkg/a.test.ts"})
+        self.assertEqual(self.runs(["bun", "test", "--parallel", "xa"], self.MANY), {"pkg/xa.test.ts"})
+
+    def test_ignore_patterns_are_globs_that_drop_a_directory_they_match(self):
+        """Bun reads an ignore pattern as a glob from its working directory, in which `*` stops at
+        `/`, and skips a directory the pattern matches with every file under it."""
+        for pattern, dropped in (
+            ("*.test.ts", {"pkg/a.test.ts", "pkg/xa.test.ts"}),
+            ("*/a.test.ts", {"pkg/sub/a.test.ts"}),
+            ("**/a.test.ts", {"pkg/a.test.ts", "pkg/sub/a.test.ts"}),
+            ("sub", {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}),
+            ("sub/*", {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}),
+            ("sub/deep", {"pkg/sub/deep/d.test.ts"}),
+            ("sub/", set()),
+            ("**/sub", {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts", "pkg/other/sub/c.test.ts"}),
+            ("sub/{a,b}.test.ts", {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts"}),
+            ("?.test.ts", {"pkg/a.test.ts"}),
+            ("[ab].test.ts", {"pkg/a.test.ts"}),
+            ("!a.test.ts", self.TESTS - {"pkg/a.test.ts"}),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.runs(["bun", "test", f"--path-ignore-patterns={pattern}"], self.MANY),
+                                 self.TESTS - dropped)
+        self.assertEqual(self.runs(["bun", "test", "./sub/helper.ts", "--path-ignore-patterns=sub/*.ts"], self.MANY),
+                         set())
+        self.assertFalse(applies("pkg/sub/deep/d.test.ts", "pkg", ["--path-ignore-patterns=sub"]))
+        self.assertTrue(applies("pkg/sub/a.test.ts", "pkg", ["--path-ignore-patterns=*.test.ts"]))
+
+    def test_a_preload_runs_whatever_the_other_words_say(self):
+        """Bun loads each --preload, `./setup.ts` as written, even where an ignore pattern
+        matches it, and reads the word after --preload as its value, not as a path word."""
+        data = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:setup.ts", "//pkg:sub/a.test.ts", "//pkg:sub/helper.ts"]
+        for words, run in (
+            (["--preload", "./setup.ts", "a.test.ts"],
+             {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts", "pkg/setup.ts"}),
+            (["--preload", "./setup.ts", "--path-ignore-patterns=setup.ts", "./a.test.ts"],
+             {"pkg/a.test.ts", "pkg/setup.ts"}),
+            (["--preload=./sub/helper.ts", "--path-ignore-patterns=sub", "a.test"],
+             {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/helper.ts"}),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], data), run)
+        self.assertTrue(applies("pkg/setup.ts", "pkg", ["--preload", "./setup.ts", "a.test.ts"]))
 
     def test_a_script_run_finds_test_files_in_its_directory_less_its_ignore_patterns(self):
         data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:e2e/c.test.ts", "//pkg:src/main.ts", "//other:d.test.ts"]
