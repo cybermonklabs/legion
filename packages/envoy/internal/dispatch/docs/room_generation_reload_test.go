@@ -1,12 +1,12 @@
+//go:build testhooks
+
 package docs
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -14,83 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select generation, head from doc_room_state where artifact_id = $1
-	`, artifactID).Scan(&generation, &head); err != nil {
-		t.Fatalf("read the document's room state row: %v", err)
-	}
-	return generation, head
-}
-
-func storedUpdatesInOrder(t *testing.T, database *store.Store, artifactID string) [][]byte {
-	t.Helper()
-	rows, err := database.Pool.Query(testwait.Context(t), `
-		select update from doc_updates where artifact_id = $1 order by version
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("read the document's stored updates: %v", err)
-	}
-	updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("collect the document's stored updates: %v", err)
-	}
-	return updates
-}
-
-func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string, target int64) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	checkpoint := []struct {
-		what      string
-		statement string
-		args      []any
-	}{{
-		what: "checkpoint the build before's prune",
-		statement: `
-			insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, $2, null)
-			on conflict (artifact_id) do update set ceiling = excluded.ceiling, state = excluded.state`,
-		args: []any{artifactID, target},
-	}}
-	finish := []struct {
-		what      string
-		statement string
-		args      []any
-	}{{
-		what:      "delete the updates the build before's prune takes out",
-		statement: `delete from doc_updates where artifact_id = $1 and version > $2`,
-		args:      []any{artifactID, target},
-	}, {
-		what:      "clear the build before's prune checkpoint",
-		statement: `delete from doc_checkpoints where artifact_id = $1`,
-		args:      []any{artifactID},
-	}}
-	for _, steps := range [][]struct {
-		what      string
-		statement string
-		args      []any
-	}{checkpoint, finish} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the build before's prune: %v", err)
-		}
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("lock the document for the build before's prune: %v", err)
-		}
-		for _, step := range steps {
-			if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("%s: %v", step.what, err)
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the build before's prune: %v", err)
-		}
-	}
-}
 
 func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	t.Parallel()
