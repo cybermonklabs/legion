@@ -35,6 +35,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
     "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -129,6 +130,18 @@ def _part(
         tools = tools,
     )
 
+_NO_DATABASE = {
+    "check": "//packages/envoy/scripts:api_no_database_skips_check",
+    "data": _CONTRACTS_DATA,
+    "env": {
+        "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    "services": [],
+    "tags": ["resources:memory:4000"],
+}
+
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
@@ -152,6 +165,11 @@ _PARTS = {
             "postgres_dispatch",
         ],
         tags = ["resources:memory:5500"],
+    ),
+    "board_visibility_test": _part(
+        ["board_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
     ),
     "capability_checks_test": _part(
         ["capability_checks"],
@@ -186,6 +204,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_kinds_test": _part(
+        ["dependency_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),
@@ -216,24 +242,22 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(
-        ["no_database"],
-        check = "//packages/envoy/scripts:api_no_database_skips_check",
-        data = _CONTRACTS_DATA,
-        env = {
-            "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "GO_TEST_WRAP_TESTV": "1",
-        },
-        services = [],
-        tags = ["resources:memory:4000"],
-    ),
+    "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
+    # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
+    # run.
+    "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
+        check = _SKIPS_CHECK,
+    ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
         check = _SKIPS_CHECK,
     ),
     "references_access_test": _part(
@@ -269,9 +293,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
-    # about a third of the package's test time, which its go_test's two shards cannot also run inside
-    # their deadline. The tests need the go_test's tools and memory.
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests run
+    # in a part of their own, beside the go_test's shards. The tests need the go_test's tools and memory.
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -372,6 +395,12 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
+    "issue_list_native_steps_test": _part(
+        ["issue_list_native_steps"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
         check = _SKIPS_CHECK,
@@ -429,6 +458,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
@@ -441,14 +471,6 @@ _PARTS = {
             "ci-excluded",
             "manual",
         ],
-    ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-        env_inherit = ["DISPATCH_BENCH_TIMING"],
-        plain = True,
-        services = ["postgres_pg_stat"],
     ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
@@ -488,7 +510,6 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "either_ranker",
     "norace",
-    "pg_stat",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",

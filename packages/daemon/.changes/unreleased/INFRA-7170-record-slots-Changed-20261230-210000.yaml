@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The record of one issue (`read_record`, `GET /legion/v1/issues/{key}/record`) no longer looks up
+  each issue that holds an admission slot when it reads the claims that it shows. The answer is the
+  same.
+time: 2026-12-30T21:00:00Z
+custom:
+  Issue: INFRA-7170

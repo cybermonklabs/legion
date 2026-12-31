@@ -17,7 +17,9 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
-  They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name, and the caller keeps the focus, the keys, the position and the layer.
+  They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name.
+  A button stops a repeated Enter itself, as the React `Button` does, so Enter held down presses it once.
+  The caller keeps the focus, every other key, the position and the layer.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
@@ -51,6 +53,16 @@ This package has no `AGENTS.md`.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
+  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+
+- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
+  The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
+  Escape closes the part that holds the focus, after a preview of something inside that part.
+  The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
+  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
+  When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
+  So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
