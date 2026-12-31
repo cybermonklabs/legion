@@ -1865,9 +1865,16 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return client.PutStepCommits(ctx, issueKey, stepID, commits)
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
+	attestationKey := dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3}
+	attestation := report.AttestationWrite{
+		Step: &stepID, Entry: new(int64(1)), Attempt: new(int64(1)), SourceHead: new(rigCommit), ReadHead: new(rigCommit), Verdict: new("pass"),
+	}
 	call("PutAttestation", false, func() error {
-		return client.PutAttestation(ctx, issueKey, dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3},
-			report.AttestationWrite{Step: &stepID, Entry: new(int64(1)), Attempt: new(int64(1)), SourceHead: new(rigCommit), ReadHead: new(rigCommit), Verdict: new("pass")})
+		return client.PutAttestation(ctx, issueKey, attestationKey, attestation)
+	})
+	call("PutPullRequestAttestation", false, func() error {
+		return client.PutPullRequestAttestation(ctx, issueKey, attestationKey, report.ResultPullRequest{Repository: "acme/widgets", Number: 12},
+			uuid.NewString(), attestation)
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
@@ -2510,24 +2517,25 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
 	notItsSession := fmt.Sprintf("the reply names the session %s, and the token proves %s", daemon.replier, other.session)
 	refusedRows := map[string]struct{ code, rule string }{
-		"PutStep":              {steprecord.CodeWriter, daemonOnly},
-		"PutStepRating":        {steprecord.CodeWriter, daemonOnly},
-		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
-		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
-		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
-		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
-		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
-		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
-		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"ReplyInThread":        {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"ReplyToMessage":       {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"OutageJoin":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":            {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"PostNoticeComment":    {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
-		"CheckIssueAdmission":  {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
-		"PutTaskPlan":          {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
-		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
+		"PutStep":                   {steprecord.CodeWriter, daemonOnly},
+		"PutStepRating":             {steprecord.CodeWriter, daemonOnly},
+		"PutStepExperiment":         {steprecord.CodeWriter, daemonOnly},
+		"PutStepCommits":            {steprecord.CodeWriter, daemonOnly},
+		"PutPlan":                   {steprecord.CodeWriter, daemonOnly},
+		"PutAttestation":            {steprecord.CodeWriter, daemonOnly},
+		"PutPullRequestAttestation": {steprecord.CodeWriter, daemonOnly},
+		"PutRoleHolders":            {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
+		"PutProjectController":      {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
+		"ReplyOnAsk":                {"ACTOR_SESSION_MISMATCH", notItsSession},
+		"ReplyInThread":             {"ACTOR_SESSION_MISMATCH", notItsSession},
+		"ReplyToMessage":            {"ACTOR_SESSION_MISMATCH", notItsSession},
+		"ReplyToComment":            {"ACTOR_SESSION_MISMATCH", notItsSession},
+		"OutageJoin":                {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":                 {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":         {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"CheckIssueAdmission":       {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
+		"PutTaskPlan":               {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
+		"RequestClose":              {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",

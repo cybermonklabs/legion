@@ -161,6 +161,7 @@ func TestTheOutboxPublishesTheSavedPullAttestation(t *testing.T) {
 	payload := record.AttestationRecord{
 		Generation: 2, Task: "build", Attester: "review", Place: 1,
 		Step: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Entry: 3, Attempt: 1,
+		TaskBlockID: "plan-build", AttesterBlockID: "plan-review",
 		SourceHead: "1111111111111111111111111111111111111111",
 		ReadHead:   "2222222222222222222222222222222222222222",
 		Verdict:    "pass", Report: "721d7191-d136-45d5-9b66-ab40c26f09f1",
@@ -171,6 +172,11 @@ func TestTheOutboxPublishesTheSavedPullAttestation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Dispatch compares the bytes of a retry with the first request under its saved key.
+	const earlierBody = `{"step":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","task_block_id":"plan-build","attester_block_id":"plan-review",` +
+		`"entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222",` +
+		`"verdict":"pass","report":"721d7191-d136-45d5-9b66-ab40c26f09f1","actor":{"kind":"session","id":"legion-daemon:LEGION"}}`
 
 	const committed = `{"code":"KEY_COMMITTED","error":"the write landed and its reply is unavailable"}`
 	for _, test := range []struct {
@@ -191,16 +197,11 @@ func TestTheOutboxPublishesTheSavedPullAttestation(t *testing.T) {
 				if got := req.Header.Get("Idempotency-Key"); req.Method != http.MethodPut || req.URL.Path != path || got != key {
 					t.Errorf("Dispatch received %s %s with key %q, want PUT %s with key %q", req.Method, req.URL.Path, got, path, key)
 				}
-				want := map[string]any{
-					"actor": map[string]any{"kind": "session", "id": "legion-daemon:LEGION"},
-					"step":  payload.Step, "entry": float64(3), "attempt": float64(1),
-					"source_head": payload.SourceHead, "read_head": payload.ReadHead, "verdict": "pass", "report": payload.Report,
-				}
-				var got map[string]any
-				if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
-					t.Errorf("decode the attestation write: %v", err)
-				} else if !reflect.DeepEqual(got, want) {
-					t.Errorf("Dispatch received %+v, want the saved attestation decision %+v", got, want)
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Errorf("read the attestation write: %v", err)
+				} else if string(body) != earlierBody {
+					t.Errorf("Dispatch received %s, want the earlier request bytes %s", body, earlierBody)
 				}
 				w.Header().Set("Idempotency-Key", test.echo)
 				w.WriteHeader(test.status)

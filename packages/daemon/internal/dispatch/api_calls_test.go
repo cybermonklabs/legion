@@ -348,6 +348,15 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter},
 		routes:      []string{"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
 	},
+	"PutPullRequestAttestation": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutPullRequestAttestation(ctx, callIssue, dispatch.AttestationKey{Generation: 1, Task: "build", Attester: "check", Place: 1},
+				report.ResultPullRequest{Repository: "acme/widgets", Number: 12}, "key", sampled[report.AttestationWrite](d, "AttestationInput"))
+		},
+		dropsAnswer: true,
+		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, steprecord.CodeWriter}),
+		routes:      []string{"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}"},
+	},
 	"BindReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.BindReportLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding"))
@@ -644,14 +653,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_attestations pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
+			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at step team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
@@ -712,6 +721,7 @@ var ownStructs = map[string][]string{
 		"dispatch.approvalResponse",
 		"dispatch.artifactResponse",
 		"dispatch.askReadResponse",
+		"dispatch.attestationWrite",
 		"dispatch.claimResponse",
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
@@ -724,7 +734,6 @@ var ownStructs = map[string][]string{
 		"unnamed AskResolutionWithTrees",
 		"unnamed AskThread",
 		"unnamed AskV2",
-		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
