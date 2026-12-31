@@ -1025,3 +1025,31 @@ describe("a role's hand-back", () => {
     expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
   });
 });
+
+describe("a follow that waits for its answer", () => {
+  const topic = "notifications.dispatch.issue.CORE-41";
+
+  test("is awaited until it ends or a later removal overtakes it", () => {
+    const turns = createTopicTurns();
+    expect(turns.isAwaited(topic)).toBe(false);
+    const ended = turns.wait([topic], 1);
+    expect(turns.isAwaited(topic)).toBe(true);
+    ended.end();
+    expect(turns.isAwaited(topic)).toBe(false);
+    turns.wait([topic], 2);
+    turns.remove([topic]);
+    expect(turns.isAwaited(topic)).toBe(false);
+    turns.wait([topic], 3);
+    expect(turns.isAwaited(topic)).toBe(true);
+  });
+
+  test("is newer than a request from before it, and a follow that has ended is not", () => {
+    const turns = createTopicTurns(() => 100_000);
+    turns.follow([topic]);
+    expect(turns.isFollowedAfter(topic, 50_000)).toBe(true);
+    turns.remove([topic]);
+    expect(turns.isFollowedAfter(topic, 50_000)).toBe(false);
+    turns.wait([topic], 100_000);
+    expect(turns.isFollowedAfter(topic, 50_000)).toBe(true);
+  });
+});

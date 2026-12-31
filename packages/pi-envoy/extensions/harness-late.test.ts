@@ -1,10 +1,21 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
-import { mockScheduledFileSystem, mockScheduledTimers } from "@legion/envoy-client/test/harness-scheduler";
+import {
+  mockScheduledFileSystem,
+  mockScheduledTimers,
+} from "@legion/envoy-client/test/harness-scheduler";
 import { createListenerModel } from "@legion/envoy-client/test/listener-model";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
-import { act, dispatchRemoval, opened, savedIn, takeDueTimers, takeFrame, useSimProcesses } from "../test/process-scope";
+import {
+  act,
+  dispatchRemoval,
+  opened,
+  savedIn,
+  takeDueTimers,
+  takeFrame,
+  useSimProcesses,
+} from "../test/process-scope";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
@@ -19,9 +30,15 @@ for (const removalComes of [true, false]) {
     const processes = useSimProcesses(listener, entry, { seed: 91 });
     const { scheduler } = processes;
     const entries: unknown[] = [];
-    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), { sessionID, entries });
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
     const follow = () => host.tool("envoy_subscribe", { topics: [topic] });
-    const held = listener.holdNext(({ op, topics }) => op === "subscribe" && topics.includes(topic), "before-apply");
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
     try {
       const { pending: first } = await act(scheduler, host, "follow", follow);
       await held.reached;
@@ -40,8 +57,24 @@ for (const removalComes of [true, false]) {
       await scheduler.advance(DEFAULT_HEARTBEAT_MS);
       await takeDueTimers(scheduler, "p1");
       const followed = await scheduler.settled("p1's followed topics", host.followed());
-      console.log(JSON.stringify({ removalComes, dropped, late: late.details, saved: savedIn(entries).state,
-        log: listener.log().map(({ op, topics, status }) => `${op} ${topics.length} ${topics.includes(topic)} ${status}`) }, null, 1));
+      console.log(
+        JSON.stringify(
+          {
+            removalComes,
+            dropped,
+            late: late.details,
+            saved: savedIn(entries).state,
+            log: listener
+              .log()
+              .map(
+                ({ op, topics, status }) =>
+                  `${op} ${topics.length} ${topics.includes(topic)} ${status}`
+              ),
+          },
+          null,
+          1
+        )
+      );
       expect({
         followed: followed.includes(topic),
         row: listener.row(sessionID)?.topics.includes(topic) ?? false,

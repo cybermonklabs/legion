@@ -966,8 +966,8 @@ if (serviceRequesterUnnamed !== undefined) {
 const STOPPING_UNSUBSCRIBES_NOTHING = "this session is stopping, so it unsubscribes nothing";
 
 interface FollowRelease
-  extends Pick<OwnRemoval, "topics">,
-    Partial<Pick<OwnRemoval, "shortKeys" | "turn" | "isFollowed" | "cleared">> {
+  extends Pick<OwnRemoval, "topics" | "turn">,
+    Partial<Pick<OwnRemoval, "shortKeys" | "isFollowed" | "cleared">> {
   readonly warnings?: { readonly failed: string; readonly what: string };
 }
 
@@ -5457,7 +5457,7 @@ function installDelivery(
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
     isFollowedAfter: (topic, askedAt) =>
-      (parentTopicHeld(topic) && topicTurns.isFollowedAfter(topic, askedAt)) ||
+      topicTurns.isFollowedAfter(topic, askedAt) ||
       [...subagentTargets].some(
         ({ topics }) => (topics.get(topic) ?? 0) - FOLLOW_CLOCK_ALLOWANCE_MS > askedAt
       ),
@@ -7819,6 +7819,7 @@ function installRegistration(
     pendingSubscriptions,
     releasesOnWire,
     releaseFollows,
+    topicTurns,
     registrationFollows,
     drainingFollows,
     followNew,
@@ -7938,11 +7939,13 @@ function installRegistration(
           : closed.filter((subject) => !roleTopics.names(subject));
       for (const subject of closed) dropFollow(subject);
       if (subjects.length === 0 || id === "") return;
+      const turn = topicTurns.remove(subjects);
       void inTopicTurns(
         subjects,
         () =>
           releaseFollows(id, {
             topics: subjects,
+            turn,
             warnings: {
               failed:
                 "envoy: a role's notice subjects or topics were not taken out of the registry",
@@ -8289,6 +8292,7 @@ function installReconcile(
     followed,
     pendingSubagentRemovals,
     releaseFollows,
+    topicTurns,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -8482,7 +8486,10 @@ function installReconcile(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
     const isFollowed = (topic: string): boolean =>
-      parentTopicHeld(topic, own) || parentTopicHeld(topic) || childTopicHeld(topic);
+      parentTopicHeld(topic, own) ||
+      parentTopicHeld(topic) ||
+      childTopicHeld(topic) ||
+      topicTurns.isAwaited(topic);
     const gone = registered.filter((topic) => fates.get(topic) === "gone" && !isFollowed(topic));
     const released = releasedOnResume(
       [
@@ -8502,12 +8509,14 @@ function installReconcile(
         handle.check();
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
+      const turn = topicTurns.remove(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
         async () => {
           handle.check();
           const { went } = await releaseFollows(id, {
             topics,
+            turn,
             shortKeys: exactShortKeys,
             isFollowed,
             cleared: settled,
@@ -8587,12 +8596,14 @@ function installReconcile(
     subjects: readonly string[]
   ): Promise<void> => {
     for (const subject of subjects) dropFollow(subject);
+    const turn = topicTurns.remove(subjects);
     await inTopicTurns(
       subjects,
       async () => {
         handle.check();
         await releaseFollows(host, {
           topics: subjects,
+          turn,
           warnings: {
             failed:
               "envoy: could not unregister the role topics of a role this session does not hold",
@@ -9635,6 +9646,7 @@ function installSubagentRelays(
     subagentMail,
     pendingSubagentRemovals,
     releaseFollows,
+    topicTurns,
     childTopicHeld,
     parentTopicHeld,
     drainingFollows,
@@ -9886,10 +9898,16 @@ function installSubagentRelays(
   ): Promise<void> => {
     await registrations.onWire(parentID);
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
+    const isFollowed = (topic: string): boolean =>
+      parentTopicHeld(topic) ||
+      parentTopicHeld(topic, drainingFollows) ||
+      childTopicHeld(topic) ||
+      topicTurns.isAwaited(topic);
+    const owed = topics.filter((topic) => pendingSubagentRemovals.has(topic));
     const { stayed, error } = await releaseFollows(parentID, {
-      topics: topics.filter((topic) => pendingSubagentRemovals.has(topic)),
-      isFollowed: (topic) =>
-        parentTopicHeld(topic) || parentTopicHeld(topic, drainingFollows) || childTopicHeld(topic),
+      topics: owed,
+      turn: topicTurns.remove(owed.filter((topic) => !isFollowed(topic))),
+      isFollowed,
       cleared: async (released) => {
         if (vars.shuttingDown || !sessionOpen(parentID)) return;
         for (const topic of released) pendingSubagentRemovals.delete(topic);
@@ -9899,7 +9917,9 @@ function installSubagentRelays(
     });
     if (error !== undefined) throw error;
     if (!sessionOpen(parentID)) return;
-    for (const topic of stayed) pendingSubagentRemovals.delete(topic);
+    for (const topic of stayed) {
+      if (!topicTurns.isAwaited(topic)) pendingSubagentRemovals.delete(topic);
+    }
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
   later.removeSubagentTopics = removeSubagentTopics;

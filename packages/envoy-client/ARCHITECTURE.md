@@ -169,7 +169,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
-  A change takes its number when it is asked for, not when its turn comes.
+  A change takes its number when it is asked for, not when its turn comes. A removal keeps that number through each retry. A release that only tidies up, for a subagent that ended or at a resume, leaves a topic that a waiting follow asks for.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
   A host names exact topics to the listener, in an unsubscribe and in a registration.

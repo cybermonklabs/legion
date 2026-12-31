@@ -78,14 +78,16 @@ export interface TopicTurns {
   remove(topics: readonly string[]): number;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  /** Whether a follow of the topic still waits for its answer and no later removal overtook it. */
+  isAwaited(topic: string): boolean;
   /** The topics of a listener's row that this process removed so long ago that no older call can still arrive, each named once. */
-  returned(row: readonly string[]): Pick<Required<OwnRemoval>, "topics" | "turn">;
+  returned(row: readonly string[]): Pick<OwnRemoval, "topics" | "turn">;
 }
 
 export interface OwnRemoval {
   readonly topics: readonly string[];
   readonly shortKeys?: readonly string[];
-  readonly turn?: number;
+  readonly turn: number;
   isFollowed(topic: string): boolean;
   send(topics: readonly string[]): Promise<UnfollowAnswer>;
   cleared(topics: readonly string[]): Promise<unknown>;
@@ -169,6 +171,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
   const waitingFor = (topic: string): readonly AskedFollow[] =>
     [...waiting].filter(({ interests }) => interests.includes(interestOf(topic)));
+  const standing = (topic: string): readonly AskedFollow[] =>
+    waitingFor(topic).filter((follow) => follow.turn > wishFor(topic).removed);
   const isFollowedSince = (topic: string, asked: number): boolean =>
     Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
   return {
@@ -198,11 +202,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     },
     isFollowedSince,
     isFollowedAfter(topic, askedAt) {
-      const { removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
-      const standing = waitingFor(topic).filter((follow) => follow.turn > removed);
-      const newest = Math.max(followedAt, ...standing.map(({ at }) => at));
+      const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
+      const newest = Math.max(
+        followed > removed ? followedAt : Number.NEGATIVE_INFINITY,
+        ...standing(topic).map(({ at }) => at)
+      );
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    isAwaited: (topic) => standing(topic).length > 0,
     returned(row) {
       const left = new Set<string>();
       for (const [interest, { removedAt, ...wish }] of wishes) {
@@ -228,10 +235,9 @@ export async function removeTopics(
   const went = unfollowedIn(topics, isFollowed);
   const stayed = topics.filter((topic) => !went.includes(topic));
   if (went.length === 0 && shortKeys.length === 0) return { went, stayed, answer: "committed" };
-  const asked = turn ?? turns.remove(went);
   const answer = await send(went);
   if (answer === "committed") {
-    await cleared(went.filter((topic) => !turns.isFollowedSince(topic, asked)));
+    await cleared(went.filter((topic) => !turns.isFollowedSince(topic, turn)));
   }
   return { went, stayed, answer };
 }
@@ -456,21 +462,22 @@ export function createRemovals(
     known.set(removal.eventId, removal);
   };
 
-  const askListener = (topics: readonly string[]): Promise<RemovalResult> =>
+  const askListener = (topics: readonly string[], turn: number): Promise<RemovalResult> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
       return await removeTopics(host.turns, {
         topics,
+        turn,
         isFollowed: (topic) => host.isFollowed(topic),
         send: (left) => host.unfollow(left),
         cleared: (left) => host.cleared(left),
       });
     });
 
-  const isEnded = async (removal: Removal): Promise<boolean> => {
+  const isEnded = async (removal: Removal, turn: number): Promise<boolean> => {
     await host.followsBack;
     for (let wait = UNFOLLOW_WAIT_MS; ; wait = Math.min(wait * 2, UNFOLLOW_WAIT_MAX_MS)) {
-      const { went, answer } = await askListener(removal.topics);
+      const { went, answer } = await askListener(removal.topics, turn);
       host.signal.throwIfAborted();
       if (answer === "committed") return true;
       if (answer !== "unanswered") {
@@ -505,10 +512,11 @@ export function createRemovals(
     }
   };
 
-  const settle = async (first: Removal): Promise<void> => {
+  const settle = async (first: Removal, asked?: number): Promise<void> => {
     let removal = first;
     if (removal.state === "taken-out" || removal.state === "refused") {
-      if (!(await isEnded(removal))) return;
+      const turn = asked ?? host.turns.remove(removal.topics);
+      if (!(await isEnded(removal, turn))) return;
       removal = { ...removal, state: "committed" };
       await keep(removal);
     }
@@ -523,10 +531,10 @@ export function createRemovals(
     }
   };
 
-  const run = (removal: Removal): void => {
+  const run = (removal: Removal, asked?: number): void => {
     if (running.has(removal.eventId)) return;
     running.add(removal.eventId);
-    inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
+    inBackground(settle(removal, asked).finally(() => running.delete(removal.eventId)));
   };
 
   const takeOut = async (asked: Removal, askedAt: number | undefined): Promise<void> => {
@@ -545,7 +553,7 @@ export function createRemovals(
     const dropped = host.takeOut(
       claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn))
     );
-    if (claimed.state !== "reported") run(claimed);
+    if (claimed.state !== "reported") run(claimed, turn);
     await dropped;
   };
 
