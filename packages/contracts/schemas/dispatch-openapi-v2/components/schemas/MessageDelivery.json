@@ -93,7 +93,6 @@
     "error",
     "reply_id",
     "created_at",
-    "requested_by",
     "accepted_at",
     "accepted_as"
   ],
