@@ -244,7 +244,8 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 		case holder.Holder == l.session:
 			l.given.instance = holder.ClientInstanceID
 		default:
-			// Under this program's own name, which each registration renews, the plugin's next start would not get it.
+			// Under this program's own name, which each registration renews, the plugin's next start would not get
+			// it. Once no plugin claims the role at the start, this program makes that claim too, and under its own.
 			request := listenerwire.RoleSetRequest{Role: l.given.role, ClientInstanceID: l.given.instance}
 			if err := l.keepRole(ctx, request, func(*asked) { l.given = claimed{} }); err != nil {
 				return err
