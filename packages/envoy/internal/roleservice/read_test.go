@@ -1,6 +1,8 @@
 package roleservice_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -95,18 +98,21 @@ func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.
 		listed = `{"title":"one","references_changed":[{"kind":"issue","id":"ACME-2"}]`
 		cut    = listed + `,"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
 	)
+	hidden := map[string]rolelease.Answer{"SECRET": rolelease.No}
 	for _, row := range []struct {
-		what    string
-		private map[string]rolelease.Answer
-		names   []string
-		whole   bool
-		copies  int
+		what     string
+		private  map[string]rolelease.Answer
+		names    []string
+		unjudged bool
+		whole    bool
+		copies   int
 	}{
-		{"no project is private", nil, []string{"ACME"}, true, 2},
-		{"a private project that the holder does not name", map[string]rolelease.Answer{"SECRET": rolelease.No}, []string{"ACME"}, false, 2},
-		{"a private project that the holder names", map[string]rolelease.Answer{"SECRET": rolelease.No}, []string{"ACME", "SECRET"}, true, 2},
-		{"a project that is public again", map[string]rolelease.Answer{"SECRET": rolelease.Yes}, []string{"ACME"}, true, 2},
-		{"nobody can say which projects are private", map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, []string{"ACME"}, false, 0},
+		{what: "no project is private", names: []string{"ACME"}, whole: true, copies: 2},
+		{what: "a private project that the holder does not name", private: hidden, names: []string{"ACME"}, copies: 2},
+		{what: "a private project that the holder names", private: hidden, names: []string{"ACME", "SECRET"}, whole: true, copies: 2},
+		{what: "a project that is public again", private: map[string]rolelease.Answer{"SECRET": rolelease.Yes}, names: []string{"ACME"}, whole: true, copies: 2},
+		{what: "nobody can say which projects are private", private: map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, names: []string{"ACME"}},
+		{what: "nobody can judge a project of the list", private: hidden, names: []string{"ACME"}, unjudged: true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s, a := plainScene(t), agent(sessionA)
@@ -117,6 +123,14 @@ func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.
 			}
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", quote))
 			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", cut))
+			if row.unjudged {
+				s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					if call == (storetest.Call{Name: "Projects.Public", Key: "SECRET"}) {
+						return errors.New("no answer")
+					}
+					return do()
+				}))
+			}
 			if s.read(a); len(s.copies) != row.copies {
 				t.Fatalf("the holder reads %+v, want %d copies", s.copies, row.copies)
 			}
