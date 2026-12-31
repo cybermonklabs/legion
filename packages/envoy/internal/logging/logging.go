@@ -19,6 +19,7 @@ type Option func(*options)
 type options struct {
 	instance string
 	level    slog.Level
+	replace  func(groups []string, attr slog.Attr) slog.Attr
 }
 
 func WithInstance(instance string) Option {
@@ -27,6 +28,10 @@ func WithInstance(instance string) Option {
 
 func WithLevel(level slog.Level) Option {
 	return func(o *options) { o.level = level }
+}
+
+func WithReplaceAttr(replace func(groups []string, attr slog.Attr) slog.Attr) Option {
+	return func(o *options) { o.replace = replace }
 }
 
 func New(machineID string, opts ...Option) *Logger {
@@ -42,7 +47,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
+	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level, ReplaceAttr: o.replace})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 

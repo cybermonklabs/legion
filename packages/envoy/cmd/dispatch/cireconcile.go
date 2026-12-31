@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -47,7 +48,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.NewWithWriter("ci-reconcile", log)
+	logger := ciReconcileLogger(log)
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -103,7 +104,11 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch(log io.Writer) *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.NewWithWriter("ci-reconcile", log))
+	return cistore.NewVerifyWatch(ciReconcileLogger(log))
+}
+
+func ciReconcileLogger(log io.Writer) *logging.Logger {
+	return logging.NewWithWriter("ci-reconcile", log, logging.WithReplaceAttr(logform.Options().ReplaceAttr))
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

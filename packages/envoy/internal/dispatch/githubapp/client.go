@@ -2092,7 +2092,8 @@ func (e *FileError) Error() string { return e.err.Error() }
 
 func (e *FileError) Unwrap() error { return e.err }
 
-// Unnamed is the text of e without the name of its file, for a line of the log.
+// Unnamed is the text of e without the name of its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
 func (e *FileError) Unnamed() string {
 	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
 }
