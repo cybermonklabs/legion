@@ -367,6 +367,13 @@ try:
 except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
         subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
+# A row whose test target is gone shows in the tree alone, with or without a change base. A file that
+# does not parse is the refusal slow_tests.check gave above, so it is not given twice.
+try:
+    slow_rows = slow_tests.read_rows(slow_tests.Tree().read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
+except ValueError:
+    slow_rows = {}
+problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)

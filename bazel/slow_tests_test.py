@@ -1088,5 +1088,46 @@ class Limits(unittest.TestCase):
         self.assertIn(f"{other}: a new test above 60 s", findings[0])
 
 
+class TargetlessRows(unittest.TestCase):
+    def refusals(self, rows, rules):
+        return slow_tests.targetless_rows(RuleGraph(rules), slow_tests.read_rows(rows, "rows"))
+
+    def test_a_row_whose_target_is_gone_is_refused(self):
+        rules = [rule("//pkg:go_test", "small")]
+        kept = "//pkg:go_test\t-\t-\tmoved from //pkg:old_test\n//pkg:go_test\tTestSlow\t75\tslow\n"
+        gone = "//pkg/search:access_plan_test\t-\t-\tmoved from //pkg:api_access_plan_test\n"
+        self.assertEqual(self.refusals(kept, rules), [])
+        self.assertEqual(self.refusals(kept + gone, rules), [
+            f"{ROWS_FILE}: //pkg/search:access_plan_test -: no test target is //pkg/search:access_plan_test "
+            "or one of its _shard_<n> parts; remove the row"])
+
+    def test_each_case_row_of_a_gone_target_is_refused(self):
+        rows = "//pkg:gone_test\tTestA\t90\tslow\n//pkg:gone_test\tTestB\t90\tslow\n"
+        refusals = self.refusals(rows, [rule("//pkg:go_test", "small")])
+        self.assertEqual(len(refusals), 2, refusals)
+        self.assertIn("//pkg:gone_test TestA: no test target", refusals[0])
+        self.assertIn("//pkg:gone_test TestB: no test target", refusals[1])
+
+    def test_a_row_covers_the_shard_parts_its_target_splits_into(self):
+        parts = [rule("//pkg:split_test_shard_2", "small"), rule("//pkg:split_test_shard_3", "small")]
+        self.assertEqual(self.refusals("//pkg:split_test\tTestSlow\t75\tslow\n", parts), [])
+
+    def test_a_row_for_one_part_needs_that_part(self):
+        rules = [rule("//pkg:go_test", "small"), rule("//pkg:go_test_shard_2", "small")]
+        self.assertEqual(self.refusals("//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:old_test\n", rules), [])
+        refusals = self.refusals("//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:old_test\n", rules)
+        self.assertEqual(len(refusals), 1, refusals)
+        self.assertIn("//pkg:go_test_shard_3 -: no test target", refusals[0])
+
+    def test_a_rule_that_is_no_test_keeps_no_row(self):
+        binary = json.dumps({"type": "RULE", "rule": {"name": "//pkg:tool", "ruleClass": "go_binary", "attribute": []}})
+        refusals = self.refusals("//pkg:tool\tTestSlow\t75\tslow\n", [binary])
+        self.assertEqual(len(refusals), 1, refusals)
+
+    def test_a_manual_test_keeps_its_row(self):
+        inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
+        self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

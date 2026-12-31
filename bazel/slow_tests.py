@@ -30,6 +30,9 @@ An added part of a family with a whole-target row at the change base needs its o
 Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
+
+targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
+whose label is no test target of the tree, nor a target whose _shard_<n> parts the row covers.
 """
 
 import argparse
@@ -659,6 +662,16 @@ def base_graph_at(base, scratch):
             return RuleGraph.load(startup_flags=("--batch", f"--output_base={tree.parent / 'slow-tests-base-output'}"))
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], check=False, capture_output=True)
+
+
+def targetless_rows(graph, rows):
+    """A refusal for each row whose label names no test of the tree: no test target, and no target
+    split into _shard_<n> parts that the row covers. Such a row outlives the test it was written for:
+    it allows nothing, and it reads as an allowance that still holds."""
+    named = {path_of(label) for label in graph.tests()}
+    named |= {unshard(path) for path in named}
+    return [f"{EXCEPTIONS}: {label} {case}: no test target is {label} or one of its _shard_<n> parts; "
+            "remove the row" for label, case in sorted(rows) if path_of(label) not in named]
 
 
 def check(graph, base_graph, head=None, base=None):
