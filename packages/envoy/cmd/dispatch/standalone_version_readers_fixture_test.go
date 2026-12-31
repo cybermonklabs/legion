@@ -55,6 +55,20 @@ type standaloneReaderFixture struct {
 	to        string
 }
 
+type standaloneEvent struct {
+	Type    string `json:"type"`
+	Payload struct {
+		Artifact string `json:"artifact_id"`
+		Version  struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	} `json:"payload"`
+}
+
+type standaloneEventPage struct {
+	Items []standaloneEvent `json:"items"`
+}
+
 type standaloneDocumentVersion struct {
 	Markdown  *string   `json:"markdown"`
 	Number    int       `json:"number"`
@@ -203,9 +217,11 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	fixture.windowEnd = windowEnd.Format(standaloneTime)
 	fixture.later = standaloneAfter(t, ctx, database, windowEnd).Format(standaloneTime)
 	fixture.to = fixture.windowEnd
-	fixture.waitVersionEvents(t, "/api/v1/events/log?limit=1000", "global-events", fixture.specs)
+	fixture.waitVersionEvents(t, "/api/v2/events?limit=1000", "global-events", fixture.specs, func(t *testing.T, body []byte) []standaloneEvent {
+		return standaloneJSON[standaloneEventPage](t, body).Items
+	})
 	for _, spec := range fixture.specs {
-		fixture.waitVersionEvents(t, "/api/v1/issues/"+spec.issue+"/events?limit=200", spec.project+"-events", []standaloneReaderSpec{spec})
+		fixture.waitVersionEvents(t, "/api/v1/issues/"+spec.issue+"/events?limit=200", spec.project+"-events", []standaloneReaderSpec{spec}, standaloneJSON[[]standaloneEvent])
 	}
 	for _, spec := range fixture.specs {
 		first := fixture.waitVersion(t, spec.id, 1)
@@ -340,22 +356,14 @@ func (fixture *standaloneReaderFixture) uploadData(t *testing.T) {
 	fixture.dataID = uploaded.Artifact.ID
 }
 
-func (fixture *standaloneReaderFixture) waitVersionEvents(t *testing.T, path, label string, specs []standaloneReaderSpec) {
+func (fixture *standaloneReaderFixture) waitVersionEvents(t *testing.T, path, label string, specs []standaloneReaderSpec, decode func(*testing.T, []byte) []standaloneEvent) {
 	t.Helper()
 	answer := testwait.Until(t, "v2 facts on "+path, func() (httpAnswer, bool) {
 		answer := fixture.process.send(t, http.MethodGet, path, "", http.Header{"Authorization": {"Bearer " + fixture.proof.token}})
 		if answer.status != http.StatusOK {
 			t.Fatalf("read version event barrier: %s: %s", path, answer)
 		}
-		events := standaloneJSON[[]struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Artifact string `json:"artifact_id"`
-				Version  struct {
-					Number int `json:"number"`
-				} `json:"version"`
-			} `json:"payload"`
-		}](t, answer.body)
+		events := decode(t, answer.body)
 		for _, spec := range specs {
 			found := false
 			for _, event := range events {

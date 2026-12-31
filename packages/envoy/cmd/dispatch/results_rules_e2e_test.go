@@ -1143,7 +1143,7 @@ func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 
 func (s *rulesServer) storedResults(t *testing.T, issue, id string) rulesCheck {
 	t.Helper()
-	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), "checks", id)
+	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v2/issues/"+issue+"/checks", "", http.StatusOK)), "items", id)
 }
 
 func (s *rulesServer) project(t *testing.T, key, repo string) {

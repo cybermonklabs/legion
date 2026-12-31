@@ -175,7 +175,7 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 		p.send(t, p.owner, method, path, nil, body).require(t, status, "")
 	}
 	retract := func(id string) {
-		owned(http.MethodPost, "/api/v1/results/"+id+"/retract", `{"reason":"The owner retracts it before the proof."}`, http.StatusCreated)
+		owned(http.MethodPut, "/api/v2/gone/results/"+id+"/state", `{"state":"retracted","reason":"The owner retracts it before the proof."}`, http.StatusOK)
 	}
 	secretCheck, _ := p.issue(t, unreadableSecret, "", "A check of the secret project", true)
 	secretChild, _ := p.issue(t, unreadablePublic, secretCheck, "A public child checked in the secret project", false)
@@ -470,7 +470,7 @@ func unreadableUnmade(answer serviceDescReply) string {
 
 func (p *unreadableProof) recordResult(t *testing.T, key, label string) string {
 	t.Helper()
-	path := "/api/v1/issues/" + key + "/results"
+	path := "/api/v2/issues/" + key + "/results"
 	body := unreadableJSON(t, map[string]any{
 		"check": unreadableCheck, "verdict": "pass", "commit": unreadableCommit, "observed": "The result of the " + label + " row.",
 		"negative_control": "Remove the row's read check from its worker: the two answers differ.",

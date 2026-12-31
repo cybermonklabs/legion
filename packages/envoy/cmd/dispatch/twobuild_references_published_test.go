@@ -48,20 +48,22 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the previous build's global log to read the committed publication", func() ([]model.Event, bool) {
-		body := previous.call(t, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(publication.ID-1, 10), "", http.StatusOK)
-		var rows []model.Event
-		if err := json.Unmarshal(body, &rows); err != nil {
+		body := previous.call(t, http.MethodGet, "/api/v2/events?after="+strconv.FormatInt(publication.ID-1, 10), "", http.StatusOK)
+		var page struct {
+			Items []model.Event `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
 			t.Fatalf("previous event log: %v: %s", err, body)
 		}
-		for _, row := range rows {
+		for _, row := range page.Items {
 			if row.ID == publication.ID {
 				if row.Type != "references.published" {
 					t.Fatalf("previous global reader changed publication type to %q", row.Type)
 				}
-				return rows, true
+				return page.Items, true
 			}
 		}
-		return rows, false
+		return page.Items, false
 	})
 	body := previous.call(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", "", http.StatusOK)
 	var history []model.Event

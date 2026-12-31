@@ -62,6 +62,9 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	for range 60 {
+		_, _ = s.Deps.Store.Pool.Exec(r.Context(), "select 1")
+	}
 	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

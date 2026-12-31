@@ -250,7 +250,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		upkeepRequire(t, json.Unmarshal(older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			`{"body":"A window the older index must write."}`, http.StatusCreated), &comment))
 		lastComment = comment.ID
-		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
+		older.call(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
 		recordUpkeepHandoff(t, older, issue.Key)
 	}
 	waitForBlockIndex(t, db, "the release before's block index to write the last comment's window and owe no owner blocks or windows",
@@ -1081,8 +1081,8 @@ func upkeepVersion(t *testing.T, p *dispatchProcess, key, body string) {
 
 func recordUpkeepHandoff(t *testing.T, p *dispatchProcess, key string) {
 	t.Helper()
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+key+"/handoffs/implement",
-		`{"actor":{"kind":"session","id":"upkeep-fixture"},"body":"{\"what\":\"Completed work\"}"}`, upkeepAgent())
+	answer := p.send(t, http.MethodPost, "/api/v2/gone/issues/"+key+"/handoffs",
+		`{"actor":{"kind":"session","id":"upkeep-fixture"},"phase":"implement","body":"{\"what\":\"Completed work\"}"}`, upkeepAgent())
 	if answer.status != http.StatusCreated {
 		t.Fatalf("record rollback handoff: %s", answer)
 	}
