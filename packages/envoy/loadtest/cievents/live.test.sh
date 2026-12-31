@@ -70,11 +70,18 @@ repo_root=$(cd -- "$here/../../../.." && pwd)
 source "$repo_root/bazel/sh/load-function.sh"
 load_function "$here/load.sh" sample
 unset -f live_snapshot
-# shellcheck disable=SC2034 # read by the line of load.sh that sources live.sh
-HERE=$here
-live_line=$(grep -E '^(\.|source) .*live\.sh"?$' "$here/load.sh") || true
-eval "$live_line"
-declare -F live_snapshot >/dev/null || fail "load.sh does not source live.sh, so its sample has no live_snapshot"
+tree=$tmp/tree
+mkdir -p "$tree/packages/envoy/loadtest/cievents" "$tree/packages/envoy/scripts/lib" "$tree/scripts/e2e/lib"
+cp "$here/load.sh" "$here/live.sh" "$tree/packages/envoy/loadtest/cievents/"
+cp "$here/../../scripts/lib/pg-url.sh" "$tree/packages/envoy/scripts/lib/"
+: >"$tree/scripts/e2e/lib/nats-server.sh"
+live_from_load=$(
+  trap 'declare -f live_snapshot' EXIT
+  # shellcheck source=/dev/null
+  source "$tree/packages/envoy/loadtest/cievents/load.sh" --not-an-option
+) 2>/dev/null || true
+eval "$live_from_load"
+declare -F live_snapshot >/dev/null || fail "load.sh defines no live_snapshot before it reads its arguments, so its sample has none"
 # shellcheck disable=SC2034 # read by load.sh's sample
 DISPATCH_URL=http://dispatch.invalid DATABASE=$url
 curl() { printf 'dispatch_metric 1\n'; }
