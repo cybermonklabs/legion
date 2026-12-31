@@ -356,7 +356,7 @@ describe("a paste of HTML", () => {
         ["callout", "Mine."],
       ]);
       expect(idOf(view.state.doc, "Mine.")).not.toBe("k");
-      expect(markedText(view.state.doc, id)).toBe("");
+      expect(markedText(view.state.doc, id)).toBe("Mine");
     });
   });
 
