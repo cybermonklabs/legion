@@ -49,6 +49,11 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	for _, notice := range notices {
 		messages = append(messages, taskNoticeMessage{session: notice.Session, body: taskDependentNoticeBody(notice)})
 	}
+	defects, err := taskDefectNotices(ctx, tx, issue, workflow, before)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, defects...)
 	for _, finding := range findings {
 		receipt := finding.receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -88,6 +93,32 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		}
 	}
 	return appendTaskNotices(ctx, tx, broker, issue, messages)
+}
+
+func taskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]taskNoticeMessage, error) {
+	defects := workflow.NewDefects(before)
+	if len(defects) == 0 {
+		return nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]taskNoticeMessage, 0, len(defects))
+	for _, defect := range defects {
+		task, merge := defect.Attempt, ""
+		if attempt := workflow.Attempt(defect.Attempt); attempt != nil {
+			task, merge = attempt.Task, workflow.AttemptDeliveryMerge(attempt)
+		}
+		body := fmt.Sprintf("Dispatch recorded a defect in delivered task `%s` (attempt `%s`", task, defect.Attempt)
+		if merge != "" {
+			body += fmt.Sprintf(", merged at `%s`", merge)
+		}
+		body += fmt.Sprintf(") from report `%s`. Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+			defect.Receipt, defect.Receipt)
+		messages = append(messages, taskNoticeMessage{session: architect, body: body})
+	}
+	return messages, nil
 }
 
 func appendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []taskNoticeMessage) ([]model.Event, error) {

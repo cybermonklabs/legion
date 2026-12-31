@@ -193,6 +193,11 @@ func taskWriteError(err error) error {
 // A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
+type taskAnswerWithEvents struct {
+	answer any
+	events []model.Event
+}
+
 var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
 type taskTeam struct {
@@ -286,6 +291,9 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	var appending []model.Event
+	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
+		answer, appending = withEvents.answer, withEvents.events
+	}
 	if changed {
 		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {

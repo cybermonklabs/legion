@@ -3,11 +3,13 @@
 package legion_test
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -330,6 +333,7 @@ func TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead(t *te
 func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	architect := registerTaskArchitect(t, f)
 	producer := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, producer, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	attempt := f.Take(t, "test", f.Team)
@@ -354,6 +358,7 @@ func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 		len(after.FailureRounds) != 0 || apitest.TaskSlotIn(t, after, "join").Attempt != producer {
 		t.Fatalf("failure on merged work did not leave one defect and the original standing attempts: %+v", after)
 	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: producer, Receipt: receipt.ID}: {"`join`"}})
 }
 
 func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
@@ -380,6 +385,88 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	if !current.PassStands || current.CheckSerial != 0 || current.Report == nil || current.Report.ID != old.ID {
 		t.Fatalf("imported tester's serial-less decision was replaced: original %+v, attempt %+v", old, current)
 	}
+}
+
+// An earlier daemon's tester failed work that had already merged, and the workflow import decides
+// that report. The import records one defect of the merged work and tells the issue architect once.
+func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	const merge = "dddddddddddddddddddddddddddddddddddddddd"
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
+	architect := registerTaskArchitect(t, f)
+	implementer, tester := f.Worker(t, "session-imported-implementer"), f.Worker(t, "session-imported-tester")
+	importID, planID, team, work, test := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	placement := func(task string) report.Placement {
+		return report.Placement{Workspace: "issue", PlaceKey: "default/" + task, Repository: apitest.SettlementRepo,
+			Revision: apitest.TaskWorkflowHead, PullRequest: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID}
+	}
+	failure := report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: test, Launch: 1, Session: tester.Token, Status: report.Accepted,
+		Facts: report.Facts{Summary: "The merged work fails its tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"work"}}}
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer", "merges": false}, {"id": "test", "role": "tester", "attests": []string{"work"}}}},
+		"attempts": []map[string]any{
+			{"id": work, "task": "work", "team_run": team, "current": true, "decision": "pass",
+				"report": report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: work, Launch: 1, Session: implementer.Token, Status: report.Applied,
+					Facts: report.Facts{Summary: "Built", Commit: apitest.TaskWorkflowHead,
+						PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}}},
+				"launches": []map[string]any{{"number": 1, "session": implementer.Token, "binding_id": uuid.NewString(), "placement": placement("work")}}},
+			{"id": test, "task": "test", "team_run": team, "current": true, "report": failure,
+				"inputs":   []map[string]any{{"attempt": work, "attests": true}},
+				"launches": []map[string]any{{"number": 1, "session": tester.Token, "binding_id": uuid.NewString(), "placement": placement("test")}}},
+		},
+	}
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 2)
+	after := f.Workflow(t)
+	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {
+		t.Fatalf("the imported failure of merged work recorded defects %+v, want one naming attempt %s and report %s: %+v",
+			after.Defects, work, failure.ID, after.Attempts)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 0)
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
+}
+
+// A tester's pass, decided by the checks at the tested revision, stands when the work merges. A
+// failed result of that check published afterwards at the same revision turns the pass into a
+// failure of the merged work: Dispatch records one defect of it and tells the issue architect
+// directly, once, also when the result is published again.
+func TestTaskTesterPassFailedByALaterCheckAfterTheMergeTellsTheArchitect(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	work := publishTaskWork(t, f, f.Worker(t, "session-implementer"), "work", apitest.SettlementPull, apitest.TaskWorkflowHead)
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := confirmTaskAt(t, f, test, tester, apitest.SettlementPull, apitest.TaskWorkflowHead)
+	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	const merge = "dddddddddddddddddddddddddddddddddddddddd"
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
+	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, work).Delivered || len(before.Defects) != 0 {
+		t.Fatalf("UNKNOWN: setup wants the work delivered with no defect: %+v", before)
+	}
+	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "no", "fail"
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	after := f.Workflow(t)
+	if !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: receipt.ID}}) || len(after.FailureRounds) != 0 ||
+		apitest.TaskSlotIn(t, after, "work").Attempt != work {
+		t.Fatalf("the later failed check recorded defects %+v and rounds %+v, want one defect of merged work %s: %+v",
+			after.Defects, after.FailureRounds, work, after.Tasks)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: receipt.ID}: {"`work`", merge}})
 }
 
 func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
@@ -417,6 +504,215 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	if replay := f.ReportFor(t, attempt, binding, tester, facts); replay.ID != first.ID ||
 		apitest.TaskSlotIn(t, f.Workflow(t), "left").Attempt != next {
 		t.Fatalf("resend created another transition for %s: first %s, replay %+v", next, first.ID, replay)
+	}
+}
+
+// One failed tester report names merged inputs a and b and unmerged input c and gives no commit.
+// Dispatch records one defect for each merged input, whose own protected merge stays on main, and
+// returns c alone to its implementer.
+func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
+		map[string]any{"id": "c", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	type input struct {
+		task, head, merge string
+		pull              int
+	}
+	inputs := []input{
+		{"a", apitest.TaskWorkflowHead, strings.Repeat("a", 40), apitest.SettlementPull},
+		{"b", apitest.LifecycleNextHead, strings.Repeat("e", 40), apitest.SettlementPull + 1},
+		{"c", strings.Repeat("c", 40), "", apitest.SettlementPull + 2},
+	}
+	implementer := f.Worker(t, "session-implementer")
+	attempts := make(map[string]string, len(inputs))
+	for _, in := range inputs {
+		attempts[in.task] = publishTaskWork(t, f, implementer, in.task, in.pull, in.head)
+	}
+	for _, in := range inputs[:2] {
+		apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, in.pull, in.head, f.Issue.Key, "main", in.merge)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, in.pull)
+	}
+	before := f.Workflow(t)
+	for _, in := range inputs {
+		if got := apitest.TaskAttemptIn(t, before, attempts[in.task]).Delivered; got != (in.merge != "") {
+			t.Fatalf("UNKNOWN: setup left %s delivered %t, want %t", in.task, got, in.merge != "")
+		}
+	}
+	unmerged := inputs[2]
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := confirmTaskAt(t, f, attempt, tester, unmerged.pull, unmerged.head)
+	receipt := f.ReportFor(t, attempt, binding, tester,
+		report.Facts{Summary: "Tests fail on all three inputs", Verdict: "fail", FailedTasks: []string{"a", "b", "c"}, Body: "{}"})
+	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Decision; decision != report.TaskFail {
+		t.Fatalf("the tester's failure against unmerged c is decided %q, want fail", decision)
+	}
+
+	after := f.Workflow(t)
+	wantDefects := []report.TaskDefect{{Attempt: attempts["a"], Receipt: receipt.ID}, {Attempt: attempts["b"], Receipt: receipt.ID}}
+	slices.SortFunc(wantDefects, func(x, y report.TaskDefect) int { return strings.Compare(x.Attempt, y.Attempt) })
+	if !slices.Equal(after.Defects, wantDefects) {
+		t.Fatalf("the failure recorded defects %+v, want exactly one for a and one for b: %+v", after.Defects, wantDefects)
+	}
+	for _, in := range inputs[:2] {
+		pull := slices.IndexFunc(after.PullRequests, func(p workflowstore.TaskPull) bool { return p.Number == in.pull })
+		if pull < 0 || after.PullRequests[pull].Merge != in.merge || !apitest.TaskAttemptIn(t, after, attempts[in.task]).Delivered ||
+			apitest.TaskSlotIn(t, after, in.task).Attempt != attempts[in.task] {
+			t.Fatalf("merged input %s must keep its delivery at merge %s and its attempt %s: %+v", in.task, in.merge, attempts[in.task], after)
+		}
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{
+		{Attempt: attempts["a"], Receipt: receipt.ID}: {"`a`", inputs[0].merge},
+		{Attempt: attempts["b"], Receipt: receipt.ID}: {"`b`", inputs[1].merge},
+	})
+	returned := apitest.TaskSlotIn(t, after, "c").Attempt
+	again := apitest.TaskAttemptIn(t, after, returned)
+	if returned == attempts["c"] || again.Previous != attempts["c"] || again.Definition.Role != "implementer" || len(after.FailureRounds) != 0 {
+		t.Fatalf("c did not return to its implementer as the one new attempt after %s: %+v", attempts["c"], after)
+	}
+	for _, slot := range after.Tasks {
+		if slot.ID != "c" && slot.Attempt != "" && apitest.TaskAttemptIn(t, after, slot.Attempt).Previous != "" {
+			t.Fatalf("the failure also returned %s: %+v", slot.ID, slot)
+		}
+	}
+}
+
+// K has no merge task and merges outside the plan, on its protected base. F's tester then fails and
+// names only K. Dispatch keeps the failed report as one defect of K and tells the architect; K does
+// not return, the tester's pass of F stands, and F's own merge task completes its protected merge.
+func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "k", "role": "implementer", "merges": false},
+		map[string]any{"id": "f", "role": "implementer", "merges": true},
+		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	implementer := f.Worker(t, "session-implementer")
+	const kPull, kMerge, fMerge = apitest.SettlementPull + 1, "dddddddddddddddddddddddddddddddddddddddd", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	k := publishTaskWork(t, f, implementer, "k", kPull, apitest.LifecycleNextHead)
+	mergeTaskPull(t, f, kPull, apitest.LifecycleNextHead, kMerge)
+	work := publishTaskWork(t, f, implementer, "f", apitest.SettlementPull, apitest.TaskWorkflowHead)
+	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, k).Delivered || apitest.TaskAttemptIn(t, before, work).Delivered {
+		t.Fatalf("UNKNOWN: setup wants K delivered by its outside merge and F open: %+v", before.Attempts)
+	}
+
+	test := f.Take(t, "f-test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	failure := report.Facts{Summary: "K's integrated work fails F's tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead,
+		FailedTasks: []string{"k"}, Body: "{}"}
+	receipt := f.ReportFor(t, test, confirmTaskAt(t, f, test, tester, apitest.SettlementPull, apitest.TaskWorkflowHead), tester, failure)
+	after := f.Workflow(t)
+	if !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: k, Receipt: receipt.ID}}) {
+		t.Fatalf("the failure against integrated K recorded defects %+v, want one naming K and report %s", after.Defects, receipt.ID)
+	}
+	if slot := apitest.TaskSlotIn(t, after, "k"); slot.Attempt != k || slot.Ready || len(after.FailureRounds) != 0 {
+		t.Fatalf("integrated K returned after the failure: slot %+v, rounds %+v", slot, after.FailureRounds)
+	}
+	if kept := apitest.TaskAttemptIn(t, after, test); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.Report.Facts.SameAs(failure) || !kept.PassStands {
+		t.Fatalf("Dispatch did not keep F's failed report with its pass of F standing: %+v", kept)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: k, Receipt: receipt.ID}: {"`k`", kMerge}})
+
+	slots := generatedRoleSlots(after, "k", "f", "f-test")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if index < 0 || !slots[index].Ready || *slots[index].Serves != apitest.TaskSlotIn(t, after, "f").Key {
+		t.Fatalf("F's merge task is not ready after the failure against integrated K: %+v", slots)
+	}
+	merger := testserver.TakeGeneratedRolesTask(t, f, slots[index])
+	worker := f.Worker(t, "session-merger")
+	binding := f.ConfirmAt(t, merger, worker, apitest.TaskWorkflowHead)
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, fMerge)
+	merged := f.ReportFor(t, merger, binding, worker, report.Facts{Summary: "GitHub merged F.", Commit: apitest.TaskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, MergeCommit: fMerge}})
+	final := f.Workflow(t)
+	if kept := apitest.TaskAttemptIn(t, final, merger); !apitest.TaskAttemptIn(t, final, work).Delivered || kept.Report == nil ||
+		kept.Report.ID != merged.ID || !kept.PassStands {
+		t.Fatalf("F's merge task did not complete its protected merge: merger %+v, workflow %+v", kept, final)
+	}
+	if !apitest.TaskAttemptIn(t, final, k).Delivered || apitest.TaskSlotIn(t, final, "k").Attempt != k ||
+		!slices.Equal(final.Defects, after.Defects) {
+		t.Fatalf("F's merge changed K's kept delivery or its defect: K %+v, defects %+v, want %+v",
+			apitest.TaskAttemptIn(t, final, k), final.Defects, after.Defects)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: k, Receipt: receipt.ID}: {"`k`", kMerge}})
+}
+
+func publishTaskWork(t *testing.T, f testserver.TaskSettlementFixture, worker testserver.TourCaller, task string, pull int, head string) string {
+	t.Helper()
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, pull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+	apitest.SeedExec(t, f.Database, "the pull's complete issue attribution",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, pull)
+	attempt := f.Take(t, task, f.Team)
+	f.ReportFor(t, attempt, confirmTaskAt(t, f, attempt, worker, pull, head), worker, report.Facts{
+		Summary: "Work published", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull},
+	})
+	return attempt
+}
+
+func confirmTaskAt(t *testing.T, f testserver.TaskSettlementFixture, attempt string, worker testserver.TourCaller, pull int, head string) string {
+	t.Helper()
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm at the pull request", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+		"repository": apitest.SettlementRepo, "pull_request": pull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
+	}), http.StatusOK)
+	return binding
+}
+
+func mergeTaskPull(t *testing.T, f testserver.TaskSettlementFixture, pull int, head, merge string) {
+	t.Helper()
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.SettlementRepo, Number: pull, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+		BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+		State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: apitest.SettlementRepo,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+}
+
+func registerTaskArchitect(t *testing.T, f testserver.TaskSettlementFixture) testserver.TourCaller {
+	t.Helper()
+	architect := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	return architect
+}
+
+func requireArchitectDefectNotices(t *testing.T, f testserver.TaskSettlementFixture, architect testserver.TourCaller, want map[report.TaskDefect][]string) {
+	t.Helper()
+	var told []taskNoticeDelivery
+	for _, notice := range taskNoticeDeliveries(t, f) {
+		if notice.Target == "session:"+architect.Token && slices.ContainsFunc(slices.Collect(maps.Keys(want)), func(defect report.TaskDefect) bool {
+			return strings.Contains(notice.Body, defect.Receipt)
+		}) {
+			told = append(told, notice)
+		}
+	}
+	if len(told) != len(want) {
+		t.Fatalf("the architect holds defect messages %+v, want one for each of %v", told, want)
+	}
+	for defect, parts := range want {
+		matched := slices.IndexFunc(told, func(n taskNoticeDelivery) bool {
+			return !slices.ContainsFunc(append([]string{defect.Attempt, defect.Receipt}, parts...), func(part string) bool {
+				return !strings.Contains(n.Body, part)
+			})
+		})
+		if matched < 0 {
+			t.Fatalf("no architect message names defect %+v with %v: %+v", defect, parts, told)
+		}
+		told = slices.Delete(told, matched, matched+1)
 	}
 }
 
