@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -87,6 +88,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "graph-copies", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return graphCopies(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
@@ -506,7 +510,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		return 1
 	}
 	defer documents.Shutdown(context.Background())
-	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, nil)))
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(logging.NewCloudHandler(stderr)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
 	for _, issue := range pass.Done {

@@ -271,7 +271,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		restamp = true
 		return s.stampClose(&op, snapshot.blockIDs())
 	})
-	write.forkMarkdown = nil
+	write.forkRendering = nil
 	if err != nil {
 		return err
 	}
@@ -307,16 +307,18 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err := recordStampedAskAuthors(ctx, tx, room, stamp.renamed, carried); err != nil {
 		return err
 	}
-	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.credit)
+	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.latest, st.credit)
 	if err != nil {
 		return err
 	}
 	if err := st.reconcileOtherBlocks(ctx, &st.reconciliation); err != nil {
 		return err
 	}
-	if len(st.reconciliation.repairs) > 0 {
+	if st.reconciliation.changedTree() {
 		if _, err := op.change(func() error {
-			_, err := rewriteLive(op.fork, st.reconciliation.repairLive)
+			_, err := rewriteLiveUnlessRefused(op.fork, st.reconciliation.writeLive, pmdoc.Update, func(rewrite liveRewrite) error {
+				return op.fork.TransactE(rewrite.uncounted, nil)
+			})
 			return err
 		}); err != nil {
 			return err
@@ -326,18 +328,18 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
-	rendered := made.staged.rendered
-	st.versioned, st.staged = rendered.tree, made.staged
+	rendered := made.rendering.of(made.staged.rendered.tree)
+	st.versioned, st.staged = rendered.Tree, made.staged
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
 			rendering = publishedRendering{forkReadMark: op.read, rendered: made.rendering, forkVector: op.fork.StateVector()}
 		}
-		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.markdown, rendering); err != nil {
+		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err
 		}
 	} else {
-		write.tree, write.markdown, write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+		write.rendered, write.renderingStored = rendered, true
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {

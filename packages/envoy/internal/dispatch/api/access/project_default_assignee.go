@@ -23,11 +23,13 @@ func (s *Server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
+	seen, arguments := core.ProjectRowsSeen(r.Context(), "key")
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select key, default_assignee
 		from projects
+		where true`+seen+`
 		order by key
-	`)
+	`, arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

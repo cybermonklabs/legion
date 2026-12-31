@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   An issue closes by itself when its last check passes while the daemon is still recording Dispatch's refusal of an earlier close; before, it stayed open until its next notification or a new `close_root`.
-  When Dispatch closed an issue but its answer was lost, and a person moved the issue again before the daemon looked, the close reason now appears once and the daemon leaves the issue where the person put it.
+  When Dispatch closed an issue but its answer was lost, and a person moved the issue again before the daemon looked, the close reason now appears once, and that request does not close the issue again.
   The architect gets no `close-refused` notice for a refusal after which the daemon asks again.
   The rollback guide names `close_look_way_back.sql`, which deletes the queued rows that an earlier daemon would take for a request to close the issue.
 time: 2026-12-30T15:15:00Z

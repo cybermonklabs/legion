@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,6 +101,82 @@ func TestADocumentsWindowsAnInstallOvertakesAreLeftForTheNextPass(t *testing.T) 
 	}
 }
 
+// A repair of an owner's window block IDs that an install overtakes stores neither windows nor a
+// reason, and leaves the owner listed; the next repair of the owner settles or refuses it.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAWindowMembershipRepairAnInstallOvertakesIsLeftForTheNextStep(t *testing.T) {
+	document := func(t *testing.T, database *store.Store, service *Service) (string, string) {
+		id := writeIndexedDocument(t, database, service, "overtaken", calloutsDocument)
+		settle(t, database, id)
+		if windowed, err := service.windowDocument(t.Context(), id); err != nil || !windowed {
+			t.Fatalf("initial windows = %t, %v", windowed, err)
+		}
+		return id, id
+	}
+	for _, test := range []struct {
+		name, kind, windowKind string
+		make                   func(t *testing.T, database *store.Store, service *Service) (id, ownerKey string)
+		refused                lastingRefusal
+	}{
+		{name: "a document", kind: "document", windowKind: refs.DocumentWindowKind, make: document},
+		{name: "a document that the repair refuses", kind: "document", windowKind: refs.DocumentWindowKind, refused: refusedRetiredIndex,
+			make: func(t *testing.T, database *store.Store, service *Service) (string, string) {
+				id, key := document(t, database, service)
+				retireCommitted(t, database, id)
+				membershipExec(t, database, `delete from document_block_versions where artifact_id = $1`, id)
+				return id, key
+			}},
+		{name: "a comment", kind: "comment", windowKind: "comment_block",
+			make: func(t *testing.T, database *store.Store, service *Service) (string, string) {
+				comment, _, _ := seedItemsWithBlocks(t, database)
+				reconcileBlockIndex(t, service, "")
+				return comment, "comment/" + comment
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			database, service := blockIndexService(t)
+			id, key := test.make(t, database, service)
+			want := windowsOf(t, database, test.windowKind, key)
+			if len(want) == 0 {
+				t.Fatal("the owner has no windows to repair")
+			}
+			membershipExec(t, database, `update embeddings set covers = array['obsolete'] where kind = $1`, test.windowKind)
+			membershipExec(t, database, `update embedding_queue set covers = array['obsolete'] where kind = $1`, test.windowKind)
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ($1, $2)`, test.kind, id)
+			before := windowsOf(t, database, test.windowKind, key)
+			installed := false
+			service.beforeIndexCheck = func(owner string) {
+				if owner == id && !installed {
+					installed = true
+					installRespellingSchema(t)
+				}
+			}
+			if settled, err := service.repairWindowOwner(t.Context(), test.kind, id); err != nil || settled || !installed {
+				t.Fatalf("a repair an install overtook = %t (%v), installed %t; want nothing settled and no failure", settled, err, installed)
+			}
+			if reason, owed := membershipReasons(t, database)[id]; !owed || reason != "" {
+				t.Fatalf("after the overtaken repair the owner is listed %t with the reason %q, want it listed with none", owed, reason)
+			}
+			if after := windowsOf(t, database, test.windowKind, key); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the overtaken repair left windows that cover %v, want what they covered before, %v", after, before)
+			}
+			settled, err := service.repairWindowOwner(t.Context(), test.kind, id)
+			var refused lastingRefusal
+			if errors.As(err, &refused); refused != test.refused || settled == (test.refused != "") || test.refused == "" && err != nil {
+				t.Fatalf("the next repair = %t (%v), want it settled or refused with %q", settled, err, test.refused)
+			}
+			if test.refused != "" {
+				want = before
+			}
+			if after := windowsOf(t, database, test.windowKind, key); !reflect.DeepEqual(after, want) {
+				t.Errorf("after the next repair the windows cover %v, want %v", after, want)
+			}
+		})
+	}
+}
+
 // An excerpt record whose read an install overtook is not committed and is left for the next
 // pass, without a deferral; under the served schema the record is kept.
 //
@@ -134,6 +212,73 @@ func TestARebuildAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.T) 
 	}
 	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, calloutKindDefault) != 2 {
 		t.Errorf("the rebuild stored %q, want both callouts in the installed schema's spelling", stored)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallStillResolvesAClosedIssuesAsk(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	before := pmdoc.ServedSchema()
+	requireRebuildResolvesAClosedIssuesAsk(t, func(service *Service) { installAtFirstWriteCheck(t, service) })
+	if pmdoc.ServedSchema() == before {
+		t.Fatal("no install overtook the rebuild")
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits(t *testing.T) {
+	const saved = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph.\n"
+	const edited = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph, edited.\n"
+	const listed = ":::callout{#c1}\nInside.\n\n- A held-back item.\n:::\n\nOutside paragraph, edited.\n"
+	for _, test := range []struct {
+		name             string
+		before, after    pmdoc.BlockContentRule
+		heldBackEditTook int
+	}{
+		{"an install that admits a list in a callout", pmdoc.BlockContentParagraphs, pmdoc.BlockContentBlocks, 1},
+		{"an install that refuses a list in a callout", pmdoc.BlockContentBlocks, pmdoc.BlockContentParagraphs, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, saved)
+			base := newProofHistory(t, 1).write(saved)
+			edit := newProofHistory(t, 2, base).write(edited)
+			heldBack := newProofHistory(t, 3, base, edit).write(listed)
+			persist := NewPgVersioned(database)
+			appendUpdates(t, persist, artifactID, base, edit)
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack); err != nil {
+				t.Fatalf("append the edit that the server holds back: %v", err)
+			}
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, test.before))
+			installed := false
+			service.OnWriteSchemaCheckForTest(func() {
+				if !installed {
+					installed = true
+					if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, test.after)); err != nil {
+						t.Errorf("install the schema that overtakes the rebuild: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil || !installed {
+				t.Fatalf("the rebuild answered %v, installed %t; want it taken under the installed schema", err, installed)
+			}
+			requireSource(t, report, FromStoredUpdates, 1)
+			text, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the rebuilt document: %v", err)
+			}
+			if strings.Count(text, "Outside paragraph, edited.") != 1 {
+				t.Errorf("the rebuilt document reads %q, want the edit of the paragraph once", text)
+			}
+			if took := strings.Count(text, "A held-back item."); took != test.heldBackEditTook {
+				t.Errorf("the rebuilt document reads %q, which holds the held-back edit %d times, want %d", text, took, test.heldBackEditTook)
+			}
+		})
 	}
 }
 

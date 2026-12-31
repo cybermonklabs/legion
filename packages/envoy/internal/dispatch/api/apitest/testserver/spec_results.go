@@ -29,12 +29,15 @@ func NewSpecResultsRig(t *testing.T) *SpecResultsRig {
 	return NewSpecResultsRigOn(t, TestServerOptions{})
 }
 
-func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions) *SpecResultsRig {
+func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions, adjust ...func(*apitest.SpecGitHub)) *SpecResultsRig {
 	t.Helper()
 	github := &apitest.SpecGitHub{
 		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
 		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
+	}
+	for _, change := range adjust {
+		change(github)
 	}
 	pemText := apitest.FixtureAppPEM(t)
 	serving.App = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
