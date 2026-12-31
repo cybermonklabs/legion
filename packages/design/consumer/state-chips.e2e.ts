@@ -114,6 +114,28 @@ for (const [width, height] of [
   });
 }
 
+test("a chip whose words are cut tells all of them on hover, and one with a title of its own tells that", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const told = await chips(page, "theme", "narrow").evaluateAll((faces) =>
+    faces.map((face) => {
+      const words = face.querySelector("span") as HTMLElement;
+      return {
+        cut: words.scrollWidth > words.clientWidth,
+        own: face.getAttribute("title"),
+        whole: words.getAttribute("title"),
+      };
+    })
+  );
+  const name = "Nightly release pipeline on the shared build cluster";
+  expect(told).toEqual([
+    { cut: false, own: null, whole: null },
+    { cut: true, own: `Remove ${name}`, whole: null },
+    { cut: true, own: null, whole: `Parent ${name}` },
+  ]);
+});
+
 test("a state chip shows the shared focus ring and takes Enter and Space", async ({ page }) => {
   await open(page, 1440);
   const draft = chips(page, "theme", "states").filter({ hasText: "Draft" });
@@ -160,7 +182,7 @@ test.describe("with a touch screen", () => {
       for (const set of SETS) {
         await expectPressAreas(chips(page, set, "states"), 5);
         await expectPressAreas(chips(page, set, "choices"), 3);
-        await expectPressAreas(chips(page, set, "narrow"), 2);
+        await expectPressAreas(chips(page, set, "narrow"), 3);
       }
     });
   }

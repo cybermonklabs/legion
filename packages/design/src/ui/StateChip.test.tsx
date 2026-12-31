@@ -45,6 +45,32 @@ test("Enter held on a state chip presses it once, after the caller has heard eac
   expect(heard).toEqual([false, true]);
 });
 
+test("a chip that cuts its words shows them whole on hover, unless it wraps, has a title or tooltips are off", () => {
+  const chips = (
+    <>
+      <StateChip label="Owner" value="Nightly release pipeline" />
+      <StateChip label="Nightly release pipeline" />
+      <StateChip label="Parent" value="Shared build cluster" wrap />
+      <StateChip label="Ada" title="Remove Ada from this message" />
+    </>
+  );
+  const titles = () =>
+    screen
+      .getAllByRole("button")
+      .map((chip) =>
+        [chip, ...chip.querySelectorAll("[title]")].map((part) => part.getAttribute("title"))
+      );
+  const { rerender } = render(chips);
+  expect(titles()).toEqual([
+    [null, "Owner Nightly release pipeline"],
+    [null, "Nightly release pipeline"],
+    [null],
+    ["Remove Ada from this message"],
+  ]);
+  rerender(<TooltipsOff>{chips}</TooltipsOff>);
+  expect(titles()).toEqual([[null], [null], [null], [null]]);
+});
+
 test("the sign of a removable chip is not part of its name, and its title is gone where tooltips are off", () => {
   const chip = <StateChip label="Ada" removable title="Remove Ada from this message" />;
   const { rerender } = render(chip);
