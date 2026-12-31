@@ -3419,18 +3419,20 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			err = epochs.JudgeableBy(hold.roleRule())
 		}
 		if err != nil {
-			authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds)
-			if errors.Is(authorityErr, errRegistrationContinuity) {
-				refuseUnproven(authorityErr)
-				return
-			}
-			if authorityErr != nil {
-				logger.Warn("listener could read neither which topics the registration may follow nor who may register the session",
-					slog.String("session_id", body.SessionID), slog.Bool("own_token", brokerToken),
-					slog.String("error", err.Error()), slog.String("authority_error", authorityErr.Error()))
-				if !brokerToken {
-					privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+			if hold.private != nil {
+				authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds)
+				if errors.Is(authorityErr, errRegistrationContinuity) {
+					refuseUnproven(authorityErr)
 					return
+				}
+				if authorityErr != nil {
+					logger.Warn("listener could read neither which projects are private nor who may register the session",
+						slog.String("session_id", body.SessionID), slog.Bool("own_token", brokerToken),
+						slog.String("error", err.Error()), slog.String("authority_error", authorityErr.Error()))
+					if !brokerToken {
+						privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+						return
+					}
 				}
 			}
 			answerOutage(err)

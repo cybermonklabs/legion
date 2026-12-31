@@ -123,7 +123,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	if target.stampSender {
-		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession, contracts.SubjectProjects(subject)...)
+		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 		if target.checkFinishedBody != nil {
 			if err := target.checkFinishedBody(handoff.Envelope); err != nil {
 				return nil, err
