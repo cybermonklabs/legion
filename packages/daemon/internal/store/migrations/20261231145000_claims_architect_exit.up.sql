@@ -3,7 +3,7 @@
 --
 -- begin;
 -- alter table claims drop column architect_exit_streak, drop column architect_exit_step;
--- delete from schema_version where version = 20261231101355;
+-- delete from schema_version where version = 20261231145000;
 -- commit;
 alter table claims
   add column architect_exit_streak integer not null default 0,
