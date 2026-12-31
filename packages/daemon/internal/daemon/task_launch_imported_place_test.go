@@ -13,19 +13,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func importedIssuePlaces(issue, task string) []struct {
+type importedIssuePlace struct {
 	name, key string
 	issues    bool
-} {
-	return []struct {
-		name, key string
-		issues    bool
-	}{
+}
+
+func importedIssuePlaces(issue, task string) []importedIssuePlace {
+	return []importedIssuePlace{
 		{"the issue's key, as Dispatch names it", issue, true},
 		{"the issue's branch, as the import names a run on it", claim.IssueBranch(issue), true},
 		{"the task's key, as the import names a run with no branch", task, true},
 		{"another issue's branch", claim.IssueBranch("LEGION-73"), false},
 		{"another task's key", "default/b", false},
+	}
+}
+
+func resumedImportedWorker(issue string, repository *ghrepo.Repository) supervise.Claim {
+	worker := claim.Token("legion-legion-legion-72-task-imported")
+	return supervise.Claim{Issue: issue, Tree: issue, Role: claim.RoleImplementer, Token: worker, Session: "ses_implementer",
+		Generation: 2, Locator: &runtime.Locator{Claim: worker, Incarnation: "pod-1/2"}, WorkingRepository: repository,
+		State: supervise.StateReady, SessionRun: supervise.SessionRun{Role: claim.RoleImplementer}}
+}
+
+// Dispatch accepts only the exact branch name of the issue for its workspace, and the import names any
+// other branch a worktree, so only the exact names are the issue's own workspace.
+func TestOnlyTheExactNamesOfTheIssueNameItsOwnWorkspace(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	for _, tc := range []struct {
+		name  string
+		place report.Placement
+		task  string
+		want  bool
+	}{
+		{"the issue's branch", report.Placement{Workspace: "issue", PlaceKey: "legion/LEGION-72"}, "default/a", true},
+		{"a worktree on the issue's branch", report.Placement{Workspace: "worktree", PlaceKey: "legion/LEGION-72"}, "default/a", false},
+		{"a worktree at the task's key", report.Placement{Workspace: "worktree", PlaceKey: "default/a"}, "default/a", false},
+		{"the issue's branch in lower case", report.Placement{Workspace: "issue", PlaceKey: "legion/legion-72"}, "default/a", false},
+		{"a longer issue's branch", report.Placement{Workspace: "issue", PlaceKey: "legion/LEGION-720"}, "default/a", false},
+		{"a branch under the issue's branch", report.Placement{Workspace: "issue", PlaceKey: "legion/LEGION-72.a"}, "default/a", false},
+		{"no key, for a task with no key", report.Placement{Workspace: "issue"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := issueWorkspace(tc.place, issue, tc.task); got != tc.want {
+				t.Fatalf("%+v of task %q is %s's own workspace: %t, want %t", tc.place, tc.task, issue, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -38,88 +72,115 @@ func TestAnImportedLaunchOnTheIssuesWorkspaceMatchesTheSessionTheBootResumed(t *
 	t.Parallel()
 	const issue, task = "LEGION-72", "default/a"
 	repository := ghrepo.MustParse("example-org/source")
-	worker := claim.Token("legion-legion-legion-72-task-imported")
-	locator := runtime.Locator{Claim: worker, Incarnation: "pod-1/2"}
-	resumed := supervise.Claim{Issue: issue, Tree: issue, Role: claim.RoleImplementer, Token: worker, Session: "ses_implementer",
-		Generation: 2, Locator: &locator, WorkingRepository: &repository, State: supervise.StateReady,
-		SessionRun: supervise.SessionRun{Role: claim.RoleImplementer}}
+	resumed := resumedImportedWorker(issue, &repository)
 	launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: task, Attempt: "imported-attempt", Launch: 1},
-		Claim: worker, Session: resumed.Session, TeamRun: "team", ProcessGeneration: 1, BindingID: "imported-binding"}
+		Claim: resumed.Token, Session: resumed.Session, TeamRun: "team", ProcessGeneration: 1, BindingID: "imported-binding"}
 	for _, place := range importedIssuePlaces(issue, task) {
 		t.Run(place.name, func(t *testing.T) {
 			t.Parallel()
 			attempt := dispatch.WorkflowAttempt{ID: launch.Attempt, TaskKey: task, TeamRun: launch.TeamRun,
-				Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: resumed.Session, Agent: string(worker),
+				Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: resumed.Session, Agent: string(resumed.Token),
 					Placement: &report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: repository.String()}}}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
-			matches := taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{launch}, launch, attempt, repository.String())
-			if place.issues && !matches {
-				t.Fatalf("the launch the import placed at %+v did not match the session the boot resumed in %s's own workspace: "+
-					"runSelectedTask sets replaceSession %q, leaves the binding's session empty and returns where the held session "+
-					"is not the binding's, so it never gives the launch to the session and the resumed worker never gets its step",
-					*attempt.Launches[0].Placement, issue, "the live session is not in this task's bound workspace")
-			}
-			if !place.issues && matches {
-				t.Fatalf("the session in %s's own workspace was given a launch placed at %+v, another workspace", issue, *attempt.Launches[0].Placement)
+			if matches := taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{launch}, launch, attempt, repository.String()); matches != place.issues {
+				t.Fatalf("the launch the import placed at %+v matches the session the boot resumed in %s's own workspace: %t, want %t. "+
+					"Where a launch in that workspace does not match, runSelectedTask sets replaceSession %q, leaves the binding's session "+
+					"empty and returns, so the resumed worker never gets its step",
+					*attempt.Launches[0].Placement, issue, matches, place.issues, "the live session is not in this task's bound workspace")
 			}
 		})
 	}
 }
 
-// The resumed worker holds the imported launch at its process's generation, and that launch's attempt
-// is no longer current (Dispatch made the next attempt, or receipted its report). The next attempt of
-// the task goes to the same claim, and its launch has no placement yet, so the daemon places it at the
-// issue's key. Both launches are in the issue's own workspace, so the worker keeps its session, as it
-// does between two launches that Dispatch placed (TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently).
-func TestTheNextLaunchKeepsTheSessionThatHeldAnImportedLaunch(t *testing.T) {
+// The resumed worker holds an imported launch at its process's generation, and that launch's attempt
+// is no longer current (Dispatch made the next attempt, or receipted its report). The worker's next
+// launch is in the same workspace when both places name the issue's own workspace, each by a name of
+// its own task, as between two launches that Dispatch placed
+// (TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently). A place of another kind, of
+// another repository, or that names another task's key is another workspace.
+func TestTheNextLaunchMatchesTheWorkspaceOfTheHeldImportedLaunch(t *testing.T) {
 	t.Parallel()
-	const issue, task = "LEGION-72", "default/a"
+	const issue = "LEGION-72"
 	repository := ghrepo.MustParse("example-org/source")
-	worker := claim.Token("legion-legion-legion-72-task-imported")
-	locator := runtime.Locator{Claim: worker, Incarnation: "pod-1/2"}
-	resumed := supervise.Claim{Issue: issue, Tree: issue, Role: claim.RoleImplementer, Token: worker, Session: "ses_implementer",
-		Generation: 2, Locator: &locator, WorkingRepository: &repository, State: supervise.StateReady,
-		SessionRun: supervise.SessionRun{Role: claim.RoleImplementer}}
-	held := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: task, Attempt: "imported-attempt", Launch: 1},
-		Claim: worker, Session: resumed.Session, TeamRun: "team", BindingID: "imported-binding",
-		ProcessGeneration: resumed.Generation, ProcessLocator: &locator}
-	retry := dispatch.WorkflowAttempt{ID: "retry-attempt", TaskKey: task, TeamRun: "team", Previous: held.Attempt}
-	next := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: task, Attempt: retry.ID, Launch: 1},
-		Claim: worker, TeamRun: "team"}
+	resumed := resumedImportedWorker(issue, &repository)
+	issuePlace := func(key string) report.Placement {
+		return report.Placement{Workspace: "issue", PlaceKey: key, Repository: repository.String()}
+	}
+	matches := func(heldTask string, held report.Placement, nextTask string, next *report.Placement) bool {
+		saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: heldTask, Attempt: "imported-attempt", Launch: 1},
+			Claim: resumed.Token, Session: resumed.Session, TeamRun: "team", BindingID: "imported-binding",
+			ProcessGeneration: resumed.Generation, ProcessLocator: resumed.Locator}
+		imported := dispatch.WorkflowAttempt{ID: saved.Attempt, TaskKey: heldTask, TeamRun: "team",
+			Launches: []dispatch.WorkflowLaunch{{Number: saved.Launch, Session: resumed.Session, Agent: string(resumed.Token), Placement: &held}}}
+		attempt := dispatch.WorkflowAttempt{ID: "next-attempt", TaskKey: nextTask, TeamRun: "team"}
+		if nextTask == heldTask {
+			attempt.Previous = imported.ID
+		}
+		if next != nil {
+			attempt.Launches = []dispatch.WorkflowLaunch{{Number: 1, Agent: string(resumed.Token), Placement: next}}
+		}
+		launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: nextTask, Attempt: attempt.ID, Launch: 1},
+			Claim: resumed.Token, TeamRun: "team"}
+		snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{imported, attempt}}
+		return taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{saved}, launch, attempt, repository.String())
+	}
+	const task = "default/a"
 	for _, place := range importedIssuePlaces(issue, task) {
-		t.Run(place.name, func(t *testing.T) {
+		t.Run("the task's next attempt after a launch at "+place.name, func(t *testing.T) {
 			t.Parallel()
-			imported := dispatch.WorkflowAttempt{ID: held.Attempt, TaskKey: task, TeamRun: "team",
-				Launches: []dispatch.WorkflowLaunch{{Number: held.Launch, Session: resumed.Session, Agent: string(worker),
-					Placement: &report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: repository.String()}}}}
-			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{imported, retry}}
-			matches := taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{held}, next, retry, repository.String())
-			if place.issues && !matches {
-				t.Fatalf("the session that held the launch placed at %q is not kept for the next launch at the issue's key %q, "+
-					"both %s's own workspace: runSelectedTask replaces the session (%q)",
-					place.key, issue, issue, "the live session is not in this task's bound workspace")
+			if got := matches(task, issuePlace(place.key), task, nil); got != place.issues {
+				t.Fatalf("the worker that held the launch placed at %q matches the next launch, which the daemon places at the issue's key %q: %t, want %t. "+
+					"Where it does not, runSelectedTask replaces the session (%q)", place.key, issue, got, place.issues,
+					"the live session is not in this task's bound workspace")
 			}
-			if !place.issues && matches {
-				t.Fatalf("the session that held a launch placed at %q, another workspace, was kept for the next launch at %q", place.key, issue)
+		})
+	}
+	for _, tc := range []struct {
+		name       string
+		held, next report.Placement
+		want       bool
+	}{
+		{"two tasks, each at its own task's key", issuePlace("default/a"), issuePlace("default/b"), true},
+		{"two tasks, each at the other's key", issuePlace("default/b"), issuePlace("default/a"), false},
+		{"a held worktree with the issue's key", report.Placement{Workspace: "worktree", PlaceKey: issue, Repository: repository.String()},
+			issuePlace(issue), false},
+		{"a held place in another repository", report.Placement{Workspace: "issue", PlaceKey: "default/a", Repository: "example-org/other"},
+			issuePlace("default/b"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := matches("default/a", tc.held, "default/b", &tc.next); got != tc.want {
+				t.Fatalf("the worker that held task default/a's launch at %+v matches task default/b's launch at %+v: %t, want %t",
+					tc.held, tc.next, got, tc.want)
 			}
 		})
 	}
 }
 
 // nonmergingIssueBranches makes the same comparison as taskSessionPlacementMatches, so it reads the
-// same three names as the issue's own workspace.
+// same three names as the issue's own workspace. An implementation that names a pull request is not
+// on the issue's branch.
 func TestAnImportedImplementationOnTheIssuesWorkspaceIsANonmergingIssueBranch(t *testing.T) {
 	t.Parallel()
 	const issue, task = "LEGION-72", "default/a"
-	merges := false
-	for _, place := range importedIssuePlaces(issue, task) {
+	type place struct {
+		importedIssuePlace
+		pullRequest int
+	}
+	var places []place
+	for _, imported := range importedIssuePlaces(issue, task) {
+		places = append(places, place{importedIssuePlace: imported})
+	}
+	places = append(places, place{importedIssuePlace{"the issue's branch, with a pull request", claim.IssueBranch(issue), false}, 7})
+	for _, place := range places {
 		t.Run(place.name, func(t *testing.T) {
 			t.Parallel()
+			placement := report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: "example-org/source", PullRequest: place.pullRequest}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue,
-				Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "a", Role: "implementer", Repository: "example-org/source", Merges: &merges}}},
+				Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "a", Role: "implementer", Repository: "example-org/source", Merges: new(false)}}},
 				Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: task, Role: "implementer", Attempt: "imported-attempt"}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: "imported-attempt", TaskKey: task, Launches: []dispatch.WorkflowLaunch{{Number: 1,
-					Placement: &report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: "example-org/source"}}}}},
+					Placement: &placement}}}},
 			}
 			var want []verificationTaskBranch
 			if place.issues {
@@ -127,7 +188,7 @@ func TestAnImportedImplementationOnTheIssuesWorkspaceIsANonmergingIssueBranch(t 
 			}
 			if got := nonmergingIssueBranches(snapshot); !slices.Equal(got, want) {
 				t.Fatalf("the nonmerging implementation whose launch the import placed at %+v names the branches %+v, want %+v",
-					*snapshot.Attempts[0].Launches[0].Placement, got, want)
+					placement, got, want)
 			}
 		})
 	}
