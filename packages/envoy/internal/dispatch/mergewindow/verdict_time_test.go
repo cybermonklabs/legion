@@ -1,15 +1,19 @@
 package mergewindow_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,6 +233,131 @@ func (s *windowStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trace
 
 func (s *windowStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+type reconcileRequestKey struct{}
+
+type reconcileRequest struct {
+	SQL        string `json:"sql"`
+	Kind       string `json:"kind"`
+	Command    string `json:"command"`
+	Rows       int64  `json:"rows"`
+	StartNS    int64  `json:"start_ns"`
+	DurationNS int64  `json:"duration_ns"`
+	Error      string `json:"error,omitempty"`
+}
+
+type reconcileRequestStart struct {
+	sql string
+	at  time.Time
+}
+
+type reconcileProbe struct {
+	*windowStatements
+	active   atomic.Bool
+	mu       sync.Mutex
+	started  time.Time
+	requests []reconcileRequest
+}
+
+func (p *reconcileProbe) start(ctx context.Context, sql string) context.Context {
+	if !p.active.Load() {
+		return ctx
+	}
+	return context.WithValue(ctx, reconcileRequestKey{}, &reconcileRequestStart{sql: sql, at: time.Now()})
+}
+
+func (p *reconcileProbe) record(ctx context.Context, sql, kind, command string, rows int64, err error) {
+	started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	request := reconcileRequest{SQL: sql, Kind: kind, Command: command, Rows: rows, StartNS: started.at.Sub(p.started).Nanoseconds(), DurationNS: now.Sub(started.at).Nanoseconds()}
+	if err != nil {
+		request.Error = err.Error()
+	}
+	started.at = now
+	p.mu.Lock()
+	p.requests = append(p.requests, request)
+	p.mu.Unlock()
+}
+
+func (p *reconcileProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return p.start(p.windowStatements.TraceQueryStart(ctx, conn, data), data.SQL)
+}
+
+func (p *reconcileProbe) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart); ok {
+		p.record(ctx, started.sql, "query", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+	}
+}
+
+func (p *reconcileProbe) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return p.start(p.windowStatements.TraceBatchStart(ctx, conn, data), "")
+}
+
+func (p *reconcileProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.record(ctx, data.SQL, "batch_query", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+}
+
+func (p *reconcileProbe) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.record(ctx, "", "batch_end", "", 0, data.Err)
+}
+
+func (p *reconcileProbe) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if !p.active.Load() {
+		return ctx
+	}
+	return p.start(ctx, "COPY "+data.TableName.Sanitize())
+}
+
+func (p *reconcileProbe) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	if started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart); ok {
+		p.record(ctx, started.sql, "copy", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+	}
+}
+
+func (p *reconcileProbe) capture(t *testing.T, reconcile func()) {
+	t.Helper()
+	p.started = time.Now()
+	p.active.Store(true)
+	reconcile()
+	p.active.Store(false)
+	elapsed := time.Since(p.started)
+	p.mu.Lock()
+	requests := slices.Clone(p.requests)
+	p.mu.Unlock()
+	marker := 0
+	for _, request := range requests {
+		if request.SQL == `update merge_window_repositories set complete_read_at = null where repo = $1` {
+			marker++
+		}
+	}
+	if marker != 1 || len(requests) <= marker {
+		t.Fatalf("reconcile diagnostic: got %d requests and %d reset markers, want requests from exactly one reconcile", len(requests), marker)
+	}
+	if os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
+		t.Fatal("reconcile diagnostic: TEST_UNDECLARED_OUTPUTS_DIR is empty")
+	}
+	file, err := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "reconcile-requests.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := bufio.NewWriter(file)
+	encoder := json.NewEncoder(out)
+	for _, request := range requests {
+		if err := encoder.Encode(request); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+	}
+	flushErr := out.Flush()
+	closeErr := file.Close()
+	if flushErr != nil || closeErr != nil {
+		t.Fatalf("reconcile diagnostic: flush %v, close %v", flushErr, closeErr)
+	}
+	t.Logf("reconcile diagnostic: wall=%s requests=%d file=reconcile-requests.jsonl", elapsed, len(requests))
+}
+
 func (s *windowStatements) startPass() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -338,7 +467,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
 	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	probe := &reconcileProbe{windowStatements: statements}
+	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), probe))
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -391,7 +521,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
 	}
-	r.h.Reconcile()
+	if cold && open == verdictTimePRCount {
+		probe.capture(t, r.h.Reconcile)
+	} else {
+		r.h.Reconcile()
+	}
 	if seed != nil {
 		seed.requireReconciled(t, numbers)
 	}
