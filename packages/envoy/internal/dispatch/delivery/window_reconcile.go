@@ -385,12 +385,13 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	})
 }
 
-// Refresh first applies each force push owed to one of its repositories (markWindowOwedBaseMoves),
-// which needs no GitHub read, so the branch's saved file lists stop counting at the next wake and
-// no failed read keeps them in use; a failure is logged and leaves the push owed. It then repairs
-// stale mergeability across its repositories: at most windowMergeableReads candidates, the
-// stalest of their last read and last repair attempt first (readStaleMergeability). It then reads
-// what events and issue links left due between complete passes, in this order:
+// Refresh first applies each force push owed, when it starts, to one of its repositories
+// (markWindowOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop
+// counting at the next wake and no failed read keeps them in use; a failure is logged and leaves
+// the push owed. It then repairs stale mergeability across its repositories: at most
+// windowMergeableReads candidates, the stalest of their last read and last repair attempt first
+// (readStaleMergeability). It then reads what events and issue links left due between complete
+// passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -628,15 +629,16 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass first applies each force push owed to one of its repositories (markWindowOwedBaseMoves),
-// which needs no GitHub read, so a read that fails or a deadline that leaves a repository
-// unstarted does not keep that repository's push owed; a failure is logged and leaves the push
-// owed. Each repository's read applies owed pushes again before and after its queue read and
-// base comparison, for a push parked while the pass ran. The pass reads each repository, then
-// repairs stale mergeability with what time is left, within one windowPassTimeout, so the first
-// repository of a pass has the whole budget; the repair also runs
-// at each refresh. Then it reads the changed files of each repository it read completely
-// (readPassFiles), with time of their own past that deadline, so no backlog of file lists keeps a
+// Pass first applies each force push owed, when it starts, to one of its repositories
+// (markWindowOwedBaseMoves), which needs no GitHub read, so a read that fails or a deadline that
+// leaves a repository unstarted does not keep that repository's push owed; a failure is logged
+// and leaves the push owed. Each repository's read tries again before its queue read and, where
+// its queue read and base comparison succeed, after them, for a push parked while the pass ran.
+// The pass reads each repository, then repairs stale mergeability with what time is left, within
+// one windowPassTimeout, so the first repository of a pass has the budget that the owed pushes
+// leave; the repair also runs at each refresh. Then it reads the changed files of each repository
+// it read completely (readPassFiles), with time of their own past that deadline, so no backlog of
+// file lists keeps a
 // later repository from its read and no repository read leaves the file reads no time. It gives
 // the first turn to the repository whose last first turn was longest ago, from a shared record, so
 // a repository started near a deadline still gets a full first turn after a lease handoff; the file
