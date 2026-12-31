@@ -491,7 +491,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	_, seq := rig.storeEvent(t, agent)
 
 	rig.storeProjects(t, sessionID, "PRIV")
-	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	rig.deps.consumers.admissions.admitUnstored(sessionID, []string{"PRIV"})()
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
