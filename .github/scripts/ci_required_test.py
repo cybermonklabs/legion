@@ -2024,9 +2024,14 @@ sh_test rule //pkg/new:moved
             env = {'LEGION_BASE_SIGNS_IN': base} if base else {}
             self.assertIs(bool(secret) and not base,
                           github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}))
-        # The base check reads no secret, so every job of a run gets the same answer for the same base.
+        # The base check reads no secret and runs in both jobs on a pull request, so every job of a run gets
+        # the same answer for the same base.
         base_check, = [step for step in ci['steps'] if 'LEGION_BASE_SIGNS_IN=' in step.get('run', '')]
         self.assertNotIn('secrets.', repr(base_check))
+        for name, job, matrix in (('package-part', worker, {'part': 'tools'}), ('ci', ci, {})):
+            self.assertIn(base_check, job['steps'], name)
+            context = {'github': {'event_name': 'pull_request', 'job': name}, 'matrix': matrix, 'env': {}}
+            self.assertTrue(github_truthy(github_value(base_check.get('if', 'true'), context)), name)
         # The plan runs the pull request's ci-merge.py, so it reads the environment's secret but gets
         # no OIDC token that names the environment.
         self.assertEqual({'name': 'build-service', 'deployment': False}, prepare['environment'])
