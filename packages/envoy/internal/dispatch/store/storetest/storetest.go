@@ -1431,8 +1431,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 // connection's connect has a second of its own. A drop holds a connection while the server holds
 // its login, so a statement whose wait had no bound waited for four such drops past the connect
 // end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
+// (TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within
 // that second: a deadline on the statement failed docs' leak-check child, whose template, under
@@ -1985,9 +1984,6 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		closeWithin(owner)
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
-	// The name each admin connection gives the server, this binary's alone, so a row can hold
-	// this pool's logins and no other client's (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool).
-	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.
 	config.MaxConns = 4
@@ -2050,12 +2046,6 @@ func closeWithin(conn *pgx.Conn) {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = conn.Close(closing)
-}
-
-// adminApplicationName is the application_name of this test binary's admin connections:
-// "storetest admin" and the binary's pid, which no other process on the machine holds.
-func adminApplicationName() string {
-	return "storetest admin " + strconv.Itoa(os.Getpid())
 }
 
 func databaseURL(server url.URL, database string) string {
