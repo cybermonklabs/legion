@@ -224,7 +224,7 @@ fi
 
 part_stored_order_overlays() (
   local test_here root real_go layout source_layout tree metadata other_metadata selected_module other_module source_prefix
-  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
+  local entry selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
   test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   real_go=$(command -v go)
   root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-stored-order.XXXXXX")
@@ -249,10 +249,12 @@ part_stored_order_overlays() (
       source_layout=root metadata=packages/envoy/go.mod other_metadata=go.mod
       selected_module=github.com/sjawhar/envoy other_module=github.com/cybermonklabs/legion
       source_prefix=$other_module/packages/envoy
+      entry=$'\t{name: "stored-order", run: func(args []string) {'
     else
       source_layout=old metadata=go.mod other_metadata=packages/envoy/go.mod
       selected_module=github.com/cybermonklabs/legion other_module=github.com/sjawhar/envoy
       source_prefix=$other_module
+      entry=$'\t{"stored-order", func(args []string) {'
     fi
     mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
       "$tree/packages/envoy/cmd/dispatch"
@@ -309,7 +311,7 @@ import (
 
 func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
 EOF
-    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' \
+    subcommand_table "$entry" $'\t\tstoredOrder(args)' $'\t}},' \
       >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
     git -C "$tree" add -A
     git -C "$tree" commit -qm overlay-source

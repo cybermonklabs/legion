@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -593,6 +594,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 		readCtx, cancel := context.WithTimeout(ctx, wait)
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		cancel()
+		eventline.APIError("window.batchGate", "STREAM.INFO", err)
 		if err != nil && ctx.Err() != nil {
 			return 0, err
 		}

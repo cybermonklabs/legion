@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -23,10 +21,7 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	log := &switchedLines{direct: os.Stderr}
-	if build.holdLines {
-		log.direct = os.Stdout
-	}
+	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
 	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
@@ -95,81 +90,35 @@ func prepareStartup(build buildOptions) *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
-		env:             env,
-		boot:            boot,
-		envoyConfig:     envoyConfig,
-		serverURL:       serverURL,
-		dataDir:         dataDir,
-		appCfg:          appCfg,
-		signals:         signals,
-		stopSignals:     stopSignals,
-		grace:           build.grace,
-		marks:           build.marks,
-		holdLines:       build.holdLines,
-		serveFailure:    build.serveFailure,
-		holdStop:        build.holdStop,
-		ctx:             ctx,
-		cancelWork:      cancelWork,
-		runner:          runner,
-		leaseCallers:    leaseCallers,
-		leases:          leases,
-		declaredCallers: declaredCallers,
-		met:             metrics.New(),
-		log:             log,
+		env:                  env,
+		boot:                 boot,
+		envoyConfig:          envoyConfig,
+		serverURL:            serverURL,
+		dataDir:              dataDir,
+		appCfg:               appCfg,
+		signals:              signals,
+		stopSignals:          stopSignals,
+		grace:                build.grace,
+		marks:                build.marks,
+		holds:                build.holds,
+		ctx:                  ctx,
+		cancelWork:           cancelWork,
+		runner:               runner,
+		leaseCallers:         leaseCallers,
+		leases:               leases,
+		declaredCallers:      declaredCallers,
+		intakeLimits:         build.limits,
+		githubRateFirstAfter: build.githubRateFirstAfter,
+		met:                  metrics.New(),
+		log:                  log,
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {
 		state.lines.Begin()
-		state.holdStopForSignal()
+		state.holds.holdForSignal(signals)
 		state.stopWork()
 	}
 	return state
-}
-
-const stopHeldLine = "dispatch: the stop holds its start for a signal"
-
-func (state *startupState) holdStopForSignal() {
-	if state.holdStop {
-		slog.Info(stopHeldLine)
-		<-state.signals.Done()
-	}
-}
-
-const heldStandardErrorFD = 3
-
-const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
-
-func (state *startupState) reportStopEnded() {
-	if state.holdLines {
-		slog.Info(stopEndedLine)
-	}
-}
-
-func (state *startupState) startEventLines() {
-	if state.holdLines {
-		holdStandardError()
-	}
-	startLines(state.marks)
-	if state.holdLines {
-		os.Stderr = os.Stdout
-	}
-}
-
-func holdStandardError() {
-	var stat unix.Stat_t
-	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
-		slog.Error("dispatch: the held-lines build needs its full standard-error pipe", "fd", heldStandardErrorFD, "error", err)
-		os.Exit(2)
-	}
-	if err := unix.Dup2(heldStandardErrorFD, syscall.Stderr); err != nil {
-		slog.Error("dispatch: install the held standard-error pipe", "error", err)
-		os.Exit(2)
-	}
-	if err := unix.SetNonblock(syscall.Stderr, false); err != nil {
-		slog.Error("dispatch: make the held standard-error pipe blocking", "error", err)
-		os.Exit(2)
-	}
-	_ = unix.Close(heldStandardErrorFD)
 }
 
 func defaultDataDir() (string, error) {
