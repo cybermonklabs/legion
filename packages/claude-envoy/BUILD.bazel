@@ -894,3 +894,23 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "live_held_turn",
+    size = "large",
+    srcs = ["tests/answers-claude.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/answers-claude.test.ts",
+        "-t",
+        "'messages that come while another plugin holds'",
+    ],
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = None,
+    services = ["nats"],
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["claude"],
+)
