@@ -1078,3 +1078,68 @@ func TestAListingReadmitsAnUnboundChildAfterASupersededTodo(t *testing.T) {
 			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
 	}
 }
+
+func TestAListingSettlesAReplayedTodoAfterATitleEdit(t *testing.T) {
+	t.Parallel()
+	const todo, edited int64 = 7, 8
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newNativeReadmitRig(t, []json.RawMessage{
+		nativeStatusMove(nativeReadmitKey, 5, person, "todo", nil),
+		nativeStatusMove(nativeReadmitKey, 6, session, "in_progress", nil),
+		nativeStatusMove(nativeReadmitKey, todo, session, "todo", nil),
+	}, nil)
+	root := r.issue()
+	root.LastDispatchSeq = 4
+	root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+		Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.CloseWaitSince, root.CloseWait = &entered, wait
+	putOutboxIssue(t, r.w.pool, r.w.records, root)
+	r.w.dispatch = heldChildLog{r.client}
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	close(ready)
+	list := func(seq int64, title string) {
+		t.Helper()
+		summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: title, Status: "todo", Rank: "A",
+			HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: seq}
+		r.client.listed = []dispatch.IssueSummary{summary}
+		r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+			Key: nativeReadmitKey, Project: "LEGION", Title: title, Status: "todo", Rank: "A",
+			HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: seq,
+		}}
+		r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+			Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: seq,
+			Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		}}
+		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("listed-title-edit-%d", seq),
+			intake.OwedPass{Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the issue worker settles the listed history", func() bool {
+			r.queue.mu.Lock()
+			defer r.queue.mu.Unlock()
+			return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+		})
+	}
+	list(todo, nativeReadmitKey)
+	const newTitle = "a newer title"
+	r.client.logs[nativeReadmitKey] = append(r.client.logs[nativeReadmitKey],
+		nativeStatusMove(nativeReadmitKey, edited, session, "todo", map[string]any{
+			"title": newTitle, "changed": []string{"title"},
+		}))
+	list(edited, newTitle)
+	got := r.issue()
+	if got.Generation != 2 || got.ReadmittedSeq != todo || got.LastDispatchSeq != edited || got.Title != newTitle {
+		t.Fatalf("after the title edit the root stands at generation %d, readmitted at %d, cursor %d, title %q; want generation 2 at todo %d and title %q at %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Title, todo, newTitle, edited)
+	}
+}
