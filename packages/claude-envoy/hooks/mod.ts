@@ -443,10 +443,13 @@ function createLink(): SessionLink {
     const look = async (): Promise<boolean> => {
       const sessionId = currentSessionId
       const path = await findServer()
-      const isReady = !isAway || path === seen
+      const isReady = process.env["LEGION_CONTROL"] === "first-sight" || !isAway || path === seen
       seen = path
-      if (path === undefined || !isReady || sessionId !== currentSessionId) return false
-      if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
+      if (path === undefined || !isReady || (!(process.env["LEGION_CONTROL"] === "change-asked") && sessionId !== currentSessionId)) return false
+      if (!(await tellsSession(path)) || (!(process.env["LEGION_CONTROL"] === "change-answered") && sessionId !== currentSessionId)) {
+        if (process.env["LEGION_CONTROL"] === "seen-lost") seen = undefined
+        return false
+      }
       socketPath = path
       return true
     }
