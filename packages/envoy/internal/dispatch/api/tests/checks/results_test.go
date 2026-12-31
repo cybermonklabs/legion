@@ -547,68 +547,92 @@ func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
 	}
 }
 
+// One before_merge check covers two pull requests. A tester records its pass at the head of the
+// first, and the second has no tester, so its reviewer records the pass at the second's head.
+// Each pass counts until a person approves a changed version of the check, and then neither
+// counts.
 func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
 	t.Parallel()
 	const (
-		repo        = "acme/widgets"
-		branch      = "legion/work"
-		pullRequest = 7
-		checkID     = "receipt"
-		firstWords  = "The command exits successfully."
-		newWords    = "The command exits successfully and prints a receipt."
+		repo         = "acme/widgets"
+		branch       = "legion/work"
+		reviewBranch = "legion/work.reviewed"
+		checkID      = "receipt"
+		firstWords   = "The command exits successfully."
+		newWords     = "The command exits successfully and prints a receipt."
 	)
+	type pass struct {
+		role, head string
+		pull       int
+		result     displaymodel.CheckResult
+	}
+	passes := []*pass{{role: "tester", head: apitest.HeadCommit, pull: 7}, {role: "reviewer", head: apitest.NearHeadCommit, pull: 8}}
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESV", repo, "Approve a check change")
 	apitest.PublishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		`:::check{#`+checkID+` when="before_merge" branches="`+branch+`" surface="cli" run="go test ./..." negative_control="Break the command and watch the check fail."}`+
+		`:::check{#`+checkID+` when="before_merge" branches="`+branch+` `+reviewBranch+`" surface="cli" run="go test ./..." negative_control="Break the command and watch the check fail."}`+
 			"\n"+firstWords+"\n:::\n")
 	document := verification.Artifact.ID
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
 	apitest.ApproveVersion(t, handler, document, "alice", 1)
-	apitest.WriteHead(t, database, repo, pullRequest, apitest.HeadCommit, "open", issue.Key)
-
-	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(checkID, "pass", apitest.HeadCommit, nil))
-	if recorded.Code != http.StatusCreated {
-		t.Fatalf("record the pass of Verification v1: status=%d body=%s", recorded.Code, recorded.Body.String())
+	for _, p := range passes {
+		apitest.WriteHead(t, database, repo, p.pull, p.head, "open", issue.Key)
 	}
-	original := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
-	if original.ID == "" || original.CheckVersion != 1 || original.CheckSHA256 == "" {
-		t.Fatalf("recorded result = %+v, want a pass pinned to the check's first version", original)
+	apitest.SeedExec(t, database, "put the reviewed pull request on its own branch",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, repo, passes[1].pull, reviewBranch)
+
+	for _, p := range passes {
+		recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(checkID, "pass", p.head, map[string]any{"role": p.role}))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record the %s's pass of Verification v1: status=%d body=%s", p.role, recorded.Code, recorded.Body.String())
+		}
+		p.result = apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
+		if p.result.ID == "" || p.result.Role != p.role || p.result.CheckVersion != 1 || p.result.CheckSHA256 == "" {
+			t.Fatalf("recorded result = %+v, want the %s's pass pinned to the check's first version", p.result, p.role)
+		}
 	}
 
-	assertStanding := func(stage, answer string, moved bool, counted []string) {
+	assertStanding := func(stage, answer string, moved bool) {
 		t.Run(stage, func(t *testing.T) {
 			read := apitest.ReadResults(t, handler, issue.Key)
 			check := apitest.CheckOf(t, read, checkID)
 			stands := check.PassStands
-			if !slices.Equal(check.Branches, []string{branch}) || len(stands.Subjects) != 1 {
-				t.Fatalf("check branches = %v, subjects = %+v; want one subject on %s", check.Branches, stands.Subjects, branch)
+			if stands.Answer != answer || len(stands.Subjects) != len(passes) {
+				t.Fatalf("pass_stands = %q with subjects %+v; want %q at the heads of both pull requests", stands.Answer, stands.Subjects, answer)
 			}
-			subject := stands.Subjects[0]
-			if basis := subject.Basis; basis.Kind != model.CheckBasisPullRequest || basis.Commit != apitest.HeadCommit ||
-				basis.PullRequest == nil || *basis.PullRequest != pullRequest || basis.Merged {
-				t.Fatalf("basis = %+v, want open pull request %d at unchanged head %s", basis, pullRequest, apitest.HeadCommit)
-			}
-			if stands.Answer != answer || subject.Answer != answer || !slices.Equal(subject.Results, counted) {
-				t.Errorf("pass_stands = %q, head = %q (%s) from results %v; want %q at both from %v",
-					stands.Answer, subject.Answer, subject.Reason, subject.Results, answer, counted)
-			}
-			result := apitest.ResultRead(t, read, checkID, original.ID)
-			if result.CheckVersion != 1 || result.CheckSHA256 != original.CheckSHA256 ||
-				result.Verdict != "pass" || result.CommitSHA != apitest.HeadCommit || result.Retracted != nil ||
-				result.CommitStands == nil || result.CommitStands.Answer != model.CommitAtBasis {
-				t.Errorf("result = %+v, want the original unretracted v1 pass still at the same head", result)
-			}
-			if result.CheckWordsMoved == nil {
-				t.Fatal("the result did not say whether the check's words moved")
-			}
-			if *result.CheckWordsMoved != moved {
-				t.Errorf("check_words_moved = %t, want %t", *result.CheckWordsMoved, moved)
+			for _, p := range passes {
+				var counted []string
+				if answer == model.PassStandsYes {
+					counted = []string{p.result.ID}
+				}
+				at := slices.IndexFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+					return subject.Basis.PullRequest != nil && *subject.Basis.PullRequest == p.pull
+				})
+				if at < 0 {
+					t.Fatalf("no subject for pull request %d: %+v", p.pull, stands.Subjects)
+				}
+				subject := stands.Subjects[at]
+				if basis := subject.Basis; basis.Kind != model.CheckBasisPullRequest || basis.Commit != p.head || basis.Merged {
+					t.Errorf("basis = %+v, want open pull request %d at unchanged head %s", basis, p.pull, p.head)
+				}
+				if subject.Answer != answer || !slices.Equal(subject.Results, counted) {
+					t.Errorf("the head of pull request %d answers %q (%s) from results %v; want %q from the %s's %v",
+						p.pull, subject.Answer, subject.Reason, subject.Results, answer, p.role, counted)
+				}
+				result := apitest.ResultRead(t, read, checkID, p.result.ID)
+				if result.CheckVersion != 1 || result.CheckSHA256 != p.result.CheckSHA256 || result.Role != p.role ||
+					result.Verdict != "pass" || result.CommitSHA != p.head || result.Retracted != nil ||
+					result.CommitStands == nil || result.CommitStands.Answer != model.CommitAtBasis {
+					t.Errorf("result = %+v, want the %s's original unretracted v1 pass still at the same head", result, p.role)
+				}
+				if got := result.CheckWordsMoved; got == nil || *got != moved {
+					t.Errorf("the %s's check_words_moved = %t (absent %t), want %t", p.role, got != nil && *got, got == nil, moved)
+				}
 			}
 		})
 	}
-	assertStanding("approved-v1", model.PassStandsYes, false, []string{original.ID})
+	assertStanding("approved-v1", model.PassStandsYes, false)
 
 	apitest.ReviseDocument(t, handler, document, firstWords, newWords, 2)
 	if markdown := testserver.VersionMarkdown(t, handler, document, 2); !strings.Contains(markdown, newWords) {
@@ -617,10 +641,10 @@ func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) 
 	if reviews := apitest.ListReviews(t, handler, document); len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
 		t.Fatalf("reviews after drafting Verification v2 = %+v, want only the approval of v1", reviews)
 	}
-	assertStanding("draft-v2", model.PassStandsYes, false, []string{original.ID})
+	assertStanding("draft-v2", model.PassStandsYes, false)
 
 	apitest.ApproveVersion(t, handler, document, "alice", 2)
-	assertStanding("approved-v2", model.PassStandsNo, true, nil)
+	assertStanding("approved-v2", model.PassStandsNo, true)
 }
 
 func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {
