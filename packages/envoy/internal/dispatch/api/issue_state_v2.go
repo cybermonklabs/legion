@@ -215,6 +215,9 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		lookups, stale = lookups+1, false
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
+			if preparation.checks[key].read != nil {
+				delete(run.facts, key)
+			}
 			read, err := run.server.ReadProjectedCloseChecks(run.facts.Under(ctx, key), key, nil, run.change.DryRun, projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err

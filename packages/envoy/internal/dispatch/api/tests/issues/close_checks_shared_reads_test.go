@@ -224,27 +224,25 @@ func TestABranchAnswerThatTwoIssuesReadIsConfirmedForEach(t *testing.T) {
 	}
 }
 
-func requireTheSecondIssueRefused(t *testing.T, handler http.Handler, database *store.Store, issues []string, check string) {
+func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *store.Store, issues []string, check string) {
 	t.Helper()
-	events := make([]int, len(issues))
-	for index, issue := range issues {
-		events[index] = apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue)
-	}
+	const stateEvents = `select count(*) from events where issue_key = any($1) and type like 'issue.%'`
+	before := apitest.CountRows(t, database, stateEvents, issues)
 	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]),
 		map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
 	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
-	for index, issue := range issues {
+	for _, issue := range issues {
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
-		if stored := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue); stored != events[index] {
-			t.Errorf("the refused write stored %d events of %s, want none", stored-events[index], issue)
-		}
+	}
+	if after := apitest.CountRows(t, database, stateEvents, issues); after != before {
+		t.Errorf("the refused write stored %d issue events, want none", after-before)
 	}
 	if messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = any($1)`, issues); messages != 0 {
 		t.Errorf("the refused write stored %d messages, want none", messages)
 	}
 }
 
-func TestAStateWriteAsksGitHubForEachIssueItCloses(t *testing.T) {
+func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 	t.Parallel()
 	t.Run("a branch loses the commit after the first issue's read", func(t *testing.T) {
 		t.Parallel()
@@ -281,7 +279,7 @@ func TestAStateWriteAsksGitHubForEachIssueItCloses(t *testing.T) {
 		}
 		rig.Github.Mu.Unlock()
 
-		requireTheSecondIssueRefused(t, rig.Handler, rig.Database, issues, "k9")
+		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, "k9")
 		rig.Github.Mu.Lock()
 		defer rig.Github.Mu.Unlock()
 		if asked != len(issues) {
@@ -305,9 +303,40 @@ func TestAStateWriteAsksGitHubForEachIssueItCloses(t *testing.T) {
 		testserver.AwaitSettledDocuments(t, database)
 		before := github.Reads(head)
 		writing.Store(true)
-		requireTheSecondIssueRefused(t, handler, database, issues, "k1")
+		requireTheStateWriteRefused(t, handler, database, issues, "k1")
 		if reads := github.Reads(head) - before; reads != len(issues) {
 			t.Errorf("the write listed the head's runs %d times, want once for each issue", reads)
+		}
+	})
+	t.Run("a run of the head turns red and the document changes after the issue's read", func(t *testing.T) {
+		t.Parallel()
+		github := apitest.NewCheckRunsFake()
+		head := strings.Repeat("c", 40)
+		var handler http.Handler
+		var issue string
+		var writing atomic.Bool
+		handler, database, served := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
+			github.Serve(w, r)
+			if !writing.CompareAndSwap(true, false) {
+				return
+			}
+			github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+			changed := apitest.CiCheckBlock("k1", apitest.CiCheckKept) + "\nA note beside the check, changed.\n"
+			if response := apitest.UploadVerification(t, handler, issue, changed); response.Code >= http.StatusMultipleChoices {
+				t.Errorf("change the document during the close: %d %s", response.Code, response.Body.String())
+			}
+		}, nil)
+		issue = testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Read twice by one write").Key
+		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept)+"\nA note beside the check.\n")
+		apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12, head, "merged", issue, "main")
+		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+		testserver.AwaitBackgroundWrites(t, served)
+		testserver.AwaitSettledDocuments(t, database)
+		before := github.Reads(head)
+		writing.Store(true)
+		requireTheStateWriteRefused(t, handler, database, []string{issue}, "k1")
+		if reads := github.Reads(head) - before; reads != 2 {
+			t.Errorf("the write listed the head's runs %d times, want again for its second read of the issue", reads)
 		}
 	})
 }

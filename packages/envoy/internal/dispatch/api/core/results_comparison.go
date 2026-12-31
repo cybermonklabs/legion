@@ -74,7 +74,8 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 
 // IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
 // issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
-// for it, and takes none of another issue's: GitHub can answer otherwise by the time it is read.
+// for it. It takes none of another issue's, and a second read of it within one run of the write drops
+// its own: GitHub can answer otherwise by then.
 type IssueGitHubFacts map[string]*gitHubFacts
 
 // Under gives the check reads of issue under ctx that issue's answers.
