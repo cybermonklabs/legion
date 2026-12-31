@@ -2092,7 +2092,7 @@ The durable always uses the fixed name `listener-<machine id>`; the session nami
 No local time stands in for either.
 
 Each successful bind publishes its values into the listener's evidence holder.
-The first bind of a receive term does so before `setOwned(true)`.
+The first bind of a receive term does so before it gives the relays that term (`sessionRelays.setOwned`).
 The relay loop copies the evidence of that gain into each relay and run it starts.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
@@ -2101,8 +2101,13 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the receive term
 
-The first successful subscription for a receive term sets relay ownership (`sessionRelays.setOwned(true)`).
-Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
+The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
+Under a lease, the term holds the receive term's context and reads from the lease how long the lease term has before it is lost and before it is handed over (`leaseRelayTerm`); without a lease, it holds only the context.
+`setOwned` ignores a term whose context has already ended.
+The relays' calls to NATS are bounded by the term they follow: a call ends when the term's context ends or, under a lease, when the time before the loss runs out (`sessionRelays.termContext`, `sessionRelays.fencedTerm`).
+Ending the receive term clears ownership (`sessionRelays.clearOwned`).
+A pod that finds another pod holding the lease passes how long its hand-over wait has left; a pod whose term ends another way passes nothing.
+Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
 A receive term ends when its lease term does, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
 A health probe or rebind that keeps the durable leaves relay ownership as it is; a rebind updates the binding evidence.
 Before receiving, the pod waits out a push binding unless the lease record carries `stale_binding` and the durable has this build's policy.
