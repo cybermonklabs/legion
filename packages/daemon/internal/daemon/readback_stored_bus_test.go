@@ -322,7 +322,7 @@ func cutoverSnapshot(req *http.Request, issue string) bool {
 
 func cutoverReads(req *http.Request, event busEvent) bool {
 	return cutoverSnapshot(req, event.Key) || req.Method == http.MethodGet &&
-		req.URL.Path == "/api/v1/issues/"+event.Key+"/events" && req.URL.Query().Get("ids") == fmt.Sprint(event.ID)
+		req.URL.Path == "/api/v2/issues/"+event.Key+"/events" && req.URL.Query().Get("ids") == fmt.Sprint(event.ID)
 }
 
 func writeCutoverSnapshot(t *testing.T, w http.ResponseWriter, project, issue string, revision int64) {
