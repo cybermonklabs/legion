@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -163,11 +165,24 @@ type planAnswer struct {
 	failure api.Failure
 }
 
+func newExperimentRig(t *testing.T, slots int) *personHandoverRig {
+	t.Helper()
+	rig := newPersonHandoverRig(t, slots)
+	clock := clocktest.Held()
+	clock.MoveAtEachArm(t)
+	rig.tune = func(o *overrides) {
+		o.owedPasses = func(timer *owedPassTimer) {
+			timer.clock = clock
+		}
+	}
+	return rig
+}
+
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Time) []drawnIssue {
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles))
+	r := newExperimentRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
@@ -246,7 +261,7 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles)+1)
+	r := newExperimentRig(t, len(experimentTitles)+1)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
