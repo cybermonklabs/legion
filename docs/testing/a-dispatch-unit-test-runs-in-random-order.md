@@ -83,7 +83,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 
 - A row that reads a Markdown body or a lazily loaded part in the commit that mounts it first waits for it (`warmMarkdownRenderer()` from `web/src/features/refs/markdown-engine.ts`, or a `findBy*` query), because the earlier row that loaded it may run after it.
   A lazily loaded part is anything that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone.
-  The parts of the panels (`web/src/components/panel-parts.ts`) and the dialog for a new issue and the list of shortcuts (`web/src/features/shell/dialog-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel or one of these dialogs in the commit that opens it.
+  The parts of the panels (`web/src/components/panel-parts.ts`) and the dialog for a new issue, the search palette and the list of shortcuts (`web/src/features/shell/dialog-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel or one of these dialogs in the commit that opens it.
   A row about the time before they come takes them out first (`resetPanelParts`, as `WaitingPanel.test.tsx` does, or `resetDialogParts`, as `ShellDialogs.test.tsx` does) and loads them again after.
   A row whose wait can end before such a load does warms the module before it mounts:
   a `waitFor` or `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
