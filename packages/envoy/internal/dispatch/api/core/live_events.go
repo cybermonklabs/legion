@@ -2,7 +2,7 @@ package core
 
 import (
 	"encoding/json"
-
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,6 +21,24 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 		return nil, err
 	}
 	event.Payload = payload
+	if event.Type == model.NodeChangedEventType {
+		event.Payload = nodeChangedOnPage(event)
+	}
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)
+}
+
+func nodeChangedOnPage(event model.Event) model.NodeChangedPagePayload {
+	var changed model.NodeChangedEventPayload
+	var err error
+	if stored, raw := event.Payload.(json.RawMessage); raw {
+		event.Payload, err = model.DecodeEventPayload(event.Type, stored)
+	}
+	if err == nil {
+		changed, err = model.NodeChanged.Payload(event)
+	}
+	if err != nil {
+		slog.Warn("dispatch: a page's node.changed names no node", "event_id", event.ID, "event_type", event.Type, "error", err)
+	}
+	return changed.Page()
 }

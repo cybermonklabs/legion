@@ -48,6 +48,7 @@ import {
   isAgentStreamTurnFrame,
   LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
+  type PublishedDispatchEvent,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
@@ -14406,7 +14407,7 @@ describe("envoy OMP extension", () => {
     ["_.fan-cloud", "fan-cloud"],
     ["fan-cloud", "fan-cloud"],
   ] as const) {
-    test(`claims launch role ${launchRole} hard, recording it once, when its transcript uses ${recordedRole}`, async () => {
+    test(`claims launch role ${launchRole} hard as the launch spells it, recording it once, when its transcript uses ${recordedRole}`, async () => {
       const session = "ses_pod_alias";
       const listener = sessionPodListener();
       const pod = await bootSessionPod(
@@ -14418,10 +14419,30 @@ describe("envoy OMP extension", () => {
       );
       await pod.heartbeat();
       await pod.heartbeat();
+      const released = [...listener.released];
       await pod.shutdown();
-      const claim = roleClaimBody(session, recordedRole);
+      const claim = roleClaimBody(session, launchRole);
       expect(listener.claims(session)).toEqual([claim, claim, claim]);
-      expect(pod.records().slice(1)).toEqual([roleClaimRecord(recordedRole, session)]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord(launchRole, session)]);
+      expect(released).toEqual([]);
+    });
+  }
+
+  for (const recordedRole of ["fan-cloud", "_.fan-cloud"]) {
+    test(`a session with no launch role claims ${recordedRole} as its transcript spells it`, async () => {
+      const session = "ses_pod_no_launch";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-no-launch-${recordedRole}`,
+        session,
+        listener,
+        undefined,
+        [{ type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } }]
+      );
+      await pod.shutdown();
+      expect(listener.claims(session)).toEqual([
+        roleClaimBody(session, recordedRole, { soft: true }),
+      ]);
     });
   }
 
@@ -14588,25 +14609,95 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  test("a tree branch whose newest record is a release keeps the notices of the launch role held in its other spelling", async () => {
-    const session = "ses_pod_tree_alias";
-    const role = "fan-cloud";
-    const notice = "notifications.slack.*.C4267.mention";
-    process.env.ENVOY_SESSION_ROLE = `_.${role}`;
-    process.env.ENVOY_SESSION_ROLE_SESSION = session;
-    const h = await gatedRoleFixture("session-role-tree-alias", session, {
-      claimAtStart: false,
-      transcriptRole: role,
+  for (const [name, recordedRole] of [
+    ["a release", null],
+    ["the launch role as the launch spells it", "_.fan-cloud"],
+  ] as const) {
+    test(`a tree branch whose newest record is ${name} keeps the notices of the launch role held in its other spelling`, async () => {
+      const session = "ses_pod_tree_alias";
+      const role = "fan-cloud";
+      const notice = "notifications.slack.*.C4267.mention";
+      process.env.ENVOY_SESSION_ROLE = `_.${role}`;
+      process.env.ENVOY_SESSION_ROLE_SESSION = session;
+      const h = await gatedRoleFixture(`session-role-tree-alias-${recordedRole}`, session, {
+        claimAtStart: false,
+      });
+      await claimEnvoyRole(session, "librarian", h.context);
+      await claimEnvoyRole(session, role, h.context);
+      expect(h.claimSessions.at(-1)).toBe(`${role}@${session}`);
+      await subscribeLegionNotice(session, notice, h.context, role);
+      expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+      h.manager.branch = () => [
+        { type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } },
+      ];
+      await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+      expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
     });
-    expect(h.claimSessions).toEqual([`${role}@${session}`]);
-    await subscribeLegionNotice(session, notice, h.context, role);
-    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
-    h.manager.branch = () => [
-      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
-    ];
-    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
-    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
-  });
+  }
+
+  for (const [launchRole, heldRole] of [
+    ["_.fan-cloud", "fan-cloud"],
+    ["fan-cloud", "_.fan-cloud"],
+  ] as const) {
+    const holdInOtherSpelling = async (label: string, session: string) => {
+      process.env.ENVOY_SESSION_ROLE = launchRole;
+      process.env.ENVOY_SESSION_ROLE_SESSION = session;
+      const h = await gatedRoleFixture(`${label}-${launchRole}`, session, { claimAtStart: false });
+      await claimEnvoyRole(session, "librarian", h.context);
+      await claimEnvoyRole(session, heldRole, h.context);
+      h.handedBack.length = 0;
+      return h;
+    };
+
+    for (const [answer, failedClaims] of [
+      ["lands", 0],
+      ["fails at first", 2],
+    ] as const) {
+      test(`a session that comes back after the listener failed its release keeps launch role ${launchRole}, held as ${heldRole}, when its claim ${answer}`, async () => {
+        const session = "ses_pod_back";
+        const h = await holdInOtherSpelling(`session-role-back-${failedClaims}`, session);
+        const own = [...h.manager.branch()];
+        h.failHandBacks(2);
+        await h.fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, h.context);
+        await h.fixture.handlers.get("session_switch")?.(
+          { reason: "resume" },
+          h.live("ses_pod_away", { fresh: true })
+        );
+        expect(h.handBacksStillFailing()).toBe(0);
+        expect(h.holders.get(heldRole)).toBe(session);
+
+        await h.fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, h.context);
+        h.manager.branch = () => own;
+        h.failClaims(failedClaims);
+        const claimed = h.claimSessions.length;
+        await h.fixture.handlers.get("session_switch")?.({ reason: "resume" }, h.live(session));
+        expect(new Set(h.claimSessions.slice(claimed))).toEqual(
+          new Set([`${launchRole}@${session}`])
+        );
+        expect(h.handedBack).toEqual([]);
+        expect(h.holders.get(heldRole)).toBe(session);
+
+        const reclaimed = h.claimSessions.length;
+        h.tick();
+        await until("the heartbeat's claim", () => h.claimSessions.length > reclaimed);
+        await settle();
+        expect(h.claimSessions.slice(reclaimed)).toEqual([`${heldRole}@${session}`]);
+        expect(h.handedBack).toEqual([]);
+        expect(h.holders.get(heldRole)).toBe(session);
+      });
+    }
+
+    test(`a tree move to before the first role record keeps launch role ${launchRole} held as ${heldRole}`, async () => {
+      const session = "ses_pod_tree_before";
+      const h = await holdInOtherSpelling("session-role-tree-before", session);
+      const claimed = h.claimSessions.length;
+      h.manager.branch = () => [];
+      await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+      expect(h.claimSessions.slice(claimed)).toEqual([`${heldRole}@${session}`]);
+      expect(h.handedBack).toEqual([]);
+      expect(h.holders.get(heldRole)).toBe(session);
+    });
+  }
 
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
     const { lines, stop } = sessionRoleLines();
@@ -24664,7 +24755,7 @@ describe("envoy OMP extension", () => {
         label: string,
         seq: number,
         forParent = false,
-        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+        fields?: Partial<Envelope>
       ) => {
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("parent has no relay");
@@ -24679,7 +24770,7 @@ describe("envoy OMP extension", () => {
             issued_at: 1,
             payload_summary: label,
             trace_id: `trace-${label}`,
-            ...identity,
+            ...fields,
           }),
           ack,
           {
@@ -24700,11 +24791,12 @@ describe("envoy OMP extension", () => {
             host.parent.context
           );
         }
-        await until(`${label} settled`, () =>
-          natsState.published.some(
-            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
-          )
-        );
+        return until(`${label} settled`, () => {
+          const answers = natsState.published
+            .filter(({ subject: reply }) => reply === ack)
+            .map(({ data }) => new TextDecoder().decode(data));
+          return answers.includes("done") ? answers : undefined;
+        });
       };
       await tool(host.parent, "subscribe", [shared, currentName]);
       await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
@@ -24754,9 +24846,68 @@ describe("envoy OMP extension", () => {
       await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
       expect(child.messages.join("\n")).toContain("named-stream-shared");
 
+      const plan = {
+        id: 41,
+        issue_key: "PRIV-7",
+        artifact_id: null,
+        project: "PRIV",
+        seq: 0,
+        type: "plan.recorded",
+        actor: { kind: "session", id: "legion-daemon:PRIV" },
+        notify: false,
+        quiet: false,
+        created_at: "2026-12-26T00:00:00Z",
+        payload: {
+          id: "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d",
+          issue: "PRIV-7",
+          generation: 1,
+          source: "default",
+          artifact_id: null,
+          version: null,
+          tasks: [{ id: "default", steps: ["implementer"], needs: null, attesters: null }],
+          changed: ["source", "tasks"],
+        },
+      } satisfies PublishedDispatchEvent;
+      const publishRecord = (
+        subject: string,
+        event: PublishedDispatchEvent,
+        seq: number,
+        forParent = false
+      ) =>
+        publish(subject, `dispatch-${event.id}`, seq, forParent, {
+          source: "dispatch",
+          source_event_id: String(event.id),
+          dedupe_key: `dispatch-${event.id}`,
+          payload: JSON.stringify(event),
+        });
+      const recordCards = (target: typeof child) =>
+        target.messages.filter((message) => message.includes("plan.recorded"));
+      const childRecord = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded";
+      const parentRecord =
+        "private.OTHER.notifications.dispatch.record.OTHER.OTHER-3.plan.recorded";
+      await tool(host.parent, "subscribe", ["notifications.dispatch.record.OTHER.>"]);
+      await tool(child, "subscribe", ["notifications.dispatch.record.PRIV.>"]);
+      for (const seq of [13, 14]) {
+        expect(await publishRecord(childRecord, plan, seq)).toEqual(["received", "done"]);
+      }
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+
+      const quietPlan = { ...plan, id: 42, quiet: true };
+      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["received", "done"]);
+      const otherPlan = {
+        ...plan,
+        id: 43,
+        issue_key: "OTHER-3",
+        project: "OTHER",
+        payload: { ...plan.payload, issue: "OTHER-3" },
+      };
+      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["received", "done"]);
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+      expect(recordCards(host.parent)).toEqual([expect.stringContaining("dispatch-43")]);
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 13);
+      await publish(childOnly, "late-child-delivery", 17);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {

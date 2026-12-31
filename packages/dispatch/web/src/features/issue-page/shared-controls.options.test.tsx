@@ -1729,14 +1729,16 @@ interface ReadStub<Answer> {
 async function landHeld<Answer>(
   read: ReadStub<Answer>,
   queryKey: QueryKey,
-  land: () => void
+  land: () => void,
+  rereads = 1
 ): Promise<(answer: Answer) => void> {
   const made = read.mock.calls.length;
   const reread = Promise.withResolvers<Answer>();
   read.mockImplementation(() => heldRead(queryKey, reread.promise));
   land();
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(made + rereads));
   await settleReads();
+  expect(read).toHaveBeenCalledTimes(made + rereads);
   return reread.resolve;
 }
 
@@ -2731,7 +2733,19 @@ const fieldIssue: IssueDetails = {
   status: "todo",
 };
 
+const closedFieldIssue: IssueDetails = {
+  ...fieldIssue,
+  closed_at: "2026-10-26T01:00:00Z",
+  last_seq: 251,
+  status: "done",
+};
+
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+
+const FIELD_EDITORS = [
+  ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
+  ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
+] as const;
 
 function OpenFieldForm({
   field,
@@ -2742,13 +2756,14 @@ function OpenFieldForm({
   isClosed?: boolean;
   onClose: () => void;
 }): ReactNode {
-  const writes = useIssueHeaderWrites(fieldIssue, fieldState);
+  const issue = isClosed ? closedFieldIssue : fieldIssue;
+  const writes = useIssueHeaderWrites(issue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={isClosed}
-      issue={fieldIssue}
+      isClosed={issue.closed_at !== null}
+      issue={issue}
       onClose={() => {
         onClose();
         setOpen(null);
@@ -2879,7 +2894,7 @@ test.each(["route", "parent"] as const)(
   "an issue closed elsewhere holds the open %s box read-only and leaves the focus in it",
   async (field) => {
     const user = userEvent.setup();
-    const patchIssue = spyOn(api, "patchIssue");
+    const patchIssue = answerIssuePatches();
     const closed: string[] = [];
     const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
     try {
@@ -2907,17 +2922,43 @@ test.each(["route", "parent"] as const)(
   }
 );
 
-test.each([
-  ["route", CONTROL_LABELS.save_route],
-  ["parent", CONTROL_LABELS.save_parent],
-] as const)(
+test.each(FIELD_EDITORS)(
+  "Enter in the open %s box sends its draft once the issue is open again, and nothing while it is closed",
+  async (field, label) => {
+    const user = userEvent.setup();
+    const patchIssue = answerIssuePatches();
+    const closed: string[] = [];
+    const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
+    try {
+      const box = within(view.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.keyboard(typed);
+      setClosed(true);
+      await user.keyboard("{Enter}");
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+
+      setClosed(false);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      expect(patchIssue.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", { [field]: typed }]);
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each(FIELD_EDITORS)(
   "Tab passes the open %s box while the issue is closed, and stops at it once the issue is open again",
-  async (field, saveLabel) => {
+  async (field, label, saveLabel) => {
     const user = userEvent.setup();
     const { setClosed, view } = drawClosableForm(field, () => {});
     try {
       const scope = within(view.container);
-      const box = scope.getByRole("textbox", { name: PROPERTY_LABELS[field] });
+      const box = scope.getByRole("textbox", { name: label });
       const before = scope.getByRole("button", { name: "Before the form" });
       const save = scope.getByRole("button", { name: saveLabel });
       await waitFor(() => expect(document.activeElement).toBe(box));
@@ -3027,11 +3068,6 @@ test("inside NoTooltips an editor's Save and Cancel keep the focus while its sav
     unemulate();
   }
 });
-
-const FIELD_EDITORS = [
-  ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
-  ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
-] as const;
 
 test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor and not the sheet around it", async () => {
   const user = userEvent.setup();
@@ -3666,8 +3702,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       expectRefusedHoldingFocus(answer);
 
       focus.start();
-      const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
-        answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      const answerReread = await landHeld(
+        reads.read,
+        ["ask-thread", ask.id],
+        () => answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" })),
+        2
       );
       expect(answer.isConnected).toBe(true);
       expect((await radioOf(scope, "Ship")).checked).toBe(true);

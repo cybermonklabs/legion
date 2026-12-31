@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The search upkeep's worker no longer deadlocks with a write that changes two issues.
+  It leaves each item whose slot a write holds to its next round, where it waited for that slot while it held others.
+  `PUBLIC` may no longer execute the nine trigger functions of search upkeep, so a role with no rights of its own cannot bind them to a table.
+time: 2026-12-30T10:00:00Z
+custom:
+  Issue: INFRA-7301
