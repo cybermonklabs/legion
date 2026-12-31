@@ -262,8 +262,9 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
-	// the row does not answer at a past time (apiform.RefuseFormAtCut).
+	// FormNotServedAtACut is a form of a read that a read of the present answers and the row does
+	// not answer at a past time: a parameter or a value of one (apiform.RefuseFormAtCut), or the
+	// list of an agent's files with no slug (refuseListWithoutSlugAtCut).
 	FormNotServedAtACut = Condition{"form not served at a cut"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).

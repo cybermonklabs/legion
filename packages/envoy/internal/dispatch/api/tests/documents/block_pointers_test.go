@@ -159,7 +159,7 @@ func testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
 		t.Fatalf("a replacement keeping the pointer: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/checks-md/edits", map[string]any{
+	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue.Key, "checks-md")+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": claimMarkdown("c2", r1)}},
 	}, "alice")
 	apitest.ExpectRefusal(t, "a new pointer to the retyped target", inserted, http.StatusBadRequest, "INVALID_OP", `"serves"`, `"callout"`, "requirement")
@@ -486,7 +486,9 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	other := newIssue("CORE", "Separate root", "")
 	hidden := newIssue("HIDE", "Later private child", root.Key)
 
-	planPath := func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts/plan-md" }
+	planPath := func(issue model.Issue) string {
+		return "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue.Key, "plan-md")
+	}
 	taskRef := func(issue model.Issue, block string) string {
 		return "dispatch://" + issue.Key + "/artifact/plan-md#b-" + block
 	}
@@ -516,7 +518,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	}
 	readNeeds := func(issue model.Issue, version int, needs string) {
 		t.Helper()
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, planPath(issue)+"/versions/"+strconv.Itoa(version)+"?blocks=true", nil, "bob")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, planPath(issue)+"/versions/"+strconv.Itoa(version)+"?include=blocks", nil, "bob")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read saved version: status=%d body=%s", read.Code, read.Body.String())
 		}

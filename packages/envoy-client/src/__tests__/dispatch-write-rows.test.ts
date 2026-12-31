@@ -454,16 +454,6 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
     call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
   },
-  {
-    method: "convertPremortem",
-    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    call: (client) =>
-      client.convertPremortem("ACME-1", "premortem", {
-        actor,
-        prevented_by: [],
-        dry_run: true,
-      }),
-  },
 ];
 
 type Echo = "this" | "none" | "other";

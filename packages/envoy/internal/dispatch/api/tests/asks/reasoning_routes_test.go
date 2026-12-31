@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -524,28 +525,30 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	}
 
 	names := []string{graphstore.TuplePreventedBy, rig.OtherIssueCheck, "retired"}
-	entryNames := append(slices.Clone(names), "9", "8")
 	risks, preventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
 	stored := rig.StoreCounts()
 	pointers := apitest.NodePath("risk/"+kept.ID, "pointers")
-	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 	for _, refused := range []struct {
 		name     string
 		response *httptest.ResponseRecorder
-		names    []string
 	}{
-		{"a risk prevented by the retired document's check", rig.Post("/risks", riskBody("Its check is retired.", rig.OtherIssueCheck), "alice"), names},
+		{"a risk prevented by the retired document's check", rig.Post("/risks", riskBody("Its check is retired.", rig.OtherIssueCheck), "alice")},
 		{"an append at the retired document's check", rig.Post(pointers,
-			map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": rig.OtherIssueCheck}, "alice"), names},
+			map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": rig.OtherIssueCheck}, "alice")},
 		{"a retarget to the retired document's check", rig.Post(pointers, map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": rig.SecondCheck, "to": rig.OtherIssueCheck,
-		}, "alice"), names},
-		{"a conversion whose map names the retired document's check, in a dry run", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice"), entryNames},
-		{"a conversion whose map names the retired document's check", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]any{"prevented_by": rig.PremortemMap()}, "alice"), entryNames},
+		}, "alice")},
 	} {
-		apitest.RequireRefusedNaming(t, refused.name, refused.response, http.StatusBadRequest, "INVALID_POINTER", refused.names...)
+		apitest.RequireRefusedNaming(t, refused.name, refused.response, http.StatusBadRequest, "INVALID_POINTER", names...)
+	}
+	for _, dryRun := range []bool{true, false} {
+		_, err := rig.Convert(rig.PremortemMap(), dryRun)
+		var mapError *documents.PremortemMapError
+		if !errors.As(err, &mapError) || !errors.Is(err, graphstore.ErrInvalidPointer) || mapError.Entry != 9 || mapError.Risk != 8 ||
+			!graphstoretest.NamesAsAWord(err.Error(), names...) {
+			t.Errorf("a conversion with dry run %t whose map names the retired document's check is refused %v, want the store's refusal of entry 9, risk 8, naming %q",
+				dryRun, err, names)
+		}
 	}
 	if afterRisks, afterPreventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); afterRisks != risks || afterPreventions != preventions {
 		t.Errorf("the store holds %d risks and %d prevented_by tuples after the refusals, and held %d and %d before",
@@ -559,9 +562,6 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	}
 	if got := rig.Current(graphstore.KindRisk, kept.ID, graphstore.TuplePreventedBy); !slices.Equal(got, []string{"block/" + rig.SecondCheckNode}) {
 		t.Errorf("after the refusals %s is prevented by %v, want the check of the document that stands alone", kept.Address, got)
-	}
-	if _, err := rig.Convert(rig.PremortemMap(), false); !errors.Is(err, graphstore.ErrInvalidPointer) || !strings.Contains(err.Error(), rig.OtherIssueCheck) {
-		t.Errorf("the conversion through ConvertPremortem answers %v, want the store's refusal naming %s", err, rig.OtherIssueCheck)
 	}
 }
 

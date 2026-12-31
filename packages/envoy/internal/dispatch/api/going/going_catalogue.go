@@ -24,7 +24,6 @@ var GoingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
 	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
-	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
 	{"dispatch_config", "dispatch_config changes project and deployment settings"},
 	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
 	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},

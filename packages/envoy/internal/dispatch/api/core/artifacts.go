@@ -1566,7 +1566,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		WriteError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
 	}
-	if err := validateArtifactRequestRef(r); err != nil {
+	if _, err := ParseArtifactID(r.PathValue("id")); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1580,7 +1580,6 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	SuccessorValue(r, "id", artifact.ID)
 	eventOwner := OwnerForArtifact(artifact)
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {
@@ -1758,7 +1757,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	SuccessorValue(r, "id", artifact.ID)
 	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -2192,14 +2190,6 @@ func ReadArtifactHeads(ctx context.Context, q Queryer, ids []string) (map[string
 		return nil, err
 	}
 	return heads, nil
-}
-
-func validateArtifactRequestRef(r *http.Request) error {
-	if r.PathValue("key") != "" {
-		return nil
-	}
-	_, err := ParseArtifactID(r.PathValue("id"))
-	return err
 }
 
 func ParseArtifactID(id string) (string, error) {
@@ -2727,8 +2717,7 @@ func artifactKind(mediaType, declared string, content []byte) (kind, storedType 
 	if mediaType == "text/markdown" {
 		return "doc", declared
 	}
-	switch sniffed := http.DetectContentType(content); sniffed {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	if sniffed := http.DetectContentType(content); slices.Contains(model.PictureMediaTypes, sniffed) {
 		return "image", sniffed
 	}
 	return "file", declared

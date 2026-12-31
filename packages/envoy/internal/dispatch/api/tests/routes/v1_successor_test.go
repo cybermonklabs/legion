@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 )
 
 func unfilledLinkOf(route string) string {
@@ -110,10 +111,6 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	if want := apitest.SuccessorLinkOf("/api/v2/artifacts/" + plan.ID + "/versions/1"); read.Code != http.StatusOK || read.Header().Get("Link") != want {
 		t.Errorf("GET %s%s/versions/1 answered %d with Link %q, want 200 and %q", owner, plan.Slug, read.Code, read.Header().Get("Link"), want)
 	}
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, owner+plan.Slug+"/versions", map[string]string{"summary": "First draft"}, "alice")
-	if want := apitest.SuccessorLinkOf("/api/v2/artifacts/" + plan.ID + "/versions"); named.Code != http.StatusCreated || named.Header().Get("Link") != want {
-		t.Errorf("POST %s%s/versions answered %d %s with Link %q, want 201 and %q", owner, plan.Slug, named.Code, named.Body.String(), named.Header().Get("Link"), want)
-	}
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"no-such-document/versions/1", nil, "alice")
 	if want := unfilledLinkOf("GET /api/v2/artifacts/{id}/versions/{number}"); missing.Code != http.StatusNotFound || missing.Header().Get("Link") != want {
@@ -125,17 +122,20 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	}
 }
 
-func TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked(t *testing.T) {
+func TestAKeyedReplayOfAKeepLinksWhatItsFirstAnswerLinked(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	key := testserver.CreateTestIssue(t, handler, "REPLAY", "Replayed")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "rollout.md", "# Rollout\n\nOne.\n").Artifact
-	target := "/api/v1/issues/" + key + "/artifacts/" + plan.Slug + "/edits"
-	edit := map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Two."}}}
+	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
+	}), http.StatusCreated)
+	document := apitest.IssueDocumentID(t, handler, key, "choices-md")
+	target := "/api/v1/artifacts/" + document + "/blocks/d1/keep"
+	keep := map[string]string{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")}
 	idempotencyKey := uuid.NewString()
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, edit, "alice", idempotencyKey)
-	again := apitest.KeyedRequest(t, handler, http.MethodPost, target, edit, "alice", idempotencyKey)
-	want := []string{apitest.SuccessorLinkOf("/api/v2/artifacts/" + plan.ID + "/edits")}
+	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, keep, "alice", idempotencyKey)
+	again := apitest.KeyedRequest(t, handler, http.MethodPost, target, keep, "alice", idempotencyKey)
+	want := []string{apitest.SuccessorLinkOf("/api/v2/artifacts/" + document + "/decisions/d1/state")}
 	if first.Code != http.StatusOK || !slices.Equal(first.Header().Values("Link"), want) {
 		t.Fatalf("POST %s answered %d %s with Link %q, want 200 and %q", target, first.Code, first.Body.String(), first.Header().Values("Link"), want)
 	}
