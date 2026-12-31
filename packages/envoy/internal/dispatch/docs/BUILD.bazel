@@ -583,6 +583,7 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
+        "one_place_equal_cells_test.go",
         "one_place_generated_test.go",
         "one_place_harness_test.go",
         "one_place_stored_test.go",
