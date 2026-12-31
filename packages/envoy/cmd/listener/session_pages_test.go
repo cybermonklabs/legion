@@ -147,6 +147,9 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 		answered <- answer{response, err}
 	}()
 	testwait.Receive(t, "the list to read the session copy", pause.entered)
+	if pause != nil {
+		t.Fatal("injected failure while the list is paused")
+	}
 	if err := d.sessions.Delete(testwait.Context(t), "s2"); err != nil {
 		t.Fatalf("delete s2: %v", err)
 	}
