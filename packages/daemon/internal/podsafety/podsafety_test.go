@@ -343,88 +343,125 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 	}
 }
 
-func TestTheCommandOfTheRoleMakesTheSameDirectoriesAsEnsureScratch(t *testing.T) {
+func TestTheVolumeCommandLeavesWhatEnsureScratchAndEnsureGhExtensionsLeave(t *testing.T) {
 	t.Parallel()
-	byCommand := func(environ []string) error {
-		argv := ScratchCommand(environ)
-		if argv == nil {
+	shipped := shippedExtensions(t, t.TempDir())
+	ways := map[string]func(environ []string, shipped string) error{
+		"the functions": func(environ []string, shipped string) error {
+			return errors.Join(EnsureScratch(environ), EnsureGhExtensions(environ, shipped))
+		},
+		"the command": func(environ []string, shipped string) error {
+			argv := VolumeCommand(environ, shipped)
+			if argv == nil {
+				return nil
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
+			if said, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("%w: %s", err, said)
+			}
 			return nil
-		}
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
-		if said, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%w: %s", err, said)
-		}
-		return nil
+		},
 	}
+	directory := func(path string, mode fs.FileMode) func(string) error {
+		return func(scratch string) error {
+			if err := os.MkdirAll(filepath.Join(scratch, path), 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Join(scratch, path), mode)
+		}
+	}
+	file := func(path string) func(string) error {
+		return func(scratch string) error { return os.WriteFile(filepath.Join(scratch, path), nil, 0o600) }
+	}
+	all := 2 * len(ScratchVariables)
 	for name, tc := range map[string]struct {
-		told     []string
-		retained fs.FileMode
-		makes    int
-		refuses  bool
+		told    []string
+		shipped string
+		before  func(scratch string) error
+		leaves  int
+		refuses bool
 	}{
-		"every directory, with its parents":  {told: ScratchVariables, makes: 2 * len(ScratchVariables)},
-		"a temporary directory that is kept": {told: ScratchVariables, retained: 0o750, makes: 2 * len(ScratchVariables)},
-		"no temporary directory":             {told: ScratchVariables[1:], makes: 2 * (len(ScratchVariables) - 1)},
-		"nothing":                            {},
-		"a file where a directory should go": {told: ScratchVariables[:1], retained: 0o600, makes: 1, refuses: true},
+		"a new volume":                           {told: ScratchVariables, shipped: shipped, leaves: all + 3},
+		"an image without extensions":            {told: ScratchVariables, shipped: "/no such directory", leaves: all},
+		"a temporary directory that is kept":     {told: ScratchVariables, shipped: shipped, before: directory("TMPDIR/deep", 0o750|fs.ModeSetgid), leaves: all + 3},
+		"an extension that the agent installed":  {told: ScratchVariables, shipped: shipped, before: directory("XDG_DATA_HOME/deep/gh/extensions/gh-hello", 0o700), leaves: all + 3},
+		"no temporary directory":                 {told: ScratchVariables[1:], shipped: shipped, leaves: all + 1},
+		"no data home":                           {told: ScratchVariables[:1], shipped: shipped, leaves: 2},
+		"nothing":                                {shipped: shipped},
+		"a file where a directory should go":     {told: ScratchVariables[:1], shipped: shipped, before: file("TMPDIR"), leaves: 1, refuses: true},
+		"a file where the extensions should go":  {told: []string{"XDG_DATA_HOME"}, shipped: shipped, before: blockedExtensions, leaves: 4, refuses: true},
+		"a link to an extension that is no more": {told: []string{"XDG_DATA_HOME"}, shipped: shipped, before: staleExtension, leaves: 5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			trees := map[string]map[string]fs.FileMode{}
-			for way, makes := range map[string]func([]string) error{"EnsureScratch": EnsureScratch, "the command": byCommand} {
+			left := map[string]map[string]string{}
+			for way, prepare := range ways {
 				scratch := filepath.Join(t.TempDir(), "a scratch")
-				if err := os.Mkdir(scratch, 0o775); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(scratch, 0o775|fs.ModeSetgid); err != nil {
+				if err := errors.Join(os.Mkdir(scratch, 0o775), os.Chmod(scratch, 0o775|fs.ModeSetgid)); err != nil {
 					t.Fatal(err)
 				}
 				environ := []string{"OMP_PROFILE=legion", "XDG_STATE_HOME=" + filepath.Join(scratch, "state"), "TMPDIR=tmp", "GOCACHE="}
 				for _, variable := range tc.told {
 					environ = append(environ, variable+"="+filepath.Join(scratch, variable, "deep"))
 				}
-				kept := filepath.Join(scratch, "TMPDIR", "deep")
-				switch {
-				case tc.refuses:
-					if err := os.WriteFile(filepath.Dir(kept), nil, tc.retained); err != nil {
-						t.Fatal(err)
-					}
-				case tc.retained != 0:
-					if err := os.MkdirAll(kept, 0o700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Chmod(kept, tc.retained|fs.ModeSetgid); err != nil {
+				if tc.before != nil {
+					if err := tc.before(scratch); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if err := makes(environ); (err != nil) != tc.refuses {
-					t.Errorf("%s answered %v, want a refusal: %v", way, err, tc.refuses)
-				}
-				tree := map[string]fs.FileMode{}
-				if err := filepath.WalkDir(scratch, func(path string, _ fs.DirEntry, err error) error {
-					if err != nil || path == scratch {
-						return err
+				for range 2 {
+					if err := prepare(environ, tc.shipped); (err != nil) != tc.refuses {
+						t.Errorf("%s answered %v, want a refusal: %v", way, err, tc.refuses)
 					}
-					info, err := os.Lstat(path)
-					if err != nil {
-						return err
-					}
-					tree[strings.TrimPrefix(path, scratch)] = info.Mode()
-					return nil
-				}); err != nil {
-					t.Fatal(err)
 				}
-				trees[way] = tree
+				left[way] = treeOf(t, scratch)
 			}
-			if made := trees["EnsureScratch"]; len(made) != tc.makes {
-				t.Fatalf("EnsureScratch left %v, want %d entries", made, tc.makes)
+			if made := left["the functions"]; len(made) != tc.leaves {
+				t.Fatalf("the functions left %v, want %d entries", made, tc.leaves)
 			}
-			if !maps.Equal(trees["EnsureScratch"], trees["the command"]) {
-				t.Errorf("EnsureScratch left %v, and the command of the role left %v", trees["EnsureScratch"], trees["the command"])
+			if !maps.Equal(left["the functions"], left["the command"]) {
+				t.Errorf("the functions left %v, and the command left %v", left["the functions"], left["the command"])
 			}
 		})
 	}
+}
+
+func blockedExtensions(scratch string) error {
+	gh := filepath.Join(scratch, "XDG_DATA_HOME", "deep", "gh")
+	return errors.Join(os.MkdirAll(gh, 0o700), os.WriteFile(filepath.Join(gh, "extensions"), nil, 0o600))
+}
+
+func staleExtension(scratch string) error {
+	extensions := filepath.Join(scratch, "XDG_DATA_HOME", "deep", "gh", "extensions")
+	return errors.Join(os.MkdirAll(extensions, 0o700), os.Symlink("/no such extension", filepath.Join(extensions, "gh-hello")))
+}
+
+func treeOf(t *testing.T, root string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	if err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || path == root {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		entry := info.Mode().String()
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			entry += " to " + target
+		}
+		tree[strings.TrimPrefix(path, root)] = entry
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tree
 }
 
 func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
