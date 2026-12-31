@@ -2,17 +2,29 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { issueDocumentAsksQuery } from "../../api/queries";
-import type { Artifact, CommentRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery } from "../refs/reference-target";
+import { holdKeysOfALostText } from "../shell/typing-hold";
 import {
   installInboxApiMocks,
   installInboxIssueAskReads,
@@ -195,6 +207,7 @@ function renderPane(
   );
   const view = render(tree(thread));
   return {
+    client,
     rerender: (row: MyReplyThreadRow) => view.rerender(tree(row)),
     runtime: fake,
     view,
@@ -247,14 +260,29 @@ test("bringing the mark into view moves no focus", async () => {
 });
 
 const ANCHORED_REPLY = "Three is enough.";
+const LATER = "2026-10-12T01:00:00Z";
 
 function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
   return async (root, options) => {
-    const handle = await inner(root, { ...options, anchoredBlock: undefined });
-    root.innerHTML = DRAWN_DOCUMENT;
+    const { anchoredBlock } = options;
     const slot = document.createElement("div");
+    slot.dataset.testid = "anchored-slot";
+    const handle = await inner(root, {
+      ...options,
+      anchoredBlock: undefined,
+      onConstructed: (construction) =>
+        options.onConstructed?.({
+          ...construction,
+          destroy: async () => {
+            slot.remove();
+            anchoredBlock?.onHostChange(undefined);
+            await construction.destroy();
+          },
+        }),
+    });
+    root.innerHTML = DRAWN_DOCUMENT;
     root.append(slot);
-    options.anchoredBlock?.onHostChange({ blockId: "budget", key: 1, slot });
+    anchoredBlock?.onHostChange({ blockId: "budget", slot });
     return handle;
   };
 }
@@ -377,5 +405,168 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
     view.unmount();
+  }
+});
+
+function aKeyActs(key: string): boolean {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+  return (document.activeElement ?? document.body).dispatchEvent(event);
+}
+
+async function writeAReply(createEditor: (inner: CreateEditor) => CreateEditor) {
+  getComment.mockResolvedValue(anchoredRead());
+  const user = userEvent.setup();
+  const pane = renderPane(issueThread(), createEditor);
+  await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+  act(() => pane.runtime.sync());
+  const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  await user.click(box);
+  await user.keyboard("Three is");
+  return {
+    ...pane,
+    box,
+    async returnsAs(editors: number) {
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(editors));
+      act(() => pane.runtime.sync());
+      await waitFor(() => expect(pane.runtime.editors).toHaveLength(editors));
+      await act(async () => {});
+    },
+    user,
+  };
+}
+
+test("a reply that is being written keeps its box, its text and the cursor while its document is away, and the thread is back in the document after it", async () => {
+  const stop = holdKeysOfALostText();
+  const { box, returnsAs, runtime, user, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await user.keyboard("{ArrowLeft}");
+    await act(async () => runtime.refuse());
+    expect(screen.queryByTestId("anchored-slot")).toBeNull();
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("!");
+    expect(box).toHaveValue("Three i!s");
+    await returnsAs(2);
+    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("?");
+    expect(box).toHaveValue("Three i!?s");
+  } finally {
+    view.unmount();
+    stop();
+  }
+});
+
+test("another thread that is opened while the document is away has its own box and is drawn with its own block", async () => {
+  const { box, rerender, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await act(async () => runtime.refuse());
+    rerender(
+      issueThread({
+        anchor: {
+          artifact_id: "artifact-1",
+          block_id: "rollout",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "Rollout",
+          version: 1,
+        },
+        thread_id: "comment-9",
+      })
+    );
+    expect(box.isConnected).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await returnsAs(2);
+    expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply that arrives while the document is away is read once its thread is back in view", async () => {
+  const viewport = installIntersectionObserver();
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const { client, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    act(() => {
+      client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, {
+        as_of: LATER,
+        limit: 0,
+        offset: 0,
+        rows: [issueThread()],
+        total: 1,
+      });
+    });
+    await act(async () => runtime.refuse());
+    const read = anchoredRead();
+    const replies = read.replies ?? [];
+    const late = {
+      ...(replies[0] as Comment),
+      body: "Make it four.",
+      created_at: LATER,
+      id: "comment-3",
+    };
+    act(() => {
+      client.setQueryData(commentQuery("comment-1").queryKey, {
+        ...read,
+        replies: [...replies, late],
+      });
+    });
+    await returnsAs(2);
+    const newest = screen
+      .getByTestId("anchored-slot")
+      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const watched = newest?.parentElement;
+    if (watched == null) throw new Error("the late reply is not drawn");
+    await onFakeClock(() => dwellOn(viewport, watched));
+    expect(mark.mock.calls.map(([thread, body]) => [thread, body])).toEqual([
+      ["comment-1", { read_through: LATER }],
+    ]);
+  } finally {
+    view.unmount();
+    viewport.restore();
+  }
+});
+
+for (const document of ["stands", "is away"] as const) {
+  test(`another thread on the same block takes over neither the box nor its text while the document ${document}`, async () => {
+    const { box, rerender, runtime, view } = await writeAReply(drawAnchoredBlock);
+    try {
+      if (document === "is away") await act(async () => runtime.refuse());
+      rerender(issueThread({ thread_id: "comment-9" }));
+      const next = await screen.findByRole("textbox", { name: "Reply" });
+      expect(next).toHaveValue("");
+      expect(next).not.toBe(box);
+      expect(next).not.toHaveFocus();
+      rerender(issueThread());
+      expect(await screen.findByDisplayValue("Three is")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("the keys after a reply's document came back without its block act on nothing until a press", async () => {
+  const stop = holdKeysOfALostText();
+  let built = 0;
+  const { box, returnsAs, runtime, view } = await writeAReply((inner) => async (root, options) => {
+    built += 1;
+    if (built === 1) return drawAnchoredBlock(inner)(root, options);
+    const handle = await inner(root, { ...options, anchoredBlock: undefined });
+    root.innerHTML = '<h2 data-block-id="rollout">Rollout</h2>';
+    return handle;
+  });
+  try {
+    await act(async () => runtime.refuse());
+    await returnsAs(2);
+    await waitFor(() => expect(box.isConnected).toBe(false));
+    const again = await screen.findByRole("textbox", { name: "Reply" });
+    expect(again).toHaveValue("Three is");
+    expect(aKeyActs("j"), "a key after the box has gone").toBe(false);
+    again.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(aKeyActs("j"), "a key after a press").toBe(true);
+  } finally {
+    view.unmount();
+    stop();
   }
 });

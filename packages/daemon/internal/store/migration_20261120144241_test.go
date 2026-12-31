@@ -244,6 +244,11 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 	ctx := t.Context()
 	records := record.NewStore()
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// A give-up keeps its record only while a Legion issue owns its event.
+		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $2, $1, 'an issue whose event is given up', 'implementing', 1, 'in_progress', 'A', 1)`, project+"-208", project); err != nil {
+			return err
+		}
 		failure, err := records.NoteFailure(ctx, tx, intakeMessage(project, 41), 1, "the handler failed", at)
 		if err != nil {
 			return err
@@ -269,7 +274,16 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 			return err
 		}
 		undecodable, _, err := records.RecordUndecodable(ctx, tx, intakeMessage(project, 45), 1, "Envoy envelope payload is not JSON", at)
+		if err != nil {
+			return err
+		}
 		givenUp = append(givenUp, undecodable.ID)
+		// The release that added give-ups queued this controller notice of them; the current release queues none.
+		named := intakeMessage(project, 42)
+		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('controller_notice', $1, jsonb_build_object('kind', 'intake-gave-up', 'count', 1, 'giveUps',
+				jsonb_build_array(jsonb_build_object('id', $2::bigint, 'consumer', $3::text, 'subject', $4::text))), 0, $5, '')`,
+			project, givenUp[0], named.Consumer, named.Subject, at)
 		return err
 	}); err != nil {
 		t.Fatalf("write %s's intake records: %v", project, err)
@@ -291,7 +305,7 @@ func releaseBeforeDecodes(payload []byte) error {
 	if err := decoder.Decode(value.Interface()); err != nil {
 		return err
 	}
-	if kind := record.NoticeKind(value.Elem().FieldByName("Kind").String()); kind == record.IntakeGaveUpNotice {
+	if kind := value.Elem().FieldByName("Kind").String(); kind == "intake-gave-up" {
 		return fmt.Errorf("unknown controller notice kind %q", kind)
 	}
 	return nil
@@ -347,7 +361,7 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	}
 	for _, notice := range before {
 		refused := releaseBeforeDecodes(notice.Payload) != nil
-		if gaveUp := strings.Contains(string(notice.Payload), string(record.IntakeGaveUpNotice)); refused != gaveUp {
+		if gaveUp := strings.Contains(string(notice.Payload), "intake-gave-up"); refused != gaveUp {
 			t.Fatalf("the release before's decode of %s refuses it: %t; the control wants it to refuse the intake-gave-up notice alone", notice.Payload, refused)
 		}
 	}
@@ -407,8 +421,8 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			return err
 		}
 		gave, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, failure.LastError, later)
-		if err != nil || !ok || gave.NoticeID == 0 {
-			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want it given up and counted in a notice", gave, ok, err)
+		if err != nil || !ok {
+			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want it given up", gave, ok, err)
 		}
 		return nil
 	}); err != nil {

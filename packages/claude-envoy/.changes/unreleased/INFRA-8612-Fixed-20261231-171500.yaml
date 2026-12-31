@@ -1,0 +1,5 @@
+kind: Fixed
+body: On Codex, a topic that an agent followed just as its Envoy server stopped is there again at the next start, also on a busy machine. The server had a fifth of a second for its last saves, and dropped a follow that still waited behind an earlier save. It now has 1.5 seconds, within the 2 seconds that Codex gives it.
+time: 2026-12-31T17:15:00.000000000Z
+custom:
+  Issue: INFRA-8612

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A rollback of Dispatch needs a release that holds the room bus bridge (#16183), as the rollback floor legion-envoy-v65.6.0 does; the first such release is legion-envoy-v64.4.0. This version sends room state, queries and issue changes over the room bus alone, and an older build does not hear them there.
+time: 2026-12-30T16:37:51Z
+custom:
+  Issue: INFRA-7361

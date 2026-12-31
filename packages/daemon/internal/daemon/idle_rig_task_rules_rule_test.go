@@ -549,6 +549,66 @@ func TestTheIdleRigsDispatchFakeShowsAReadAnOpenWhole(t *testing.T) {
 			t.Fatalf("round %d: the open answered %d, want 200, and %d reads were torn, want none; the first: %v", round, code, len(torn), torn[:min(1, len(torn))])
 		}
 	}
+
+	closing := "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close"
+	for round := range 300 {
+		attempt := fmt.Sprintf("b-%d", round)
+		w := newTaskFakeOf(t, board, issue, idleRigTaskGiven{key: task, attempt: attempt, team: "team-1", revision: 4}, idleRigTaskSlot{})
+		read := func() (dispatch.WorkflowSnapshot, string) {
+			answered := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+			var snapshot dispatch.WorkflowSnapshot
+			if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil || answered.Code != http.StatusOK || len(snapshot.Tasks) != 1 {
+				return snapshot, fmt.Sprintf("the workflow read answered %d %s (%v), want 200 and the one task", answered.Code, answered.Body, err)
+			}
+			return snapshot, ""
+		}
+		before, unread := read()
+		if unread != "" {
+			t.Fatalf("round %d: before the release, %s", round, unread)
+		}
+		closeBody, err := json.Marshal(dispatch.TaskReleaseClose{TeamRun: "team-1", Attempt: attempt, ReleaseID: "r-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		openBody, err := json.Marshal(dispatch.TaskReleaseOpen{TeamRun: "team-1", ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		released, codes := make(chan struct{}), [2]int{}
+		go func() {
+			defer close(released)
+			for i, step := range []struct {
+				path string
+				body []byte
+			}{{closing, closeBody}, {open, openBody}} {
+				answered := httptest.NewRecorder()
+				w.serve(answered, httptest.NewRequest(http.MethodPost, step.path, bytes.NewReader(step.body)))
+				codes[i] = answered.Code
+			}
+		}()
+		var torn []string
+		for reading := true; reading; {
+			select {
+			case <-released:
+				reading = false
+			default:
+			}
+			snapshot, unread := read()
+			if unread != "" {
+				torn = append(torn, unread)
+				continue
+			}
+			held, moved := snapshot.Tasks[0], snapshot.Revision-before.Revision
+			if held.ReadinessRevision != 4+moved || (held.ClosedAt != nil) != (moved == 1) {
+				torn = append(torn, fmt.Sprintf("the workflow answer showed the issue at the revision %d, %d past its revision before the close, with the task at the readiness revision %d and closed %t; "+
+					"want the readiness revision %d and the task closed only between the close and the open: each release appends one task change and moves the readiness revision once, "+
+					"and Dispatch reads the issue's revision and its tasks in one transaction", snapshot.Revision, moved, held.ReadinessRevision, held.ClosedAt != nil, 4+moved))
+			}
+		}
+		if codes != [2]int{http.StatusOK, http.StatusOK} || len(torn) != 0 {
+			t.Fatalf("round %d: the close and the open answered %v, want 200 each, and %d workflow answers were torn, want none; the first: %v", round, codes, len(torn), torn[:min(1, len(torn))])
+		}
+	}
 }
 
 func TestTheIdleRigsDispatchFakeShowsAnEarlierAttemptWithTheTeamRunThatTookIt(t *testing.T) {
@@ -836,18 +896,20 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 		t.Helper()
 		answered := httptest.NewRecorder()
 		w.serve(answered, httptest.NewRequest(http.MethodGet, path, nil))
-		var page []json.RawMessage
-		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil {
-			t.Fatalf("GET %s answered %d %s, want 200 and a list of events", path, answered.Code, answered.Body.String())
+		var page struct {
+			Items []json.RawMessage `json:"items"`
 		}
-		return page
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil || page.Items == nil {
+			t.Fatalf("GET %s answered %d %s, want 200 and a page of events", path, answered.Code, answered.Body.String())
+		}
+		return page.Items
 	}
 	numbered := map[int64]string{}
 	for _, issue := range []string{"T-1", "T-2"} {
 		board.show(issue, "in_progress")
 		board.sequence(issue, "a", 2)
 		w.held[issue] = []idleRigTaskGiven{{key: "implementer", attempt: "a-1", team: "team-1", revision: 2}}
-		first, again := read("/api/v1/issues/"+issue+"/events?after=0"), read("/api/v1/issues/"+issue+"/events?after=0")
+		first, again := read("/api/v2/issues/"+issue+"/events?after=0"), read("/api/v2/issues/"+issue+"/events?after=0")
 		if len(first) != 2 || len(again) != 2 {
 			t.Fatalf("the pages of %s hold %d and %d events, want its 2 filled events in each", issue, len(first), len(again))
 		}
@@ -867,13 +929,13 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			if string(again[i]) != string(raw) {
 				t.Errorf("a second read gave %s as %s, want the event the first read gave, %s", name, again[i], raw)
 			}
-			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, filled.ID)); len(byID) != 1 || string(byID[0]) != string(raw) {
+			if byID := read(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", issue, filled.ID)); len(byID) != 1 || string(byID[0]) != string(raw) {
 				t.Errorf("a read of %s by its id %d answered %s, want the event the page gave, %s", name, filled.ID, byID, raw)
 			}
 			if reads := board.idReadsOf(filled.ID); len(reads) != 1 || reads[0].Issue != issue {
 				t.Errorf("the board recorded the reads %+v of %s by its id %d, want the one read of %s", reads, name, filled.ID, issue)
 			}
-			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d&after=%d", issue, filled.ID, len(first))); len(byID) != 1 || string(byID[0]) != string(raw) {
+			if byID := read(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d&after=%d", issue, filled.ID, len(first))); len(byID) != 1 || string(byID[0]) != string(raw) {
 				t.Errorf("a read of %s by its id %d with a position past it answered %s, want the event by its id, %s: Dispatch reads ids before a position", name, filled.ID, byID, raw)
 			}
 			if reads := board.idReadsOf(filled.ID); len(reads) != 2 {
@@ -881,12 +943,12 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			}
 		}
 	}
-	if log := read("/api/v1/events/log?after=0"); len(log) != 0 {
+	if log := read("/api/v2/events?after=0"); len(log) != 0 {
 		t.Errorf("the board's global log holds %s, want none of the filled events, which no test stored", log)
 	}
 	for _, after := range []string{"2147483648", "9223372036854775807"} {
 		answered := httptest.NewRecorder()
-		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v1/issues/T-1/events?after="+after+"&limit=1", nil))
+		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v2/issues/T-1/events?after="+after+"&limit=1", nil))
 		if answered.Code != http.StatusBadRequest {
 			t.Errorf("a page of T-1 after %s answered %d %s, want 400: Dispatch refuses a position past its integer column", after, answered.Code, answered.Body.String())
 		}
@@ -908,12 +970,14 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 	page := func(issue string) []event {
 		t.Helper()
 		answered := httptest.NewRecorder()
-		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/events?after=0", nil))
-		var events []event
-		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &events) != nil {
-			t.Fatalf("a page of %s answered %d %s, want 200 and a list of events", issue, answered.Code, answered.Body.String())
+		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+issue+"/events?after=0", nil))
+		var events struct {
+			Items []event `json:"items"`
 		}
-		return events
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &events) != nil {
+			t.Fatalf("a page of %s answered %d %s, want 200 and a page of events", issue, answered.Code, answered.Body.String())
+		}
+		return events.Items
 	}
 	for _, tc := range []struct {
 		issue string
@@ -932,7 +996,7 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 			t.Fatalf("the page of %s before the write holds %+v, want its 2 filled events", tc.issue, before)
 		}
 		wrote := httptest.NewRecorder()
-		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
+		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
 		if wrote.Code != http.StatusOK {
 			t.Fatalf("the comment on %s answered %d %s, want 200", tc.issue, wrote.Code, wrote.Body.String())
 		}
@@ -970,11 +1034,14 @@ type taskFakeChange struct {
 
 func taskFakeChanges(t *testing.T, w *idleRigTaskWork, issue string) ([]json.RawMessage, []taskFakeChange) {
 	t.Helper()
-	answered := callTaskFake(t, w, http.MethodGet, "/api/v1/issues/"+issue+"/events?after=0", nil)
-	var raw []json.RawMessage
-	if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &raw) != nil {
-		t.Fatalf("the page of %s answered %d %s, want 200 and a list of events", issue, answered.Code, answered.Body)
+	answered := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/events?after=0", nil)
+	var page struct {
+		Items []json.RawMessage `json:"items"`
 	}
+	if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil {
+		t.Fatalf("the page of %s answered %d %s, want 200 and a page of events", issue, answered.Code, answered.Body)
+	}
+	raw := page.Items
 	events := make([]taskFakeChange, len(raw))
 	for i := range raw {
 		if err := json.Unmarshal(raw[i], &events[i]); err != nil {
@@ -1186,6 +1253,56 @@ func TestTheIdleRigsDispatchFakeRecordsWhatDispatchRecords(t *testing.T) {
 			if retirement, retired := retire(t, w, ""); !retired || retirement.Receipt != nil {
 				t.Errorf("control: an ordinary retirement of launch 1 beside %s answered %+v and retired it %t, want launch 1 retired", tc.name, retirement, retired)
 			}
+		}
+	})
+
+	t.Run("a release of a task the workflow does not hold is refused as missing and appends no task change", func(t *testing.T) {
+		t.Parallel()
+		_, w := fake(t, held)
+		published := 0
+		w.publish = func(string, []byte) { published++ }
+		const absent = "reviewer"
+		for _, tc := range []struct {
+			name, operation string
+			body            any
+			status          int
+			code, message   string
+		}{
+			{"a close that names no team run and no attempt", "close", dispatch.TaskReleaseClose{},
+				http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no task or attempt with that identity"},
+			{"a close that names a team run and an attempt", "close", dispatch.TaskReleaseClose{TeamRun: team, Attempt: "a-1", ReleaseID: "r-1"},
+				http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no task or attempt with that identity"},
+			{"an open that names no team run", "open", dispatch.TaskReleaseOpen{ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}},
+				http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no task or attempt with that identity"},
+			{"an open that names a team run", "open", dispatch.TaskReleaseOpen{TeamRun: team, ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}},
+				http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no task or attempt with that identity"},
+			{"a close that names a release and no team run, whose input Dispatch refuses before it looks up the task", "close", dispatch.TaskReleaseClose{ReleaseID: "r-1"},
+				http.StatusBadRequest, "RUN_REPORT_INPUT", "release_id requires a held task attempt"},
+		} {
+			answered := callTaskFake(t, w, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+absent+"/release/"+tc.operation, tc.body)
+			var refusal struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(answered.Body.Bytes(), &refusal); err != nil || answered.Code != tc.status || refusal.Code != tc.code || refusal.Error != tc.message {
+				t.Errorf("%s of the %s task, which the workflow does not hold, answered %d %s (%v), want %d %s %q, as Dispatch answers it",
+					tc.name, absent, answered.Code, answered.Body, err, tc.status, tc.code, tc.message)
+			}
+		}
+		w.mu.Lock()
+		_, slotted := w.slots[issue+"/"+absent]
+		w.mu.Unlock()
+		if slotted || published != 0 {
+			t.Errorf("the refused releases left a release of the %s task %t and published %d task changes, want no release and none published", absent, slotted, published)
+		}
+		if got := callTaskFake(t, w, http.MethodPost, releasePath("close"), dispatch.TaskReleaseClose{TeamRun: team, Attempt: "a-1", ReleaseID: "r-1"}); got.Code != http.StatusOK {
+			t.Fatalf("control: the close of the %s task, which the workflow holds, answered %d %s, want 200", task, got.Code, got.Body)
+		}
+		raw, events := taskFakeChanges(t, w, issue)
+		if len(events) != 2 || events[0].Type == report.TaskChangedEvent || events[1].Seq != 2 || events[1].Type != report.TaskChangedEvent ||
+			string(events[1].Payload) != `{"task":"implementer"}` {
+			t.Errorf("the page of %s after the refused releases and the close of the %s task holds %s, want the filled event at 1 and the close's task change at 2: "+
+				"Dispatch appends no task change for a refused release", issue, task, raw)
 		}
 	})
 }

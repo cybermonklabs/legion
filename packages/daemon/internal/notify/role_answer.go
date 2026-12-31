@@ -5,71 +5,87 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// RoleAnswer is the role service's answer to a send, in the words of its contract. RetryAfter is the time that an
-// unavailable service asks its caller to wait.
-type RoleAnswer struct {
-	Outcome     string
-	Reason      string
-	Holder      string
-	HolderState string
-	Epoch       uint64
-	RetryAfter  time.Duration
-}
+const callerFix = "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states. If the row is right, the releases of the daemon and of the role service do not fit"
 
-// Published is the outcome of a send that the role service answered with a: what a sender does with each answer
-// is what it does with the listener's answer of the same meaning.
-func (a RoleAnswer) Published(topic string) (Published, error) {
-	switch a.Outcome {
-	case "delivered":
-		return Published{Holder: a.Holder, Epoch: a.Epoch}, nil
-	case "stored":
-		return Published{Kept: true}, nil
-	case "ended":
-		return Published{}, a.failed(topic, &EndedError{Reason: a.Reason})
-	case "refused":
-		return Published{}, refusedPublish{a.failed(topic, a.refusal(strings.TrimPrefix(topic, RoleTopicPrefix)))}
+func roleOf(topic string) string { return strings.TrimPrefix(topic, RoleTopicPrefix) }
+
+func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
+	failed := func(err error) error {
+		return fmt.Errorf("publish notice to %s: %s answered %s (%s): %w", topic, RoleService, a.Outcome, a.Reason, err)
 	}
-	return Published{}, &UndecidedError{Role: strings.TrimPrefix(topic, RoleTopicPrefix), Answer: a.Outcome, After: a.RetryAfter,
-		Err: a.failed(topic, errors.New("no session is known to have the message"))}
+	var published Published
+	if a.Holder != nil {
+		published.Epoch = a.Holder.HolderEpoch
+	}
+	switch a.Outcome {
+	case native.RoleSendOutcomeDelivered:
+		if a.Holder != nil {
+			published.Holder = a.Holder.Session
+		}
+		return published, nil
+	case native.RoleSendOutcomeStored:
+		published.Kept = true
+		return published, nil
+	case native.RoleSendOutcomeEnded:
+		return published, failed(&EndedError{Reason: a.Reason})
+	case native.RoleSendOutcomeRefused:
+		return published, refusedPublish{failed(refusal(roleOf(topic), a))}
+	}
+	return published, &UndecidedError{Role: roleOf(topic), Answer: string(a.Outcome), AfterMS: a.RetryAfterMS,
+		Err: failed(errors.New("no session is known to have the message"))}
 }
 
-func (a RoleAnswer) failed(topic string, err error) error {
-	return fmt.Errorf("publish notice to %s: %s answered %s (%s): %w", topic, RoleService, a.Outcome, a.Reason, err)
-}
-
-func (a RoleAnswer) refusal(role string) error {
+func refusal(role string, a native.RoleSendAnswer) error {
 	switch a.Reason {
-	case "unclaimed":
+	case native.RoleSendRefusalUnclaimed:
 		return ErrNoHolder
-	case "holder_lapsed":
-		if a.HolderState == StateUnresponsive {
+	case native.RoleSendRefusalHolderLapsed:
+		if a.Holder != nil && a.Holder.HolderState == string(native.HolderUnresponsive) {
 			return ErrHolderUnresponsive
 		}
 		return ErrNoHolder
-	case "forbidden_mode":
-		return ErrRefusedByHolder{Holder: a.Holder}
-	case "too_large":
+	case native.RoleSendRefusalForbiddenMode:
+		holder := ""
+		if a.Holder != nil {
+			holder = a.Holder.Session
+		}
+		return ErrRefusedByHolder{Holder: holder}
+	case native.RoleSendRefusalTooLarge:
 		return ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: a.Reason}
-	case FaultCaller:
-		return &SetupError{Fault: FaultCaller, Role: role, Fix: "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states. If the row is right, the releases of the daemon and of the role service do not fit"}
-	case FaultProject:
+	case native.RoleSendRefusalForbiddenCaller:
+		return &SetupError{Fault: FaultCaller, Role: role, Fix: callerFix}
+	case native.RoleSendRefusalTopicNotInProject:
 		return &SetupError{Fault: FaultProject, Role: role, Fix: "a listener refused the project of the role, which is this daemon's own, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, and leave the daemon's row there as it is"}
 	}
 	return errors.New("the message waits, and goes out again as a new one")
 }
 
-// RoleServiceError is the outcome of a send that the role service answered with an error in place of an answer.
-func RoleServiceError(topic string, code int, text string) error {
+func unreadableRequest(role string) error {
+	return &SetupError{Fault: FaultRequest, Role: role, Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send refused` or `role send` of this message, whose reason is `listener_refused` where a listener refused it and `invalid_request` where the service did"}
+}
+
+func sendError(topic string, code int, text string) error {
 	err := fmt.Errorf("publish notice to %s: %s answered with the error %d: %s", topic, RoleService, code, text)
 	switch code {
 	case http.StatusBadRequest:
-		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest, Role: strings.TrimPrefix(topic, RoleTopicPrefix),
-			Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send refused` or `role send` of this message, whose reason is `listener_refused` where a listener refused it and `invalid_request` where the service did"})}
+		return refusedPublish{fmt.Errorf("%w: %w", err, unreadableRequest(roleOf(topic)))}
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}
-	return &UndecidedError{Role: strings.TrimPrefix(topic, RoleTopicPrefix), Answer: fmt.Sprintf("error_%d", code), Err: err}
+	return &UndecidedError{Role: roleOf(topic), Answer: errorAnswer(code), Err: err}
+}
+
+func errorAnswer(code int) string { return fmt.Sprintf("error_%d", code) }
+
+func notSent(topic string, status int, err error) error {
+	return refusedPublish{fmt.Errorf("publish notice to %s: the daemon cannot send it to %s: %w", topic, RoleService,
+		ErrMessageRefused{Status: status, Message: err.Error()})}
+}
+
+func unsettled(topic, answer string, err error) error {
+	return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: fmt.Errorf("publish notice to %s: %s: %w", topic, RoleService, err)}
 }

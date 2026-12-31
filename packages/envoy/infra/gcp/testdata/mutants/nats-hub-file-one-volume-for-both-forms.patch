@@ -1,0 +1,23 @@
+# nats-hub-file-one-volume-for-both-forms: both forms of the file have the chart's volume name, so the preview of the first change after the hub's creation is refused.
+# package: ./infra/gcp/
+# must fail: TestTheHubsFileIsTheOneThatTheChartMounts/with_accounts
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -83,7 +83,7 @@
+ 	return pulumi.Array{
+ 		pulumi.Map{"op": pulumi.String("test"), "path": pulumi.String(volume + "/name"), "value": pulumi.String("config")},
+ 		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(volume), "value": pulumi.Map{
+-			"name": pulumi.String(hubfile.OwnVolume),
++			"name": pulumi.String("config"),
+ 			"projected": pulumi.Map{"sources": pulumi.Array{
+ 				pulumi.Map{"configMap": pulumi.Map{
+ 					"name":  pulumi.String(s.fileConfigMap),
+@@ -102,7 +102,7 @@
+ 	const name = "/volumeMounts/0/name"
+ 	return pulumi.Array{
+ 		pulumi.Map{"op": pulumi.String("test"), "path": pulumi.String(name), "value": pulumi.String("config")},
+-		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String(hubfile.OwnVolume)},
++		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String("config")},
+ 	}
+ }
+ 

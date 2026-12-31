@@ -65,7 +65,7 @@ export function goOnPastStuckGuard(event: FocusEvent<HTMLElement>) {
   if (next instanceof HTMLElement && next.matches(FOCUS_GUARD)) next.focus();
 }
 
-function openPanels() {
+export function openPanels() {
   return [...document.querySelectorAll(PANEL)].filter(
     (panel) => panel.closest("[data-closed]") === null
   );

@@ -274,25 +274,8 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	address, listening := pprofListeningAddress(process.Output.String())
-	if !listening {
-		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("read goroutine stacks: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
-		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
-	}
-	stacks := string(body)
-	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
+	running := process.goroutines(t)
+	return len(holding(running, "/mergewindow.Run(")) != 0, len(holding(running, "/delivery.(*WindowReconcile).Run(")) != 0
 }
 
 func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess, *windowOffGitHub, *store.Store) {

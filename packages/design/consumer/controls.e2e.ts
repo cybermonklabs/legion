@@ -5,6 +5,7 @@ import {
   choiceLabel,
   controlTarget,
   expectedRoles,
+  forceColours,
   measureOwnLookTargets,
   measureTargets,
   openControls as open,
@@ -272,6 +273,31 @@ test.describe("with a touch screen", () => {
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     await measureTargets(page);
+  });
+
+  test("a checkbox with a hidden label and a press square takes a tap on 44 px, and no room beyond its box", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+    const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
+    expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    const inset = await box.evaluate((face) => {
+      const cell = face.closest("td");
+      if (cell === null) throw new Error("the box stands in no cell");
+      const own = face.getBoundingClientRect();
+      return (
+        own.left -
+        cell.getBoundingClientRect().left -
+        parseFloat(getComputedStyle(cell).paddingLeft)
+      );
+    });
+    expect(inset, "the room beside the box in its cell").toBe(0);
+    await box.tap({ position: { x: 28, y: 28 } });
+    await expect(box).toBeChecked();
+    await box.tap({ position: { x: -14, y: -14 } });
+    await expect(box).not.toBeChecked();
+    await expect(other).not.toBeChecked();
   });
 
   for (const width of [1280, 390]) {
@@ -1030,12 +1056,6 @@ for (const scheme of SCHEMES) {
   });
 }
 
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
-}
-
 test("focus stays visible under forced colours", async ({ page }) => {
   await open(page, 1440);
   await forceColours(page);
@@ -1113,6 +1133,31 @@ for (const [width, face] of [
   });
 }
 
+test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const place = page.locator('[data-case="wrapped-small"]');
+  for (const font of [16, 32]) {
+    await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    const past = await place.evaluate((line) => {
+      const button = line.querySelector("button");
+      if (button === null) throw new Error("the small button is not drawn");
+      const drawn = document.createRange();
+      drawn.selectNodeContents(button);
+      const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());
+      if (frame === undefined || box === undefined || words === undefined)
+        throw new Error("no box");
+      const sides = [box.right - frame.right, words.right - box.right, box.left - words.left];
+      return { lines: Math.round(words.height), px: Math.max(0, Math.round(Math.max(...sides))) };
+    });
+    expect(past.lines, `the words stand on one line in a font of ${font} px`).toBeGreaterThan(
+      font * 3
+    );
+    expect(past.px, `px past its place in a font of ${font} px`).toBe(0);
+  }
+});
+
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);
   const wide = await rowItems(page, ROWS);
@@ -1134,4 +1179,21 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
     }
   }
   expect(outside).toEqual([]);
+});
+
+test("the Colour roles page draws each role in the value the package expects, light and dark", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
+          swatch.getAttribute("data-role"),
+          getComputedStyle(swatch).backgroundColor,
+        ])
+      )
+    );
+    expect(drawn, `the roles in ${scheme}`).toEqual(await expectedRoles(page, scheme));
+  }
 });

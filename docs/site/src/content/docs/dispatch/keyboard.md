@@ -194,6 +194,24 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Priority and status lists
+
+The open list of a priority control, on any page, and of the status on the default issue page. The
+list opens with the current value marked. Nothing is saved before you pick a row.
+
+| Keys | Action |
+| --- | --- |
+| `↓` / `↑` | Next / previous row |
+| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
+| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `Enter` | Pick the marked row |
+| Any other character | Search the rows |
+| `Escape` or `Tab` | Close the list and keep the value |
+
+On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
+with a search for that letter. A digit on a closed priority control opens the list with that row
+marked, and `Enter` picks it.
+
 ## Conversation tree
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
@@ -292,9 +310,10 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
 | `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
 | `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
-| `@` at the start of a word | List agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `@` at the start of a word | Pick an agent, a role, a person or a Date. Choose a calendar day and an optional time to insert a date. |
 | `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
 | `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `Alt+Down` inside a saved date in an editable document | Reopen the date picker. Hover over the date to open it with the pointer. |
 | `Enter` in a list item's line, with the cursor in or after its words | End the line at the cursor and start a new item below it, holding the rest of the line, with the line's indent and quote marks, and the line's outer markers written as spaces of their width. The new item repeats the line's last marker: a number counts on by one, padded with zeros to at least its old number of digits (`007.` gives `008.`, `9.` gives `10.`), and a task gets an empty box. With the cursor in the indent or the marker, with a selection, where the number would pass nine digits, or where the new item would pass the box's length limit, `Enter` starts a plain new line. |
 | `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |

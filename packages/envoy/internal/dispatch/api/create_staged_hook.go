@@ -11,7 +11,7 @@ import (
 )
 
 type createStagedInput struct {
-	On             *bool `json:"on" required:"true"`
+	On             *bool `json:"on" nullable:"false" required:"true"`
 	ImageLinksOnly bool  `json:"image_links_only"`
 }
 

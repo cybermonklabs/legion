@@ -2,7 +2,7 @@
 
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 40,
+        "seconds": 87,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
@@ -61,6 +61,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/prefix-links.e2e.ts",
+            "e2e/priority-status-keys.e2e.ts",
         ],
     },
     {
@@ -493,6 +494,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/document-opening.e2e.ts",
             "e2e/document-picture.e2e.ts",
             "e2e/document-return.e2e.ts",
             "e2e/document-way-back.e2e.ts",
@@ -580,6 +582,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-approval-message.e2e.ts",
             "e2e/inbox-drawer-bar.e2e.ts",
             "e2e/inbox-reading-pane.e2e.ts",
+            "e2e/inbox-second-press.e2e.ts",
         ],
     },
     {
@@ -748,6 +751,7 @@ BROWSER_STUB_GROUPS = [
             "e2e/inbox-approval-layout.stub.e2e.ts",
             "e2e/inbox-drawer.stub.e2e.ts",
             "e2e/layout.stub.e2e.ts",
+            "e2e/project-access.stub.e2e.ts",
             "e2e/text-typed-blocks.stub.e2e.ts",
             "e2e/threads-order.stub.e2e.ts",
             "e2e/unknown-directive.stub.e2e.ts",
@@ -1050,6 +1054,17 @@ BROWSER_SPLIT_SPECS = {
             2188,
             2189,
             2190,
+        ],
+    },
+    "e2e/rebuild-once.e2e.ts": {
+        "seconds": 150,
+        "size": "small",
+        "shards": [
+            2209,
+            2210,
+            2211,
+            2212,
+            2213,
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {

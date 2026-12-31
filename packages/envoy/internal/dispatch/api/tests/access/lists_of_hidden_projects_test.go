@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,24 +45,35 @@ func seedArchitectureSource(t *testing.T, database *store.Store, project string)
 
 const hiddenAgent = `{"kind":"session","id":"` + apitest.SightHiddenSession + `","project":"` + apitest.SightHidden + `","origin":{"session_title":"At work in HIDDEN"}}`
 
-func plantFinding(t *testing.T, database *store.Store, person, project, issue, words string) {
+func plantReasoning(t *testing.T, database *store.Store, person, project, issue, of string) {
 	t.Helper()
-	apitest.SeedExec(t, database, "a finding of "+project+" under "+issue, `
-		with named as (select gen_random_uuid()::text as lens),
+	apitest.SeedExec(t, database, "a lens, its finding, a lens on that finding and a risk of "+project+" under "+issue, `
+		with named as (select gen_random_uuid()::text as lens, gen_random_uuid()::text as chained, gen_random_uuid()::text as risk),
 		nodes as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			select held.kind, held.id, held.supertag, 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0, $2
-			from named, lateral (values ('lens', lens, 'lens'), ('block', 'lens/' || lens || '#f1', 'finding')) held (kind, id, supertag)
+			select held.kind, held.id, held.supertag, 'project', 'live', held.attributes, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0, $2
+			from named, lateral (values
+				('lens', lens, 'lens', jsonb_build_object('verdict', 'A verdict on ' || $4::text)),
+				('block', 'lens/' || lens || '#f1', 'finding', '{}'),
+				('lens', chained, 'lens', jsonb_build_object('verdict', 'A chained verdict on ' || $4::text)),
+				('risk', risk, 'risk', jsonb_build_object('heading', 'A risk heading on ' || $4::text, 'early_warning', '', 'prevention', ''))
+			) held (kind, id, supertag, attributes)
 		)
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0
 		from named, lateral (values
 			('lens', lens, 'has_kind', 'lens_kind', 'trade-off'),
 			('lens', lens, 'part_of', 'issue', $3::text),
+			('lens', lens, 'authored_by', 'person', $1::text),
 			('block', 'lens/' || lens || '#f1', 'part_of', 'lens', lens),
-			('block', 'lens/' || lens || '#f1', 'text', 'value', $4::text),
-			('block', 'lens/' || lens || '#f1', 'authored_by', 'person', $1::text)) held (from_kind, from_id, kind, to_kind, to_id)`,
-		person, project, issue, words)
+			('block', 'lens/' || lens || '#f1', 'text', 'value', 'A finding on ' || $4::text),
+			('block', 'lens/' || lens || '#f1', 'authored_by', 'person', $1::text),
+			('lens', chained, 'has_kind', 'lens_kind', 'trade-off'),
+			('lens', chained, 'part_of', 'block', 'lens/' || lens || '#f1'),
+			('lens', chained, 'authored_by', 'person', $1::text),
+			('risk', risk, 'part_of', 'issue', $3::text),
+			('risk', risk, 'authored_by', 'person', $1::text)) held (from_kind, from_id, kind, to_kind, to_id)`,
+		person, project, issue, of)
 }
 
 func plantQuestion(t *testing.T, database *store.Store, person, project, words string) {
@@ -77,6 +89,27 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 		graphstore.KindInteraction, id, graphstore.TupleAuthoredBy, graphstore.KindPerson, person)
 }
 
+type listReader struct {
+	name string
+	// session is false for a person at the sign-in and for a personal token.
+	session bool
+	get     func(t *testing.T, target string) *httptest.ResponseRecorder
+	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
+}
+
+func agentReading(t *testing.T, rig *testserver.BrokerTokenRig, name, person string, projects ...string) listReader {
+	t.Helper()
+	agent := testserver.NewPersonsAgent(t, rig, person, projects...)
+	send := func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(agent.Broker.Presenting(t, method, target, agent.Token, body))
+	}
+	return listReader{name: name, session: true, send: send, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return send(t, http.MethodGet, target, nil)
+	}}
+}
+
 func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
@@ -90,71 +123,200 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 				map[string]any{"standard": "An unplaced rule on " + of.Key, "reference": of.Key + "'s notes"}), http.StatusCreated)
 			apitest.SeedExec(t, rig.Database, "take the project off its node", `update graph_nodes set project_key = null
 				where kind = $1 and attributes->>'standard' = 'An unplaced rule on ' || $2`, graphstore.KindConstraint, of.Key)
-			plantFinding(t, rig.Database, apitest.BrokerTestPerson, apitest.SightSeen, of.Issue, "A finding on "+of.Key)
+			plantReasoning(t, rig.Database, apitest.BrokerTestPerson, apitest.SightSeen, of.Issue, of.Key)
 			plantQuestion(t, rig.Database, apitest.BrokerTestPerson, of.Key, "What is "+of.Key+" for?")
-			plantWord(t, rig.Database, apitest.SightControl, "word-in-"+of.Key, "", "", of.Document)
 		}
+		apitest.SeedExec(t, rig.Database, "the reader's own node", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('person', $1::text, 'person', 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0) on conflict do nothing`, apitest.SightControl)
+		apitest.SeedExec(t, rig.Database, "a remark of each project reaches a session of the reader", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
+			union all select 'comment', id::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
+				from comments where body = any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.", "A remark on HIDDEN."})
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-			"/api/v1/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
+			"/api/v2/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
 	})
-	agents := map[string]testserver.TourCaller{
-		apitest.SightControl:  testserver.NewReportReadWorker(t, rig, apitest.SightHidden, apitest.SightControl),
-		apitest.SightOutsider: testserver.NewReportReadWorker(t, rig, apitest.SightSeen, apitest.SightOutsider),
+	atSignIn := func(login string) listReader {
+		return listReader{name: login + " at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
+		}}
 	}
+	members := []listReader{atSignIn(apitest.SightControl),
+		agentReading(t, rig, "the project's agent", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
+	others := []listReader{atSignIn(apitest.SightOutsider),
+		agentReading(t, rig, "an outsider's agent", apitest.SightOutsider),
+		agentReading(t, rig, "a member's agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
 	written := func(of string) []string {
-		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A finding on " + of, "What is " + of + " for?"}
+		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
+			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
-	words := "/words?reader=" + url.QueryEscape(apitest.SightControl)
 	rows := []struct {
 		target       string
-		agent        bool
 		seen, hidden []string
 	}{
-		{"/api/v1/settings/project-default-assignees", false, []string{apitest.SightSeen}, []string{apitest.SightHidden}},
-		{"/api/v1/settings/architecture-sources", false, []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
-		{"/api/v1/settings/new-issue", false, []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
-		{"/api/v2/settings/new-issue", false, []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
-		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v1" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
-		{"/api/v2" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
-		{"/api/v1/people", false, []string{apitest.SightControl}, nil},
-		{"/api/v1/users", false, []string{apitest.SightControl}, nil},
-		{"/api/v2/users", false, []string{apitest.SightControl}, nil},
+		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
+		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
+		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
+		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
+		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
+		{"/api/v1/people", []string{apitest.SightControl}, nil},
+		{"/api/v1/users", []string{apitest.SightControl}, nil},
+		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
-	require := func(when, login string, target string, agent bool, want, without []string) {
+	require := func(when string, reader listReader, target string, want, without []string) {
 		t.Helper()
-		var response *httptest.ResponseRecorder
-		if agent {
-			response = rig.Serve(agents[login].Broker.Presenting(t, http.MethodGet, target, agents[login].Token, nil))
-		} else {
-			response = apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
-		}
+		response := reader.get(t, target)
 		answer := fmt.Sprintf("%v\n%s", response.Header(), response.Body.String())
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s, %s as %s: %d %s", when, target, login, response.Code, answer)
+			t.Errorf("%s, %s as %s: %d %s", when, target, reader.name, response.Code, answer)
+			return
 		}
 		for _, text := range want {
 			if !strings.Contains(answer, text) {
-				t.Errorf("%s, %s as %s lacks %q: %s", when, target, login, text, answer)
+				t.Errorf("%s, %s as %s lacks %q: %s", when, target, reader.name, text, answer)
 			}
 		}
 		for _, text := range without {
 			if strings.Contains(strings.ToUpper(answer), strings.ToUpper(text)) {
-				t.Errorf("%s, %s as %s names %q: %s", when, target, login, text, answer)
+				t.Errorf("%s, %s as %s names %q: %s", when, target, reader.name, text, answer)
 			}
 		}
 	}
+	for _, version := range []string{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", "/api/v2/nodes?person=" + apitest.BrokerTestPerson} {
+		for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, version, nil, login)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.Serve(request)
+			answer := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(answer, `"title_tree"`) || !strings.Contains(answer, "A remark on SEEN.") || strings.Contains(answer, apitest.SightHidden) != sees {
+				t.Errorf("%s with trees as %s: %d %s, want 200 with the trees of SEEN's titles, and HIDDEN's: %t", version, login, response.Code, answer, sees)
+			}
+		}
+	}
+	for _, reader := range others {
+		of := func(project string) string {
+			response := reader.get(t, "/api/v2/nodes?project="+project+"&person="+apitest.BrokerTestPerson)
+			return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), project, "THE-KEY")
+		}
+		if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
+			t.Errorf("the nodes of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", reader.name, hidden, missing)
+		}
+	}
 	for _, row := range rows {
-		every := slices.Concat(row.seen, row.hidden)
-		require("while HIDDEN is private", apitest.SightControl, row.target, row.agent, every, nil)
-		require("while HIDDEN is private", apitest.SightOutsider, row.target, row.agent, row.seen, append([]string{apitest.SightHidden}, row.hidden...))
+		for _, reader := range members {
+			require("while HIDDEN is private", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
+		}
+		for _, reader := range others {
+			require("while HIDDEN is private", reader, row.target, row.seen, append([]string{apitest.SightHidden}, row.hidden...))
+		}
 	}
 	f.HiddenNoLonger(t)
 	for _, row := range rows {
-		require("while every project is public", apitest.SightOutsider, row.target, row.agent, slices.Concat(row.seen, row.hidden), nil)
+		for _, reader := range others {
+			require("while every project is public", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
+		}
+	}
+}
+
+func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
+	t.Parallel()
+	const person = apitest.BrokerTestPerson
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	f := testserver.SightFixtureOn(t, rig, nil)
+	personal := func(name string, projects ...string) string {
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, person)
+		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
+		return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+	}
+	unlisted, listed := personal("lists-nothing"), personal("lists-seen", apitest.SightSeen)
+	session, otherSession := agentReading(t, rig, "the session that asked", person, apitest.SightSeen), agentReading(t, rig, "another session", person, apitest.SightSeen)
+	unlistedSession := agentReading(t, rig, "a session whose token lists nothing", person)
+	ask := func(what string, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		apitest.RequireTaken(t, what, response, http.StatusCreated)
+		return apitest.DecodeBody[apitest.AskedRun](t, response).ID
+	}
+	question := func(words, project string) map[string]any { return map[string]any{"words": words, "project": project} }
+	const asks = "/api/v2/going-requests"
+	bySignIn := ask("ask at the sign-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, asks, question("Asked at the sign-in?", ""), person))
+	byToken := ask("ask with a personal token", apitest.AgentRequest(t, rig.Handler, http.MethodPost, asks, question("Asked with a token?", ""), unlisted))
+	bySession := ask("ask as a session", session.send(t, http.MethodPost, asks, question("Asked by a session?", "")))
+	ofSeen := ask("ask about SEEN with a personal token", apitest.AgentRequest(t, rig.Handler, http.MethodPost, asks, question("Asked about SEEN?", apitest.SightSeen), unlisted))
+	run := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "a run of the command bar outside any project", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('interaction', $1, 'interaction', 'author', 'live', jsonb_build_object('source', $2::text, 'words', 'Asked in a run?'), now(),
+			jsonb_build_object('kind', 'user', 'id', $3::text, 'proven', true), 0)`, run, graphstore.InteractionSourceAgentRun, person)
+	apitest.SeedExec(t, rig.Database, "its author", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('interaction', $1, 'authored_by', 'person', $2, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0)`, run, person)
+	const kept = "A verdict that alice kept to herself"
+	apitest.SeedExec(t, rig.Database, "a lens on an issue that its author alone reads", `
+		with lens as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ('lens', gen_random_uuid()::text, 'lens', 'author', 'live', jsonb_build_object('verdict', $1::text), now(),
+				jsonb_build_object('kind', 'user', 'id', $2::text, 'proven', true), 0, $3) returning id)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'lens', lens.id, tie.kind, tie.to_kind, tie.to_id, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
+		from lens, lateral (values ('has_kind', 'lens_kind', 'trade-off'), ('part_of', 'issue', $4::text), ('authored_by', 'person', $2::text)) tie (kind, to_kind, to_id)`,
+		kept, person, apitest.SightSeen, f.Seen.Issue)
+	withToken := func(name, token string) listReader {
+		return listReader{name: name, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
+		}}
+	}
+	signedIn := listReader{name: "the person at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
+	}}
+	asked := []string{bySignIn, byToken, bySession, ofSeen}
+	named := url.Values{}
+	for _, id := range asked {
+		named.Add("ref", "dispatch://"+graphstore.KindInteraction+"/"+id)
+	}
+	for _, reader := range []struct {
+		listReader
+		lists, opens []string
+	}{
+		{signedIn, []string{bySignIn, run}, []string{bySignIn}},
+		{withToken("a personal token that lists nothing", unlisted), []string{ofSeen}, []string{ofSeen}},
+		{withToken("a personal token for another project", listed), []string{ofSeen}, []string{ofSeen}},
+		{session, nil, []string{bySession}},
+		{otherSession, nil, nil},
+		{unlistedSession, nil, nil},
+	} {
+		for _, target := range []string{"/api/v1/people/" + person + "/nodes?limit=200", "/api/v2/nodes?limit=200&person=" + person} {
+			answer := reader.get(t, target)
+			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "A remark on SEEN.") {
+				t.Errorf("%s as %s: %d %s, want 200 with a public remark", target, reader.name, answer.Code, answer.Body.String())
+			}
+			if reader.session && !strings.Contains(answer.Body.String(), kept) {
+				t.Errorf("%s as %s lacks the lens that its person kept on an issue: %s", target, reader.name, answer.Body.String())
+			}
+			for _, id := range append([]string{run}, asked...) {
+				if holds := strings.Contains(answer.Body.String(), id); holds != slices.Contains(reader.lists, id) {
+					t.Errorf("%s as %s holds the question %s: %t, want %t", target, reader.name, id, holds, !holds)
+				}
+			}
+		}
+		answer := reader.get(t, "/api/v2/reference-targets?"+named.Encode())
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the questions by their addresses as %s: %d %s", reader.name, answer.Code, answer.Body.String())
+		}
+		for at, target := range apitest.DecodeBody[core.PageForTest[displaymodel.ReferenceTarget]](t, answer).Items {
+			if opens := slices.Contains(reader.opens, asked[at]); target.Gone == opens {
+				t.Errorf("the question %s by its address as %s: gone %t, want %t", asked[at], reader.name, target.Gone, !opens)
+			}
+		}
 	}
 }
 
@@ -175,18 +337,19 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 	})
 	seen := []string{"seen-in-a-document", "seen-in-a-question"}
 	every := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project", "without-a-definition"}, seen...)
-	outside := testserver.NewReportReadWorker(t, rig, apitest.SightSeen, apitest.SightOutsider)
+	readers := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
+		agentReading(t, rig, "the reader's own agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
 	require := func(when string, want []string) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			target := version + "/words?reader=" + url.QueryEscape(apitest.SightControl)
-			for _, page := range []struct {
-				query string
-				want  []string
-			}{{"", want}, {"&offset=50", nil}} {
-				response := rig.Serve(outside.Broker.Presenting(t, http.MethodGet, target+page.query, outside.Token, nil))
+		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
+		for _, page := range []struct {
+			query string
+			want  []string
+		}{{"", want}, {"&offset=50", nil}} {
+			for _, reader := range readers {
+				response := reader.get(t, target+page.query)
 				if response.Code != http.StatusOK {
-					t.Fatalf("%s, %s%s: %d %s", when, target, page.query, response.Code, response.Body.String())
+					t.Fatalf("%s, %s%s as %s: %d %s", when, target, page.query, reader.name, response.Code, response.Body.String())
 				}
 				answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
 				var words []string
@@ -195,17 +358,15 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 				}
 				slices.Sort(words)
 				if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
-					t.Errorf("%s, %s%s answers %q of %d, want %q of %d", when, target, page.query, words, answer.Total, page.want, len(want))
+					t.Errorf("%s, %s%s answers %s %q of %d, want %q of %d", when, target, page.query, reader.name, words, answer.Total, page.want, len(want))
 				}
 			}
 		}
 	}
 	require("while HIDDEN is private", seen)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
-			t.Errorf("%s asks for another person's words at %s: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, version, refused.Code, refused.Body.String())
-		}
+	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
+	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
+		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
 	}
 	f.HiddenNoLonger(t)
 	require("while every project is public", every)

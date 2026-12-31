@@ -51,6 +51,7 @@ import {
   type MessageEnd,
   MessageWithdrawn,
   type ModSession,
+  SHOW_TIMEOUT_MS,
 } from "./mod-session"
 import {
   claudeContentBlocks,
@@ -217,11 +218,13 @@ export interface UserTurnMod<Effort> {
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
+    readonly mayWrite?: () => Promise<void>
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
     readonly recordRecovered: (uuid: string) => Promise<void>
   }) => Promise<DeliveredMessage>
   readonly recordedRow: (eventId: string) => Promise<string | undefined>
+  readonly isUnread: (messageId: string) => Promise<boolean>
   readonly waitingEnd: (messageId: string) => Promise<MessageEnd> | undefined
   readonly holdsRow: (sessionId: string, rows: readonly string[]) => Promise<boolean>
   readonly rowOnDisk: (sessionId: string, rows: readonly string[]) => Promise<void>
@@ -857,6 +860,8 @@ function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<Mo
     rowOnDisk: options.rowOnDisk,
     turnRefused: (error): error is ComposerSendRefused => error instanceof ComposerSendRefused,
     recordedRow: (eventId) => session.recordedRow(eventId),
+    isUnread: async (messageId) =>
+      (await session.stopState(SHOW_TIMEOUT_MS)).unread.includes(messageId),
     fork: (question) => session.fork(question),
     pickModel: (value, inPane) => pickClaudeModel(session, inPane, value),
     effort: pickedEffort,

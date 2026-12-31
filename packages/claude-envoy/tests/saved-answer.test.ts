@@ -4,17 +4,25 @@ import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import {
+  MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
+  type ActiveDelivery,
+  type ClaudeRecordDeliveryOptions,
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
 import { personIdentity } from "../src/claude-record-takeover"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
@@ -70,6 +78,7 @@ function claudeRouter(
   records: ClaudeRecordRuntime,
   reply: UserTurnRouterOptions["reply"],
   calls: Partial<Pick<ModSession, "fork" | "runCommand">>,
+  accepting: () => Promise<void> = async () => undefined,
 ) {
   const link = {
     connected: () => false,
@@ -84,11 +93,10 @@ function claudeRouter(
     session: { ...modSession({ link, warn: () => undefined }), connected: () => true, ...calls },
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => ({
-          message_id: messageId,
-          body: f.body,
-          delivery: "steer",
-        }),
+        acceptMessageDelivery: async () => {
+          await accepting()
+          return { message_id: messageId, body: f.body, delivery: "steer" }
+        },
         getMessageThread: async () => ({
           message: { id: messageId, body: f.body, deliveries: [] },
         }),
@@ -109,6 +117,7 @@ function deliveryOn(
   runtime: ClaudeRecordRuntime,
   router: ReturnType<typeof createUserTurnRouter> | ReturnType<typeof createCodexUserTurnRouter>,
   reply: UserTurnRouterOptions["reply"],
+  options: Partial<ClaudeRecordDeliveryOptions> = {},
 ) {
   return createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
@@ -121,6 +130,7 @@ function deliveryOn(
     router: () => router,
     reply,
     stderr: () => undefined,
+    ...options,
   })
 }
 
@@ -133,10 +143,11 @@ function sideQuestionsOn(
   {
     ask,
     reply,
+    ...options
   }: {
-    readonly ask: () => Promise<string>
+    readonly ask: (question: string) => Promise<string>
     readonly reply: UserTurnRouterOptions["reply"]
-  },
+  } & Partial<Pick<ClaudeRecordDeliveryOptions, "dispatch" | "notifier" | "runningTurns">>,
 ) {
   const unused = async () => {
     throw new Error("a side question must only ask")
@@ -154,7 +165,7 @@ function sideQuestionsOn(
           reply,
           warn: () => undefined,
         })
-  return deliveryOn(runtime, router, reply)
+  return deliveryOn(runtime, router, reply, options)
 }
 
 function answersAtDispatch(...stored: DeliveryReplyArgs[]) {
@@ -258,6 +269,249 @@ test.each(HOSTS.flatMap((host) => [false, true].map((late) => ({ host, late })))
   },
 )
 
+test.each(HOSTS)(
+  "on %s, a side question that is still being answered when its session opens again gets that answer, also after a kill before Dispatch stored it",
+  async (host) => {
+    const f = await fixture("what blocks it?", "btw")
+    const [dispatch, others] = [answersAtDispatch(), answersAtDispatch()]
+    const answer = Promise.withResolvers<string>()
+    const asked: string[] = []
+    const cards: string[] = []
+    const runningTurns = new Set<ActiveDelivery>()
+    const questionsOn = (runtime: ClaudeRecordRuntime, turns = runningTurns) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async (question) => {
+          asked.push(question)
+          return question === f.body ? await answer.promise : "the other answer"
+        },
+        reply: ({ id }, result) => (id === messageId ? dispatch : others).reply(id, result),
+        runningTurns: turns,
+        notifier: { notification: async ({ content }) => void cards.push(content) },
+      })
+    const left = runtimeOn(f.records)
+    const atLeft = questionsOn(left)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("the question to be asked", () => asked.length > 0)
+
+    const reopened = runtimeOn(f.records)
+    const inReopened = questionsOn(reopened)
+    const again = inReopened
+      .enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      .catch(() => undefined)
+    const other = personSendFrame({
+      session: sessionId,
+      eventId: "other",
+      messageId: "55555555-5555-4555-8555-555555555555",
+      body: "who is on call?",
+      mode: "btw",
+    })
+    expect(await inReopened.enqueue({ subject, raw: other }, openDelivery)).toBe(true)
+    expect(others.stored).toEqual([{ body: "the other answer" }])
+
+    dispatch.answers(new Error("Dispatch does not answer"))
+    answer.resolve("the migration guard")
+    await until("the answer to be sent once", () => dispatch.sent.length > 0)
+    await Promise.all([left.close(), reopened.close()])
+    await Promise.all([atLeft, again])
+    dispatch.answers()
+
+    const restarted = questionsOn(f.runtime, new Set())
+    await restarted.enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+    expect(asked).toEqual([f.body, "who is on call?"])
+    expect(cards).toEqual([])
+    expect(dispatch.stored).toEqual([{ body: "the migration guard" }])
+  },
+)
+
+for (const host of HOSTS) {
+  async function lateQuestion() {
+    const f = await fixture("what blocks it?", "btw")
+    const cards: string[] = []
+    const notifier: ChannelNotifier = {
+      async notification({ content, inputUuid: uuid = crypto.randomUUID() }) {
+        cards.push(content)
+        const line = { type: "user", sessionId, uuid, message: { role: "user", content } }
+        await appendFile(join(f.configDir, `${sessionId}.jsonl`), `${JSON.stringify(line)}\n`)
+      },
+    }
+    const process = async () => {
+      const opened = await f.runtime.read()
+      return runtimeOn(f.records, { opened, knowsTakes: host === "Codex" })
+    }
+    return { f, cards, notifier, process }
+  }
+
+  test(`on ${host}, a side question whose process ended before its answer shows once, as a card that says it may be a repeat, and is not asked again`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const asked: string[] = []
+    const { reply, stored } = answersAtDispatch()
+    const questionsOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: (question) => {
+          asked.push(question)
+          return new Promise<never>(() => undefined)
+        },
+        reply,
+        notifier,
+      })
+    const killed = await process()
+    void questionsOn(killed)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("the question to be asked", () => asked.length > 0)
+    await killed.close()
+
+    for (const _ of ["the next process", "the one after it"]) {
+      const next = await process()
+      await questionsOn(next).enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      await next.close()
+    }
+    expect(cards).toEqual([expect.stringContaining(f.body)])
+    expect(cards[0]?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+    expect(asked).toEqual([f.body])
+    expect(stored).toEqual([])
+  })
+
+  test(`on ${host}, a side question asked while the session took no messages shows once, as a card, and is not asked`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const { reply, stored } = answersAtDispatch()
+    for (const _ of ["the process", "the next one"]) {
+      const runtime = await process()
+      const questions = sideQuestionsOn(host, f, runtime, { ask, reply, notifier })
+      await questions.enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      await runtime.close()
+    }
+    expect(cards).toEqual([expect.stringContaining(f.body)])
+    expect(cards[0]).not.toContain(MAY_BE_A_REPEAT)
+    expect(stored).toEqual([])
+  })
+
+  test(`on ${host}, a late side question waits until Dispatch can tell whether it has an answer, and an answered one shows no card`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const { reply, stored } = answersAtDispatch()
+    const deliveries = [
+      { attempt: 1, session_id: sessionId, state: "sent", reply_id: "the-stored-answer" },
+    ]
+    let isSilent = true
+    const dispatch = async () =>
+      ({
+        getMessageThread: async () => {
+          if (isSilent) throw new Error("Dispatch does not answer")
+          return { message: { id: messageId, body: f.body, deliveries } }
+        },
+      }) as unknown as DispatchClient
+    const runtime = await process()
+    const questions = sideQuestionsOn(host, f, runtime, { ask, reply, notifier, dispatch })
+    const late = { subject, raw: f.raw, late: true }
+    await expect(questions.enqueue(late, openDelivery)).rejects.toThrow()
+    expect((await runtime.read()).completions).toEqual([])
+
+    isSilent = false
+    expect(await questions.enqueue(late, openDelivery)).toBe(true)
+    expect(cards).toEqual([])
+    expect(stored).toEqual([])
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "answered-side-question",
+    ])
+  })
+}
+
+function withoutCreationTime(raw: string): string {
+  const envelope = JSON.parse(raw)
+  const payload = JSON.parse(envelope.payload)
+  const { created_at: _, ...post } = payload.event.payload
+  payload.event.payload = post
+  return JSON.stringify({ ...envelope, payload: JSON.stringify(payload) })
+}
+
+test.each([
+  ["the queue was full", WITHDRAWABLE_MESSAGE_LIMIT, (raw: string) => raw, "Send again after"],
+  ["its frame was broken", 0, withoutCreationTime, "Invalid Dispatch targeted delivery frame"],
+] as const)(
+  "a message refused because %s is refused once, and does not show, after a kill before that was recorded",
+  async (_, length, framed, refusal) => {
+    const f = await fixture("where is the dashboard?")
+    const raw = framed(f.raw)
+    const dispatch = answersAtDispatch()
+    const full = Array.from({ length }, (_, index) => `queued-${index}`)
+    const cards: string[] = []
+    const deliveryWith = (runtime: ClaudeRecordRuntime, queued: readonly string[]) =>
+      deliveryOn(runtime, claudeRouter(f, runtime, dispatch.reply, {}), dispatch.reply, {
+        unreadPersonMessages: async () => queued,
+        notifier: {
+          async notification({ content }) {
+            cards.push(content)
+            throw new Error("the agent got the message")
+          },
+        },
+      })
+    const killed = runtimeUntilKilled(f, "completion")
+    const cutOff = deliveryWith(killed, full)
+      .enqueue({ subject, raw }, openDelivery)
+      .catch(() => undefined)
+    await until("Dispatch to have the refusal", () => dispatch.stored.length > 0)
+    await killed.close()
+    await cutOff
+
+    const again = await deliveryWith(f.runtime, [])
+      .enqueue({ subject, raw }, openDelivery)
+      .catch((error: unknown) => error)
+    expect({ again, cards }).toEqual({ again: true, cards: [] })
+    expect(dispatch.stored).toEqual([{ error: expect.stringContaining(refusal) }])
+    expect(new Set(dispatch.sent.map(({ key }) => key))).toEqual(new Set([expect.any(String)]))
+  },
+)
+
+test("a command refused because its session closed does not run when that session opens again, although Dispatch's word was lost", async () => {
+  const f = await fixture("/version")
+  const dispatch = answersAtDispatch()
+  let launched = 0
+  let isLost = true
+  const reply: UserTurnRouterOptions["reply"] = async (target, result) => {
+    await dispatch.reply(target, result)
+    if (isLost) throw new Error("the answer was lost on its way")
+  }
+  const runCommand = async () => {
+    launched++
+    return "version 2"
+  }
+  const [asked, accepted] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const accepting = async () => {
+    asked.resolve()
+    await accepted.promise
+  }
+  let isOpen = true
+  const closes: (() => Promise<unknown>)[] = []
+  const left = runtimeOn(f.records)
+  const cutOff = deliveryOn(left, claudeRouter(f, left, reply, { runCommand }, accepting), reply)
+    .enqueue(
+      { subject, raw: f.raw },
+      {
+        isOpen: () => isOpen,
+        started: () => undefined,
+        replyOnClose: (onClose) => {
+          closes.push(onClose)
+        },
+      },
+    )
+    .catch(() => undefined)
+  await asked.promise
+  isOpen = false
+  const closed = closes.at(-1)?.()
+  accepted.resolve()
+  expect(await closed).toBe("nak")
+  await cutOff
+  isLost = false
+
+  const router = claudeRouter(f, f.runtime, reply, { runCommand })
+  await deliveryOn(f.runtime, router, reply).enqueue({ subject, raw: f.raw }, openDelivery)
+  expect({ launched, stored: dispatch.stored }).toEqual({
+    launched: 0,
+    stored: [{ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }],
+  })
+})
+
 test("an answer goes out although the store does not save it", async () => {
   const f = await fixture("what blocks it?", "btw")
   const dispatch = answersAtDispatch()
@@ -355,6 +609,43 @@ test.each([
     await refused
   },
 )
+
+test("the word that an edited command's result is not known goes out under one key also after a kill, and is told to the session where Dispatch refuses it for good", async () => {
+  const f = await fixture("look at this")
+  const { identity } = f
+  await f.runtime.append([
+    f.runtime.record("command-state", { identity, command: "/compact", state: "started" }),
+  ])
+  const dispatch = answersAtDispatch()
+  dispatch.answers(new Error("Dispatch does not answer"))
+  const cards: string[] = []
+  const send = (runtime: ClaudeRecordRuntime) =>
+    deliveryOn(runtime, claudeRouter(f, runtime, dispatch.reply, {}), dispatch.reply)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+  const killed = runtimeOn(f.records)
+  const cutOff = send(killed)
+  await until("the answer to be sent once", () => dispatch.sent.length > 0)
+  await killed.close()
+  await cutOff
+
+  dispatch.answers(new DispatchServiceError("REPLY_FORBIDDEN", 403, "not this session's"))
+  const next = runtimeOn(f.records, {
+    tell: async (card) => {
+      cards.push(card)
+    },
+  })
+  const refused = send(next)
+  await until("the session to be told", () => cards.length > 0)
+  await next.close()
+  await refused
+  const body = expect.stringMatching(/^\/compact: .*not known/)
+  const answer = { body, followUp: true, key: expect.any(String) }
+  expect(dispatch.sent.length).toBeGreaterThan(1)
+  expect(dispatch.sent).toEqual(dispatch.sent.map(() => answer))
+  expect(new Set(dispatch.sent.map(({ key }) => key)).size).toBe(1)
+  expect(cards).toEqual([expect.stringContaining("the outcome of this command")])
+})
 
 const retryOf = ({ body }: Fixture, mode: "aside" | "steer") => ({
   subject,

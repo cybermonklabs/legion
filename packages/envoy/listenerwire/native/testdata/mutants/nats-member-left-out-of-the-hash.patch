@@ -1,0 +1,16 @@
+# nats-member-left-out-of-the-hash: the context id does not cover the word, so a session writes full into its own rights and they still fit its subject.
+# package: ./listenerwire/native/
+# must fail: TestStatedRightsWithAnotherWordDoNotFitTheSubject/full/under_no_member
+# must fail: TestTheWordEntersTheHashOnlyWhereItIsGiven/full
+--- a/packages/envoy/listenerwire/native/context.go
++++ b/packages/envoy/listenerwire/native/context.go
+@@ -120,9 +120,5 @@
+ 	text = strconv.AppendUint(text, a.bindingGeneration, 10)
+ 	text = append(text, ',')
+ 	text = appendJSONString(text, a.onBehalfOf)
+-	if a.member != "" {
+-		text = append(text, ',')
+-		text = appendJSONString(text, a.member)
+-	}
+ 	return append(text, ']'), nil
+ }

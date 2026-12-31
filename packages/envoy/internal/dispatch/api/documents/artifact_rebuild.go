@@ -16,7 +16,7 @@ import (
 
 type rebuildArtifactInput struct {
 	Markdown    *string `json:"markdown"`
-	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild with no markdown stores no caller's text and is not judged by it."`
 }
 
 func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {

@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -61,7 +59,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 		t.Fatal("need the released daemon, its released implementer pane, and no tester or handoff before releasing the turn")
 	}
 
-	const reportRoute = "/api/v2/issues/{key}/runs/{run}/report"
+	const reportRoute = "unmatched"
 	control := "/api/v2/issues/" + r.key + "/runs/00000000-0000-4000-8000-000000001234/report"
 	status, body, err := dispatchExchange(r.dispatch.client, r.dispatch.base, http.MethodPut, control, map[string]any{}, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+r.dispatch.token)
@@ -230,52 +228,4 @@ func verifiedV34HandoffBuild(t *testing.T, build twoTreeBuild, dir string) twoTr
 	build.Digests["legion"] = twoTreeDigest(t, build.Legion)
 	t.Logf("verified %s at %s against %s; archive %s, executable %s", legacyReportTag, legacyReportCommit, legacyReportPublisher, legacyReportArchiveSHA256, build.Digests["legion"])
 	return build
-}
-
-func legacyReportPuts(output, issue string) []dispatchlog.Line {
-	prefix := "/api/v2/issues/" + issue + "/runs/"
-	var puts []dispatchlog.Line
-	for _, line := range dispatchlog.ServerLines(output) {
-		method, _ := line.Field("method")
-		path, _ := line.Field("path")
-		if line.Message == "dispatch: request" && method == http.MethodPut &&
-			strings.HasPrefix(path, prefix) && strings.HasSuffix(path, "/report") {
-			puts = append(puts, line)
-		}
-	}
-	return puts
-}
-
-func TestTheV34ProofReadsEveryReportPut(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", "json.stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const report = "/api/v2/issues/LEGION-1/runs/00000000-0000-4000-8000-000000001234/report"
-	first := strings.NewReplacer(`"method":"GET"`, `"method":"PUT"`, `"path":"/api/v1/whoami"`, `"path":"`+report+`"`,
-		`"route":"/api/v1/whoami"`, `"route":"/api/v2/issues/{key}/runs/{run}/report"`).Replace(string(raw))
-	second := strings.Replace(first, "000000001234/report", "000000005678/report", 1)
-	puts := legacyReportPuts(string(raw)+first+second, "LEGION-1")
-	if len(puts) != 2 || !strings.Contains(first, puts[0].Raw+"\n") || !strings.Contains(second, puts[1].Raw+"\n") {
-		t.Fatalf("read %+v, want the two report PUTs of\n%s%s", puts, first, second)
-	}
-	if path, _ := puts[0].Field("path"); path != report {
-		t.Errorf("the first PUT's path reads %q, want %s", path, report)
-	}
-	for _, change := range [][2]string{
-		{`"message":"dispatch: request"`, `"message":"dispatch: requested"`},
-		{`"method":"PUT"`, `"method":"GET"`},
-		{`issues/LEGION-1/`, `issues/LEGION-11/`},
-		{`000000001234/report"`, `000000001234"`},
-		{`"message":"dispatch: request"`, `"msg":"dispatch: request"`},
-	} {
-		other := strings.Replace(first, change[0], change[1], 1)
-		if other == first {
-			t.Fatalf("the captured lines hold no %s", change[0])
-		}
-		if got := legacyReportPuts(other, "LEGION-1"); len(got) != 0 {
-			t.Errorf("read %+v from a line that is no report PUT of the issue (%s -> %s)", got, change[0], change[1])
-		}
-	}
 }

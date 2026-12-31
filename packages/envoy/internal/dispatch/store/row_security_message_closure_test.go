@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -83,6 +84,7 @@ func messageClosurePlace(t *testing.T, database *Store) []string {
 func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
@@ -302,6 +304,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
@@ -351,6 +354,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
 			beginKeyFills(t, database)

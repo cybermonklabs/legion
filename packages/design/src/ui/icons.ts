@@ -7,6 +7,7 @@ export const ICONS = {
   clock: [RING_6, "M8 4.75V8l2.25 1.5"],
   "chevron-down": ["M4.5 6.25 8 9.75l3.5-3.5"],
   more: ["M3.5 8h.01M8 8h.01M12.5 8h.01"],
+  pin: ["M5 2h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.75V8H3.5V7L5 5.5z"],
   order: ["M5 13V3M2.75 5.25 5 3l2.25 2.25M11 3v10M8.75 10.75 11 13l2.25-2.25"],
   plus: ["M8 3.2v9.6M3.2 8h9.6"],
   table: ["M2.4 3.2h11.2v9.6H2.4zM2.4 6.4h11.2M6.4 3.2v9.6M9.6 3.2v9.6"],
@@ -64,7 +65,7 @@ export type IconName = keyof typeof ICONS;
 
 export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
-export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };
+export const OWN_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25, pin: 1.25 };
 
 export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
   "dots",

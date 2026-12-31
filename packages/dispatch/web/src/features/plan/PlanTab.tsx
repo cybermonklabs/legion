@@ -1,3 +1,4 @@
+import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -14,6 +15,7 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
+import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -52,7 +54,7 @@ function BlockLink({
       edited: target?.edited_at ?? null,
       missing: target?.gone ?? false,
       refused: false,
-      title: headline?.text,
+      title: plainHeadlineText(headline),
     },
     true
   );
@@ -277,7 +279,8 @@ function Tasks({
   const names = useMemo(() => {
     const asked = new Set<string>();
     for (const task of tasks) {
-      for (const reference of [task.reference, ...task.serves, ...task.needs]) {
+      const serves = task.serves.filter((reference) => !isRequirementNodeAddress(reference));
+      for (const reference of [task.reference, ...serves, ...task.needs]) {
         addAskedReference(asked, reference);
       }
     }

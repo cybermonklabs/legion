@@ -88,7 +88,7 @@ type RouteDecl struct {
 
 	Successor Successor
 
-	TestHook bool
+	TestHook TestHookMark
 
 	WriteClass writeScope
 
@@ -114,12 +114,10 @@ type RouteDecl struct {
 	CreatesCredential bool
 
 	ApproveOnly         bool
-	ApproveState        string
 	ApproveApprovalAsks bool
 
-	Delegation      DelegationWriteForAPI
-	DelegationState string
-	DelegationRead  bool
+	Delegation     DelegationWriteForAPI
+	DelegationRead bool
 
 	Shape RouteShape
 

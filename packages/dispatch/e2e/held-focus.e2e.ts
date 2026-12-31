@@ -335,7 +335,7 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
+test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
     route.request().method() === "GET"
@@ -348,7 +348,7 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
   await checkPress(
-    button(page, "Rebuild from the latest version"),
+    button(page, "Rebuild this document"),
     "Rebuild",
     /Rebuilding/,
     "POST",
@@ -366,7 +366,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,

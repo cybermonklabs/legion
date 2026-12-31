@@ -20,8 +20,6 @@ const (
 	ReadRefused  = "refused"
 )
 
-var ReadOutcomes = []string{ReadRecorded, ReadRefused}
-
 const ReadSession = "dispatch:ci-results-read"
 
 type RunKey struct {
