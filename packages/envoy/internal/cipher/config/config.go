@@ -837,6 +837,11 @@ type Config struct {
 	// and the pod account the subject of the pod token the registration's body carries. An entry
 	// names no issuer: the registrar's own token is held to the issuers its BROKER_SERVICE_LOGINS
 	// entry names, and the pod token may come from any issuer BROKER_K8S_OIDC_ISSUER names. The
+	// pod account may instead be an OIDC issuer's workload account,
+	// oidc:<issuer name>:<account claim value>, of an issuer BROKER_OIDC_ISSUERS names and listed
+	// by a BROKER_OIDC_ACCOUNTS entry, whose registration token that issuer signs; the registrar
+	// stays a ServiceAccount subject. Such a pod side is refused at start, naming the setting and
+	// the entry, when its issuer or its account is not listed. The
 	// route admits a registration only where an entry pairs the two, and refuses every other one
 	// 403 POD_REGISTRAR_NOT_LISTED, naming both accounts. This list, and not BROKER_SERVICE_LOGINS,
 	// is the registration's authority: a session pod logs in as a service too, and must not
@@ -1693,14 +1698,28 @@ func bindOnce(seen map[string]string, setting, account, service string) error {
 	return nil
 }
 
-func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
+// parsePodRegistrars reads setting's whitespace-separated <registrar account>=<pod account>
+// pairs. The registrar is a Kubernetes service account (boot.ParseServiceAccount). The pod is one
+// too, or an account of a provider whose workloads are instances an issuer names, such as
+// oidc:<issuer name>:<account claim value>, which that provider reads against its own settings
+// (boot.Settings.ParseRegisteredPodAccount): an account of an issuer it lists, which an entry of
+// its accounts lists. It refuses, naming setting and the pair, a pair not of that form, either
+// side those readers refuse, and a pair given twice.
+func parsePodRegistrars(identities boot.Settings, setting, value string) (api.PodRegistrars, error) {
 	var registrars api.PodRegistrars
 	for _, text := range strings.Fields(value) {
 		registrar, pod, _ := strings.Cut(text, "=")
 		if strings.Count(text, "=") != 1 {
 			return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
 		}
-		for _, side := range []string{registrar, pod} {
+		sides := []string{registrar, pod}
+		if _, claimed, err := identities.ParseRegisteredPodAccount(setting, text, pod); claimed {
+			if err != nil {
+				return nil, err
+			}
+			sides = sides[:1]
+		}
+		for _, side := range sides {
 			if _, err := boot.ParseServiceAccount(setting, text, side); err != nil {
 				if errors.Is(err, boot.ErrAccountForm) {
 					return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
@@ -3517,7 +3536,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
-	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
+	if cfg.PodRegistrars, err = parsePodRegistrars(cfg.Identity, "BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.readRestrictedPodServices(getenv("BROKER_RESTRICTED_POD_SERVICES")); err != nil {

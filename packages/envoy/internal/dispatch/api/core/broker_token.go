@@ -122,19 +122,33 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
+// CheckBrokerSessionAssignment refuses a workload's token whose session a move has assigned to
+// another workload or another person: the session's current session_moves row names the workload
+// the session runs in and its person, and the caller must be both. The workload is a person's pod,
+// by the Sandbox the broker attested its token to (ciphertoken.Caller.SandboxUID), or an OIDC
+// issuer's instance, by the instance the broker registered the session for
+// (ciphertoken.Caller.Instance). Every other token, and a session no move has assigned, passes.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
-	if !caller.PersonPod || caller.Session == "" {
+	workload := caller.SandboxUID
+	if !caller.PersonPod {
+		workload = caller.Instance
+	}
+	if caller.Session == "" || (!caller.PersonPod && workload == "") {
 		return nil
 	}
 	current, err := CurrentSessionMove(ctx, q, caller.Session)
 	if err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
-	if current.Sandbox != "" && (caller.SandboxUID != current.Sandbox || model.CanonicalLogin(caller.Person) != current.Person) {
+	if current.Sandbox == "" || (workload == current.Sandbox && model.CanonicalLogin(caller.Person) == current.Person) {
+		return nil
+	}
+	if caller.PersonPod {
 		return Errorf(apicode.BrokerTokenNotASession,
 			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 	}
-	return nil
+	return Errorf(apicode.BrokerTokenNotASession,
+		"the secrets broker did not register this instance's token for the session's current owner and workload")
 }
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {

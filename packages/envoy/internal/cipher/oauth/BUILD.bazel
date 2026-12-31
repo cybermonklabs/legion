@@ -145,6 +145,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/identity/oidcissuer",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauthstore",

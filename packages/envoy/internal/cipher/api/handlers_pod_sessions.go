@@ -158,12 +158,18 @@ type podSessionResponse struct {
 // delegation holds to the account's current entry. A token whose issuer Deps.Enroll cannot name
 // as a URL (enroll.Service.IssuerURL) may register only on the unrestricted route; its write
 // keeps no evidence and clears any earlier pod's.
+//
+// A token of an OIDC issuer BROKER_OIDC_ISSUERS lists is a workload's (instanceTokens): it
+// is verified at that issuer's own audience, its account is oidc:<issuer name>:<account claim
+// value> and its instance stands for the pod uid in every check above, the registration rule
+// being its provider's (oauth.Provider.RegisterPodSession), and its evidence names the URL its
+// exact iss gave.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
-	claims, err := s.podSessionToken(r.Context(), body.PodToken)
+	claims, issuerURL, err := s.podSessionToken(r.Context(), body.PodToken)
 	switch {
 	case errors.Is(err, oidc.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired")
@@ -203,8 +209,8 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
-	verified := oauthstore.PodEvidence{Account: claims.Subject}
-	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); named {
+	verified := oauthstore.PodEvidence{Account: claims.Subject, Issuer: issuerURL}
+	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); issuerURL == "" && named {
 		verified.Issuer = issuer
 	}
 	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
@@ -244,7 +250,35 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	}
 }
 
-// podSessionToken verifies a registration's pod token, raw: at the audiences the broker's own
+// podSessionToken verifies a registration's token, raw, and answers its claims and, for a token of
+// an OIDC issuer an instanceTokens verifier takes by its exact iss, that issuer's URL: such a token
+// is that verifier's alone to judge. Every other token is a pod's (kubernetesPodToken), answered
+// no URL, as before the OIDC issuers existed.
+func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, string, error) {
+	if iss, err := oidc.UnverifiedIssuer(raw); err == nil {
+		for _, instances := range s.instanceTokens() {
+			if instances.TakesIssuer(iss) {
+				claims, err := instances.VerifyAccount(ctx, raw)
+				return claims, iss, err
+			}
+		}
+	}
+	claims, err := s.kubernetesPodToken(ctx, raw)
+	return claims, "", err
+}
+
+// instanceTokens are the verifiers of the registration tokens of the OIDC issuers the identity
+// registry lists (identity.Registry.Instances, through Deps.OAuth, whose rule the route then
+// runs), so every server built on that registry takes those workloads' tokens and no caller sets
+// them apart.
+func (s *server) instanceTokens() []identity.InstanceVerifier {
+	if s.deps.OAuth == nil {
+		return nil
+	}
+	return s.deps.OAuth.Instances()
+}
+
+// kubernetesPodToken verifies a registration's pod token, raw: at the audiences the broker's own
 // BROKER_K8S_OIDC_AUDIENCE lists (Deps.Enroll.Pod) and, where BROKER_POD_REGISTRATION_AUDIENCE is
 // set, at that audience too (Deps.PodRegistrationTokens). A token either verifier accepts is
 // answered its claims. Any other is answered the error of the verifier whose audience it carries:
@@ -253,7 +287,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // oidc.ErrExpired, and the daemon retries it; a token of none of them answers the second
 // verifier's oidc.ErrAudience. registerPodSession is the one caller, so no other route accepts a
 // token of the registration audience.
-func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
+func (s *server) kubernetesPodToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	claims, err := s.deps.Enroll.Pod.VerifyAccount(ctx, raw)
 	if err == nil || s.deps.PodRegistrationTokens == nil {
 		return claims, err

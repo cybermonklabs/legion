@@ -15,7 +15,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid",
+	"introspectors", "person_pod", "sandbox_uid", "instance",
 	"actor_uid", "owner", "binding_generation", "legion_owner",
 	"envoy_path", "envoy_path_problem", "envoy_paths",
 	"person_signin_id", "session_registration", "binding_id",
@@ -147,6 +147,11 @@ func claimRows() []claimRow {
 		claims: []string{"person_pod", "sandbox_uid"},
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
+	}, {
+		name:   "an OIDC issuer's token for the session registered for its instance",
+		claims: []string{"instance"},
+		typed:  oauthwire.Claims{Person: "ada@example.com", Instance: "019a0000-1234-7000-8000-000000000001"},
+		stored: `{"person":"ada@example.com","instance":"019a0000-1234-7000-8000-000000000001"}`,
 	}, {
 		name:   "a session's told path with its problem, and what its program can run",
 		claims: []string{"envoy_path", "envoy_path_problem", "envoy_paths"},

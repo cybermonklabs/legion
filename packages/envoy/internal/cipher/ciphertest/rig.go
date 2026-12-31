@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -112,6 +113,8 @@ type Rig struct {
 	podKey          *oidctest.Key
 	secondIssuer    *oidctest.Issuer
 	secondKey       *oidctest.Key
+	oidcIssuer      *oidctest.Issuer
+	oidcKey         *oidctest.Key
 	serviceLogins   map[string]enroll.ServiceLogin
 	podOperators    map[string]string
 	deps            api.Deps
@@ -143,6 +146,7 @@ type rigConfig struct {
 	edgeDeviceLimit      *ratelimit.Limit
 	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
 	dispatchSignInOff    bool
+	oidcIssuer           bool
 	secretStore          secretstore.Store
 	storeName            string
 	storeFields          map[string]string
@@ -152,6 +156,7 @@ type rigConfig struct {
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
 	renewalAnswer        time.Duration
+	directory            record.Directory
 }
 
 const (
@@ -173,6 +178,13 @@ func WithEdgeDeviceLogin(wrap func(api.DeviceLoginFunc) api.DeviceLoginFunc) Opt
 
 func WithSecondPodIssuer() Option {
 	return func(c *rigConfig) { c.secondPodIssuer = true }
+}
+
+// WithDirectory gives the broker directory as its group reader (BROKER_DIRECTORY_URL's
+// groups.Reader in production): the policy's sets and the request machine ask it who is a member
+// of a group. Without it the broker has none, and admits nobody to a group.
+func WithDirectory(directory record.Directory) Option {
+	return func(c *rigConfig) { c.directory = directory }
 }
 
 type ProviderOption func(*providerConfig)
@@ -359,6 +371,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	loader := policytest.Loader(secretStore)
 	loader.Configuration.Prefix = prefix
 	loader.Configuration.ProjectChecks = config.projectAccess != nil
+	loader.Groups = config.directory
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
@@ -396,6 +409,22 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		secondKey = second.PublishKey(t, "second-signing-key")
 		loginIssuers = []string{"first"}
 	}
+	// WithOIDCIssuer: a third issuer, an OIDC workload issuer BROKER_OIDC_ISSUERS lists, which
+	// signs with an ES256 key of its own, and the registrar pairs of its accounts (oidcRegistrars).
+	var oidcIssuer *oidctest.Issuer
+	var oidcKey *oidctest.Key
+	var oidcListing map[string]string
+	if config.oidcIssuer {
+		oidcIssuer, oidcKey = oidctest.New(t), oidctest.NewES256Key(t, "oidc-signing-key")
+		oidcIssuer.Publish(oidcKey)
+		oidcListing = oidcSettings(oidcIssuer.URL())
+		if config.podRegistrars == nil {
+			config.podRegistrars = api.PodRegistrars{}
+		}
+		for pair := range oidcRegistrars() {
+			config.podRegistrars[pair] = struct{}{}
+		}
+	}
 
 	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon", Issuers: loginIssuers}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
@@ -428,7 +457,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
 		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
-	})
+	}, oidcListing)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -448,7 +477,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
+		Persons: enr, Subjects: identities, Issuers: booted.Issuers, Groups: config.directory,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	if config.startAirlock != nil {
@@ -525,7 +554,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Secrets:   local,
 		Registry:  registry,
 		Policy:    cur,
-		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
+		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey, oidcIssuer: oidcIssuer, oidcKey: oidcKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}

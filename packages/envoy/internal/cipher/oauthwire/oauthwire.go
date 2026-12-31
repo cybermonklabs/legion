@@ -61,9 +61,12 @@ const (
 	// token; the exchange admits its trade only under a live registration the daemon wrote, with
 	// that machine token, for that machine, session and key. Broker-defined for the reason
 	// SubjectTokenTypeKubernetes is.
-	SubjectTokenTypePaneSession  = "urn:envoy:params:oauth:token-type:pane-session"
-	ActorTokenTypeMachine        = "urn:envoy:params:oauth:token-type:machine-google-identity"
-	SubjectTokenTypeAccessToken  = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	SubjectTokenTypePaneSession = "urn:envoy:params:oauth:token-type:pane-session"
+	ActorTokenTypeMachine       = "urn:envoy:params:oauth:token-type:machine-google-identity"
+	SubjectTokenTypeAccessToken = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	// SubjectTokenTypeJWT is RFC 8693's type for a JWT, the subject_token_type of a token that a
+	// provider of kind oidc verifies against one of its configured issuers.
+	SubjectTokenTypeJWT          = tokenTypeURN + "jwt" //nolint:gosec // a token type's name, not a token
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
@@ -411,6 +414,10 @@ type Introspection struct {
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// Instance is the instance a token of an issuer of BROKER_OIDC_ISSUERS named, set only on such
+	// a token: the session was registered for that instance, and a reader holds the session's
+	// current workload to it as it holds a person's pod to SandboxUID.
+	Instance string `json:"instance,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no

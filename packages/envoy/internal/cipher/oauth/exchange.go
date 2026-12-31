@@ -751,6 +751,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
 	}
+	// An OIDC issuer's token names the instance its session is registered for, which Dispatch
+	// holds the session's current workload to; a Kubernetes pod's uid is no workload Dispatch
+	// records, so the claim is that token type's alone.
+	written.Instance = ""
+	if subjectTokenType == oauthwire.SubjectTokenTypeJWT {
+		written.Instance = claims.Instance
+	}
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	written.Path, written.PathProblem, written.Programs = "", "", nil
@@ -1135,6 +1142,9 @@ func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor stri
 		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", name, days)
 	case oauthstore.KindPod:
+		if oauthstore.HeldByOIDCAccount(held.Holder) {
+			return fmt.Sprintf("The session name '%s' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
+		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
 	case oauthstore.KindWorkflow:
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
@@ -1550,15 +1560,20 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 	return nil
 }
 
+// audience refuses a subject token not minted for the audience its type takes from its issuer
+// (identity.TokenType.AudienceFor): the type's one audience, or, for a type whose issuers each
+// name their own, the audience of the issuer its iss names, and a token of no such issuer.
 func (p *Provider) audience(tt identity.TokenType, subjectToken map[string]any) error {
-	if hasAudience(subjectToken["aud"], tt.Audience) {
+	iss, _ := subjectToken["iss"].(string)
+	want := tt.AudienceFor(iss)
+	if want != "" && hasAudience(subjectToken["aud"], want) {
 		return nil
 	}
 	issuer := tt.Issuer
 	if len(tt.Issuers) > 0 {
-		issuer, _ = subjectToken["iss"].(string)
+		issuer = iss
 	}
-	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", tt.Audience, issuer)
+	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", want, issuer)
 }
 
 func hasAudience(claim any, want string) bool {
