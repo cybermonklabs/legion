@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,10 +21,13 @@ const (
 	roleVar   = "AGENTSESSION_TEST_ROLE"
 	binaryVar = "AGENTSESSION_TEST_BINARY"
 	underVar  = "AGENTSESSION_TEST_UNDER"
+
+	noNamespaceExit = 3
 )
 
 type report struct {
 	PID        int
+	PPID       int
 	Under      int
 	Processes  []agentsession.Process
 	Err        string
@@ -44,11 +48,25 @@ func helper(role string) int {
 	switch role {
 	case "report":
 		return writeReport(0)
-	case "harness":
+	case "harness", "harness-of-a-namespace":
 		child := exec.Command(os.Getenv(binaryVar))
 		child.Env = append(os.Environ(), roleVar+"=report")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
-		if err := child.Run(); err != nil {
+		if role == "harness-of-a-namespace" {
+			child.SysProcAttr = &syscall.SysProcAttr{
+				Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
+				UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
+				GidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1}},
+			}
+		}
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			if child.SysProcAttr != nil {
+				return noNamespaceExit
+			}
+			return 1
+		}
+		if err := child.Wait(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -78,7 +96,7 @@ func helper(role string) int {
 
 func writeReport(under int) int {
 	processes, err := agentsession.ProcessAncestry()
-	r := report{PID: os.Getpid(), Under: under, Processes: processes}
+	r := report{PID: os.Getpid(), PPID: os.Getppid(), Under: under, Processes: processes}
 	if err != nil {
 		r.Err = err.Error()
 	}
@@ -106,26 +124,36 @@ func childEnv(more ...string) []string {
 func harnessComm(pid int) (string, bool) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
 	comm := strings.TrimSuffix(string(data), "\n")
-	return comm, err == nil && slices.Contains([]string{"omp", "omp.real", "claude", "claude.exe", "codex"}, comm)
+	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	d := agentsession.Detect(nil, agentsessiontest.Case{Processes: []agentsession.Process{{PID: pid, Comm: comm, Exe: exe}}}.Ancestry())
+	return comm, err == nil && d.Harness != ""
 }
 
 func runAs(t *testing.T, role string) (report, int) {
+	t.Helper()
+	return runUnder(t, "omp", role, "OMP_SESSION_ID="+agentsessiontest.SessionA, "OMPCODE=1")
+}
+
+func runUnder(t *testing.T, name, role string, env ...string) (report, int) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	omp := filepath.Join(t.TempDir(), "omp")
-	if err := os.Symlink(self, omp); err != nil {
+	harness := filepath.Join(t.TempDir(), name)
+	if err := os.Symlink(self, harness); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(omp)
-	cmd.Env = childEnv(roleVar+"="+role, binaryVar+"="+self, "OMP_SESSION_ID="+agentsessiontest.SessionA, "OMPCODE=1")
+	cmd := exec.Command(harness)
+	cmd.Env = childEnv(append([]string{roleVar + "=" + role, binaryVar + "=" + self}, env...)...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if role == "harness-of-a-namespace" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == noNamespaceExit {
+		t.Skipf("this system starts no process in a user and PID namespace of its own: %s", strings.TrimSpace(stderr.String()))
+	}
 	if err != nil {
-		t.Fatalf("%s as %s: %v, stderr %q", omp, role, err, stderr.String())
+		t.Fatalf("%s as %s: %v, stderr %q", harness, role, err, stderr.String())
 	}
 	var r report
 	if err := json.Unmarshal(out, &r); err != nil {
@@ -180,6 +208,35 @@ func TestAChildOfAProcessNamedOmpIsInItsSession(t *testing.T) {
 	if !r.Agent || r.Session != agentsessiontest.SessionA || r.Harness != agentsession.OhMyPi || r.HarnessPID != harnessPID {
 		t.Fatalf("the child decided agent %t, session %q, harness %q (pid %d); want an agent in session %s under omp (pid %d)",
 			r.Agent, r.Session, r.Harness, r.HarnessPID, agentsessiontest.SessionA, harnessPID)
+	}
+}
+
+func TestAChildOfCodexsEarlyNativeBinaryIsInItsSession(t *testing.T) {
+	t.Parallel()
+	r, harnessPID := runUnder(t, "codex-x86_64-unknown-linux-musl", "harness", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
+	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
+		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
+	}
+	t.Logf("the harness process as read: %+v", r.Processes[0])
+	if !r.Agent || r.Session != agentsessiontest.SessionB || r.Harness != agentsession.Codex || r.HarnessPID != harnessPID {
+		t.Fatalf("under %+v the child decided agent %t, session %q, harness %q (pid %d); want an agent in session %s under codex (pid %d)",
+			r.Processes[0], r.Agent, r.Session, r.Harness, r.HarnessPID, agentsessiontest.SessionB, harnessPID)
+	}
+}
+
+func TestAChildInAPIDNamespaceOfItsOwnIsInItsHarnesssSession(t *testing.T) {
+	t.Parallel()
+	r, harnessPID := runUnder(t, "codex", "harness-of-a-namespace", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
+	t.Logf("the child's parent in its own PID namespace is %d; its ancestry as read: %+v (error %q)", r.PPID, r.Processes, r.Err)
+	if r.PPID == harnessPID {
+		t.Fatalf("the child names its parent %d, the harness's process id here: it runs in no PID namespace of its own", r.PPID)
+	}
+	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
+		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
+	}
+	if !r.Agent || r.Session != agentsessiontest.SessionB || r.Harness != agentsession.Codex || r.HarnessPID != harnessPID {
+		t.Fatalf("the child decided agent %t, session %q, harness %q (pid %d); want an agent in session %s under codex (pid %d)",
+			r.Agent, r.Session, r.Harness, r.HarnessPID, agentsessiontest.SessionB, harnessPID)
 	}
 }
 

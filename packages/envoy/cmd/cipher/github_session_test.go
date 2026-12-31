@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +16,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -328,6 +337,18 @@ func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extra
 
 func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
 	t.Helper()
+	return startGitHubSessionWith(t, false, broker, keyDir, fixture, dir, profile, extraEnv...)
+}
+
+// startGitHubSessionUnderOhMyPi starts the relay as startGitHubSession does, as a child of a
+// process named omp, so that its session predicate takes it for an Oh My Pi harness.
+func startGitHubSessionUnderOhMyPi(t *testing.T, broker, keyDir, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
+	t.Helper()
+	return startGitHubSessionWith(t, true, broker, keyDir, dir, dir, profile, extraEnv...)
+}
+
+func startGitHubSessionWith(t *testing.T, underOmp bool, broker, keyDir, fixture, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
+	t.Helper()
 	ready, readyWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -337,17 +358,25 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	args := []string{"--runtime-dir", dir, "--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3"}
-	var cmd *exec.Cmd
+	var program string
+	var words []string
 	if githubSessionTestAncestorOwner(fixture) != nil {
 		self, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd = exec.CommandContext(ctx, self, append([]string{githubSessionSandboxChild, fixture}, args...)...)
+		program, words = self, append([]string{githubSessionSandboxChild, fixture}, args...)
 	} else {
-		cmd = exec.CommandContext(ctx, buildAgentSecrets(t), append([]string{"github-session"}, args...)...)
+		program, words = buildAgentSecrets(t), append([]string{"github-session"}, args...)
 	}
-	cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
+	if underOmp {
+		program, words = ompShell(t), append([]string{"-c", githubSessionUnderOmp, "omp", program}, words...)
+	}
+	cmd := exec.CommandContext(ctx, program, words...)
+	if underOmp {
+		cmd.WaitDelay = 5 * time.Second
+	}
+	cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.ExtraFiles = []*os.File{readyWriter}
 	r, stop, err := os.Pipe()
@@ -369,10 +398,227 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	return cmd, ready, stop, diagnostics
 }
 
+// githubSessionUnderOmp is the script the shell named omp runs: it starts the relay as its child
+// with its own standard input, closes its copy of the ready descriptor so that the relay alone
+// holds it, and waits for the relay and exits with its status.
+const githubSessionUnderOmp = `exec 4<&0; "$@" <&4 4<&- & exec 3>&- 4<&-; wait $!`
+
 func socketGitHubSessionClient(dir string) *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "github.sock"))
 		},
 	}}
+}
+
+const githubSessionStandInGrant = "22222222-2222-4222-8222-222222222222"
+
+// githubSessionStandIn is a broker that grants the relay a release through an Airlock proxy
+// stand-in, and that proxy, which refuses every CONNECT. It keeps the session_id of each request
+// as its JSON bytes, and the Proxy-Authorization of each CONNECT.
+type githubSessionStandIn struct {
+	broker   *httptest.Server
+	proxy    net.Listener
+	password string
+
+	mu       sync.Mutex
+	calls    []string
+	sessions []string
+	auths    []string
+}
+
+func newGitHubSessionStandIn(t *testing.T) *githubSessionStandIn {
+	t.Helper()
+	authority, err := proxyrulestest.NewAuthority("stand-in airlock of github-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	locations, err := record.TargetLocations([]string{"PILOT_READ"}, []string{"example-org/example-repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	s := &githubSessionStandIn{proxy: proxy, password: capturePlaceholder(1)}
+	go func() {
+		for {
+			conn, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			request, err := http.ReadRequest(bufio.NewReader(conn))
+			if err == nil {
+				s.mu.Lock()
+				s.auths = append(s.auths, request.Header.Get("Proxy-Authorization"))
+				s.mu.Unlock()
+			}
+			_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			_ = conn.Close()
+		}
+	}()
+	s.broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.calls = append(s.calls, r.Method+" "+r.URL.Path)
+		s.mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/requests":
+			var body struct {
+				SessionID json.RawMessage `json:"session_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.mu.Lock()
+			s.sessions = append(s.sessions, string(body.SessionID))
+			s.mu.Unlock()
+			writeJSON(w, map[string]any{"request_id": "pilot-request", "state": "granted", "grant_id": githubSessionStandInGrant})
+		case "POST /v1/grants/" + githubSessionStandInGrant + "/values":
+			writeJSON(w, GrantValues{Values: map[string]string{}, Locations: locations, Airlock: &AirlockRelease{
+				ProxyURL: "http://" + proxy.Addr().String(), CACertificate: string(authority.CertificatePEM()), ProxyPassword: s.password,
+				Names: map[string]AirlockName{"PILOT_READ": {Value: s.password, Slots: map[string]string{"value": s.password}, Hosts: []string{githubSessionAPI}}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(s.broker.Close)
+	return s
+}
+
+func (s *githubSessionStandIn) take() (calls, sessions, auths []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	calls, sessions, auths = s.calls, s.sessions, s.auths
+	s.calls, s.sessions, s.auths = nil, nil, nil
+	return calls, sessions, auths
+}
+
+// readThroughGitHubSession starts a relay with env, under a process named omp when underOmp,
+// sends one read through its socket, which reaches the proxy stand-in, and stops it. It returns
+// the session_id bytes of each broker request and the proxy user of each CONNECT.
+func readThroughGitHubSession(t *testing.T, s *githubSessionStandIn, underOmp bool, env ...string) (sessions, users []string) {
+	t.Helper()
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, diagnostics := startGitHubSessionWith(t, underOmp, s.broker.URL, newKeyDir(t), dir, dir, "PILOT_READ", env...)
+	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+		_ = stop.Close()
+		_ = cmd.Wait()
+		t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
+	}
+	hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sentinel, ok := strings.Cut(string(hosts), "oauth_token: ")
+	if !ok {
+		t.Fatal("the CLI config has no sentinel")
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+githubSessionAPI+"/repos/example-org/example-repo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "token "+strings.TrimSpace(sentinel))
+	answer, err := socketGitHubSessionClient(dir).Do(request)
+	if err != nil {
+		t.Fatalf("read through the relay: %v", err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusBadGateway {
+		t.Fatalf("a read the proxy refused: HTTP %d, want 502", answer.StatusCode)
+	}
+	if err := stop.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("close the relay: %v: %s", err, diagnostics)
+	}
+	_, sessions, auths := s.take()
+	for _, auth := range auths {
+		encoded, basic := strings.CutPrefix(auth, "Basic ")
+		credential, err := base64.StdEncoding.DecodeString(encoded)
+		user, password, paired := strings.Cut(string(credential), ":")
+		if !basic || err != nil || !paired || password != s.password {
+			t.Fatal("a CONNECT did not carry the release's proxy password")
+		}
+		users = append(users, user)
+	}
+	return sessions, users
+}
+
+func TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy(t *testing.T) {
+	if d := agentsession.Detect(func(string) (string, bool) { return "", false }, agentsession.ProcessAncestry); d.Harness != "" {
+		t.Skipf("this test runs under %s (pid %d), so no child of it is outside every harness", d.Harness, d.HarnessPID)
+	}
+	inherited := []string{"OMP_SESSION_ID=" + sessionA, "DISPATCH_SESSION_ID=" + sessionB, "OMPCODE=1"}
+	for _, c := range []struct {
+		name          string
+		underOmp      bool
+		env           []string
+		socketSession string
+		want          string
+	}{
+		{name: "under a harness with a session", underOmp: true, env: inherited, want: sessionA},
+		{name: "under a harness with no session variable", underOmp: true, env: []string{"OMPCODE=1"}},
+		{name: "outside every harness with session variables", env: inherited},
+		{name: "with a socket that names the session", underOmp: true, env: inherited, socketSession: sessionC, want: sessionC},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env := c.env
+			if c.socketSession != "" {
+				socket := agentsockettest.New(t)
+				socket.Script(http.MethodGet, "/session", agentsockettest.Session(c.socketSession, ""))
+				env = append(slices.Clone(env), "ENVOY_AGENT_SOCKET="+socket.Path)
+			}
+			sessions, users := readThroughGitHubSession(t, newGitHubSessionStandIn(t), c.underOmp, env...)
+			wantSession := "null"
+			if c.want != "" {
+				wantSession = `"` + c.want + `"`
+			}
+			if !slices.Equal(sessions, []string{wantSession}) {
+				t.Errorf("the broker took requests whose session_id was %q, want one with %s", sessions, wantSession)
+			}
+			if len(users) != 1 {
+				t.Fatalf("the proxy took %d CONNECTs, want one", len(users))
+			}
+			requireAirlockCaller(t, users[0], c.want)
+		})
+	}
+}
+
+func TestGitHubSessionRefusesASocketThatNamesNoSessionBeforeAnyBrokerCall(t *testing.T) {
+	t.Parallel()
+	s := newGitHubSessionStandIn(t)
+	refusing := agentsockettest.New(t)
+	refusing.Script(http.MethodGet, "/session", agentsockettest.FirstBindingStarts()[0])
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, diagnostics := startGitHubSessionUnderOhMyPi(t, s.broker.URL, newKeyDir(t), dir, "PILOT_READ",
+		"ENVOY_AGENT_SOCKET="+refusing.Path, "OMP_SESSION_ID="+sessionA, "DISPATCH_SESSION_ID="+sessionB)
+	defer stop.Close()
+	assertGitHubSessionRefused(t, cmd, ready, 1)
+	text := diagnostics.String()
+	assertOneGitHubSessionDiagnostic(t, text)
+	if !strings.HasPrefix(text, "agent-secrets github-session: ") || !strings.Contains(text, refusing.Path) ||
+		!strings.Contains(text, "no_session") || !strings.HasSuffix(text, "; nothing was sent\n") {
+		t.Errorf("the relay wrote %q; want the refusal naming the socket, its no_session answer and that nothing was sent", text)
+	}
+	if calls, _, auths := s.take(); len(calls) != 0 || len(auths) != 0 {
+		t.Errorf("a socket that names no session let the relay call the broker %q and the proxy %d times; want neither", calls, len(auths))
+	}
+	if got := refusing.Requests(); len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/session" {
+		t.Errorf("socket requests %+v, want one GET /session", got)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Errorf("the refused relay left %d runtime entries: %v", len(files), err)
+	}
+	naming := agentsockettest.New(t)
+	naming.Script(http.MethodGet, "/session", agentsockettest.Session(sessionC, ""))
+	sessions, _ := readThroughGitHubSession(t, s, true, "ENVOY_AGENT_SOCKET="+naming.Path, "OMP_SESSION_ID="+sessionA, "DISPATCH_SESSION_ID="+sessionB)
+	if !slices.Equal(sessions, []string{`"` + sessionC + `"`}) {
+		t.Fatalf("the control with a socket that names session C: the broker took session_id %q, want C", sessions)
+	}
 }
