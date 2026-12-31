@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -106,6 +107,60 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	}
 }
 
+func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	wants := func(when string, want bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.WantsTask(); got != want {
+			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
+		}
+	}
+	wants("in a new journal", false)
+	r.must(r.SetLaunch(launch(1)))
+	r.must(r.SetWantsTask())
+	wants("after a question without a may-start", true)
+	r.must(r.ClearLaunch())
+	r.must(r.NewRun("run-2"))
+	wants("in the next run", true)
+	r.must(r.SetLaunch(launch(1)))
+	wants("after a may-start", false)
+}
+
+func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		next func(r *rig, turn string) error
+		want bool
+	}{
+		"the end of the turn": {func(r *rig, turn string) error {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+			return err
+		}, true},
+		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
+		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.SetLaunch(launch(1)))
+			turn := r.begin("")
+			create := r.disk.create
+			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			if err := r.SetWantsTask(); err == nil {
+				t.Fatal("the disk took the question, so this test shows nothing")
+			}
+			r.disk.create = create
+			r.must(tc.next(r, turn))
+			r.reopen()
+			if got := r.WantsTask(); got != tc.want {
+				t.Errorf("WantsTask = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func turnsOf(ends []End) []string {
 	var turns []string
 	for _, end := range ends {
@@ -158,27 +213,38 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	}
 }
 
-func TestAHeldResultStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	want := func(when string, want ...string) {
+	want := func(when string, want ...Held) {
 		t.Helper()
 		if got := r.Held(); !slices.Equal(got, want) {
-			t.Errorf("%s: Held = %q, want %q", when, got, want)
+			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
 		}
 	}
-	r.must(r.Hold("job:call_1"))
-	r.must(r.Hold("job:call_2"))
-	r.must(r.Hold("job:call_1"))
+	first := Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, State: HeldStopped}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300), State: HeldEnded}
+	r.must(r.Runs([]Held{{ID: "job:call_0", Name: "command `ls`", State: HeldRuns}, first}))
+	r.must(r.Hold(second, third))
+	r.must(r.Runs([]Held{first}))
+	third.Name = strings.Repeat("é", 200)
 	r.reopen()
-	want("after a reopen", "job:call_1", "job:call_2")
-	r.Held()[0] = "changed"
-	want("after a change of an answer", "job:call_1", "job:call_2")
-	r.must(r.Release("job:call_1"))
+	want("after a reopen", first, second, third)
+	first.State = HeldEnded
+	r.must(r.Hold(first))
+	// A turn can end between the end of a job and the new list of those that run.
+	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
+	r.must(r.Runs(nil))
+	want("after a job that ran has ended", first, second, third)
+	r.must(r.Hold(second))
+	r.Held()[0] = Held{ID: "changed"}
+	want("after a change of an answer", first, second, third)
+	r.must(r.Release("job:call_1", "job:call_3"))
 	r.reopen()
-	want("after a release", "job:call_2")
+	want("after a release", second)
 	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
-	want("after the same conversation again", "job:call_2")
+	want("after the same conversation again", second)
 	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
 	want("in a new conversation, where the job is not known")
 }
