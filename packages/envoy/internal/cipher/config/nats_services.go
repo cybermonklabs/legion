@@ -41,6 +41,7 @@ const (
 	NATSTopology          NATSServiceKind = natsgrant.KindTopology
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
+	NATSWakeAdvisories    NATSServiceKind = natsgrant.KindWakeAdvisories
 	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
 	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
@@ -59,7 +60,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
+	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false,
@@ -253,6 +254,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge, NATSConsumerDrill:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s job to its exchange projects, which its grant cannot be held to: it reads the notification stream, which serves every project, so write *", NATSServicesVariable, text, entry.Kind)
+		case NATSWakeAdvisories:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the wake-advisories subscriber to its exchange projects, which its grant cannot be held to: it watches the wake readers of every project of BROKER_NATS_LEGION_PROJECTS, so write *", NATSServicesVariable, text)
 		case NATSCaptureRead:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes capture reads to exchange projects; the notification stream serves all projects, so write *", NATSServicesVariable, text)
 		case NATSRoleStorage:

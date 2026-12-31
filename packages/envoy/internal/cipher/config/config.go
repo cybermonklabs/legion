@@ -1211,6 +1211,11 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// wake-advisories, the subscriber that watches the wake readers of the daemons of the projects of
+	// BROKER_NATS_LEGION_PROJECTS and of theorem-session's watch: its grant subscribes each reader's
+	// MSG_TERMINATED and MAX_DELIVERIES advisories and the acknowledgements of its messages, by the
+	// reader's full name, and calls no JetStream API (natsgrant.WakeAdvisories); its entry takes no
+	// machine id and requires *;
 	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's

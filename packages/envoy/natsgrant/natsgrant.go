@@ -1025,6 +1025,12 @@ func OSSVFindConsumers() Permissions {
 	})
 }
 
+// SessionWatchDurable is the one durable consumer of the notification stream that the session watch
+// creates and reads, with the shared wake subject (bus.LegionWakeTopic) as its one filter. It has one
+// fixed name because one watch serves each hub: two readers of one durable would each take a share
+// of the wakes, and a staging hub and a production hub each have a watch of their own.
+const SessionWatchDurable = "theorem-session-watch-wake"
+
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -1057,6 +1063,83 @@ func ConsumerAge() Permissions {
 		)
 	}
 	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
+}
+
+// WakeAdvisoriesInbox is the inbox prefix of the wake-advisories subscriber (WakeAdvisories).
+const WakeAdvisoriesInbox = ReplyRoot + "._wake_advisories"
+
+// The two consumer advisories that the wake-advisories subscriber reads: nats-server publishes
+// MSG_TERMINATED when a reader terminates a message, and MAX_DELIVERIES when a message reaches the
+// reader's delivery limit. Each subject ends in <stream>.<consumer>.
+const (
+	consumerTerminatedAdvisory    = "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED."
+	consumerMaxDeliveriesAdvisory = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES."
+)
+
+// WakeReaders names the readers of the wakes of the daemons of projects and of theorem-session's
+// watch. For each project they are the consumers of DaemonConsumers whose one filter is a wake
+// subject: the shared one (bus.LegionWakeTopic), or the project's own public or private one
+// (listenerwire.ProjectWakeSubject). Then the second name of the project's own wake reader
+// (legion-go-<project>-wake-project%2, secondName), which the protected inventory keeps beside it.
+// Last, once, the watch's reader, SessionWatchDurable. A consumer that DaemonConsumers gains with a
+// wake filter is a wake reader here with no second list. An invalid project key is an error.
+func WakeReaders(projects []string) ([]string, error) {
+	var readers []string
+	for _, project := range projects {
+		rows, err := DaemonConsumers(project)
+		if err != nil {
+			return nil, err
+		}
+		wakes := []string{bus.LegionWakeTopic}
+		for _, private := range []bool{false, true} {
+			subject, err := listenerwire.ProjectWakeSubject(project, private)
+			if err != nil {
+				return nil, err
+			}
+			wakes = append(wakes, subject)
+		}
+		for _, row := range rows {
+			if slices.Contains(wakes, row.Filter) {
+				readers = append(readers, row.Name)
+			}
+		}
+		readers = append(readers, secondName(consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)))
+	}
+	return append(readers, SessionWatchDurable), nil
+}
+
+// WakeAdvisories is the grant of the wake-advisories subscriber, which watches each wake reader of
+// the hub's Legion projects and of theorem-session's watch (WakeReaders). For each reader, by its
+// full name, it subscribes the reader's MSG_TERMINATED and MAX_DELIVERIES advisories
+// ($JS.EVENT.ADVISORY.CONSUMER.<advisory>.<stream>.<reader>) and the acknowledgements of the
+// reader's messages ($JS.ACK.<stream>.<reader>.>). It calls no JetStream API: it reads no
+// consumer's info and no stored message, and it creates, pulls, acknowledges and deletes nothing.
+// Its one publish entry is its own inbox, WakeAdvisoriesInbox, because nats-server reads an empty
+// allow list as every subject; the subscriber publishes nothing. projects is the hub's Legion
+// projects (BROKER_NATS_LEGION_PROJECTS); an invalid project key refuses the grant.
+func WakeAdvisories(projects []string) (Permissions, error) {
+	readers, err := WakeReaders(projects)
+	if err != nil {
+		return Permissions{}, err
+	}
+	var subscribe []string
+	for _, reader := range readers {
+		consumer := bus.Stream + "." + reader
+		subscribe = append(subscribe,
+			consumerTerminatedAdvisory+consumer,
+			consumerMaxDeliveriesAdvisory+consumer,
+			jsAck+consumer+".>",
+		)
+	}
+	return built(Permissions{Publish: []string{WakeAdvisoriesInbox + ".>"}, Subscribe: subscribe}), nil
+}
+
+// WakeReaderAdvisories are the two consumer advisories of every consumer of the notification stream,
+// MSG_TERMINATED and MAX_DELIVERIES, which nats-server publishes in the account that holds the
+// stream. The account layout carries them into CLIENTS, where WakeAdvisories subscribes those of
+// each wake reader by its full name.
+func WakeReaderAdvisories() []string {
+	return []string{consumerTerminatedAdvisory + bus.Stream + ".*", consumerMaxDeliveriesAdvisory + bus.Stream + ".*"}
 }
 
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"

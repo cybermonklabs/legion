@@ -72,6 +72,10 @@ type Deps struct {
 	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// legionProjects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS, Settings.Protected),
+	// whose daemons' wake readers the wake-advisories subscriber watches (natsgrant.WakeAdvisories).
+	// start and answerSizes set it from the settings (hubDeps).
+	legionProjects []string
 }
 
 func (d Deps) now() time.Time {
@@ -238,6 +242,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSWakeAdvisories:
+		// The grant that the service issues takes the hub's Legion projects (entryGrant); without
+		// them it watches the session watch's reader alone, and never every subject.
+		grant, _ := natsgrant.WakeAdvisories(nil)
+		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
 	case config.NATSCatchupStore:
@@ -798,6 +807,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+	if entry.Kind == config.NATSWakeAdvisories {
+		grant, err := natsgrant.WakeAdvisories(deps.legionProjects)
+		if err != nil {
+			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's Legion projects cannot build the wake-advisories grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}
