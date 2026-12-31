@@ -208,12 +208,12 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 	workflows := make(map[string]*moveBackTaskWorkflow, len(r.issues))
 	for _, issue := range r.issues {
 		key, worker := issue.key, r.token(issue)
-		r.board.feed(key, 1)
+		// Join resolution: the rig already holds each seeded issue's issue.created at revision 1 and feeds its log
+		// (liveDispatch.create), and selected a task plan for it (selectTaskPlans); this test imports the retained
+		// V34 plan instead, so the board holds no selected plan of the issue.
 		r.board.mu.Lock()
-		body := r.board.issueBody(key)
+		delete(r.board.taskWork, key)
 		r.board.mu.Unlock()
-		r.board.storeNext(map[string]any{"issue_key": key, "project": r.cfg.Project, "seq": 1, "type": "issue.created",
-			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC(), "payload": body})
 
 		brief := "Implement " + key + "."
 		const generation = 1
