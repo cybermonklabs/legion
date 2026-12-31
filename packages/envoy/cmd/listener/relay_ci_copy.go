@@ -4,32 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/cicopy"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
-	canonical := m.cfg.repositoryRenames.CanonicalTopic(msg.Subject)
-	subject := contracts.GitHubCICopyReferenceStreamSubject(canonical)
-	if subject == "" {
-		return msg, true, nil
-	}
-	var envelope contracts.Envelope
-	if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
-		return msg, true, nil
-	}
-	if envelope.Topic != msg.Subject {
-		return msg, false, nil
-	}
-	envelope.Topic = canonical
-	reference, ok := contracts.DecodeGitHubCICopyReference(canonical, envelope)
-	if !ok {
-		return msg, false, nil
+	reference, found := cicopy.ReferenceIn(m.cfg.repositoryRenames, msg.Subject, msg.Data)
+	if found != cicopy.Good {
+		return msg, found == cicopy.None, nil
 	}
 	call, cancel := context.WithTimeout(ctx, relayRestartCallBudget())
 	defer cancel()
@@ -46,18 +32,12 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, false, err
 	}
-	// A sequence can be reused after the copy stream is recreated.
-	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
-		json.Unmarshal(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
-		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
+	event, ok := reference.Event(msg.StoredAt, bus.StreamValue{Subject: raw.Subject, Seq: raw.Sequence, Data: raw.Data, StoredAt: raw.Time})
+	if !ok {
 		return msg, false, nil
 	}
-	repo, named, err := ciFrameRepository([]byte(envelope.Payload))
-	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
-		return msg, false, nil
-	}
-	envelope.Topic = msg.Subject
-	msg.Data, err = json.Marshal(envelope)
+	event.Topic = msg.Subject
+	msg.Data, err = json.Marshal(event)
 	if err != nil {
 		return msg, false, err
 	}
