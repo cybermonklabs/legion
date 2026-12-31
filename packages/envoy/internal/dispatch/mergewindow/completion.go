@@ -89,7 +89,7 @@ func (w *window) completionIndex() completionIndex {
 				places++
 			}
 		}
-		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i)) {
+		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i) && !w.settledDraft(i)) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
 				run = w.chain[i]

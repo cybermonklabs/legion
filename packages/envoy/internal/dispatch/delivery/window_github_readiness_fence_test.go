@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -566,11 +567,11 @@ func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil) {
 		t.Error("a passing run of App 22 hid the missing failing run 100")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
@@ -589,11 +590,11 @@ func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil) {
 		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
@@ -821,6 +822,82 @@ func TestTheWindowStillJudgesLintByTheRunThatReplacedARunWithNoApp(t *testing.T)
 	runs := legacyWindowCheckRuns(stored)
 	if len(failed) != 0 || !slices.Equal(passed, []string{"lint"}) || !slices.Equal(runs, []mergewindow.CheckRun{{Name: "lint", Conclusion: "success", App: 22}}) {
 		t.Fatalf("the window judges lint failed %v and passed %v by the runs %+v, want it passed by run 110 of App 22 alone", failed, passed, runs)
+	}
+}
+
+// TestGitHubReadinessHoldsChecksBehindARunOnlyDispatchCIRecordHolds: Dispatch's own CI record
+// serves (ci-lane serve), so Dispatch's reads write it and no longer the listener's record, and it
+// holds a run of lint that GitHub's rollup does not show yet: running run 110, where the rollup shows
+// passing run 100; or failing run 100 with no App id beside passing run 110 of App 15368, where the
+// rollup shows run 110 alone. The read of #7 stays incomplete, with its head checks unread, until
+// the rollup shows that run. Fails when the read compares GitHub's rollup with the listener's record
+// alone.
+func TestGitHubReadinessHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		record           cievents.Head
+		behind, caughtUp []cistore.CheckRunRef
+	}{
+		{"a running run", windowRecord(2, windowRecordRun{"lint", 110, ""}),
+			[]cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "success", AppID: 15368}},
+			[]cistore.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+		{"a run with no App beside a newer run", cievents.Head{Known: true, Generation: 2, Runs: []cievidence.CheckRun{
+			{ID: 100, Name: "lint", CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure, StartedAt: windowRunStart},
+			{ID: 110, Name: "lint", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}},
+			[]cistore.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}},
+			[]cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, {Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessRollupOf(row.behind...)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessLintRule()}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recordWindowView(t, ctx, r.pool, 7, "head-7", row.record)
+			err := r.sweepGitHubReadiness(ctx)
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read kept #7's head checks %v from a rollup behind Dispatch's CI record (sweep %v)", got, err)
+			}
+			p["statusCheckRollup"] = readinessRollupOf(row.caughtUp...)
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+				t.Fatalf("the read after the rollup caught up with Dispatch's CI record did not read #7's head checks: %v", err)
+			}
+		})
+	}
+}
+
+// TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds: Dispatch's own CI record
+// serves, and the read of #7 reads its head checks from GitHub's rollup of lint's run 110, which
+// that record holds too. The record then holds re-run 120 of lint, and the listener's settlement of
+// run 110 arrives after it. The checks event leaves #7's head checks unread, because the rollup does
+// not show run 120. Fails when the checks event compares the rollup with the listener's settlement
+// alone.
+func TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	passed := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}
+	p := readinessTestPull("MERGEABLE", "base")
+	p["statusCheckRollup"] = readinessRollupOf(passed)
+	fake.pulls = []map[string]any{p}
+	fake.readinessBranchRules = []any{readinessLintRule()}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(2, windowRecordRun{"lint", 110, "success"}))
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+		t.Fatalf("the read beside run 110 did not read #7's head checks: %v", err)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(3, windowRecordRun{"lint", 120, ""}))
+	recordReadinessLintRun(t, r.pool, passed, 3)
+	if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil {
+		t.Fatalf("the listener's settlement of run 110 kept #7's head checks %v beside run 120 of Dispatch's CI record", got)
 	}
 }
 

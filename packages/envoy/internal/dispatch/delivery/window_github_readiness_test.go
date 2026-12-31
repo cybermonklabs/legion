@@ -917,41 +917,72 @@ func TestGitHubReadinessSweepHoldsAnAdoptedObservationToTheChecksProjection(t *t
 	}
 }
 
-// TestGitHubReadinessSweepComparesAnAdoptedObservationsChecksVersion writes the
-// head's checks row while the sweep adopts a newer stored observation: the sweep
-// must not count that observation as covered.
+// TestGitHubReadinessSweepComparesAnAdoptedObservationsChecksVersion: the listener's record holds
+// run 200 of ci-ok. The sweep adopts a newer stored observation of run 200 and counts it as covered,
+// unless the head's checks row is written while the sweep stores it. Fails when the sweep's version
+// check misses that write and counts the observation as covered.
 func TestGitHubReadinessSweepComparesAnAdoptedObservationsChecksVersion(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedApprovedSeven(t, ctx, pool, "h2")
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h2",
-		"check_runs": []any{map[string]any{"name": "ci-ok", "id": 200, "conclusion": "success", "app_id": 15368}}})
-	gate := storetest.NewStatementGate()
-	wrote := make(chan error, 1)
-	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "with checks as materialized")
-	}, func(ctx context.Context, _ *pgx.Conn) {
-		tag, err := pool.Exec(ctx, `update pull_request_window_checks set settlement = settlement
-			where repo = 'acme/widgets' and number = 7 and head_sha = 'h2'`)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = fmt.Errorf("the write changed %d checks rows", tag.RowsAffected())
-		}
-		wrote <- err
+	sweepCoversUnlessRecordWritten(t, "pull_request_window_checks", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h2",
+			"check_runs": []any{map[string]any{"name": "ci-ok", "id": 200, "conclusion": "success", "app_id": 15368}}})
 	})
-	held, adopted, covered := storeUnderANewerObservation(t, ctx, pool, gate)
-	select {
-	case err := <-wrote:
-		if err != nil {
-			t.Fatal(err)
-		}
-	default:
-		t.Fatal("the sweep did not reach its gated write")
-	}
-	if !adopted.ReadAt.Equal(held.ReadAt) || adopted.HeadChecks == nil {
-		t.Fatalf("control: want the newer observation stored with its run 200; got %+v", adopted)
-	}
-	if covered {
-		t.Fatal("the sweep counted an adopted observation as covered after the head's checks row changed during its store")
+}
+
+// TestGitHubReadinessSweepComparesDispatchCIRecordVersion: Dispatch's own CI record serves and holds
+// run 200 of ci-ok. The sweep adopts a newer stored observation of run 200 and counts it as covered,
+// unless that record is written while the sweep stores it. Fails when the sweep's version check reads
+// the listener's record alone, so a write of Dispatch's record during the store leaves the
+// observation counted as covered.
+func TestGitHubReadinessSweepComparesDispatchCIRecordVersion(t *testing.T) {
+	t.Parallel()
+	sweepCoversUnlessRecordWritten(t, "pull_request_event_window_checks", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		recordWindowView(t, ctx, pool, 7, "h2", windowRecord(1, windowRecordRun{"ci-ok", 200, "success"}))
+	})
+}
+
+func sweepCoversUnlessRecordWritten(t *testing.T, table string, record func(t *testing.T, ctx context.Context, pool *store.Pool)) {
+	t.Helper()
+	for _, write := range []bool{false, true} {
+		t.Run(fmt.Sprintf("write=%t", write), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedApprovedSeven(t, ctx, pool, "h2")
+			record(t, ctx, pool)
+			var gate *storetest.StatementGate
+			wrote := make(chan error, 1)
+			if write {
+				gate = storetest.NewStatementGate()
+				gate.Arm(func(data pgx.TraceQueryStartData) bool {
+					return strings.Contains(data.SQL, "with checks as materialized")
+				}, func(ctx context.Context, _ *pgx.Conn) {
+					tag, err := pool.Exec(ctx, `update `+table+` set settlement = settlement
+						where repo = 'acme/widgets' and number = 7 and head_sha = 'h2'`)
+					if err == nil && tag.RowsAffected() != 1 {
+						err = fmt.Errorf("the write changed %d rows of %s", tag.RowsAffected(), table)
+					}
+					wrote <- err
+				})
+			}
+			held, adopted, covered := storeUnderANewerObservation(t, ctx, pool, gate)
+			if write {
+				select {
+				case err := <-wrote:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatal("the sweep did not reach its gated write")
+				}
+			}
+			if !adopted.ReadAt.Equal(held.ReadAt) || adopted.HeadChecks == nil {
+				t.Fatalf("control: want the newer observation stored with its run 200; got %+v", adopted)
+			}
+			if covered == write {
+				t.Fatalf("the sweep counted the adopted observation as covered = %t; want %t, as %s written during its store = %t",
+					covered, !write, table, write)
+			}
+		})
 	}
 }
 
@@ -971,7 +1002,7 @@ func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.
 	if err != nil {
 		t.Fatal(err)
 	}
-	held = &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Base: "b1", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started.Add(time.Minute),
+	held = &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Base: "b1", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started.Add(time.Minute),
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
