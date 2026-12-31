@@ -28,6 +28,9 @@ With `ca` omitted, the daemon reads one PEM certificate authority from `ca.crt` 
 The daemon refreshes the Secret from the configured source each minute.
 An unreadable source or invalid certificate data stops the launch and reports the file or ConfigMap.
 Both volumes are read-only in `workspace-init` and in the roles container.
+In a pod that uses Lattice, `runtime.kubernetes.pod` cannot name a volume `lattice-token` or `lattice-ca`, and cannot mount at, under or above `/var/run/secrets/lattice` or `/etc/lattice`.
+The launch of an issue that the setting selects refuses such a pod overlay and names the volume or the mount.
+Pods that do not use Lattice accept that overlay, also in a project that has a `lattice` block.
 
 The standalone Jujutsu repository lives at `/legion/workspaces/<owner>/<repo>/<issue lower>`, on the issue's disk.
 The workspace has no `.git`, and the pod starts no repository cache, shared clone or virtual-workspace sidecar.

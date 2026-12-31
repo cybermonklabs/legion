@@ -127,7 +127,10 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	return set
 }
 
-func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange, blockWork bool) error {
+// CheckPod refuses an operator pod overlay that collides with what Legion puts in a pod.
+// lattice says whether the pod uses a Lattice workspace: only such a pod reserves the
+// names of the Lattice credential volumes and the paths they mount at.
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange, blockWork, lattice bool) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -148,7 +151,7 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		}
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity, blockWork)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity, blockWork, lattice)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
 			if volume.Name == workDiskMountVolume || volume.Name == workDiskStateVolume {
@@ -174,7 +177,7 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		paths           []string
 		owns, forbidden string
 	}{
-		{legionMountPaths(carriesIdentity, blockWork), "Legion mounts in every pod", "one of Legion's"},
+		{legionMountPaths(carriesIdentity, blockWork, lattice), "Legion mounts in every pod", "one of Legion's"},
 		{imageOwned, "the worker image owns", "one of the image's"},
 		{[]string{xdgStateHome}, "Legion reserves in the image's home directory", "Legion's reserved state home"},
 	}
