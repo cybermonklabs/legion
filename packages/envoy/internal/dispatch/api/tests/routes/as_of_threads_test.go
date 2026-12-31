@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1251,7 +1252,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
 		}
-		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
+		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("the reconciliation indexed %s %s = %v (%v), want it indexed", post.kind, post.id, indexed, err)
 		}
 		var excerpt string
@@ -1744,7 +1745,7 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
 				}
-				thread := apitest.DecodeBody[api.MessageReadForTest](t, then)
+				thread := apitest.DecodeBody[conversations.MessageReadForTest](t, then)
 				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {
 					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", thread.Message.ID, len(thread.Replies), root.ID)
 				}

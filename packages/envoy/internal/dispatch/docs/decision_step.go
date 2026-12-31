@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,6 +116,7 @@ type DecisionStep struct {
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool
+	countedSchema    pmdoc.Schema
 	owed             atomic.Pointer[DecisionStepOwed]
 }
 
@@ -488,7 +490,8 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 		return fmt.Errorf("read whether the decisions step's count can have moved: %w", err)
 	}
 	last := s.owed.Load()
-	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed
+	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed &&
+		s.countedSchema == pmdoc.ServedSchema()
 	if standing {
 		var retiredOwed bool
 		if err := s.database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&retiredOwed); err != nil {
@@ -513,11 +516,21 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 			return nil
 		}
 	}
-	owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+	type counted struct {
+		owed   DecisionStepOwed
+		schema pmdoc.Schema
+	}
+	made, err := UnderTransactionSchema(ctx, func(ctx context.Context) (counted, error) {
+		schema := pmdoc.ServedSchema()
+		owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+		return counted{owed: owed, schema: schema}, err
+	})
 	if err != nil {
 		return err
 	}
+	owed := made.owed
 	s.owed.Store(&owed)
+	s.countedSchema = made.schema
 	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,
