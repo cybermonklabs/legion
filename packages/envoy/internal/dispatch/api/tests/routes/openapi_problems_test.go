@@ -33,7 +33,9 @@ func TestARouteOffersProblemContentOnlyInTheProblemForm(t *testing.T) {
 		t.Parallel()
 		tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 		document, _ := tree.(map[string]any)
-		holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
+		if bound, other, _ := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest)); bound+other == 0 {
+			t.Fatal("the document the table renders held no /api/v2 operation, so this read nothing")
+		}
 		for _, name := range []string{"Problem", "ProblemStep"} {
 			if apitest.OpenAPIAt(document, "components", "schemas", name) == nil {
 				t.Errorf("the document declares no component %s", name)
@@ -128,6 +130,13 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		bound++
+		problem := "Problem"
+		if core.KeyedMethodForTest(route) {
+			problem = "ProblemWithInvocationSteps"
+		}
+		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != problem || len(def) != 1 {
+			t.Errorf("%s is in the problem form, and its default answer lists %v, want %s under %s alone", name, def, problem, apirefusal.ProblemContentType)
+		}
 		for _, status := range slices.Sorted(maps.Keys(responses)) {
 			code, err := strconv.Atoi(status)
 			numeric := err == nil
@@ -156,12 +165,13 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		deleted++
-		holds := slices.ContainsFunc(components(apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")), func(component map[string]any) bool {
+		schema := apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")
+		rich := slices.ContainsFunc(components(schema), func(component map[string]any) bool {
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if !holds {
-			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 holds no schema with deleted_at and deleted_by", name)
+		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+problem) {
+			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside %s", name, schema, problem)
 		}
 	}
 	return bound, other, deleted

@@ -6,8 +6,8 @@
 # ! lines except: whole, each folder that a subject's rule covers and those above every subject;
 # alone, each other folder that imports a subject. A new folder of a subject comes in under that
 # subject's rule, with its ! line in shared. A new folder of no subject gets no ! line: its import
-# moves instead. The rules of platform and search cover only such new folders so far; an older
-# folder of theirs stands under the shared rule or has a line of its own there.
+# moves instead. The rules of platform, search and graph cover only such new folders so far; an
+# older folder of theirs stands under the shared rule or has a line of its own there.
 # apirefusal is a folder of no subject (it imports accesslog, apicode and dispatchwire), so it
 # stands under shared with no ! line and no rule denies it; its note in
 # .dispatch/architecture/dispatch-platform.md names a component, not a subject of this file.
@@ -25,6 +25,8 @@
 # Beside the order: the wire families import only the standard library and dispatchwire, never
 # net/http (strict: only what allow lists passes); lib imports no pgx and no net/http, and from
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+# The packages that the break-up of api makes under api/ (api/platform to api/usecases) stand
+# in the same order: each has a rule that refuses the api root and each api/ package above it.
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
 # revive refuses each import of test support from production code.
@@ -86,6 +88,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "platform stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "platform stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "platform stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "platform stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "platform stands below issues"}
@@ -149,11 +153,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "platform may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "platform may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "platform may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "platform may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "platform may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "platform may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "platform may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "platform may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "platform may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "platform may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "platform may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "platform may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "platform may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "platform may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "platform may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "platform may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "platform may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "platform may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "platform may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "platform may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "platform may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "platform may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "platform may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "platform may not reach a subject through cichecks"}
@@ -211,6 +228,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "access stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "access stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "access stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "access stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "access stands below issues"}
@@ -274,11 +293,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "access may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "access may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "access may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "access may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "access may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "access may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "access may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "access may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "access may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "access may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "access may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "access may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "access may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "access may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "access may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "access may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "access may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "access may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "access may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "access may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "access may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "access may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "access may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "access may not reach a subject through cichecks"}
@@ -328,6 +360,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "github stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "github stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "github stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "github stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "github stands below issues"}
@@ -390,11 +424,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "github stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "github may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "github may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "github may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "github may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "github may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "github may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "github may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "github may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "github may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "github may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "github may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "github may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "github may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "github may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "github may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "github may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "github may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "github may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "github may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "github may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "github may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "github may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "github may not reach a subject through cichecks"}
@@ -422,6 +469,7 @@ linters:
         search:
           list-mode: lax
           files:
+            - "**/internal/dispatch/textversions/filltest/**"
             - "**/internal/dispatch/upkeep/**"
             - "!$test"
           # refs, a package of graph, is not denied: search reads its list of window kinds there until
@@ -431,6 +479,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "search stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "search stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "search stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "search stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "search stands below issues"}
@@ -494,11 +544,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "search may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "search may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "search may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "search may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "search may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "search may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "search may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "search may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "search may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "search may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "search may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "search may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "search may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "search may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "search may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "search may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "search may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "search may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "search may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "search may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "search may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "search may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "search may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "search may not reach a subject through cichecks"}
@@ -586,11 +649,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "inbox may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "inbox may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "inbox may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "inbox may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "inbox may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "inbox may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "inbox may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "inbox may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "inbox may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "inbox may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "inbox may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "inbox may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "inbox may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "inbox may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "inbox may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "inbox may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "inbox may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "inbox may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "inbox may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "inbox may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "inbox may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "inbox may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "inbox may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "inbox may not reach a subject through cichecks"}
@@ -615,6 +691,102 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "inbox may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "inbox may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "inbox may not reach a subject through xidwindowtest"}
+        graph:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/treelocks/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "graph stands below inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "graph stands below inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "graph stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "graph stands below asks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/", desc: "graph stands below asks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox$", desc: "graph stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox/", desc: "graph stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/sessionanswers$", desc: "graph stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/sessionanswers/", desc: "graph stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs$", desc: "graph stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs/", desc: "graph stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files$", desc: "graph stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "graph stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview/", desc: "graph stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "graph stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "graph stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "graph stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "graph stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "graph may not reach a subject through accesslog"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "graph may not reach a subject through answerswindow"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "graph may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "graph may not reach a subject through api/allroutes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "graph may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "graph may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "graph may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "graph may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "graph may not reach a subject through apptest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "graph may not reach a subject through benchtime"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "graph may not reach a subject through cichecks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "graph may not reach a subject through dashboard"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "graph may not reach a subject through decisionread"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "graph may not reach a subject through deliveryaudit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "graph may not reach a subject through embed"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "graph may not reach a subject through hnswfreeze"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "graph may not reach a subject through hnswfreeze/freezetest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "graph may not reach a subject through horizontest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "graph may not reach a subject through issuerecords"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "graph may not reach a subject through issuetree"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "graph may not reach a subject through lanerepair"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "graph may not reach a subject through pmdoc/schemanodes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "graph may not reach a subject through privateprojects"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "graph may not reach a subject through readiness"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "graph may not reach a subject through reviewer"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "graph may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "graph may not reach a subject through specgraph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "graph may not reach a subject through startup"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "graph may not reach a subject through telemetry/telemetrytest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "graph may not reach a subject through testlimits"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "graph may not reach a subject through texttreefill"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "graph may not reach a subject through xidwindowtest"}
         issues:
           list-mode: lax
           files:
@@ -677,11 +849,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "issues may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "issues may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "issues may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "issues may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "issues may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "issues may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "issues may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "issues may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "issues may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "issues may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "issues may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "issues may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "issues may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "issues may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "issues may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "issues may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "issues may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "issues may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "issues may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "issues may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "issues may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "issues may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "issues may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "issues may not reach a subject through cichecks"}
@@ -766,11 +951,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "asks may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "asks may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "asks may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "asks may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "asks may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "asks may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "asks may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "asks may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "asks may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "asks may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "asks may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "asks may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "asks may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "asks may not reach a subject through cichecks"}
@@ -879,11 +1077,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "asks/rows may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "asks/rows may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "asks/rows may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "asks/rows may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "asks/rows may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "asks/rows may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks/rows may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks/rows may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks/rows may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/rows may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "asks/rows may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "asks/rows may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "asks/rows may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "asks/rows may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "asks/rows may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks/rows may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks/rows may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks/rows may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/rows may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks/rows may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks/rows may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "asks/rows may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "asks/rows may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "asks/rows may not reach a subject through cichecks"}
@@ -920,7 +1131,20 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/routes stands below api"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "asks/routes may not reach a subject through api/access"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks/routes may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks/routes may not reach a subject through api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "asks/routes may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "asks/routes may not reach a subject through api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "asks/routes may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "asks/routes may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "asks/routes may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks/routes may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks/routes may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks/routes may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/routes may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks/routes may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks/routes may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store$", desc: "asks/routes holds no handle on the database"}
         conversations:
           list-mode: lax
@@ -978,11 +1202,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "conversations may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "conversations may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "conversations may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "conversations may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "conversations may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "conversations may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "conversations may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "conversations may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "conversations may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "conversations may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "conversations may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "conversations may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "conversations may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "conversations may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "conversations may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "conversations may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "conversations may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "conversations may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "conversations may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "conversations may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "conversations may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "conversations may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "conversations may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "conversations may not reach a subject through cichecks"}
@@ -1058,11 +1295,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "documents stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "documents may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "documents may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "documents may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "documents may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "documents may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "documents may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "documents may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "documents may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "documents may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "documents may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "documents may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "documents may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "documents may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "documents may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "documents may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "documents may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "documents may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "documents may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "documents may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "documents may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "documents may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "documents may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "documents may not reach a subject through cichecks"}
@@ -1123,11 +1373,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "checks stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "checks may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "checks may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "checks may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "checks may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "checks may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "checks may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "checks may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "checks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "checks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "checks may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "checks may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "checks may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "checks may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "checks may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "checks may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "checks may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "checks may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "checks may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "checks may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "checks may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "checks may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "checks may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "checks may not reach a subject through dashboard"}
@@ -1177,11 +1440,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "delivery stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "delivery may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "delivery may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "delivery may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "delivery may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "delivery may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "delivery may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "delivery may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "delivery may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "delivery may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "delivery may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "delivery may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "delivery may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "delivery may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "delivery may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "delivery may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "delivery may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "delivery may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "delivery may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "delivery may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "delivery may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "delivery may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "delivery may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "delivery may not reach a subject through dashboard"}
@@ -1220,11 +1496,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "going may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "going may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "going may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "going may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "going may not reach a subject through api/allroutes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "going may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "going may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "going may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "going may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "going may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "going may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "going may not reach a subject through api/documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "going may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "going may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "going may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "going may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "going may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "going may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "going may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "going may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "going may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "going may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "going may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "going may not reach a subject through cichecks"}
@@ -1264,7 +1553,300 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "usecases stands below api"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "usecases may not reach a subject through api/access"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "usecases may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "usecases may not reach a subject through api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "usecases may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "usecases may not reach a subject through api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "usecases may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "usecases may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "usecases may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "usecases may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "usecases may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "usecases may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "usecases may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "usecases may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "usecases may not reach a subject through api/usecases"}
+        api-platform:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/platform/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/platform stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "api/platform stands below api/access"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access/", desc: "api/platform stands below api/access"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "api/platform stands below api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github/", desc: "api/platform stands below api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "api/platform stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/", desc: "api/platform stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/platform stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/", desc: "api/platform stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/platform stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/platform stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/platform stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/platform stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/platform stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/platform stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/platform stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/platform stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/platform stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/platform stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/platform stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/platform stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/platform stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/platform stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/platform stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/platform stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/platform stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/platform stands below api/usecases"}
+        api-access:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/access/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/access stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "api/access stands below api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github/", desc: "api/access stands below api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "api/access stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/", desc: "api/access stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/access stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/", desc: "api/access stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/access stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/access stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/access stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/access stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/access stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/access stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/access stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/access stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/access stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/access stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/access stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/access stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/access stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/access stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/access stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/access stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/access stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/access stands below api/usecases"}
+        api-github:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/github/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/github stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "api/github stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/", desc: "api/github stands below api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/github stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/", desc: "api/github stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/github stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/github stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/github stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/github stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/github stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/github stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/github stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/github stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/github stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/github stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/github stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/github stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/github stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/github stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/github stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/github stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/github stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/github stands below api/usecases"}
+        api-search:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/search/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/search stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/search stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/", desc: "api/search stands below api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/search stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/search stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/search stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/search stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/search stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/search stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/search stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/search stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/search stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/search stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/search stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/search stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/search stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/search stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/search stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/search stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/search stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/search stands below api/usecases"}
+        api-graph:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/graph/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/graph stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/graph stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/graph stands below api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/graph stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/graph stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/graph stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/graph stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/graph stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/graph stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/graph stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/graph stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/graph stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/graph stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/graph stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/graph stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/graph stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/graph stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/graph stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/graph stands below api/usecases"}
+        api-inbox:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/inbox/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/inbox stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/inbox stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/inbox stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/inbox stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/inbox stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/inbox stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/inbox stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/inbox stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/inbox stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/inbox stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/inbox stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/inbox stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/inbox stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/inbox stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/inbox stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/inbox stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/inbox stands below api/usecases"}
+        api-issues:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/issues/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/issues stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/issues stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations/", desc: "api/issues stands below api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/issues stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/issues stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/issues stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/issues stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/issues stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/issues stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/issues stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/issues stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/issues stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/issues stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/issues stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/issues stands below api/usecases"}
+        api-conversations:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/conversations/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/conversations stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/conversations stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents/", desc: "api/conversations stands below api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/conversations stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/conversations stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/conversations stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/conversations stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/conversations stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/conversations stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/conversations stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/conversations stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/conversations stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/conversations stands below api/usecases"}
+        api-documents:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/documents/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/documents stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/documents stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion/", desc: "api/documents stands below api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/documents stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/documents stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/documents stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/documents stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/documents stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/documents stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/documents stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/documents stands below api/usecases"}
+        api-legion:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/legion/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/legion stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/legion stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks/", desc: "api/legion stands below api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/legion stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/legion stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/legion stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/legion stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/legion stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/legion stands below api/usecases"}
+        api-checks:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/checks/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/checks stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/checks stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery/", desc: "api/checks stands below api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/checks stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/checks stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/checks stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/checks stands below api/usecases"}
+        api-delivery:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/delivery/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/delivery stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/delivery stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/delivery stands below api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/delivery stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/delivery stands below api/usecases"}
+        api-going:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/going/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/going stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/going stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/going stands below api/usecases"}
+        api-usecases:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/usecases/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/usecases stands below api"}
         shared:
           list-mode: lax
           files:
@@ -1291,6 +1873,7 @@ linters:
             - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
             - "!**/internal/dispatch/inbox/threads/**"
+            - "!**/internal/dispatch/treelocks/**"
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"
             - "!**/internal/dispatch/issues/**"
@@ -1319,11 +1902,24 @@ linters:
             - "!**/internal/dispatch/accesslog/*.go"
             - "!**/internal/dispatch/answerswindow/*.go"
             - "!**/internal/dispatch/api/*.go"
+            - "!**/internal/dispatch/api/access/*.go"
             - "!**/internal/dispatch/api/allroutes/*.go"
-            - "!**/internal/dispatch/api/core/*.go"
-            - "!**/internal/dispatch/api/github/*.go"
             - "!**/internal/dispatch/api/apitest/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
+            - "!**/internal/dispatch/api/checks/*.go"
+            - "!**/internal/dispatch/api/conversations/*.go"
+            - "!**/internal/dispatch/api/core/*.go"
+            - "!**/internal/dispatch/api/delivery/*.go"
+            - "!**/internal/dispatch/api/documents/*.go"
+            - "!**/internal/dispatch/api/github/*.go"
+            - "!**/internal/dispatch/api/going/*.go"
+            - "!**/internal/dispatch/api/graph/*.go"
+            - "!**/internal/dispatch/api/inbox/*.go"
+            - "!**/internal/dispatch/api/issues/*.go"
+            - "!**/internal/dispatch/api/legion/*.go"
+            - "!**/internal/dispatch/api/platform/*.go"
+            - "!**/internal/dispatch/api/search/*.go"
+            - "!**/internal/dispatch/api/usecases/*.go"
             - "!**/internal/dispatch/apptest/*.go"
             - "!**/internal/dispatch/asof/*.go"
             - "!**/internal/dispatch/benchtime/*.go"
@@ -1383,6 +1979,7 @@ linters:
             - "!**/internal/dispatch/texttreefill/*.go"
             - "!**/internal/dispatch/texttrees/*.go"
             - "!**/internal/dispatch/textversions/*.go"
+            - "!**/internal/dispatch/textversions/filltest/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
             - "!**/internal/dispatch/xidwindowtest/*.go"
@@ -1436,6 +2033,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "a package of no subject stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "a package of no subject stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "a package of no subject stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "a package of no subject stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "a package of no subject stands below issues"}
@@ -1511,7 +2110,6 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
-            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"

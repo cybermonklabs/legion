@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -228,7 +229,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+apitest.TermLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, nil, documents, specform.ActRequest)
+		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, core.TermsUnheld(), documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}
@@ -905,7 +906,7 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	}
 	apitest.StoreUnreadableVersion(t, tree.Database, x.PrimaryArtifactID, 1)
 	line := specform.UnreadLine("spec.md", 1, x.Key)
-	names := func(read api.SpecFormReadForTest) bool {
+	names := func(read apiMoveDocuments.SpecFormReadForTest) bool {
 		return slices.ContainsFunc(read.Unread, func(unread core.SpecFormUnreadForTest) bool { return unread.Line == line })
 	}
 

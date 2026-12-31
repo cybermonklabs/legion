@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -21,9 +23,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const (
+	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
+		"POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
+		"POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+)
+
+func requireDeploysTokenRefusal(t *testing.T, method, path string, response *httptest.ResponseRecorder, message string) {
+	t.Helper()
+	if why := apitest.NotTheGatesRefusal(response, apicode.DeploysOnlyToken.Name(), ""); why != "" {
+		t.Errorf("%s %s; want 403 %s", path, why, apicode.DeploysOnlyToken.Name())
+	}
+	if got := apitest.GateRefusalOf(response).Error; got != message {
+		t.Errorf("%s refusal message = %q, want %q", path, got, message)
+	}
+	if !testserver.RefusesInProblems(apptest.ReadOnlyTable(), method, path) {
+		if got := response.Header().Get("Content-Type"); got != "application/json" {
+			t.Errorf("%s refusal Content-Type = %q, want application/json", path, got)
+		}
+		return
+	}
+	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+		t.Errorf("%s refusal Content-Type = %q, want %s", path, got, apirefusal.ProblemContentType)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	decoder.DisallowUnknownFields()
+	var problem dispatchwire.Problem
+	if err := decoder.Decode(&problem); err != nil {
+		t.Errorf("%s refusal %s is no problem: %v", path, response.Body.String(), err)
+		return
+	}
+	if problem.Status != response.Code || problem.Code != apicode.DeploysOnlyToken.Name() || problem.Detail != problem.Error {
+		t.Errorf("%s refusal %s names status %d, code %s and detail %q, want %d, %s and its error",
+			path, response.Body.String(), problem.Status, problem.Code, problem.Detail, response.Code, apicode.DeploysOnlyToken.Name())
+	}
+}
 
 func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{DeploysRefusal: "deploy token cannot use this route"})
@@ -112,7 +152,7 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 		"workflow=session=acme/widgets=*",
 		"one=session=Acme/Widgets=worker two=other=acme/widgets=worker",
 	} {
-		if _, err := api.ParseDeployRecorderRows(value); err == nil {
+		if _, err := delivery.ParseDeployRecorderRows(value); err == nil {
 			t.Errorf("accepted invalid deploy policy %q", value)
 		}
 	}
@@ -129,12 +169,12 @@ func TestDeployRecorderPolicyRefusesTheProgramTheDeliveryTimelineWrites(t *testi
 		"workflow=session=acme/widgets=delivery",
 		"workflow=session=acme/widgets=worker workflow=session=acme/gadgets=delivery",
 	} {
-		if rows, err := api.ParseDeployRecorderRows(value); err == nil || !strings.Contains(err.Error(), "program delivery") {
+		if rows, err := delivery.ParseDeployRecorderRows(value); err == nil || !strings.Contains(err.Error(), "program delivery") {
 			t.Errorf("ParseDeployRecorderRows(%q) = %v, %v; want a refusal naming the program delivery", value, rows, err)
 		}
 	}
 	for _, program := range []string{"worker", "delivery-api", "deliveryx"} {
-		rows, err := api.ParseDeployRecorderRows("workflow=session=acme/widgets=" + program)
+		rows, err := delivery.ParseDeployRecorderRows("workflow=session=acme/widgets=" + program)
 		owner, found := rows[core.DeployRecorderRow{Repo: "acme/widgets", Program: program}]
 		if err != nil || len(rows) != 1 || !found || owner != (core.DeployRecorderOwner{Service: "workflow", Session: "session"}) {
 			t.Errorf("ParseDeployRecorderRows of program %s = %v, %v; want its one row, owned by workflow and session", program, rows, err)
@@ -453,7 +493,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		if version.path != "/api/v1/deploys" {
 			continue
 		}
-		writer := apitest.DecodeBody[api.DeployResponseForTest](t, recorded).Deploy.RecordedBy
+		writer := apitest.DecodeBody[delivery.DeployResponseForTest](t, recorded).Deploy.RecordedBy
 		if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
 			t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
 		}
@@ -487,11 +527,12 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		{"an approval on /api/v2", http.MethodPost, "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/reviews", map[string]any{"state": "approved"}},
 		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", send},
 		{"a broadcast on /api/v2", http.MethodPost, "/api/v2/broadcasts", send},
+		{"an issue read", http.MethodGet, "/api/v1/issues/" + issue.Key, nil},
 	} {
-		refused := rig.Serve(caller.Presenting(t, write.method, write.path, token, write.body))
-		if refused.Code != http.StatusForbidden || apitest.GateRefusalOf(refused).Code != apicode.DeploysOnlyToken.Name() {
-			t.Errorf("%s by the deploys token = %d %s; want 403 %s", write.name, refused.Code, refused.Body.String(), apicode.DeploysOnlyToken.Name())
-		}
+		t.Run(write.name, func(t *testing.T) {
+			refused := rig.Serve(caller.Presenting(t, write.method, write.path, token, write.body))
+			requireDeploysTokenRefusal(t, write.method, write.path, refused, deploysRouteRefusal)
+		})
 	}
 	for _, key := range []string{"", "not a key"} {
 		request := caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token, map[string]any{"body": comment})
@@ -500,9 +541,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 			request.Header.Del(contracts.IdempotencyKeyHeader)
 		}
 		refused := rig.Serve(request)
-		if refused.Code != http.StatusForbidden || apitest.GateRefusalOf(refused).Code != apicode.DeploysOnlyToken.Name() {
-			t.Errorf("a comment by the deploys token with Idempotency-Key %q = %d %s; want 403 %s", key, refused.Code, refused.Body.String(), apicode.DeploysOnlyToken.Name())
-		}
+		requireDeploysTokenRefusal(t, request.Method, request.URL.Path, refused, deploysRouteRefusal)
 	}
 	var comments, asks, reviews, broadcasts int
 	for _, count := range []struct {

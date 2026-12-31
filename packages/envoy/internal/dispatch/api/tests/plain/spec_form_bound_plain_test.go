@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,7 +26,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 
 	judge := func(ctx context.Context) (int, error) {
 		named := []model.AskApprovalDocument{{ArtifactID: broken.ID, Name: broken.Name, Version: 1}}
-		result, err := core.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, nil, named, core.ActReadForTest)
+		result, err := core.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, core.TermsUnheld(), named, core.ActReadForTest)
 		if err != nil {
 			return 0, err
 		}
@@ -45,7 +45,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the broken document's form: status=%d body=%.300s", response.Code, response.Body.String())
 		}
-		var read api.SpecFormReadForTest
+		var read documents.SpecFormReadForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 			t.Fatal(err)
 		}

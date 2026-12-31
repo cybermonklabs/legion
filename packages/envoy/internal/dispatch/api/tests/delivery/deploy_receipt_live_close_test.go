@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -41,7 +41,7 @@ func newLiveReceiptRig(t *testing.T) (*receiptRig, string) {
 
 func (r *receiptRig) closeDecision(t *testing.T, issue string) string {
 	t.Helper()
-	state := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+issue,
+	state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+issue,
 		apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice"), http.StatusOK))
 	decision, err := json.Marshal(struct {
 		State    string                   `json:"state"`

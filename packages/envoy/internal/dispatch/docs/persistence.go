@@ -29,32 +29,24 @@ import (
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 type PgVersioned struct {
-	store                   *store.Store
-	locksMu                 sync.Mutex
-	locks                   map[string]*roomLock
-	afterAppendCommit       func(room string, version persistence.Version)
-	afterAppendCommitFailed func(room string, cause error)
-	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
-	afterAppendRelease      func(room string)
-	storedHistoryHeld       func(room string)
-	processID               string
-	owners                  *roomowner.Owners
-	roomBus                 *roombus.Bus
-	openHere                func(room string) bool
-	beforePruneLock         func(room string)
-	unfoldableMu            sync.Mutex
-	unfoldable              map[string]rowVersion
-	duringCompactionFold    func(room string)
-	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
-	beforeFold              func(room string)
-	foldBufferLimit         int64
-	foldSlots               chan struct{}
-	pruneSlots              chan struct{}
-	maxPendingItems         int
-	closeMargin             time.Duration
-	logger                  *slog.Logger
-	noteStored              atomic.Pointer[func(room string, head int64)]
-	roomSyncSends           atomic.Pointer[metrics.Counter]
+	persistenceSeams
+	store           *store.Store
+	locksMu         sync.Mutex
+	locks           map[string]*roomLock
+	processID       string
+	owners          *roomowner.Owners
+	roomBus         *roombus.Bus
+	openHere        func(room string) bool
+	unfoldableMu    sync.Mutex
+	unfoldable      map[string]rowVersion
+	foldBufferLimit int64
+	foldSlots       chan struct{}
+	pruneSlots      chan struct{}
+	maxPendingItems int
+	closeMargin     time.Duration
+	logger          *slog.Logger
+	noteStored      atomic.Pointer[func(room string, head int64)]
+	roomSyncSends   atomic.Pointer[metrics.Counter]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -581,12 +573,12 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	return state, persistence.Version(version), true, nil
 }
 
-func (p *PgVersioned) takeRoom(ctx context.Context, room string) (roomowner.Held, error) {
-	claim, err := p.owners.Judge(ctx, p.pool(), room)
+func (p *PgVersioned) takeRoom(ctx context.Context, q store.Queryer, room string) (roomowner.Held, error) {
+	claim, err := p.owners.Judge(ctx, q, room)
 	if err != nil {
 		return roomowner.Held{}, err
 	}
-	return p.owners.Take(ctx, p.pool(), claim)
+	return p.owners.Take(ctx, q, claim)
 }
 
 func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
@@ -601,14 +593,12 @@ func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
 }
 
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
-	held, err := p.takeRoom(ctx, room)
+	held, err := p.takeRoom(ctx, p.pool(), room)
 	if err != nil {
 		return fmt.Errorf("take the document to prune: %w", err)
 	}
 	defer p.giveUpUnlessOpen(p.pool(), room)
-	if p.beforePruneLock != nil {
-		p.beforePruneLock(room)
-	}
+	p.persistenceSeams.onPruneLock(room)
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
 		return err
@@ -711,7 +701,12 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			loaded, generation, current.head, current.generation)
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
-	if _, err := p.owners.Take(ctx, tx, claim); errors.Is(err, roomowner.ErrFenced) {
+	held, err := p.owners.Take(ctx, tx, claim)
+	if errors.Is(err, roomowner.ErrFenced) && (p.roomBus.Connected() || p.roomBus.Alone()) {
+		held, err = p.owners.TakeAgain(ctx, tx, claim)
+	}
+	ledgerFrom(ctx).tookOwnership(tx, held)
+	if errors.Is(err, roomowner.ErrFenced) {
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err

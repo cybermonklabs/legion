@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 type deploysBootConfig struct {
@@ -16,7 +16,7 @@ type deploysBootConfig struct {
 
 func collectBootDeploysFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
+	boot.DeployRecorderRows, err = delivery.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
 	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
 	boot.DeployRecorderOrigin, err = deployRecorderOrigin(env.get("DISPATCH_DEPLOY_RECORDER_ORIGIN"))
 	problems.invalid("DISPATCH_DEPLOY_RECORDER_ORIGIN", err)

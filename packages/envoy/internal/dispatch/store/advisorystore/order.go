@@ -30,8 +30,8 @@ const maxSites = 8
 // CreatedRoom marked is a take of its row at either end of an edge, as any other take of the row
 // is, and the records keep the class they recorded. An edge from a class to itself is not judged:
 // one statement takes the keys of one row in the order of their hashes, and the dependency locks
-// of several projects are taken in hash order on purpose (api/issue_parent.go). A statement that
-// takes several classes takes their keys in the order of their hashes, so it adds edges both ways
+// of several projects, or of several issue trees, are taken in hash order on purpose. A statement
+// that takes several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
 // does not; a class it took orders the takes after it as any held class does.
 func NewGraph(records []Record) Graph {
@@ -287,7 +287,7 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
+		"a create of release 59.7.2 or earlier (api.createIssueFrom) takes owner-lock/project, then waits for issue-rank; a later create (core.CreateIssueFrom) only tries issue-rank after owner-lock/project",
 		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
 		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
@@ -453,8 +453,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
-// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys),
+// connection of its own; a create tries its project's issue rank key after the project's owner lock,
+// and a move between equal neighbours tries its issue rank keys after its owner locks
+// (boardrank.TryRankKeys),
 // which a try may do, since it waits for nothing; and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
@@ -481,7 +482,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (api.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
+// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
+// of the wait graph takes the deployment's dependency lock and then, before its rank and owner
+// locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -498,6 +501,7 @@ var Order = []string{
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
+	DependencyTree.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,
