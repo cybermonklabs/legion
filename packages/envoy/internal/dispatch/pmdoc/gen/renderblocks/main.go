@@ -40,7 +40,7 @@ func run(in, out string) error {
 	}
 	var documents []json.RawMessage
 	if err := json.Unmarshal(raw, &documents); err != nil {
-		return fmt.Errorf("%s: %w", in, err)
+		return err
 	}
 	rendered := make([]renderedBlock, len(documents))
 	for index, document := range documents {
