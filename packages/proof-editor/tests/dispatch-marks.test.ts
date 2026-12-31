@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
-import { createAskMark, findAskMarkRange, removeAskMark } from "../src/dispatch-marks.js";
+import { createAskMark } from "../src/dispatch-marks.js";
 import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, milkdownMarkOpens } from "../src/lib-headless.js";
 import { markedText } from "./mark-text";
 import { viewDouble } from "./view-double";
 
-async function twoAsks() {
+test("an ask over part of another ask leaves the first whole", async () => {
   const { schema } = await createHeadlessProof();
   const doc = schema.node("doc", null, [
     schema.node("paragraph", null, [schema.text("The quick brown fox")]),
@@ -17,39 +17,12 @@ async function twoAsks() {
   const alice = createAskMark(view, [{ from: 11, to: 16 }], "user:alice");
   if (bob === null || alice === null)
     throw new Error("createAskMark refused a plain paragraph range");
-  return { view, transactions, bob: bob.id, alice: alice.id };
-}
-
-test("an ask over part of another ask leaves the first whole", async () => {
-  const { view, transactions, bob, alice } = await twoAsks();
-  const doc = view.state.doc;
-  expect(markedText(doc, bob)).toBe("quick brown");
-  expect(markedText(doc, alice)).toBe("brown");
-  expect(findAskMarkRange(doc, bob)).toEqual({ from: 5, to: 16 });
-  expect(findAskMarkRange(doc, alice)).toEqual({ from: 11, to: 16 });
+  const asked = view.state.doc;
+  expect(markedText(asked, bob.id)).toBe("quick brown");
+  expect(markedText(asked, alice.id)).toBe("brown");
   const second = transactions[1];
   if (second === undefined) throw new Error("the second createAskMark dispatched nothing");
   expect(second.steps.map((step) => step.toJSON().stepType)).toEqual(["addMark"]);
-});
-
-test("removing one of two overlapping asks leaves the other whole", async () => {
-  for (const [removed, kept, keptText] of [
-    ["alice", "bob", "quick brown"],
-    ["bob", "alice", "brown"],
-  ] as const) {
-    const asks = await twoAsks();
-    expect(removeAskMark(asks.view, asks[removed])).toBe(true);
-    const doc = asks.view.state.doc;
-    expect({ removed, text: markedText(doc, asks[removed]) }).toEqual({ removed, text: "" });
-    expect({ kept, text: markedText(doc, asks[kept]) }).toEqual({ kept, text: keptText });
-    expect(doc.textContent).toBe("The quick brown fox");
-  }
-});
-
-test("removing an ask that is not in the document reports false and dispatches nothing", async () => {
-  const { view, transactions } = await twoAsks();
-  expect(removeAskMark(view, "never")).toBe(false);
-  expect(transactions).toHaveLength(2);
 });
 
 test("an ask span nested inside another reads back from markdown as both asks", async () => {

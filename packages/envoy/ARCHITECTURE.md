@@ -194,6 +194,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
   A changed block that stands by its place alone, with half of the words or less, keeps the comment only if no other uploaded block with the quote shares more than half of them; a block that stands unchanged for another live one, or reads exactly as one, does not count.
   When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
+  Where the uploaded span does not hold that text, the stored quote stands in for it if the uploaded span holds it exactly once and the live span holds it nowhere outside the mark; an inserted suggestion has no such second try.
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations; the comparison by words has a budget of its own.
   Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.
   The trees are cut into parts only where no best reading crosses the cut, so the parts aligned apart give the readings of the whole.
@@ -212,7 +213,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A settlement decides once, on the text before it repairs the block ids: it takes the mark off all text outside the place, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, and takes off a mark of it that comes back.
-  An accept is refused where a picture, a footnote reference or HTML stands between the marked words, or text without the mark, unless all the text from the first marked word to the last is the quote.
+  The accept of a replace or a delete is always refused where a picture, a footnote reference or HTML stands between the marked words.
+  Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
   An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   For an inserted suggestion it looks for each marked piece by the words of that piece alone, never by the quote, and a piece without a certain place loses its mark: a mark on words typed between the pieces would let a reject remove them.

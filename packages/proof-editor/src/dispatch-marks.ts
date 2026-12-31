@@ -1,13 +1,7 @@
-import type {
-  Attrs,
-  MarkType,
-  Mark as ProseMirrorMark,
-  Node as ProseMirrorNode,
-} from "@milkdown/kit/prose/model";
+import type { Attrs, MarkType } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { MarkSchema, ParserState } from "@milkdown/kit/transformer";
 import type { Info, State } from "mdast-util-to-markdown";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
@@ -487,40 +481,4 @@ export function createAskMark(
   by: string
 ): AskMarkResult | null {
   return markText(view, "dispatchAsk", ranges, by);
-}
-
-interface AskMarkSpan extends MarkRange {
-  mark: ProseMirrorMark;
-}
-
-function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan[] {
-  const ranges: AskMarkSpan[] = [];
-  doc.descendants((node, pos) => {
-    if (!node.isText) return true;
-    for (const mark of node.marks as ProseMirrorMark[]) {
-      if (mark.type.name === "dispatchAsk" && mark.attrs.id === markId) {
-        ranges.push({ from: pos, to: pos + node.nodeSize, mark });
-      }
-    }
-    return true;
-  });
-  return ranges;
-}
-
-export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRange | null {
-  const ranges = collectAskMarkRanges(doc, markId);
-  if (ranges.length === 0) return null;
-  return { from: ranges[0].from, to: ranges[ranges.length - 1].to };
-}
-
-export function removeAskMark(view: EditorView, markId: string): boolean {
-  const { state } = view;
-  const ranges = collectAskMarkRanges(state.doc, markId);
-  if (ranges.length === 0) return false;
-  let tr = state.tr;
-  for (const { from, to, mark } of ranges) {
-    tr = tr.removeMark(from, to, mark);
-  }
-  view.dispatch(tr);
-  return true;
 }
