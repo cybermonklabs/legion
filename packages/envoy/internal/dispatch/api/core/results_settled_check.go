@@ -268,27 +268,27 @@ func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifac
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
-	version, indexed := 0, true
-	batch := &pgx.Batch{}
-	batch.Queue(newestVersionIndexedSQL, artifactID).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&version, &indexed); !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		return nil
-	})
-	batch.Queue(indexedChecksSQL, artifactID).Query(func(rows pgx.Rows) error {
-		if !indexed {
-			// The rows can still be of the words before the newest version, and a result recorded for
-			// those words must not count for these.
-			if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
-				return err
-			}
-		}
-		return completeCheckIndex(rows, checks, false)
-	})
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	rows, err := q.Query(ctx, newestIndexedChecksSQL, artifactID)
+	if err != nil {
 		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
 	}
+	version, indexed := 0, true
+	var held []indexedCheck
+	var check indexedCheck
+	if _, err := pgx.ForEachRow(rows, []any{&version, &indexed, &check.blockID, &check.version, &check.sha256}, func() error {
+		held = append(held, check)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
+	}
+	if !indexed {
+		// The rows can still be of the words before the newest version, and a result recorded for
+		// those words must not count for these.
+		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
+			return nil, fmt.Errorf("stamp the checks of %s version %d: %w", artifactID, version, err)
+		}
+	}
+	completeChecks(held, checks)
 	return checks, nil
 }
 
@@ -296,30 +296,48 @@ const indexedChecksSQL = `
 	select block_id, changed_version, text_sha256
 	from document_blocks where artifact_id = $1 and type = 'check'`
 
-var newestVersionIndexedSQL = `
-	select v.number, exists (
-		select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
-	)
-	from artifact_versions v
-	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
-	order by v.number desc limit 1`
+// newestIndexedChecksSQL answers one row with an empty block id where the index holds no check.
+var newestIndexedChecksSQL = `
+	select newest.number, newest.indexed,
+	       coalesce(block.block_id, ''), coalesce(block.changed_version, 0), coalesce(block.text_sha256, '')
+	from (
+		select v.artifact_id, v.number, exists (
+			select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
+		) as indexed
+		from artifact_versions v
+		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
+		order by v.number desc limit 1
+	) newest
+	left join document_blocks block on block.artifact_id = newest.artifact_id and block.type = 'check'`
+
+type indexedCheck struct {
+	blockID string
+	version int
+	sha256  string
+}
+
+func completeChecks(held []indexedCheck, checks []displaymodel.CheckBlock) {
+	byID := make(map[string]indexedCheck, len(held))
+	for _, row := range held {
+		byID[row.blockID] = row
+	}
+	for i := range checks {
+		if row, ok := byID[checks[i].BlockID]; ok && (checks[i].SHA256 == "" || checks[i].SHA256 == row.sha256) {
+			checks[i].Version, checks[i].SHA256 = row.version, row.sha256
+		}
+	}
+}
 
 func completeCheckIndex(rows pgx.Rows, checks []displaymodel.CheckBlock, approved bool) error {
-	byID := make(map[string]int, len(checks))
-	for i := range checks {
-		byID[checks[i].BlockID] = i
-	}
-	var id, digest string
-	var version int
-	_, err := pgx.ForEachRow(rows, []any{&id, &version, &digest}, func() error {
-		if i, ok := byID[id]; ok && (checks[i].SHA256 == "" || checks[i].SHA256 == digest) {
-			checks[i].Version, checks[i].SHA256 = version, digest
-		}
+	var held []indexedCheck
+	var check indexedCheck
+	if _, err := pgx.ForEachRow(rows, []any{&check.blockID, &check.version, &check.sha256}, func() error {
+		held = append(held, check)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
+	completeChecks(held, checks)
 	if approved {
 		for _, check := range checks {
 			if check.Version == 0 {
