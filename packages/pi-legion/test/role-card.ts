@@ -3,6 +3,7 @@ import { roleTopic } from "@legion/contracts";
 import {
   type Cleanup,
   deleteRelayCapturingStreams,
+  natsConnection,
   type RelayConnection,
   type Request,
   roleLaneEnvelope,
@@ -30,7 +31,11 @@ export function roleCards(
   let relayed = 0;
   return async (requests, summary) => {
     if (connection === undefined) {
-      const opened = await connect({ servers: nats });
+      const opened = await natsConnection(
+        connect,
+        nats,
+        `the role message ${JSON.stringify(summary)}`
+      );
       cleanup.push(() => opened.close());
       await deleteRelayCapturingStreams(opened);
       connection = opened;
