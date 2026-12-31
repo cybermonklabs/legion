@@ -1,3 +1,5 @@
+const REPLIES = /^\/api\/v2\/(?:messages|comments)\/[^/]+\/(?:direct-)?replies$/;
+
 interface StoredAttempt {
   readonly resource: "message" | "comment";
   readonly id: string;
@@ -232,7 +234,7 @@ export class RecordedDispatch {
     const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
     const accept = /^deliveries\/(\d+)\/(?:accept|state)$/.exec(path[2] ?? "");
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
-    if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
+    if (init?.method === "POST" && REPLIES.test(url.pathname)) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
       const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
       if (refusal !== undefined) {

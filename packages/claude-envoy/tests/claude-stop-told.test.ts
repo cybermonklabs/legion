@@ -47,7 +47,7 @@ async function comeBack(way: Return, host: Host, machine: Machine, process: Clau
 }
 
 const notice = (error: string, post = false) => ({
-  path: post ? `/api/v1/comments/${MESSAGE}/direct-replies` : `/api/v1/messages/${MESSAGE}/reply`,
+  path: post ? `/api/v2/comments/${MESSAGE}/direct-replies` : `/api/v2/messages/${MESSAGE}/replies`,
   body: expect.objectContaining({ attempt: 1, error }),
 })
 

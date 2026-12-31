@@ -60,6 +60,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/comments/{id}/direct-replies": "POST /api/v2/comments/{id}/direct-replies",
 };
 
 // If this test fails because it is brittle, delete it.

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    `dispatch proxy` refuses a comment POST whose `Connection` header names its `Idempotency-Key`.
+    It sent such a comment without the key, so a repeat posted the comment a second time.
+time: 2026-12-31T04:40:00Z
+custom:
+    Issue: INFRA-10465

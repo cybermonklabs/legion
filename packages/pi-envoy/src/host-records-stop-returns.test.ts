@@ -487,7 +487,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const answer = dispatch.answer.bind(dispatch);
       let isDown = true;
       dispatch.answer = (url, init) =>
-        isDown && url.pathname.endsWith("/reply")
+        isDown && url.pathname.endsWith("/replies")
           ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
           : answer(url, init);
       const host = await bootRecordedHost("refused-at-bound", new ConfirmedJournal(), { dispatch });
@@ -512,7 +512,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
         const error = expect.stringContaining(`already holds ${most} pending Dispatch messages`);
         expect(dispatch.replies).toEqual([
           {
-            path: `/api/v1/messages/${message}/reply`,
+            path: `/api/v2/messages/${message}/replies`,
             body: expect.objectContaining({ attempt: 1, error }),
           },
         ]);
@@ -782,7 +782,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       const mode = kind === "possible repeat in another mode" ? "aside" : "steer";
       const raw = personMail({ attempt: 2, mode });
       dispatch.stores(raw);
-      const tell = holdRequest(dispatch, "/reply");
+      const tell = holdRequest(dispatch, "/replies");
       const host = await bootRecordedHost(`repeat-stop-queued-${kind.length}`, journal, {
         dispatch,
       });
@@ -867,7 +867,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       expect(recorded(kept, 2)).toBe("stop-not-known");
       expect(next.replies).toEqual([
         {
-          path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+          path: `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
           body: expect.objectContaining({
             attempt: 2,
             error: isRepeat ? expect.stringContaining("not known") : STOP_NOT_SAVED,
@@ -884,7 +884,7 @@ test(
     const dispatch = new RecordedDispatch();
     const raw = personMail({ attempt: 2 });
     dispatch.stores(raw);
-    const tell = holdRequest(dispatch, "/reply");
+    const tell = holdRequest(dispatch, "/replies");
     const host = await bootRecordedHost("one-stop-limit", journal, { dispatch });
     await host.startTurn();
     host.relay(2, raw);
@@ -914,7 +914,7 @@ test(
     const raw = personMail();
     const journal = new ConfirmedJournal();
     const dispatch = new RecordedDispatch();
-    const tell = holdRequest(dispatch, "/reply");
+    const tell = holdRequest(dispatch, "/replies");
     const host = await bootRecordedHost("taken-stop", journal, { dispatch });
     await host.startTurn();
     const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);

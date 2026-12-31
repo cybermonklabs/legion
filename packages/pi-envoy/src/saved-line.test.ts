@@ -181,7 +181,7 @@ describe("a card whose hand-over is saved first", () => {
           expected === "withdrawn"
             ? [
                 {
-                  path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+                  path: `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
                   body: expect.objectContaining({ attempt, error: STOP_NOT_SAVED }),
                 },
               ]
