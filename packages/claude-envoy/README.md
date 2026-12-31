@@ -1239,10 +1239,12 @@ where such a message of a person has not counted yet, the mod lets go of it: wit
 person hears that the outcome is not known, and without them the message counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
-stands is not written again, and ends once the next request carried it. In a session without host
-records it ends with the Escape where a request had carried it and the model had answered. Where the
-next prompt continues above a row, Claude Code cuts that row off only then. So the mod asks again as
-the prompt enters and as its first step begins, and holds a row that is gone by then. The mod also
+stands is not written again, and ends once the next request carried it. From 2.1.326 on, a lookup
+that fails decides nothing: the row goes on waiting, and the next request asks again. In a session
+without host records a row ends with the Escape where a request had carried it and the model had
+answered. Where the next prompt continues above a row, Claude Code cuts that row off only then. So
+the mod asks again as the prompt enters and as its first step begins, and holds a row that is gone
+by then. The mod also
 holds each other one, the prompt that started the turn included, and a card that a stopped session
 refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
 next turn, or at the first request of a turn that no such prompt started. A held message that comes
