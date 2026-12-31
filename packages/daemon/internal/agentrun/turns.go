@@ -297,11 +297,21 @@ func (r *runner) place(sought Sought) Place {
 }
 
 func (r *runner) shows(conversation string, sought Sought) (shown, read bool) {
+	past, before := r.compacts()
 	shown, err := r.program.Shows(conversation, sought)
 	if err != nil {
 		r.log.Error("look for a prompt in the conversation", "error", err)
 	}
+	if now, after := r.compacts(); sought.Seen && (before || after || now != past) {
+		shown = false
+	}
 	return shown, err == nil
+}
+
+func (r *runner) compacts() (past int, compacts bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.past, r.turn != nil && r.turn.kind == journal.KindCompact
 }
 
 func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {

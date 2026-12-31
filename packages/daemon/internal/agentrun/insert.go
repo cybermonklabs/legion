@@ -28,7 +28,8 @@ import (
 //
 // A program can write an item that a turn takes at the very end of it, and ask the model nothing more. So such
 // an item stays until a request to the model came after it. When no other turn brings one, the item starts a
-// turn that points to it.
+// turn that points to it. Until Codex has compacted, its request for the summary looks like such a request, so a
+// look during a compaction does not count.
 //
 // A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
 // dies also the results that it held. One item then names all these jobs. Those that a person's stop ended

@@ -141,6 +141,18 @@ func (p jobs) Shows(conversation string, sought agentrun.Sought) (bool, error) {
 	return p.Program.Shows(conversation, sought)
 }
 
+func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
+	unseen := s.unseen.Swap(false)
+	turn.Say("This is a summary.")
+	select {
+	case <-time.After(takes):
+		s.unseen.Store(unseen)
+		return agentruntest.Outcome{}
+	case <-turn.Done():
+		return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+	}
+}
+
 func (r *rig) sendJob(job map[string]any) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": job}})
 }
@@ -724,6 +736,77 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", tc.next)
 				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
+func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
+	t.Parallel()
+	const unread, lost = "What came in before this message, at the very end of your turn", "their results may not have reached you"
+	for name, tc := range map[string]struct {
+		late, dies, stops, again bool
+		want                     []string
+	}{
+		"it came before":                        {want: []string{"/compact", unread}},
+		"it came before, and one more follows":  {again: true, want: []string{"/compact", unread, "/compact"}},
+		"it came before, and the launcher dies": {dies: true, want: []string{"/compact", lost}},
+		"it came before, and a person stops it": {stops: true, want: []string{"/compact"}},
+		"it comes during it":                    {late: true, want: []string{"/compact", result}},
+		"it comes during it, one more follows":  {late: true, again: true, want: []string{"/compact", result, "/compact"}},
+		"it comes during it, the launcher dies": {late: true, dies: true, want: []string{"/compact", lost}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.unseen.Store(true)
+				r.agent.Steering = true
+				r.launch()
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						return s.compacts(turn, time.Minute)
+					case turn.Text() != "Do it.":
+						s.unseen.Store(false)
+						return turn.Reply("BGW7A3F")
+					}
+					turn.Show()
+					if !tc.late {
+						<-turn.Steers()
+					}
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.turn("m-1", "Do it.").next()
+				if !tc.late {
+					r.jobEnds("job:call_1", result)
+					pass(time.Minute)
+				}
+				s.unread.Store(true)
+				close(finish)
+				pass(time.Second)
+				r.compact()
+				s.unread.Store(false)
+				if tc.late {
+					r.jobEnds("job:call_1", result)
+				}
+				pass(30 * time.Second)
+				wantHeld(t, r, "job:call_1")
+				switch {
+				case tc.dies:
+					r.dies()
+				case tc.stops:
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				}
+				pass(time.Hour)
+				if tc.again {
+					r.compact()
+					pass(time.Hour)
+				}
+				wantPrompts(t, r, append([]string{"Do it."}, tc.want...)...)
 				wantHeld(t, r)
 			})
 		})
