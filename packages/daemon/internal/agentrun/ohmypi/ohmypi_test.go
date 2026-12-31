@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
@@ -683,6 +684,76 @@ func (p *process) End(context.Context) error {
 	_ = p.served.Close()
 	<-p.over
 	return nil
+}
+
+// Oh My Pi answers end_turn to a command of its own, such as /usage, and writes no row for it. So the conversation
+// never shows the message, and only the end of its turn says that the command ran.
+func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {
+	t.Parallel()
+	for name, offers := range map[string][]string{"that it offers": {"usage"}, "that it does not offer": {"compact"}} {
+		t.Run("a command "+name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(question, good)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Commands: offers, Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Say("No usage data.")
+				return agentruntest.Outcome{}
+			}}
+			agent.Put(conversation, "an old message")
+			_, socket := launch(t, program, agent)
+
+			hub, err := net.Dial("unix", filepath.Join(filepath.Dir(socket), "acp.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hub.Close() }()
+			deadline, _ := testwait.Context(t).Deadline()
+			if err := hub.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			heard, lines := map[string]int{}, bufio.NewScanner(hub)
+			ask := func(id int, method string, params map[string]any, until ...string) {
+				t.Helper()
+				if err := json.NewEncoder(hub).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range append(until, fmt.Sprint("answer ", id)) {
+					for heard[want] == 0 {
+						if !lines.Scan() {
+							t.Fatalf("no %q from the hub (%v), only %v", want, lines.Err(), heard)
+						}
+						var line struct {
+							ID     int               `json:"id"`
+							Error  *acp.RequestError `json:"error"`
+							Params struct {
+								Update legionacp.MessageState `json:"update"`
+							} `json:"params"`
+						}
+						switch err := json.Unmarshal(lines.Bytes(), &line); {
+						case err != nil || line.Error != nil:
+							t.Fatalf("the hub sent %s (%v)", lines.Bytes(), err)
+						case line.ID != 0:
+							heard[fmt.Sprint("answer ", line.ID)]++
+						default:
+							heard[strings.TrimSpace(line.Params.Update.SessionUpdate+" "+line.Params.Update.State)]++
+						}
+					}
+				}
+			}
+			usage := map[string]any{
+				"sessionId": conversation, "prompt": []acp.ContentBlock{acp.TextBlock("/usage")},
+				"_meta": map[string]any{legionacp.KeyDeliveryID: "m-81"},
+			}
+			saved := legionacp.UpdateMessageState + " " + legionacp.MessageSaved
+			ask(1, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: legionacp.AccessWrite}})
+			ask(2, acp.AgentMethodSessionPrompt, usage, saved)
+			ask(3, acp.AgentMethodSessionPrompt, usage)
+			// The answer to the repeat comes after the state, which the hub then says again.
+			if prompts := agent.Prompts(); !slices.Equal(prompts, []string{"/usage"}) || heard[saved] != 2 || heard[legionacp.UpdateTurnStarted] != 1 {
+				t.Errorf("Oh My Pi got the prompts %q, and the hub said %v; want the command once, and saved once for each request", prompts, heard)
+			}
+		})
+	}
 }
 
 func TestClientsGetNoPlanMode(t *testing.T) {
