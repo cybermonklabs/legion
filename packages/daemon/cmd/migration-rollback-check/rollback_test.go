@@ -3272,7 +3272,9 @@ func unreadFunction(c, function, why string) string {
 // refuses too. A qualified use, a query that reads another table, an INSERT's VALUES, which cannot see
 // the target's columns, an SQL-standard body, which PostgreSQL resolves when it creates the function,
 // and another column name pass. A body that runs EXECUTE, does not parse or is in another language
-// refuses for any new column, with a finding that a record can accept.
+// refuses for any new column, with a finding that a record can accept, and so does a body of any form
+// that runs an EXECUTE of a prepared statement or a DO block, whose SQL PostgreSQL reads only when it
+// runs it.
 func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;"
 	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
@@ -3298,6 +3300,14 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_count()", "its body does not parse")},
 		{"a function in another language", "create function probe_mark() returns void language plpython3u as $$ pass $$;",
 			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "it is in language plpython3u")},
+		{"an SQL function that runs EXECUTE", "create function probe_run() returns void language sql as $$ execute probe_plan $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs EXECUTE")},
+		{"an SQL-standard body that runs EXECUTE", "create function probe_run() returns void language sql begin atomic execute probe_plan; end;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs EXECUTE")},
+		{"a PL/pgSQL body that runs a DO block", "create function probe_mark() returns void language plpgsql as $$ begin do $do$ begin perform 1 from issues where key = 'x'; end $do$; end $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "its body runs a DO block")},
+		{"an SQL function that runs a DO block", "create function probe_run() returns void language sql as $$ do $do$ begin end $do$ $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs a DO block")},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
