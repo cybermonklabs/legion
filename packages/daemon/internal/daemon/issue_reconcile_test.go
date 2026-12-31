@@ -261,6 +261,33 @@ func resumeAsTheIssueWorker(t *testing.T, pool *store.Pool, key string) {
 	})
 }
 
+type workerCustody struct{ records record.Store }
+
+func (c workerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	current, err := c.records.Issue(ctx, tx, issue.Key)
+	if err != nil || current == nil || !current.Behind(issue.Seq) || !workflow.StoppedTodoEvent(*current, issue) ||
+		current.StopSeq > 0 && !current.TodoClearsHold(issue.Seq) {
+		return intake.Result{}, err
+	}
+	child := !claim.IsTreeRoot(current.Key, current.Tree)
+	if issue.DispatchUser() == "" && !issue.PersonAskedOwnStatus() && !(child && issue.ControllerStatusMove) {
+		return intake.Result{}, nil
+	}
+	_, err = c.records.ResumeStopped(ctx, tx, issue.Key)
+	return intake.Result{}, err
+}
+
+func (r *issueReconcileRig) withWorkerCustody() {
+	r.w.handlers = append([]intake.Handler{workerCustody{r.w.records}}, admit.Handlers(r.w.records, "CAPTURE", r.w.engine, r.w.admission)...)
+}
+
 // deliver applies event as the issue worker applies it: for a root that has run, with the read of
 // its event log since its record, which found no close, and, for a todo the record has not passed
 // that moves a stopped issue back, after the custody write that clears the stop.
@@ -566,7 +593,7 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 		t.Helper()
 		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
 			rig := newIssueReconcileRig(t)
-			rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
+			rig.withWorkerCustody()
 			rig.deliver(t, "backlog", rig.client.move(t, reconcileRunning, "status", backlog))
 			out.stopped = readIssue(t, rig.w.pool, reconcileRunning)
 			if out.stopped == nil || out.stopped.StoppedBy != reconcileRunning {
@@ -696,7 +723,7 @@ func TestAListingOfARootWhoseAppliedTodoALaterStopHoldsRecordsDispatchsLaterStat
 func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce(t *testing.T) {
 	t.Parallel()
 	const child = "CAPTURE-962"
-	for _, direct := range []bool{false, true} {
+	for _, direct := range []bool{true, false} {
 		how := "through the daemon"
 		if direct {
 			how = "its own"
@@ -705,7 +732,7 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 			t.Helper()
 			if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
 				rig := newIssueReconcileRig(t)
-				rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
+				rig.withWorkerCustody()
 				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
 					Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
 					LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
