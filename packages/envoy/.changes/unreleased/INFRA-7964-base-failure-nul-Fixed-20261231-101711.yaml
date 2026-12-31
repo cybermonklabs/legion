@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot no longer names a pull request for a failure that main also has when the failure's text holds a NUL character. The build journal keeps each NUL of main's run as U+FFFD, and the group's failed-target file kept the NUL, so the two texts differed at the group's first decision. A failed-target file is now read with each NUL as U+FFFD too.
-time: 2026-12-31T10:17:11Z
-custom:
-  Issue: INFRA-7964

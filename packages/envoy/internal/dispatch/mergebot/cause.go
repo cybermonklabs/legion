@@ -46,6 +46,9 @@ func (e FailedTargetEvidence) Present() bool {
 	return e.File != nil || e.DecodeError != nil
 }
 
+// DecodeFailedTargets decodes a failed-target file. It first rewrites each NUL escape of a copy of
+// the file as U+FFFD (nuljson.WithoutNul), so that the file's text equals what BuildEvent.MarshalJSON
+// journals, and a group's failure compares equal to main's journaled failure with the same text.
 func DecodeFailedTargets(data []byte) FailedTargetEvidence {
 	if data == nil {
 		return FailedTargetEvidence{}
