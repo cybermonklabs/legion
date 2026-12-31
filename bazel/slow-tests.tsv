@@ -52,11 +52,11 @@
 //packages/envoy/internal/dispatch/api/tests/inbox:inbox_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_17
 //packages/envoy/internal/dispatch/api/tests/issuelists:alone_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:alone_test
 //packages/envoy/internal/dispatch/api/tests/issuelists:cut_bounds_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:cut_bounds_test
+//packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_scale_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issue_list_scale_test
 //packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_stream_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issue_list_stream_test
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestNoListingRequestReadsMoreOnTheGenericPlan
-//packages/envoy/internal/dispatch/api/tests/issuelists:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:norace_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_18
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAProjectionRowCommitsOnlyWithItsNode	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAProjectionRowCommitsOnlyWithItsNode
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
@@ -104,4 +104,4 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	840	INFRA-7852 found-rows-2:414
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	TestEachOutcomeTraceDecodes	300	no repair named yet
+//tests/models:way_a_tlc_mains_compile_open_both	-	-	moved from //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise

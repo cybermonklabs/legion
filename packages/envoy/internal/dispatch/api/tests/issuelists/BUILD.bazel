@@ -100,7 +100,7 @@ test_parts(
     long_parts = [
         "alone_test",
         "cut_bounds_test",
+        "issue_list_scale_test",
         "issue_list_stream_test",
-        "norace_test",
     ],
 )
