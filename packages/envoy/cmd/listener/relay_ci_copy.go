@@ -100,12 +100,14 @@ func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, refere
 }
 
 // receiptStands reports whether the session is sent receipt, the one of a CI copy, and so needs no copy without its body.
+// Only the session's record says since when it follows the receipt. Where the listener holds none, the receipt can be
+// older than that follow, so it does not stand: the session can then be sent both, and never neither.
 func (m *sessionRelays) receiptStands(run *relayRun, streamID string, receipt bus.StoredMessage) bool {
 	if receipt.Subject == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt.Subject) }) {
 		return false
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	return !held || expiryReachOf(record).receiptStands(streamID, receipt)
+	return held && expiryReachOf(record).receiptStands(streamID, receipt)
 }
 
 // receiptComes is receiptStands for a copy whose body is gone. A follow that was added after run began is in the

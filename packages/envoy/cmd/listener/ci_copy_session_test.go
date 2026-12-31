@@ -224,6 +224,7 @@ func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo bool, res
 	t.Cleanup(resolver.Close)
 	rig.harness.config.client = resolver
 	relay := startUnownedRelayRig(t, rig, server.AdminURL, nil)
+	relay.serve(openKnownSessionsOn(t, owner.Conn, time.Now))
 	shortenEdgeNakLadder(relay.relays)
 	return relay
 }
@@ -265,6 +266,7 @@ func testSessionRelayUnresolvedCICopy(t *testing.T, readableProof, unknownProof 
 		return data, nil
 	})
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	shortenEdgeNakLadder(rig.relays)
 	ctx := testwait.Context(t)
 	js := rig.harness.client.JS()
@@ -374,6 +376,7 @@ func testSessionRelayCICopyStreamCase(t *testing.T, row ciCopyStreamCase) {
 	reads := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES")
 	info := testnats.StartUnansweredRelayOn(t, reads.URL(), "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	shortenEdgeNakLadder(rig.relays)
 	ctx := testwait.Context(t)
 	js := rig.harness.client.JS()
@@ -645,6 +648,7 @@ func TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 			js := rig.harness.client.JS()
 			addCICopies(t, js, 12*time.Hour)
 			standIns := make([]*sessionStandIn, len(ciFollows))

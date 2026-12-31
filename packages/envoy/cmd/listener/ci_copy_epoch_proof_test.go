@@ -80,6 +80,7 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 		return row.answer(data)
 	})
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	shortenEdgeNakLadder(rig.relays)
 	ctx := testwait.Context(t)
 	js := rig.harness.client.JS()

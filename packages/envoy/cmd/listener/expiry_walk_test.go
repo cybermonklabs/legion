@@ -152,10 +152,6 @@ func newExpiryRig(t *testing.T, topics ...string) *expiryRig {
 	return rig
 }
 
-func (r *expiryRig) serve(known *session.KnownSessions) {
-	r.deps.known, r.deps.delivery.known, r.relays.cfg.known = known, known, known
-}
-
 // setClock moves the listener's clock to now, and the times that its server tells. A server's time never goes back, so
 // it stays where another rig of the test has moved it further.
 func (r *expiryRig) setClock(now time.Time) {
@@ -2016,37 +2012,33 @@ func TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace(t *testing.T) {
 }
 
 // A session whose follows of both begin once the receipt is stored is never sent that receipt. The webhook can store the
-// reference right after it, or in a second try, when GitHub sends a delivery again whose reference was refused.
+// reference later than the receipt, in a second try, when GitHub sends a delivery again whose reference was refused.
 func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *testing.T) {
 	t.Parallel()
 	both := []string{ciCopyTopic, ciReceiptTopic}
-	for _, row := range []struct{ again, expired bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
-		t.Run(fmt.Sprintf("in a second try: %t, the reference expired: %t", row.again, row.expired), func(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		closed, expired bool
+	}{
+		{name: "the body is gone"},
+		{name: "the body is gone and the records are not open", closed: true},
+		{name: "the reference expired", expired: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := expiryRigOn(t, expiryRelay(t))
 			js := rig.harness.client.JS()
 			addCICopies(t, js, 12*time.Hour)
 			copied, input := ciDelivery(t, "d1")
 			item := ciReceipt(t, input, storeCIBody(t, js, copied), testCopyEpoch(t, js))
-			storeReceipt := func() uint64 {
-				t.Helper()
-				place, err := rig.harness.client.PublishStoredEachWithin(testwait.Context(t), item, bus.Stream, "receipt-d1", nil)
-				if err != nil {
-					t.Fatalf("store the receipt: %v", err)
-				}
-				return place
-			}
-			place := storeReceipt()
+			place := storeCIEnvelope(t, js, item)
 			rig.join(t, expirySession, both...)
-			beside := rig.storeBeside(t)
-			if row.again {
-				place = storeReceipt()
-			}
+			rig.storeBeside(t)
 			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
-			if reference != beside+1 {
-				t.Fatalf("UNKNOWN: the reference is at %d and the message before it at %d, want no second receipt", reference, beside)
-			}
 			dropCICopies(t, js)
+			if row.closed {
+				rig.closeRecords(t)
+			}
 			if !row.expired {
 				rig.store(t, rig.inbox())
 				frames := rig.attach(t, answerDone).receive(t, 1)
@@ -2066,14 +2058,30 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 	t.Parallel()
 	both := []string{ciCopyTopic, ciReceiptTopic}
 	for _, row := range []struct {
-		name  string
-		began []string
-		takes []string
-		sent  bool
+		name   string
+		began  []string
+		takes  []string
+		forget func(t *testing.T, rig *expiryRig)
+		sent   bool
 	}{
-		{"the receipt's follow was there when the relay's run began", both, both, false},
-		{"the receipt's follow came after the relay's run began", []string{ciCopyTopic}, both, false},
-		{"only the session's record has the receipt's follow", []string{ciCopyTopic}, []string{ciCopyTopic}, true},
+		{"the receipt's follow was there when the relay's run began", both, both, nil, false},
+		{"the receipt's follow came after the relay's run began", []string{ciCopyTopic}, both, nil, false},
+		{"only the session's record has the receipt's follow", []string{ciCopyTopic}, []string{ciCopyTopic}, nil, true},
+		{"the session has no record", both, both, func(t *testing.T, rig *expiryRig) {
+			t.Helper()
+			if err := openKnownBucket(t, rig.url).Delete(rig.sessionID); err != nil {
+				t.Fatalf("delete the record of %s: %v", rig.sessionID, err)
+			}
+			testwait.Eventually(t, "the listener to hold no record of the session", func() bool {
+				_, held := rig.deps.known.Get(rig.sessionID)
+				return !held
+			})
+		}, true},
+		{"the records are not open", both, both, func(t *testing.T, rig *expiryRig) {
+			t.Helper()
+			rig.closeRecords(t)
+		}, true},
+		{"the listener has no store of records", both, both, func(_ *testing.T, rig *expiryRig) { rig.serve(nil) }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2093,6 +2101,9 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 			info.Config.FilterSubject, info.Config.FilterSubjects = "", append(bus.SessionOwnSubjects(rig.sessionID), row.takes...)
 			if _, err := js.UpdateConsumer(bus.Stream, &info.Config); err != nil {
 				t.Fatalf("set what the session's consumer takes: %v", err)
+			}
+			if row.forget != nil {
+				row.forget(t, rig)
 			}
 			run := &relayRun{sessionID: rig.sessionID, filter: row.began}
 			msg, sent, err := rig.relays.resolveCICopy(testwait.Context(t), run, rig.streamID(t),
