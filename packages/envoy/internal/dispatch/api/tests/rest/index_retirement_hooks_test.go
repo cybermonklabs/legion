@@ -36,7 +36,7 @@ func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
-func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
+func TestTheIndexRetirementTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	rebuildRetiredIndexes(t, database)

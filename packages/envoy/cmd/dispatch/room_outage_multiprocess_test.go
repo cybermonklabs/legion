@@ -50,7 +50,7 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	project := uniqueProjectKey(t, "OUT")
 	pair.a.createProject(t, project, "Bus outage")
 	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	alice := openOutageBrowser(t, pair.a, "alice", aliceAwarenessClient, artifactID)
 	bob := openOutageBrowser(t, pair.b, "bob", bobAwarenessClient, artifactID)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {

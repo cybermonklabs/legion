@@ -173,8 +173,8 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	owes := func() bool {
-		var owed bool
-		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+		owed, err := trySettlementOwed(ctx, database, artifactID)
+		if err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}
 		return owed

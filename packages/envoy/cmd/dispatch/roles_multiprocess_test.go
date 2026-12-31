@@ -1666,7 +1666,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
-	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
+	started := p.startedJobs(t)
 	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
 		t.Fatalf("%s started without a merge window list", name)
 	}
@@ -4869,7 +4869,7 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 	if fields := roleLogFields(t, p, roleBootLog); fields["lease_callers"] != "0" {
 		t.Fatalf("%s reserved fill callers: %v", tag, fields)
 	}
-	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
+	started := p.startedJobs(t)
 	if slices.Contains(started, "keyword fill") || slices.Contains(started, "search counts") {
 		t.Fatalf("%s started a fill: %v", tag, started)
 	}
@@ -4934,7 +4934,7 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 		if fields["roles"] != "worker" || fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(workerRole)) {
 			t.Errorf("worker's boot inventory is %v; want worker with %d lease callers", fields, store.LeaseCallersFor(workerRole))
 		}
-		started := strings.Split(roleLogFields(t, worker, roleJobsLog)["jobs"], ", ")
+		started := worker.startedJobs(t)
 		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search counts") {
 			t.Errorf("worker started %v; want keyword fill and search counts", started)
 		}
