@@ -180,6 +180,9 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 	file, err := hubfile.Now(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, now, file)
+	name, err := hubfile.ConfigMapOf(c.objects[hubPath].(appsv1.StatefulSet).Spec.Template.Spec)
+	require.NoError(c.t, err)
+	require.Equal(c.t, now.ConfigMap, name)
 	files, err := hubfile.OfPods(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, ofPods, files)
@@ -570,6 +573,24 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 				require.ErrorContains(t, err, says)
 			}
 		})
+	}
+}
+
+// The name alone is read where one ConfigMap gives auth.conf, and is an error where none or two do.
+func TestTheNameOfTheFileIsThatOfOneConfigMap(t *testing.T) {
+	t.Parallel()
+	auth := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}
+	for name, row := range map[string]struct {
+		template corev1.PodTemplateSpec
+		says     string
+	}{
+		"no volume":      {corev1.PodTemplateSpec{}, `"hub-file"`},
+		"no ConfigMap":   {projected(newNatsConf, fromAnnotation("nats.conf", annotationField)), "from 0 ConfigMaps"},
+		"two ConfigMaps": {projected(newNatsConf, fromConfigMap("example-one", auth), fromConfigMap("example-two", auth)), "from 2 ConfigMaps"},
+	} {
+		got, err := hubfile.ConfigMapOf(row.template.Spec)
+		require.Empty(t, got, name)
+		require.ErrorContains(t, err, row.says, name)
 	}
 }
 

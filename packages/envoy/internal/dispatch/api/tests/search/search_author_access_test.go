@@ -3,11 +3,15 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -15,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -25,13 +30,19 @@ const (
 
 type authorRead struct{ name, target string }
 
-func authorReads(route string) []authorRead {
+type authorReadsOfRoute struct{ word, keywordsOnly, phrase authorRead }
+
+func authorReads(route string) authorReadsOfRoute {
 	word := url.QueryEscape(apitest.ProjectAccessWord)
-	return []authorRead{
-		{route + " the word", route + "?q=" + word},
-		{route + " the word, keywords only", route + "?q=" + word + "&keywords_only=true"},
-		{route + " a phrase no item holds", route + "?q=" + url.QueryEscape(`"nowhere `+apitest.ProjectAccessWord+`"`)},
+	return authorReadsOfRoute{
+		word:         authorRead{route + " the word", route + "?q=" + word},
+		keywordsOnly: authorRead{route + " the word, keywords only", route + "?q=" + word + "&keywords_only=true"},
+		phrase:       authorRead{route + " a phrase no item holds", route + "?q=" + url.QueryEscape(`"nowhere `+apitest.ProjectAccessWord+`"`)},
 	}
+}
+
+func (reads authorReadsOfRoute) all() []authorRead {
+	return []authorRead{reads.word, reads.keywordsOnly, reads.phrase}
 }
 
 type authorAsk struct{ target, reader, author string }
@@ -42,6 +53,63 @@ func authorAsks(target string) []authorAsk {
 		asks = append(asks, authorAsk{target, reader, vaultOnlyAuthor}, authorAsk{target, reader, noSuchAuthor}, authorAsk{target, reader, publicAuthor})
 	}
 	return append(asks, authorAsk{target, "alice", vaultOnlyAuthor}, authorAsk{target, "alice", publicAuthor}, authorAsk{target, "agent-wide", vaultOnlyAuthor})
+}
+
+func (ask authorAsk) path() string { return ask.target + "&author=" + url.QueryEscape(ask.author) }
+
+const authorAsksServedAtOnce = 8
+
+func serveAuthorAsks(t *testing.T, f testserver.ProjectAccessFixture, asks []authorAsk) []*httptest.ResponseRecorder {
+	t.Helper()
+	responses := make([]*httptest.ResponseRecorder, len(asks))
+	free := make(chan struct{}, authorAsksServedAtOnce)
+	for range authorAsksServedAtOnce {
+		free <- struct{}{}
+	}
+	done := make(chan struct{}, len(asks))
+	for at, ask := range asks {
+		testwait.Receive(t, "a place to serve one more of the searches side by side", free)
+		request, response := f.Request(t, http.MethodGet, ask.path(), ask.reader, nil), httptest.NewRecorder()
+		responses[at] = response
+		go func() {
+			f.Handler.ServeHTTP(response, request)
+			done <- struct{}{}
+			free <- struct{}{}
+		}()
+	}
+	for range asks {
+		testwait.Receive(t, "the answer to one of the searches served side by side", done)
+	}
+	return responses
+}
+
+type authorReading struct {
+	status int
+	header http.Header
+	body   map[string]any
+	answer apitest.ProjectAccessAnswer
+}
+
+func readAuthorAnswer(t *testing.T, ask authorAsk, response *httptest.ResponseRecorder) authorReading {
+	t.Helper()
+	reading := authorReading{status: response.Code, header: response.Header().Clone()}
+	if err := json.Unmarshal(response.Body.Bytes(), &reading.body); err != nil {
+		t.Fatalf("decode %s's search by %s: %v\n%s", ask.reader, ask.author, err, response.Body.String())
+	}
+	apitest.DropFreshSearchMembers(reading.body)
+	if response.Code == http.StatusOK {
+		reading.answer = testserver.SearchAnswerOf(t, ask.target, response)
+	}
+	return reading
+}
+
+func (reading authorReading) hitProjects() []string {
+	var projects []string
+	for named := range slices.Chunk(reading.answer.Named, 3) {
+		prefix, _, _ := strings.Cut(named[1], "-")
+		projects = append(projects, cmp.Or(named[0], prefix))
+	}
+	return projects
 }
 
 func seedAuthorOfOnlyVault(t *testing.T) (testserver.ProjectAccessFixture, []string) {
@@ -79,25 +147,24 @@ func seedAuthorOfOnlyVault(t *testing.T) (testserver.ProjectAccessFixture, []str
 func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFixture, carols []string, reads []authorRead) {
 	t.Helper()
 	var asks []authorAsk
-	var calls []testserver.ProjectAccessCall
 	for _, read := range reads {
-		for _, ask := range authorAsks(read.target) {
-			asks = append(asks, ask)
-			calls = append(calls, testserver.ProjectAccessCall{Method: http.MethodGet, Target: ask.target + "&author=" + url.QueryEscape(ask.author), Login: ask.reader})
-		}
+		asks = append(asks, authorAsks(read.target)...)
 	}
-	readings := map[authorAsk]testserver.SearchReading{}
-	for at, response := range f.ServeAtOnce(t, calls) {
-		readings[asks[at]] = testserver.ReadSearchAnswer(t, calls[at].Target, response)
+	readings := map[authorAsk]authorReading{}
+	for at, response := range serveAuthorAsks(t, f, asks) {
+		readings[asks[at]] = readAuthorAnswer(t, asks[at], response)
 	}
 	for _, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
 			for _, ask := range authorAsks(read.target) {
 				reading := readings[ask]
-				if reading.Status != http.StatusOK {
-					t.Fatalf("%s's search by %s answers %d %v", ask.reader, ask.author, reading.Status, reading.Body)
+				if reading.status != http.StatusOK {
+					t.Fatalf("%s's search by %s answers %d %v", ask.reader, ask.author, reading.status, reading.body)
 				}
-				filters, _ := reading.Body["filters"].(map[string]any)
+				if degraded, _ := reading.body["degraded"].(string); degraded != "" {
+					t.Errorf("%s's search by %s is marked degraded %q, want a full read", ask.reader, ask.author, degraded)
+				}
+				filters, _ := reading.body["filters"].(map[string]any)
 				if filters["author"] != ask.author {
 					t.Errorf("%s's search by %s answers the filters %v, want the author asked", ask.reader, ask.author, filters)
 				}
@@ -105,27 +172,33 @@ func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFi
 			}
 			for _, reader := range []string{"bob", "agent", "alice"} {
 				public := readings[authorAsk{read.target, reader, publicAuthor}]
-				if !slices.ContainsFunc(public.Hits, func(hit testserver.SearchReadingHit) bool { return hit.Project == "OPEN" }) {
-					t.Errorf("%s's search by alice reads %v, want a hit of OPEN: this search answers %s nothing at all", reader, public.Hits, reader)
+				projects := public.hitProjects()
+				if !slices.Contains(projects, "OPEN") {
+					t.Errorf("%s's search by alice reads %v, want a hit of OPEN: this search answers %s nothing at all", reader, public.answer.Hits, reader)
+				}
+				for at, project := range projects {
+					if reader != "alice" && project != "OPEN" {
+						t.Errorf("%s's search by alice reads %s of %q, want hits of OPEN alone", reader, public.answer.Hits[at], project)
+					}
 				}
 			}
 			for _, reader := range []string{"bob", "agent"} {
 				carol, nobody := readings[authorAsk{read.target, reader, vaultOnlyAuthor}], readings[authorAsk{read.target, reader, noSuchAuthor}]
-				if len(nobody.Hits) != 0 || nobody.Body["total"] != float64(0) || nobody.Body["reachable"] != float64(0) {
-					t.Errorf("%s's search by a login nobody has reads %v, total %v, reachable %v; want no hit and 0 for both", reader, nobody.Hits, nobody.Body["total"], nobody.Body["reachable"])
+				if len(nobody.answer.Hits) != 0 || nobody.body["total"] != float64(0) || nobody.body["reachable"] != float64(0) {
+					t.Errorf("%s's search by a login nobody has reads %v, total %v, reachable %v; want no hit and 0 for both", reader, nobody.answer.Hits, nobody.body["total"], nobody.body["reachable"])
 				}
-				if !reflect.DeepEqual(carol.Body, nobody.Body) {
-					t.Errorf("%s's search by carol answers\n%v\nand by a login nobody has\n%v", reader, carol.Body, nobody.Body)
+				if !reflect.DeepEqual(carol.body, nobody.body) {
+					t.Errorf("%s's search by carol answers\n%v\nand by a login nobody has\n%v", reader, carol.body, nobody.body)
 				}
-				if !reflect.DeepEqual(carol.Header, nobody.Header) {
-					t.Errorf("%s's search by carol answers the headers\n%v\nand by a login nobody has\n%v", reader, carol.Header, nobody.Header)
+				if !reflect.DeepEqual(carol.header, nobody.header) {
+					t.Errorf("%s's search by carol answers the headers\n%v\nand by a login nobody has\n%v", reader, carol.header, nobody.header)
 				}
 			}
 			for _, reader := range []string{"alice", "agent-wide"} {
 				member := readings[authorAsk{read.target, reader, vaultOnlyAuthor}]
 				for _, item := range carols {
-					if !slices.ContainsFunc(member.Hits, func(hit testserver.SearchReadingHit) bool { return hit.Kind+" "+hit.ID == item }) {
-						t.Errorf("%s's search by carol reads %v, want carol's %s among them", reader, member.Hits, item)
+					if !slices.Contains(member.answer.Hits, item) {
+						t.Errorf("%s's search by carol reads %v, want carol's %s among them", reader, member.answer.Hits, item)
 					}
 				}
 			}
@@ -137,13 +210,14 @@ func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFi
 // form alone the request checks (parseSearchFilters, searchParametersV2), so carol, who wrote only in
 // VAULT, is nobody to those who may not read VAULT: bob, a full member, and alice's agent, whose token
 // names OPEN alone. A search by carol answers each of them what a search by a login nobody has answers,
-// in the status, the headers and every field of the body (hits, counts, reachable, marks, the query's
-// reading, the filters), in each route, at the present, by keywords alone, for a phrase no item holds
-// (the wider second read) and, on the routes that take as_of, at a past time. Only what differs by
-// nature differs: the fields testserver.SearchAnswerOwnFields names and the author the answer names as
-// asked. The same search by alice answers each of the three a hit of OPEN, so the equal answers are no
-// two empty ones from a search that answers nothing, and alice, and her agent whose token names VAULT
-// too, read each of carol's items in the search by carol.
+// no hit and counts of 0, in the status, the headers and every field of the body (hits, counts,
+// reachable, marks, the query's reading, the filters), in each route, at the present, by keywords
+// alone, for a phrase no item holds (the wider second read) and, on the routes that take as_of, at a
+// past time. Only what differs by nature differs: the fields apitest.DropFreshSearchMembers drops and
+// the author the answer names as asked. No read is marked degraded. The same search by alice answers
+// each of the three a hit of OPEN, so the equal answers are no two empty ones from a search that
+// answers nothing; it answers bob and the agent hits of OPEN alone, though alice wrote in VAULT too.
+// Alice, and her agent whose token names VAULT too, read each of carol's items in the search by carol.
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T) {
 	t.Parallel()
@@ -152,10 +226,11 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T)
 	apitest.FillTextVersionsPast(t, f.Database, cut)
 	var reads []authorRead
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		reads = append(reads, authorReads(route)...)
+		reads = append(reads, authorReads(route).all()...)
 	}
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results"} {
-		for _, read := range authorReads(route)[:2] {
+		present := authorReads(route)
+		for _, read := range []authorRead{present.word, present.keywordsOnly} {
 			reads = append(reads, authorRead{"at the cut: " + read.name, testserver.WithAsOf(t, read.target, cut)})
 		}
 	}
@@ -174,12 +249,21 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuth
 	dropSearchIndex(t, f.Database, store.SearchAuthorIndex)
 	apitest.SeedExec(t, f.Database, "drop the index of authors by project and kind", "drop index if exists search_items_project_kind_author")
 	f.Served.SearchReadSettled.Store(nil)
-	if read, err := f.Database.SearchRead(context.Background(), f.Database.Pool); err != nil || !read.Missing.Has(store.SearchAuthorIndex) {
-		t.Fatalf("the search's read of its indexes answers %+v, %v; want %s missing", read, err, store.SearchAuthorIndex)
+	requireAuthorIndexMissing := func(when string) {
+		t.Helper()
+		if read, err := f.Database.SearchRead(context.Background(), f.Database.Pool); err != nil || !read.Missing.Has(store.SearchAuthorIndex) {
+			t.Fatalf("%s, the search's read of its indexes answers %+v, %v; want %s missing", when, read, err, store.SearchAuthorIndex)
+		}
+		var built bool
+		if err := f.Database.Pool.QueryRow(context.Background(), `select to_regclass('public.search_items_project_kind_author') is not null`).Scan(&built); err != nil || built {
+			t.Fatalf("%s, search_items_project_kind_author is built: %t, %v; want it missing", when, built, err)
+		}
 	}
+	requireAuthorIndexMissing("before the searches")
 	var reads []authorRead
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		reads = append(reads, authorReads(route)...)
+		reads = append(reads, authorReads(route).all()...)
 	}
 	requireAuthorOfOnlyVaultIsNobody(t, f, carols, reads)
+	requireAuthorIndexMissing("after the searches")
 }

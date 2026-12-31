@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
@@ -180,7 +181,7 @@ func (s *Server) CreateStoredMessage(
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
-			settled, err := LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			settled, err := LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
 			if err != nil {
 				return false, err
 			}
@@ -198,6 +199,11 @@ func (s *Server) PrepareStoredMessage(
 	parent, err := LoadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
 		return nil, err
+	}
+	if _, _, admitted := AdmittedCallerIn(ctx); admitted && issueKey == nil && parent.ID != "" {
+		if err := RefuseUnreadDirectMessage(ctx, tx, parent.ID, ErrReplyParentOutsideConversation); err != nil {
+			return nil, err
+		}
 	}
 	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
 		return nil, err
@@ -330,7 +336,8 @@ func (s *Server) PrepareStoredMessage(
 				messageID, *input.SendRequestKey)
 		}
 		if marksAgentRead {
-			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
+			statement, args := HeldStatement(ctx, ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, login, actor.ID, nil, root)
+			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -472,6 +479,23 @@ func WithdrawnMessageRefusal(deleted bool) error {
 
 var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
 
+// RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
+// private, everybody may who reaches the question.
+func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden error) error {
+	credential, err := CredentialArgumentIn(ctx)
+	if err != nil {
+		return err
+	}
+	var reads bool
+	if err := q.QueryRow(ctx, directMessageReadableQuery, id, credential).Scan(&reads); err != nil {
+		return fmt.Errorf("read whether the caller may read direct message %s: %w", id, err)
+	}
+	if !reads {
+		return hidden
+	}
+	return nil
+}
+
 func LoadMessageReplyParent(
 	ctx context.Context, q Queryer, issueKey, target, inReplyTo *string,
 ) (MessageReplyParent, error) {
@@ -611,7 +635,7 @@ func (s *Server) HydrateMessageThreadRows(ctx context.Context, q Queryer, who mo
 	if err != nil {
 		return nil, nil, err
 	}
-	replies, scopes, err := s.LoadMessageReplyChains(ctx, q, rootIDs, &who)
+	replies, scopes, err := s.LoadMessageReplyChains(ctx, q, rootIDs, who)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -695,7 +719,7 @@ func ScanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	return message, nil
 }
 
-func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs []string, scopeFor *model.Actor) (map[string][]model.Message, map[string]commentScopes, error) {
+func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs []string, who model.Actor) (map[string][]model.Message, map[string]commentScopes, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
 		chains[id] = []model.Message{}
@@ -703,39 +727,28 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	var rows pgx.Rows
-	var err error
-	if scopeFor == nil {
-		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
-	} else {
-		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor))
+	credential, err := CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
+	rows, err := q.Query(ctx, messageReplyChainsQuery, seedIDs, refs.VisibilityArg(who), credential)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	var replyIDs []string
-	var scopes map[string]commentScopes
-	if scopeFor != nil {
-		scopes = make(map[string]commentScopes, len(seedIDs))
-	}
+	scopes := make(map[string]commentScopes, len(seedIDs))
 	var seedID string
 	var seed bool
 	var body, block *string
-	extra := []any{&seedID}
-	if scopeFor != nil {
-		extra = append(extra, &seed, &body, &block)
-	}
 	for rows.Next() {
-		message, err := ScanMessage(rows, extra...)
+		message, err := ScanMessage(rows, &seedID, &seed, &body, &block)
 		if err != nil {
 			return nil, nil, err
 		}
-		if scopeFor != nil {
-			scopes[message.ID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
-			if seed {
-				continue
-			}
+		scopes[message.ID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+		if seed {
+			continue
 		}
 		chains[seedID] = append(chains[seedID], message)
 		replyIDs = append(replyIDs, message.ID)
@@ -756,7 +769,15 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	return chains, scopes, nil
 }
 
-const messageReplyChainsRelation = `
+const replyVisibility = `(select arg from reply_visibility)`
+
+var directMessageReadableQuery = `
+	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select not ` + access.ViewerFlag(replyVisibility, "private") + ` or ` + access.MessageClause("m", replyVisibility) + `
+	from messages m where m.id = $1`
+
+// A reply that the caller may not read is left out after the walk, so that one below it stays.
+var messageReplyChainsQuery = `
 		with recursive replies as (
 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
 			from messages where in_reply_to = any($1::uuid[])
@@ -768,24 +789,18 @@ const messageReplyChainsRelation = `
 				from messages m where m.in_reply_to = r.id
 				offset 0
 			) m on true
-		)`
-
-const messageReplyChainsQuery = messageReplyChainsRelation + `
-		select ` + MessageColumns + `, seed_id::text
-		from replies
-		order by created_at, id
-	`
-
-var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
+		),
 		listed as (
 			select replies.*, false as seed from replies
 			union all
 			select id, issue_key, author, ''::text, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, id, true
 			from messages where id = any($1::uuid[])
-		)
+		),
+		reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select ` + MessageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
 		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
 		from listed
+		where seed or not ` + access.ViewerFlag(replyVisibility, "private") + ` or ` + access.MessageClause("listed", replyVisibility) + `
 		order by created_at, id
 	`
