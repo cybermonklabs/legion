@@ -352,9 +352,15 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 	ids := make([]string, len(cases))
 	rows := make([]int64, len(cases))
 	for index, tc := range cases {
-		event := appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "future.event", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: tc.payload,
-		})
+		event := appendEvent(t, database, broker, model.PlanRecorded.New(
+			model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"}, model.PlanRecordedEventPayload{}))
+		stored, err := json.Marshal(tc.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `update events set type = 'future.event', payload = $2::jsonb where id = $1`, event.ID, string(stored)); err != nil {
+			t.Fatalf("store the event of %s: %v", tc.name, err)
+		}
 		ids[index] = "dispatch-" + strconv.FormatInt(event.ID, 10)
 		rows[index] = event.ID
 	}

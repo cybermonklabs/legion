@@ -34,6 +34,8 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 			"/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(notes.Slug)},
 		{"a row whose successor binds its path", http.MethodGet, "/api/v1/me/documents/" + notes.ID + "/read",
 			"/api/v2/me/marks/document/" + notes.ID},
+		{"a list", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1", "/api/v2/issues/" + key + "/asks"},
+		{"a form of a list that became a log", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1&order=activity", "/api/v2/issues/" + key + "/ask-threads"},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
 		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},

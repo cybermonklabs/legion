@@ -657,13 +657,15 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
         box.height / 2
       );
       const asked = page.waitForRequest(
-        (request) => request.method() === "POST" && request.url().endsWith("/sync")
+        (request) =>
+          request.method() === "POST" &&
+          request.url().endsWith("/api/v2/projects/CORE/architecture-syncs")
       );
       await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
       const request = await asked;
-      expect(new URL(request.url()).pathname, `a tap ${from} px from the middle of ${repo}'s`).toBe(
-        `/api/v1/projects/CORE/architecture-sources/${repo}/sync`
-      );
+      expect(request.postDataJSON(), `a tap ${from} px from the middle of ${repo}'s`).toEqual({
+        repos: [repo],
+      });
       await request.response();
     }
 
@@ -730,7 +732,7 @@ test("Refresh with a broken model keeps the last model up behind an error banner
     const synced = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch/sync") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-syncs") &&
         response.ok()
     );
     await page
