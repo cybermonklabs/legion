@@ -260,30 +260,40 @@ func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
 }
 
 func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := steered(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
-			return turn.Hold()
-		}
-		claims := filepath.Join(r.dir, "writers.jsonl")
-		if err := errors.Join(os.RemoveAll(claims), os.Mkdir(claims, 0o700)); err != nil {
-			t.Fatal(err)
-		}
-		v := r.viewAs(ana, "write")
-		r.turn("m-1", "Do it.")
-		pass(time.Second)
-		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-		pass(time.Minute)
-		wantShown(t, r, "Use main.", 1)
-		v.wantStates("m-81")
-		if err := os.Remove(claims); err != nil {
-			t.Fatal(err)
-		}
-		pass(time.Minute)
-		v.wantStates("m-81", "saved")
-	})
+	for what, put := range map[string]func(claims, apart string) error{
+		"a directory": func(claims, _ string) error { return os.Mkdir(claims, 0o700) },
+		"a symlink":   func(claims, apart string) error { return os.Symlink(apart, claims) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					return turn.Hold()
+				}
+				claims, apart := filepath.Join(r.dir, "writers.jsonl"), filepath.Join(t.TempDir(), "apart.jsonl")
+				if err := errors.Join(os.WriteFile(apart, nil, 0o600), os.RemoveAll(claims), put(claims, apart)); err != nil {
+					t.Fatal(err)
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.")
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				wantShown(t, r, "Use main.", 1)
+				v.wantStates("m-81")
+				if held, err := os.ReadFile(apart); err != nil || len(held) > 0 {
+					t.Errorf("the file at the end of the symlink has %q (%v), want nothing", held, err)
+				}
+				if err := os.Remove(claims); err != nil {
+					t.Fatal(err)
+				}
+				pass(time.Minute)
+				v.wantStates("m-81", "saved")
+			})
+		})
+	}
 }
 
 func TestWordsFromBeforeAMessageProveNothing(t *testing.T) {
