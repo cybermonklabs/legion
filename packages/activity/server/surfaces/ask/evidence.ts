@@ -5,6 +5,7 @@ import {
   issueKeySchema,
   type Receipt,
   selectionParams,
+  withheldSessionsText,
   withheldWords,
 } from "../../../shared/contract";
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
@@ -106,10 +107,11 @@ export function experimentCount(
   scope: ExperimentScope
 ): ReadStatement {
   const { cte, params, table } = experimentMembers(db, read, scope);
+  const withheld = withheldSessionSql(db, "members.host", "members.session_id");
   return {
     name: "count",
     sql: `${cte}
-SELECT count(*) AS count, CASE WHEN count(*) > 0 THEN 1 ELSE EXISTS (
+SELECT count(*) AS count, count(*) FILTER (WHERE ${withheld}) AS withheld, CASE WHEN count(*) > 0 THEN 1 ELSE EXISTS (
   SELECT 1 FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))
 ) END AS known, (
   SELECT json_group_array(requested.value ORDER BY requested.key) FROM json_each($experiments) requested
@@ -117,7 +119,7 @@ SELECT count(*) AS count, CASE WHEN count(*) > 0 THEN 1 ELSE EXISTS (
     SELECT 1 FROM experiment_memberships WHERE experiment_id = requested.value
   )
 ) AS missing
-FROM (SELECT DISTINCT host, session_id FROM ${table})`,
+FROM (SELECT DISTINCT host, session_id FROM ${table}) members`,
     params,
     limit: 1,
   };
@@ -289,6 +291,7 @@ ${dispatchRows}`,
 type Result = ReadResult["results"][string];
 
 const countRow = z.object({ count: z.int().nonnegative() });
+const experimentCountRow = countRow.extend({ withheld: z.int().nonnegative() });
 const keyRow = z.object({ issueKey: issueKeySchema });
 const issueRow = z.object({
   issueKey: issueKeySchema,
@@ -342,13 +345,13 @@ export function experimentCountEvidence(
   scope: ExperimentScope,
   result: Result
 ): Evidence {
-  const count = countOf(result);
+  const { count, withheld } = experimentCountRow.parse(result.rows[0]);
   const ids = scope.ids.join(", ");
   return {
     query: query("Activity snapshot: selected experiment sessions", statement, result, result.rows),
     text:
       count > 0
-        ? `${plural(count, "session", "sessions")} in the selected experiments during the window.`
+        ? `${plural(count, "session", "sessions")} in the selected experiments during the window.${withheld > 0 ? ` ${withheldSessionsText(withheld)}` : ""}`
         : result.rows[0]?.known === 1
           ? "The selected experiments have no sessions in the window."
           : scope.ids.length === 1

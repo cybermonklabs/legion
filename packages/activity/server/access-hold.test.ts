@@ -6,7 +6,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { accessMessage, type Scope } from "../shared/contract";
+import { accessMessage, type Scope, withheldSessionsText } from "../shared/contract";
 import { accessUnavailable } from "./access";
 import {
   caller,
@@ -1201,6 +1201,35 @@ test("a hold recorded while a saved Ask answer's evidence is replayed refuses th
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);
     moveBack();
     service.db.run("DELETE FROM visible_projects WHERE project = 'OTHER'");
+  }
+});
+
+// Fails if Ask's verified count of an experiment's sessions counts a withheld session without
+// saying so. While the DEMO hold is recorded, the session of exp-free is withheld: it also links to
+// an issue of no known project. Without the hold, the same count says nothing is withheld.
+test("Ask's count of an experiment's sessions says how many of them are withheld", async () => {
+  const unlink = linkFreeRunToGhost();
+  const count = async () => {
+    const answer = await settleAsk(await startAsk(freeRun, { question: "How many sessions ran?" }));
+    expect(answer).toMatchObject({
+      status: 200,
+      job: { status: "complete", answer: { kind: "verified" } },
+    });
+    return z.string().parse(answer.job.answer.text);
+  };
+  try {
+    service.answerAsk(runQuery);
+    const before = await count();
+    expect(before).toContain("1 session in the selected experiments during the window.");
+    expect(before).not.toContain(withheldSessionsText(1));
+    holdDemo();
+    expect(await count()).toContain(
+      `1 session in the selected experiments during the window. ${withheldSessionsText(1)}`
+    );
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    unlink();
   }
 });
 
