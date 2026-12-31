@@ -47,6 +47,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"StoreNodeClause over another's parties":                  StoreNodeClause("null::text", "array['person:dave@example.com', 'session:session-of-nobody']", "$1"),
 		"StoreNodeClause over no project and null parties":        StoreNodeClause("null::text", "null::text[]", "$1"),
 		"StoreNodeClause over no project and empty parties":       StoreNodeClause("null::text", "'{}'::text[]", "$1"),
+		"QuestionClause over a question of no project or author":  QuestionClause("question_row", "$1"),
 	}
 	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
 		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
@@ -54,7 +55,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select 'NOPE-1'::text as issue_key, null::uuid as artifact_id) unknown_issue_row,
 		(select null::text as issue_key, '00000000-0000-4000-8000-000000000000'::uuid as artifact_id) unknown_document_row,
 		(select null::text as project_key, null::text as session_id) document_row,
-		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row`
+		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row,
+		(select null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {

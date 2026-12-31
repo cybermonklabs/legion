@@ -56,6 +56,7 @@ go_test(
         "privacy_test.go",
         "project_lock_test.go",
         "project_made_private_test.go",
+        "question_clause_test.go",
         "reads_as_agent_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",

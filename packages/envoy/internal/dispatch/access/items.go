@@ -75,6 +75,17 @@ func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 		else true end)`)
 }
 
+// QuestionClause passes a question that was asked of the command bar, the graph_nodes row at alias, as StoreNodeClause
+// does. One that names neither project nor parties can still hold a private project's words, and nobody can tell from
+// its row. So once a project is private, it passes a person at their own sign-in and the session that asked it, and no
+// other agent or token of the person. The caller of the clause holds the row to its author.
+func QuestionClause(alias, viewerParam string) string {
+	return clause("QuestionClause", StoreNodeClause(alias+".project_key", alias+".parties", viewerParam)+`
+		and (`+alias+`.project_key is not null or coalesce(cardinality(`+alias+`.parties), 0) > 0
+			or `+viewerParam+`::jsonb->>'private' = 'false' or `+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "at_sign_in")+`
+			or `+alias+`.made_by->>'id' = `+viewerParam+`::jsonb->>'session')`)
+}
+
 func issueProjectSQL(keyExpr string) string {
 	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
 }

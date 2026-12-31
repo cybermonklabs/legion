@@ -947,3 +947,34 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
 	}
 }
+
+func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+	apitest.CreateTestProject(t, handler, "CORE")
+	apitest.CreateTestProject(t, handler, "HIDDEN")
+	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"),
+		map[string]string{"branch": "main"}, "alice"), http.StatusOK)
+	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update architecture_sources
+		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
+	targets := []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/CORE/architecture-source/sync", apitest.SourcePath("CORE", "legion/arch") + "/sync"}
+	names := func(target string) bool {
+		t.Helper()
+		synced := apitest.DispatchRequest(t, handler, http.MethodPost, target, nil, "alice")
+		if synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), "legion/arch") {
+			t.Fatalf("%s: %d %s", target, synced.Code, synced.Body.String())
+		}
+		return strings.Contains(synced.Body.String(), "At work in HIDDEN") || strings.Contains(synced.Body.String(), "session-of-hidden")
+	}
+	for _, target := range targets {
+		if !names(target) {
+			t.Errorf("%s hides who added the source while every project is public", target)
+		}
+	}
+	apitest.SeedExec(t, database, "HIDDEN is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'HIDDEN'`)
+	for _, target := range targets {
+		if names(target) {
+			t.Errorf("%s names HIDDEN's agent to somebody who doesn't see HIDDEN", target)
+		}
+	}
+}

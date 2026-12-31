@@ -253,12 +253,14 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // the credential read a project before a change took it away. A later slice's whoami answers it.
 type Viewer struct {
 	Person, Session string
-	Restricted      bool
-	Open            bool
-	All             bool
-	Sees            []string
-	AnyPrivate      bool
-	Lists           []string
+	// AtSignIn is whether the person reads at their own sign-in, and not an agent or a token of theirs.
+	AtSignIn   bool
+	Restricted bool
+	Open       bool
+	All        bool
+	Sees       []string
+	AnyPrivate bool
+	Lists      []string
 }
 
 // Reads says that the viewer reads the project with the key.
