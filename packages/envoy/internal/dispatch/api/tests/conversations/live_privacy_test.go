@@ -154,6 +154,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type brokenDatabase struct{ broken atomic.Bool }
+
+func (database *brokenDatabase) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.broken.Load() && (readsRestriction(query) || readsReader(query.SQL)) {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (*brokenDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type silentDatabase struct{ silent atomic.Bool }
 
 func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -207,6 +218,7 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
 		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
+		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, CommitSHA: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
@@ -353,6 +365,78 @@ func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.
 		for id, kind := range kept {
 			if gets := slices.Contains(got, id); gets != (login == bob) {
 				t.Errorf("%s got the %s that the row rule keeps for readers of every project: %t, want that for bob alone", login, kind, gets)
+			}
+		}
+	}
+}
+
+func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	child := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: key}}
+	}
+	result := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: key, CheckIssue: rig.public}}
+	}
+	agentMark := func(login string) model.Event {
+		return model.Event{Type: model.UserAgentStateUpdatedEventType, Payload: model.UserAgentStateEventPayload{Login: login, SessionID: vaultAgent}}
+	}
+	const agentMarkPayload = `{"login":%q,"session_id":%q,"SESSION_ID":7}`
+	readers := map[string][]*feedPage{}
+	for _, login := range []string{bob, carol, dave} {
+		readers[login] = []*feedPage{rig.open(t, login), rig.open(t, login)}
+	}
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+	since := apitest.EventHead(t, rig.Database)
+	for _, pages := range readers {
+		pages[0].subscribe(t, nil)
+	}
+	stored := map[int64]writtenEvent{}
+	for _, broken := range []struct {
+		writtenEvent
+		payload string
+	}{
+		{writtenEvent{"a hidden child", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":%q,"to":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result on a hidden issue", result(rig.vault), false, false}, fmt.Sprintf(`{"issue":%q,"role":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a child whose key is no text", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":[%q],"to":%q}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result that names no issue", result(rig.vault), false, false}, fmt.Sprintf(`{"role":[%q]}`, vaultWords)},
+		{writtenEvent{"a public child", child(rig.public), true, true}, fmt.Sprintf(`{"child_key":%q,"to":[]}`, rig.public)},
+		{writtenEvent{"a result on a public issue", result(rig.public), true, true}, fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public)},
+		{writtenEvent{"a limited member's own mark", issueMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"changed":7}`, dave)},
+		{writtenEvent{"another person's mark", issueMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"changed":7}`, carol)},
+		{writtenEvent{"a limited member's own read of a thread", threadMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, dave)},
+		{writtenEvent{"another person's read of a thread", threadMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, carol)},
+		{writtenEvent{"a limited member's own mark on a hidden agent", agentMark(dave), false, true}, fmt.Sprintf(agentMarkPayload, dave, vaultAgent)},
+		{writtenEvent{"a full member's own mark on a hidden agent", agentMark(carol), true, false}, fmt.Sprintf(agentMarkPayload, carol, vaultAgent)},
+	} {
+		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
+			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
+		}
+		rig.write(t, "store "+broken.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+			broken.event.Actor = by
+			event, err := broker.Append(t.Context(), tx, broken.event)
+			if err != nil {
+				return err
+			}
+			stored[event.ID] = broken.writtenEvent
+			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, broken.payload)
+			return err
+		})
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for login, pages := range readers {
+		pages[1].subscribe(t, &since)
+		for at, page := range pages {
+			got := page.through(t, last)
+			for id, broken := range stored {
+				may := map[string]bool{bob: true, carol: broken.full, dave: broken.limited}[login]
+				if gets := slices.Contains(got, id); gets != may {
+					t.Errorf("%s, replayed %t, got %s that does not decode: %t, want %t", login, at == 1, broken.name, gets, may)
+				}
+			}
+			if page.names(vaultWords) != (login == bob) {
+				t.Errorf("%s, replayed %t, got VAULT's words: %t, want them for bob alone", login, at == 1, page.names(vaultWords))
 			}
 		}
 	}
@@ -636,6 +720,28 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
 		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
 	}
+}
+
+func TestAnAgentViewComesBackAfterAnOutageOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	rig := newPrivacyRig(t, database, true)
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.Sockets(t, 1)
+	rig.passAccessRefresh(t)
+	rig.openAgentView(t, client, vaultAgent)
+	database.broken.Store(true)
+	rig.passAccessRefresh(t)
+	for again, view := range []string{"the open view", "the view that the page opened again"} {
+		if again > 0 {
+			client.SubscribeAgent(t, "agent", vaultAgent)
+		}
+		if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
+			t.Fatalf("%s ended as %q, want %q", view, reason, api.LiveEndedDroppedForTest)
+		}
+	}
+	database.broken.Store(false)
+	rig.openAgentView(t, client, vaultAgent)
 }
 
 func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {

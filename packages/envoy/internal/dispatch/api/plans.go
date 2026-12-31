@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,23 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+	gitHub := planGitHubReads{
+		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
+			return s.verifyTaskArchives(r.Context(), input.Archives)
+		}),
+		pulls: originalTaskPulls{},
+	}
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
+	})
+}
+
+type planGitHubReads struct {
+	archives func() (map[string]workflowstore.TaskArchive, error)
+	pulls    originalTaskPulls
+}
+
+func (s *server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
@@ -143,7 +161,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = s.verifyTaskArchives(ctx, input.Archives)
+		archives, err = gitHub.archives()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -157,7 +175,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, func(preview []workflowstore.PlanTask) {
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
@@ -490,7 +508,6 @@ func (s *server) refusePositionalPlan(r *http.Request, issue, project string, ac
 	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
 }
 
-// planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
 type planSelection struct {
 	issue, project string
 	actor          *model.Actor
@@ -503,12 +520,6 @@ type planSelection struct {
 	pullReads      taskPullReads
 }
 
-// syncSelectedPlan runs under the issue owner lock. It checks the plan that would
-// actually be selected, so a positional write cannot hide task custody or receipts.
-// For a selected task plan it then guards the removed tasks, binds the planned pull
-// requests, syncs the task slots, appends the eligibility events, ends the approvals
-// the change ends and owes check states for a changed graph. It answers the selected
-// plan, or nil when the write selected none, and the eligibility events it appended.
 func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
 	ctx := r.Context()
 	if !write.taskForm && !write.previous.TaskForm() {
@@ -624,8 +635,6 @@ func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
 	})
 }
 
-// heldAttestForms answers tasks with each empty attestation list in the form its held task has.
-// Storage omits an empty attestation list, so both forms name no targets.
 func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
 	if len(held) != len(tasks) {
 		return tasks
@@ -768,7 +777,6 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
-	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,

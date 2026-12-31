@@ -53,23 +53,35 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	change, reason, err := parseIssueState(input)
+	change, err := core.ParseStatusChange(core.StatusChangeInput{
+		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
+		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	run := &issueStateRun{
-		server: s, key: r.PathValue("key"), change: change, reason: reason, writer: writer,
+	run := issueStateRun{
+		server: s, key: r.PathValue("key"), change: change, writer: writer,
 		callerName:  statusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
 	}
-	answer, err := run.write(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeStatusChangeAnswer(w, r, answer)
+	r = r.WithContext(core.ShareGitHubFacts(r.Context()))
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		attempt := run
+		var err error
+		if attempt.reason, err = checkedIssueStateReason(input.Reason); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		answer, err := attempt.write(r.Context())
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.writeStatusChangeAnswer(w, r, answer)
+	})
 }
 
 func issueStateActor(sent *issues.Actor) *model.Actor {
@@ -92,25 +104,18 @@ func issueStateActor(sent *issues.Actor) *model.Actor {
 	return &actor
 }
 
-func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error) {
-	change, err := core.ParseStatusChange(core.StatusChangeInput{
-		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
-		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
-	})
-	if err != nil {
-		return core.StatusChange{}, nil, err
+func checkedIssueStateReason(sent *string) (*string, error) {
+	if sent == nil {
+		return nil, nil
 	}
-	if input.Reason == nil {
-		return change, nil, nil
-	}
-	note := core.CreateMessageInput{Body: *input.Reason}
+	note := core.CreateMessageInput{Body: *sent}
 	if _, err := core.ValidateCreateMessage(&note); err != nil {
-		return core.StatusChange{}, nil, err
+		return nil, err
 	}
 	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
-		return core.StatusChange{}, nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
+		return nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
 	}
-	return change, &note.Body, nil
+	return &note.Body, nil
 }
 
 type issueStateRun struct {
@@ -171,6 +176,8 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		}
 		var failed *docs.ClosePreparationError
 		switch {
+		case docs.IsTransactionSchemaChanged(err):
+			return core.StatusChangeAnswer{}, err
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++
@@ -187,6 +194,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			ctx = core.ShareGitHubFacts(ctx)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -242,6 +250,7 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	tx = docs.FenceTransactionSchema(ctx, tx)
 	if !run.change.DryRun {
 		if err := preparation.lockDeploys(ctx, tx); err != nil {
 			return core.StatusChangeAnswer{}, nil, err

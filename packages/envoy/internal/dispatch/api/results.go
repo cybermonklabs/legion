@@ -92,6 +92,12 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -168,6 +174,12 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.dryRunCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -540,7 +552,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
 	}
-	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event("", actor, nil), actor, model.CheckResultEventPayload{
+	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,

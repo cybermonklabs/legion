@@ -607,9 +607,7 @@ func finishPendingMessageDelivery(
 		return fmt.Errorf("encode target delivery frame: %w", err)
 	}
 	if message.IssueKey != nil {
-		if pending.project, _, err = core.IssueProject(ctx, tx, *message.IssueKey); err != nil {
-			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
-		}
+		pending.project, _ = contracts.IssueProject(*message.IssueKey)
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
@@ -728,6 +726,12 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return

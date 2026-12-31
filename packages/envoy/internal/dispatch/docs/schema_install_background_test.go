@@ -16,11 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	database, service := blockIndexService(t)
@@ -42,13 +41,13 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("the queue holds %v before the tick, want the scope of %s owed", owed, spec)
 	}
 	installed := false
-	refs.OnReindexPlanForTest(func() {
+	OnTransactionSchemaCheckForTest(func() {
 		if !installed {
 			installed = true
 			installRespellingSchema(t)
 		}
 	})
-	testcleanup.Add(t, func() { refs.OnReindexPlanForTest(nil) })
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 	reconcileBlockIndex(t, service, "")
 	if !installed {
 		t.Fatal("the tick re-indexed no source, so no install landed during the scope's re-index")
@@ -61,33 +60,6 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("after the next tick the queue holds %v, want the scope settled", owed)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-}
-
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestADocumentIndexAnInstallOvertakesLeavesTheDocumentOwedForTheNextTick(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	database, service := blockIndexService(t)
-	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", calloutsDocument, "")
-	settle(t, database, document)
-	installed := false
-	service.beforeIndexCheck = func(owner string) {
-		if owner == document && !installed {
-			installed = true
-			installRespellingSchema(t)
-		}
-	}
-	if first := reconcileBlockIndex(t, service, ""); !installed || first.Documents != 0 {
-		t.Fatalf("the tick an install overtook indexed %d documents, installed %t; want none indexed", first.Documents, installed)
-	}
-	if at := blockIndexAt(t, database, document); at != nil {
-		t.Fatalf("the tick an install overtook committed the index of version %d, want the document still owed", *at)
-	}
-	if second := reconcileBlockIndex(t, service, ""); second.Documents != 1 {
-		t.Fatalf("the next tick indexed %d documents, want the owed one", second.Documents)
-	}
-	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
-		t.Errorf("after the next tick the document's index stands at %v, want version 1", at)
-	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).

@@ -14,7 +14,7 @@ const (
 
 func (s *server) startHorizonObserver() {
 	s.Deps.Metrics.NewGaugeFunc(horizonLagSeconds,
-		"Seconds the oldest observation of the event log's safe horizon has waited to be proven, in whole seconds: how long the oldest open event write has held every live reader of the event log back; 0 when none waits",
+		"Seconds the oldest observation of the event log's safe horizon has waited to be proven, in whole seconds: how long the oldest open event write has held back the live stream and the other readers that read up to the safe horizon; 0 when none waits",
 		func() int64 { return int64(s.Horizon().Lag() / time.Second) })
 	s.HorizonObserver.Go(s.observeHorizon)
 }

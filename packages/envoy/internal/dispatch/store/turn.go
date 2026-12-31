@@ -477,13 +477,18 @@ func (t *turnTx) Rollback(ctx context.Context) error {
 }
 
 func turnOf(tx any) *turnTx {
-	switch tx := tx.(type) {
-	case *turnTx:
-		return tx
-	case *turnSavepoint:
-		return tx.root
+	for {
+		switch held := tx.(type) {
+		case *turnTx:
+			return held
+		case *turnSavepoint:
+			return held.root
+		case WrappedTx:
+			tx = held.Unwrapped()
+		default:
+			return nil
+		}
 	}
-	return nil
 }
 
 func openingTurn(tx any) *turnTx {

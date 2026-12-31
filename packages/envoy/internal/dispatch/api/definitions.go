@@ -85,6 +85,10 @@ type defineSubject struct {
 }
 
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createDefinition)
+		return
+	}
 	started := s.Clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.Clock().WithDeadline(r.Context(), deadline)
@@ -328,13 +332,10 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		ID: frame.id, Author: core.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
 		Deliveries: []model.MessageDelivery{},
 	}
-	encoded, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	encoded, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(message, model.MessageCreated, core.ReviewerActor,
 			core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
+		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)

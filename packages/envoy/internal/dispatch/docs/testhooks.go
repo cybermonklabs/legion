@@ -391,6 +391,15 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 	return s.resumeOwedSettlements(ctx, age)
 }
 
+// ReleaseRoomPersistenceForTest wakes appends held by HoldRoomPersistenceUntilFlush.
+func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.releaseFlushHold(artifactID)
+	return nil
+}
+
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
@@ -968,7 +977,7 @@ var storedWork atomic.Pointer[func(StoredWork)]
 // and a test that calls it runs beside no other. It does not see the renders inside
 // pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
 // two blocks in the place of one, reaches them and renders and reads back the whole document there.
-// pmdoc.CountReadBacksForTest counts the parse of each.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
 func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	previous := storedWork.Swap(&report)
 	return func() { storedWork.Store(previous) }
