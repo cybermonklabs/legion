@@ -639,7 +639,11 @@ export function ApprovalChip({
 
   return (
     <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      className={
+        layout === "contents"
+          ? "contents"
+          : "inline-flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4"
+      }
       ref={chipRef}
     >
       <PaletteScope name={page === null ? null : "page"}>
