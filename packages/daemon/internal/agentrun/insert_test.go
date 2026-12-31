@@ -752,38 +752,50 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	}
 }
 
-// While the runner looks, a whole turn can begin and end. The first request of that turn has the result.
+// While the runner looks, a whole turn can begin and end, or one that runs already can end. The first request of
+// that turn has the result.
 func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r, s := scripted(t)
-		s.slow = make(chan struct{})
-		r.agent.Steering = true
-		r.launch()
-		finish := make(chan struct{})
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() != "Do it." {
-				s.unseen.Store(false)
-				return turn.Reply("BGW7A3F")
-			}
-			turn.Show()
-			<-turn.Steers()
-			turn.Until(finish)
-			return agentruntest.Outcome{}
-		}
-		r.turn("m-1", "Do it.").next()
-		s.unseen.Store(true)
-		r.jobEnds("job:call_1", result)
-		close(finish)
-		pass(time.Minute)
-		r.turn("m-2", "And now?").next()
-		pass(time.Minute)
-		wantHeld(t, r, "job:call_1")
-		close(s.slow)
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.", "And now?")
-		wantHeld(t, r)
-	})
+	for name, runs := range map[string]bool{"a whole turn": false, "the end of a turn": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.slow = make(chan struct{})
+				r.agent.Steering = true
+				r.launch()
+				finish, next := make(chan struct{}), make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						turn.Until(next)
+						s.unseen.Store(false)
+						return turn.Reply("BGW7A3F")
+					}
+					turn.Show()
+					<-turn.Steers()
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.turn("m-1", "Do it.").next()
+				s.unseen.Store(true)
+				r.jobEnds("job:call_1", result)
+				s.unread.Store(runs)
+				close(finish)
+				pass(time.Minute)
+				r.turn("m-2", "And now?")
+				pass(time.Minute)
+				s.unread.Store(false)
+				pass(time.Minute)
+				close(next)
+				pass(time.Minute)
+				wantHeld(t, r, "job:call_1")
+				close(s.slow)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "And now?")
+				wantHeld(t, r)
+			})
+		})
+	}
 }
 
 // A program can start a turn of its own for a steered message, also when it was asked not to. The end of the

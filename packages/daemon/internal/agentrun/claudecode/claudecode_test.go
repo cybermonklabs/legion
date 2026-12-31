@@ -520,6 +520,7 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		"a text":          {acp.TextBlock("a"), true, 1},
 		"a link":          {acp.ResourceLinkBlock("a", "file:///a"), true, 1},
 		"a picture":       {acp.ImageBlock("AA==", "image/png"), true, 1},
+		"an empty one":    {acp.ImageBlock("", "image/png"), true, 0},
 		"a drawing":       {acp.ImageBlock("AA==", "image/svg+xml"), false, 0},
 		"a sound":         {acp.AudioBlock("AA==", "audio/wav"), false, 0},
 		"a file of text":  {acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///a", Text: "a"}}), true, 2},
