@@ -40,6 +40,7 @@ type ProjectAccessFixture struct {
 	Cut      asof.Cut
 	Items    map[string][]string
 	token    string
+	bobToken string
 	agents   map[string]*BrokerCaller
 }
 
@@ -141,6 +142,7 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 		}
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
+	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token
 	AwaitBackgroundWrites(t, served)
 	SafeHorizon(t, served)
 	fixture.Cut = apitest.DatabaseCut(t, database)
@@ -152,13 +154,17 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 }
 
 // Request builds a request of login's to the fixture's handler: "token" sends alice's personal token,
-// whose list names no project; "agent" sends a broker token of alice's agent whose list names OPEN alone
+// whose list names no project; "bob-agent" sends bob's personal token, whose list names no project;
+// "agent" sends a broker token of alice's agent whose list names OPEN alone
 // (ciphertoken.ProjectScopePerson), so it reads no VAULT item; "agent-wide" sends one whose list names
 // OPEN and VAULT; any other login signs in as that person.
 func (f ProjectAccessFixture) Request(t *testing.T, method, target, login string, body any) *http.Request {
 	t.Helper()
 	if login == "token" {
 		return apitest.NewAgentRequest(t, method, target, body, f.token)
+	}
+	if login == "bob-agent" {
+		return apitest.NewAgentRequest(t, method, target, body, f.bobToken)
 	}
 	if caller, ok := f.agents[login]; ok {
 		return caller.Presenting(t, method, target, projectAccessAgentToken(login), body)
@@ -263,9 +269,12 @@ func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest
 	for _, result := range results {
 		answer.Hits = append(answer.Hits, result.Kind+" "+result.ID)
 		answer.Named = append(answer.Named, result.Owner.Project, result.Owner.Key, result.Href)
-		answer.Ranks = append(answer.Ranks, fmt.Sprintf("%s %.9f", result.Kind, result.Rank))
+		rank := fmt.Sprintf("%s %s %.9f", result.Kind, cmp.Or(result.Owner.Key, result.Owner.Project), result.Rank)
+		answer.Ranks = append(answer.Ranks, rank)
+		answer.Placed = append(answer.Placed, fmt.Sprintf("%s %q", rank, result.Snippet))
 	}
 	slices.Sort(answer.Ranks)
+	slices.Sort(answer.Placed)
 	return answer
 }
 

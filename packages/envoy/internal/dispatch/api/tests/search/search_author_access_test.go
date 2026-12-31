@@ -4,9 +4,9 @@ package search_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -111,10 +111,13 @@ func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFi
 			}
 			for _, reader := range []string{"bob", "agent"} {
 				carol, nobody := readings[authorAsk{read.target, reader, vaultOnlyAuthor}], readings[authorAsk{read.target, reader, noSuchAuthor}]
-				if fmt.Sprint(carol.Body) != fmt.Sprint(nobody.Body) {
+				if len(nobody.Hits) != 0 || nobody.Body["total"] != float64(0) || nobody.Body["reachable"] != float64(0) {
+					t.Errorf("%s's search by a login nobody has reads %v, total %v, reachable %v; want no hit and 0 for both", reader, nobody.Hits, nobody.Body["total"], nobody.Body["reachable"])
+				}
+				if !reflect.DeepEqual(carol.Body, nobody.Body) {
 					t.Errorf("%s's search by carol answers\n%v\nand by a login nobody has\n%v", reader, carol.Body, nobody.Body)
 				}
-				if fmt.Sprint(carol.Header) != fmt.Sprint(nobody.Header) {
+				if !reflect.DeepEqual(carol.Header, nobody.Header) {
 					t.Errorf("%s's search by carol answers the headers\n%v\nand by a login nobody has\n%v", reader, carol.Header, nobody.Header)
 				}
 			}
@@ -159,15 +162,17 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T)
 	requireAuthorOfOnlyVaultIsNobody(t, f, carols, reads)
 }
 
-// TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuthorIndex: while
-// search_items_author is not built, a search by an author counts and reads that author's items with no
-// index of authors, and carol is still nobody to bob and to alice's agent in each route, as
+// TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuthorIndex: while no index
+// of authors is built (search_items_author, and search_items_project_kind_author where the server has
+// one), a search by an author counts and reads that author's items with no index of authors, and carol
+// is still nobody to bob and to alice's agent in each route, as
 // TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider holds with the index.
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuthorIndex(t *testing.T) {
 	t.Parallel()
 	f, carols := seedAuthorOfOnlyVault(t)
 	dropSearchIndex(t, f.Database, store.SearchAuthorIndex)
+	apitest.SeedExec(t, f.Database, "drop the index of authors by project and kind", "drop index if exists search_items_project_kind_author")
 	f.Served.SearchReadSettled.Store(nil)
 	if read, err := f.Database.SearchRead(context.Background(), f.Database.Pool); err != nil || !read.Missing.Has(store.SearchAuthorIndex) {
 		t.Fatalf("the search's read of its indexes answers %+v, %v; want %s missing", read, err, store.SearchAuthorIndex)
