@@ -341,7 +341,7 @@ func declaredQuestions(asks []record.RootAsk, declared int64) []record.RootAsk {
 		if handed == 0 {
 			handed = ask.Seq
 		}
-		return ask.Question() && handed > declared
+		return ask.Question() && handed < 0 && declared >= 0
 	})
 }
 
