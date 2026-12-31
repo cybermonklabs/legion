@@ -23,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "it sets the person's own approval mode, which decides what the command bar may do without them"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
+			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
 		},
 	}
