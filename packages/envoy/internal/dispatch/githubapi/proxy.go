@@ -378,10 +378,17 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	answer.write(w)
 }
 
+// write sends the answer, and its age where it was kept and GitHub's newer one is a failure.
+func (p proxyRead) write(w http.ResponseWriter) {
+	if p.failedStatus != 0 || p.failedErr != nil {
+		w.Header().Set("Age", strconv.FormatInt(int64(p.keptAge/time.Second), 10))
+	}
+	p.proxyResponse.write(w)
+}
+
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
 	if answer.failedStatus != 0 || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
-		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		if answer.failedErr != nil {
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
