@@ -3529,7 +3529,6 @@ mod tests {
     use crate::apart::{Opens, set};
     use crate::makers::Makers;
     use crate::start::tests::{NOBODY_STANDS, NOBODY_TELLS};
-    use std::os::fd::AsRawFd as _;
 
     thread_local! {
         /// The directories of which a test says that they are another one ([`dir_number`]).
@@ -3586,7 +3585,7 @@ mod tests {
     /// path from then on.
     #[test]
     fn a_directory_with_the_number_of_one_that_is_gone_is_another_place() {
-        let root = std::env::temp_dir().join(format!("incremental-again-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("incremental-number-gone-{}", std::process::id()));
         fs::create_dir_all(root.join("old")).unwrap();
         fs::create_dir_all(root.join("new")).unwrap();
         MOUNTED.set([(root.join("new"), root.join("old"))].into());
