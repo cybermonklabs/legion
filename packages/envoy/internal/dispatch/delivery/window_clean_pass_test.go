@@ -233,10 +233,19 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				if slices.Contains(row.failing, p.Head.Number) || p.Facts == nil {
 					continue
 				}
-				if unread := slices.DeleteFunc(slices.Clone(p.Facts.Unread), func(fact string) bool {
+				unread := slices.DeleteFunc(slices.Clone(p.Facts.Unread), func(fact string) bool {
 					return !slices.Contains(windowGitHubFacts, fact)
-				}); len(unread) > 0 {
-					t.Errorf("#%d after the pass that answers every read = %v unread (%v), want none", p.Head.Number, unread, p.Facts.UnreadCauses)
+				})
+				var want []string
+				if p.Head.Number == row.notRetained {
+					// Only the readiness census stored this row (seedObservedWindowPulls), and the
+					// pass reads no head row of a pull request it does not retain, so no read
+					// answered its state: the row keeps the state fact unread, as each writer that
+					// inserts a facts row leaves it (writeWindowFacts, lockChecksFacts).
+					want = []string{mergewindow.UnreadState}
+				}
+				if !slices.Equal(unread, want) {
+					t.Errorf("#%d after the pass that answers every read = %v unread (%v), want %v", p.Head.Number, unread, p.Facts.UnreadCauses, want)
 				}
 			}
 			for fact := range row.facts {
