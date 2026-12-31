@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -3084,8 +3085,8 @@ func httptestDelete(t *testing.T, mux http.Handler, path string) int {
 }
 
 // Every value of each fixed list of D1's delivery series has a row that makes its event at its
-// source and holds the series to it, the socket bridge's marked answer among them; a value with no
-// row fails, and so does a row of no value.
+// source and holds the series to it, the socket bridge's marked answer and a forged message that is
+// delivered twice among them; a value with no row fails, and so does a row of no value.
 func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 	t.Parallel()
 	type sourceRow struct {
@@ -3154,16 +3155,46 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
-		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
-		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
-		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
-		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
-		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
+		"refusal/" + withheldAnotherSessionForm:       {"the relay's verdict on a copy of another session's per-session form (judgeCheckedFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:              {"the relay's verdict on a session's own list, which its filter still takes in (judgeCheckedFrame)", ownSubjectRefusalRow(withheldSessionList)},
+		"refusal/" + copyrules.ForgedTopic:            {"the relay's verdict on a frame whose topic or role mark names what its stored subject does not (relayNATS)", ownSubjectRefusalRow(copyrules.ForgedTopic)},
+		"refusal/" + copyrules.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedHeaderBlock)},
+		"refusal/" + copyrules.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedDirectGet)},
+		"refusal/" + copyrules.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedMessageID)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1})
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0})
+		}},
+		"refusal/forged_again": {"the relay's verdict on a forged message that the server delivers twice, its first acknowledgement lost (relayNATS)", func(t *testing.T) {
+			const sessionID = "ses_outcome_forged_again"
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			rig := newOutcomeRigOnAStillBus(t, url, proxy.URL())
+			rig.relays.delivery.consumers.SetAckWait(laneRedeliveryAckWait)
+			rig.relays.setOwned(true)
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.register(t, sessionID)
+			rig.awaitStarted(t, sessionID)
+			held := proxy.Withhold("", "+ACK")
+			t.Cleanup(held.Release)
+			subject := contracts.AgentSubject("INFRA", sessionID)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"INFRA.reviewer", "outcome-forged-again-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the forged message on %s: %v", subject, err)
+			}
+			testwait.Eventually(t, "the relay to refuse the forged message's second delivery", func() bool {
+				return len(linesIn(rig.harness.logs.String(), "listener withheld a frame from a session", map[string]any{"subject": subject, "reason": copyrules.ForgedTopic})) >= 2
+			})
+			held.Release()
+			marker, markerSeq := storeAs(t, rig.relayRig, sessionID, "marker-")
+			standIn.noneBefore(t, marker)
+			awaitAcked(t, rig.consumers, sessionID, markerSeq)
+			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeDone): 1})
+			requireCounts(t, rig.met, outcomeCounts{
+				outcomeSeries(outcomeRefused): 1, refusalSeries(copyrules.ForgedTopic): 1, awaitingReceiptMetric: 0, openReceiptsMetric: 0,
+			})
 		}},
 
 		"expiry/" + string(expiryKeptHour): {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
@@ -3191,7 +3222,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 	for _, value := range deliveryRefusalReasons {
 		keys = append(keys, "refusal/"+value)
 	}
-	keys = append(keys, "refusal/socket")
+	keys = append(keys, "refusal/socket", "refusal/forged_again")
 	for _, value := range deliveryExpiryReasons {
 		keys = append(keys, "expiry/"+value)
 	}
@@ -3374,6 +3405,7 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
 		subject, writer := brokerWakeOf(t, sessionID), writersID(t, native.BrokerWakeMessageID)
 		header := natsgo.Header{natsgo.MsgIdHdr: {writer}}
+		topic := contracts.LegacyAgentSubject(sessionID)
 		switch reason {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
@@ -3382,14 +3414,16 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
-		case bus.LaneRefusedHeaderBlock:
+		case copyrules.ForgedTopic:
+			subject, header, topic = contracts.AgentSubject("INFRA", sessionID), natsgo.Header{}, contracts.RoleTopicPrefix+"INFRA.reviewer"
+		case copyrules.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
-		case bus.LaneRefusedDirectGet:
+		case copyrules.LaneRefusedDirectGet:
 			header.Set(natsgo.JSStream, bus.Stream)
-		case bus.LaneRefusedMessageID:
+		case copyrules.LaneRefusedMessageID:
 			header = natsgo.Header{natsgo.MsgIdHdr: {"publish." + id.New()}}
 		}
-		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "outcome-refused-"+id.New())
+		item := listenerTestEnvelope(topic, "outcome-refused-"+id.New())
 		if _, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)}); err != nil {
 			t.Fatalf("store the refused message on %s: %v", subject, err)
 		}
