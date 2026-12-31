@@ -119,14 +119,22 @@ func (p *pipelineFixture) invocations(t *testing.T) []fixtureInvocation {
 // Ruling 191 item 7 and the s4 lead's decision on INFRA-6812: before the engine starts, the pod's
 // stderr has one line with the memory bound and the measurements object has its values, so a
 // build that runs out of memory (exit 134) still leaves both. The bound B is three quarters of
-// the Job's memory limit, whose source the line names. Four isolates share it: the main thread,
-// one parse worker, the store writer and the liveness watchdog. Each gets X, floor(B / 4) in
-// whole MiB, and the engine runs with exactly that: NODE_OPTIONS=--max-old-space-size=<X in MiB>
-// and CODEGRAPH_PARSE_WORKERS=1.
+// the Job's memory limit, whose source the line names. The line splits the isolates that can be
+// alive at once: the main thread, and two parse isolates for the one parse worker, because the
+// parse pool starts a worker's replacement before the old worker exits; no store writer and no
+// liveness watchdog, which the builder turns off. Each isolate gets X, floor(B / N) in whole MiB,
+// and the engine runs with exactly that, NODE_OPTIONS=--max-old-space-size=<X in MiB>, and with
+// CODEGRAPH_PARSE_WORKERS=1, CODEGRAPH_NO_WATCHDOG=1 and CODEGRAPH_NO_STORE_WORKER=1.
 func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
-	const isolates, parseWorkers = 4, 1 // the main thread, one parse worker, the store writer and the liveness watchdog
+	const mainIsolates, parseWorkers, storeWriters, watchdogs = 1, 1, 0, 0
+	const parseIsolates = 2 * parseWorkers // each worker and the replacement that overlaps it
+	const isolates = mainIsolates + parseIsolates + storeWriters + watchdogs
+	pins := map[string]string{
+		"CODEGRAPH_PARSE_WORKERS": strconv.Itoa(parseWorkers), "CODEGRAPH_NO_WATCHDOG": "1", "CODEGRAPH_NO_STORE_WORKER": "1",
+	}
 	boundLine := regexp.MustCompile(`(?m)^codegraph memory bound: ([0-9]+) bytes for ([0-9]+) isolates ` +
-		`\(main \+ ([0-9]+) parse \+ 1 store writer \+ 1 watchdog\), ([0-9]+) bytes each \((.+)\)$`)
+		`\(main ([0-9]+), parse ([0-9]+) for ([0-9]+) worker counting the swap overlap, store writer ([0-9]+), watchdog ([0-9]+)\), ` +
+		`([0-9]+) bytes each \((.+)\)$`)
 	for _, exit := range []int{0, 134} {
 		t.Run(fmt.Sprintf("engine exit %d", exit), func(t *testing.T) {
 			p := newPipelineFixture(t)
@@ -162,21 +170,28 @@ func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 				t.Fatalf("pod stderr when the engine started has %d memory bound lines, want 1:\n%s", len(lines), atStart)
 			}
 			line := lines[0]
-			var values [4]int64
+			var values [8]int64
 			for i := range values {
 				if values[i], err = strconv.ParseInt(line[i+1], 10, 64); err != nil {
 					t.Fatalf("memory bound line %q: %v", line[0], err)
 				}
 			}
-			budget, n, parse, each, source := values[0], values[1], values[2], values[3], line[5]
-			if n != isolates || parse != parseWorkers {
-				t.Fatalf("memory bound line %q names %d isolates and %d parse workers, want %d and %d", line[0], n, parse, isolates, parseWorkers)
+			budget, n, each, source := values[0], values[1], values[7], line[9]
+			if split := [6]int64(values[1:7]); split != [6]int64{isolates, mainIsolates, parseIsolates, parseWorkers, storeWriters, watchdogs} {
+				t.Fatalf("memory bound line %q splits %d isolates as main %d, parse %d for %d workers, store writer %d, watchdog %d; want %d as %d, %d for %d, %d, %d",
+					line[0], split[0], split[1], split[2], split[3], split[4], split[5], isolates, mainIsolates, parseIsolates, parseWorkers, storeWriters, watchdogs)
 			}
 			limit := memoryLimitFromSource(t, source)
 			wantBudget := new(big.Int).Div(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3)), big.NewInt(4))
-			if big.NewInt(budget).Cmp(wantBudget) != 0 || each != heapShareMiB(limit, isolates)<<20 || n*each > budget {
-				t.Fatalf("memory bound line %q for a memory limit of %d bytes; want a budget of %s bytes and %d bytes for each isolate, at most the budget in all",
+			if big.NewInt(budget).Cmp(wantBudget) != 0 || each != heapShareMiB(limit, isolates)<<20 {
+				t.Fatalf("memory bound line %q for a memory limit of %d bytes; want a budget of %s bytes and %d bytes for each isolate",
 					line[0], limit, wantBudget, heapShareMiB(limit, isolates)<<20)
+			}
+			// N × X ≤ B ≤ 0.75 × L.
+			if all := new(big.Int).Mul(big.NewInt(n), big.NewInt(each)); all.Cmp(big.NewInt(budget)) > 0 ||
+				new(big.Int).Mul(big.NewInt(budget), big.NewInt(4)).Cmp(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3))) > 0 {
+				t.Fatalf("memory bound line %q: %s bytes for all isolates, budget %d bytes, memory limit %d bytes; want N × X ≤ B ≤ 0.75 L",
+					line[0], all, budget, limit)
 			}
 			whole, err := os.ReadFile(podPath)
 			if err != nil {
@@ -192,10 +207,17 @@ func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 					invocation = &recorded
 				}
 			}
+			if invocation == nil {
+				t.Fatal("codegraph base build did not run")
+			}
 			wantOption := "--max-old-space-size=" + strconv.FormatInt(each>>20, 10)
-			if invocation == nil || !slices.Equal(invocation.values("NODE_OPTIONS"), []string{wantOption}) ||
-				!slices.Equal(invocation.values("CODEGRAPH_PARSE_WORKERS"), []string{line[3]}) {
-				t.Fatalf("codegraph base build ran with %+v; want NODE_OPTIONS=%s and CODEGRAPH_PARSE_WORKERS=%s from the bound line", invocation, wantOption, line[3])
+			if got := invocation.values("NODE_OPTIONS"); !slices.Equal(got, []string{wantOption}) {
+				t.Fatalf("codegraph base build ran with NODE_OPTIONS %q; want exactly [%q] from the bound line", got, wantOption)
+			}
+			for name, want := range pins {
+				if got := invocation.values(name); !slices.Equal(got, []string{want}) {
+					t.Fatalf("codegraph base build ran with %s %q, want exactly [%q]", name, got, want)
+				}
 			}
 
 			if err := p.job.saveMeasurements(t.Context(), p.generation, p.store, report, io.Discard); err != nil {
@@ -214,8 +236,8 @@ func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 					Parse    json.RawMessage `json:"parseWorkers"`
 					Source   *string         `json:"nodeHeapLimitSource"`
 				}
-				if !ok || json.Unmarshal(object.body, &stored) != nil || string(stored.Each) != line[4] || string(stored.Budget) != line[1] ||
-					string(stored.Isolates) != line[2] || string(stored.Parse) != line[3] || stored.Source == nil || *stored.Source != source {
+				if !ok || json.Unmarshal(object.body, &stored) != nil || string(stored.Each) != line[8] || string(stored.Budget) != line[1] ||
+					string(stored.Isolates) != line[2] || string(stored.Parse) != line[5] || stored.Source == nil || *stored.Source != source {
 					t.Fatalf("%s measurements %s = %s; want the values of the bound line %q", bucket, name, object.body, line[0])
 				}
 			}
