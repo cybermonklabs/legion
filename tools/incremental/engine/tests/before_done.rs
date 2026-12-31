@@ -15,6 +15,17 @@ use std::process::Stdio;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// Each unit may be kept, and nothing is known of it before it runs. The plug-in says that this can't change: without that word
+/// the engine asks once more after the run, and every unit waits until its request is done.
+fn says(question: &Question) -> Given {
+    match question {
+        Question::Asks(_) => {
+            Given::Full(Full { value: Some(json!(Asks::default())), complete: Complete::Yes, ..full() })
+        }
+        _ => yes(question),
+    }
+}
+
 /// Gives these units out in one request, of which each test says the lines itself.
 fn begin(engine: &mut Engine, units: &[Unit]) -> u64 {
     engine.hold(units).unwrap();
@@ -77,7 +88,7 @@ fn a_unit_waits_for_the_lines_that_its_own_line_names() {
     ] {
         let scratch = Scratch::new();
         scratch.write("in", "1");
-        let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+        let mut plugin = Closures::new(Vec::new(), |_, asked| says(asked), |unit| done(unit, Vec::new()));
         {
             let mut engine = scratch.engine(&mut plugin);
             let id = begin(&mut engine, &[unit("a"), unit("b"), unit("c")]);
@@ -158,7 +169,7 @@ fn a_unit_with_a_standpoint_waits_until_its_request_is_done() {
     let asked = Cell::new(0);
     let answer = |_: Option<&str>, question: &Question| {
         asked.set(asked.get() + 1);
-        if matches!(question, Question::Own(..)) { layer("the same", &[Question::Made(())]) } else { yes(question) }
+        if matches!(question, Question::Own(..)) { layer("the same", &[Question::Made(())]) } else { says(question) }
     };
     let mut plugin = Closures::new(Vec::new(), answer, |unit| done(unit, Vec::new()));
     let mut engine = scratch.engine(&mut plugin);
@@ -179,7 +190,7 @@ fn a_unit_with_a_standpoint_waits_until_its_request_is_done() {
 #[test]
 fn a_unit_that_looked_again_at_what_it_had_changed_waits_until_its_request_is_done() {
     let scratch = Scratch::new();
-    let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+    let mut plugin = Closures::new(Vec::new(), |_, asked| says(asked), |unit| done(unit, Vec::new()));
     let mut engine = scratch.engine(&mut plugin);
     let id = begin(&mut engine, &[unit("a"), unit("b"), unit("c")]);
     let changes = |unit: &str, seen: &[&str]| {
@@ -204,7 +215,7 @@ fn an_edit_after_an_early_record_counts_once_the_request_is_done() {
     let scratch = Scratch::new();
     scratch.write("in", "1");
     let run = |unit: &str| done(unit, vec![Asked::Alone(file("in"))]);
-    let mut plugin = Closures::new(vec![unit("kept")], |_, asked| yes(asked), run);
+    let mut plugin = Closures::new(vec![unit("kept")], |_, asked| says(asked), run);
     scratch.drive(&mut plugin);
     later();
     let mut engine = scratch.engine(&mut plugin);
@@ -223,7 +234,7 @@ fn an_edit_after_an_early_record_counts_once_the_request_is_done() {
 #[test]
 fn a_unit_with_an_early_record_ended_once_and_for_all() {
     let scratch = Scratch::new();
-    let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+    let mut plugin = Closures::new(Vec::new(), |_, asked| says(asked), |unit| done(unit, Vec::new()));
     let mut engine = scratch.engine(&mut plugin);
     begin(&mut engine, &[unit("a"), unit("b")]);
     let ended = || Event::Ran(done("a", Vec::new()));

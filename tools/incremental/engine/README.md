@@ -160,7 +160,7 @@ The records of units with a standpoint are written together, once a minute at th
 Write one `ran` line for each unit as soon as it ends, and then `done` with the number of the request.
 About a second after that line the engine makes the record of the unit, also while others of the request still run, so a run that is killed keeps it.
 Where the line names a shared list or a fact that comes later, the record waits for that.
-It waits for `done` where the engine may have to ask you once more: where the asker has a standpoint, and where you did not say what an answer that you gave for the unit before the run rests on.
+It waits for `done` where the engine may have to ask you once more: where the asker has a standpoint, and where you did not say what an answer that you gave for the unit before the run rests on, that to `asks` too.
 It also does where `own` says in `seen` or `listed` that the unit looked again at what it had changed.
 A request can hold any units that are ready.
 Those with one `asker` come together where they can.

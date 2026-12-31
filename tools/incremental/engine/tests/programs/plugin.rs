@@ -39,7 +39,8 @@ fn serve(units: &Value, run: fn(&str)) {
                     "may_keep" => json!("yes"),
                     // The same as its runs say.
                     "own" if question["own"] == json!(["k", "v"]) => json!("one"),
-                    _ => json!({"value": {}}),
+                    // Nothing is known of a unit before it runs, and that can't change.
+                    _ => json!({"value": {}, "complete": true}),
                 })
                 .collect();
             say(&json!({ "answers": answers }));
