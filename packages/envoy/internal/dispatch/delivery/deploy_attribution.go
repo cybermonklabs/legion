@@ -244,6 +244,9 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{pr.repo}, []int{pr.number}); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `update delivery_pull_requests
 		set deploy_id = $4, deploy_merge_sha = $3, deploy_attributed_at = now()
 		where lower(repo) = lower($1) and number = $2 and deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)

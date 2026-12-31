@@ -244,6 +244,9 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	if err := lockDecisionHeads(ctx, tx, repo, numbers, ids); err != nil {
 		return err
 	}
+	if err := lockPeerReadItems(ctx, tx, repo, decisions); err != nil {
+		return err
+	}
 	if err := lockDecisionEvents(ctx, tx, repo, ids); err != nil {
 		return err
 	}
@@ -331,6 +334,27 @@ func lockDecisionHeads(ctx context.Context, tx pgx.Tx, repo string, numbers []in
 			union select number from merge_window_decisions where repo = $1
 			union select number from merge_window_events where repo = $1 and id = any($3::bigint[]))
 		order by p.repo, p.number for key share of p`, repo, numbers, ids)
+}
+
+func lockPeerReadItems(ctx context.Context, tx pgx.Tx, repo string, decisions []decision) error {
+	rows, err := tx.Query(ctx, `select number from merge_window_decisions where repo = $1 and peer_read_until is not null`, repo)
+	if err != nil {
+		return err
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	var journaled []int
+	for _, d := range decisions {
+		if !d.peerReadUntil.IsZero() || slices.Contains(read, d.number) {
+			journaled = append(journaled, d.number)
+		}
+	}
+	if len(journaled) == 0 {
+		return nil
+	}
+	return store.LockItemsOfRows(ctx, tx, store.PullRequestsOf(repo, journaled...))
 }
 
 func lockFillDecisionHeads(ctx context.Context, tx pgx.Tx, repo string, ids []int64) error {

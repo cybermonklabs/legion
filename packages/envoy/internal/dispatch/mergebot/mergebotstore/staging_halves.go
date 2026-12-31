@@ -182,6 +182,9 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockItemsOfStaging(ctx, tx, repo, id); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `with chosen as (
  select h.ordinality::int as n from merge_bot_stagings parent
  cross join lateral jsonb_array_elements(case when jsonb_typeof(parent.halves)='array' then parent.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
