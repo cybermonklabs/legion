@@ -556,8 +556,17 @@ func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, viewer mo
 			return model.SearchCoverage{}, ErrCoverageNotForCaller
 		}
 	}
-	_ = callerSeesEveryProject
-	_ = access.VisibilityArgument
+	if !viewer.All {
+		var every bool
+		if viewer.Open {
+			if err := tx.QueryRow(ctx, callerSeesEveryProject, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
+				return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller sees every project: %w", err))
+			}
+		}
+		if !every {
+			return model.SearchCoverage{}, ErrCoverageNotForCaller
+		}
+	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
