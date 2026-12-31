@@ -1079,7 +1079,7 @@ exit "$status"
         scoredRow({})
       );
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
-        /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
+        /^POST \/api\/v2\/artifacts\/[^/]+\/edits$/
       );
       expect(leaked.row).toMatchObject({
         outcome: "rig-error",
