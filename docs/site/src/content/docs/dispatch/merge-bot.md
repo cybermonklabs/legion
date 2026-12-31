@@ -137,7 +137,8 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs GitHub's review decision, effective required checks, and conflict result at
 its current head and target base. After a push to the default branch the last read counts until a
-newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
+newer one replaces it, and its conflict result until GitHub gives the next one
+([Mergeability freshness](#mergeability-freshness)). A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to

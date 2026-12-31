@@ -50,8 +50,8 @@ type GitHubLastConflict struct {
 // KeepLastConflict gives o, whose own Conflict is UNKNOWN, the last conflict result of held, an
 // earlier observation of the same pull request, where held was read at the same head and target
 // branch. An observation with a conflict result of its own keeps none, and neither does one whose
-// read is ConflictAnswerLimit past the first that got none. The time counts from a read, not from an
-// event that dropped the result, so it does not pass while GitHub is not asked.
+// read is ConflictAnswerLimit past the first that got none. The time starts at a read, not at an event
+// that dropped the result.
 func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
 	if o.Conflict != "UNKNOWN" {
 		return

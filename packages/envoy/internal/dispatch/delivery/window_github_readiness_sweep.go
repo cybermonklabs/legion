@@ -118,7 +118,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
+func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) (err error) {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
 		return err
@@ -138,6 +138,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
 	var failed []error
+	defer func() { err = errors.Join(append(failed, err)...) }()
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
@@ -146,7 +147,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			repo.full, numbers, MergeWindowRefreshChannel)
 		err = errors.Join(err, wakeErr)
 		if readinessReadsEnd(ctx, err) {
-			return errors.Join(append(failed, err)...)
+			return err
 		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("read the readiness of %v: %w", numbers, err))
@@ -226,7 +227,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if len(failed) != 0 {
-		return errors.Join(append(failed, readinessCoverageError(uncovered))...)
+		return readinessCoverageError(uncovered)
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
 		_, stampErr := r.pool.Exec(ctx, `
@@ -235,7 +236,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
+			set github_readiness = (f.github_readiness - array['mergeability_pending', 'non_candidate', 'last_conflict', 'unknown_since', 'conflict_unanswered'])
 					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered

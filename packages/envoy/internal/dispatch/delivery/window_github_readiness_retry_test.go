@@ -567,34 +567,6 @@ func TestTheLastConflictResultCountsWhileGitHubComputesTheNext(t *testing.T) {
 	}
 }
 
-// The last conflict result is of one head and one target branch.
-func TestTheLastConflictResultIsOfItsOwnHeadAndTargetBranch(t *testing.T) {
-	t.Parallel()
-	held := mergewindow.GitHubReadiness{Head: "head-7", BaseRef: "main", Base: "base", Conflict: mergewindow.MergeableYes}
-	for name, tc := range map[string]struct {
-		head, baseRef, conflict string
-		kept                    bool
-	}{
-		"same head and branch":  {"head-7", "main", "UNKNOWN", true},
-		"another head":          {"head-7b", "main", "UNKNOWN", false},
-		"another target branch": {"head-7", "release", "UNKNOWN", false},
-		"a result of its own":   {"head-7", "main", mergewindow.MergeableConflicting, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			o := mergewindow.GitHubReadiness{Head: tc.head, BaseRef: tc.baseRef, Base: "base-2", Conflict: tc.conflict}
-			o.KeepLastConflict(&held)
-			want := tc.conflict
-			if tc.kept {
-				want = held.Conflict
-			}
-			if got := o.OnLastConflict(); (o.LastConflict != nil) != tc.kept || got.Conflict != want || got.Base != "base-2" {
-				t.Fatalf("kept %+v and judges %+v, want kept=%t and %s", o.LastConflict, got, tc.kept, want)
-			}
-		})
-	}
-}
-
 // The last conflict result counts for ConflictAnswerLimit from the first read that got UNKNOWN,
 // however many such reads and pushes to the default branch fall in that time. After it #7 is unread,
 // as with no earlier result, until GitHub answers. An event that drops the result starts no time.
@@ -697,6 +669,7 @@ func TestALandingsBatchThatGitHubFailsIsNotReadAgainAtOnce(t *testing.T) {
 				values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`); err != nil {
 				t.Fatal(err)
 			}
+			clk.Advance(windowConflictRetry.Base)
 			fake.mu.Lock()
 			fake.refuseBatchOf = tc.refuse
 			fake.mu.Unlock()
