@@ -316,17 +316,24 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
+	if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
+		_, _, err := p.claimDelegatedSession(tx, session, p.exchange.lifetimeClock().Now().Add(p.accessLifetime))
+		return err
+	}); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
+	useNumber, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt())
+	if err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = p.store.Rollback(txCtx)
-		}
-	}()
+	defer func() { _ = p.store.Rollback(txCtx) }()
 	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
@@ -352,21 +359,25 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimSession(txCtx, session, session.Decided, "", "", "", false)
+	take, fixed, err := p.claimDelegatedSession(txCtx, session, session.GetExpiresAt(oauth2.AccessToken))
 	if err != nil {
-		if errors.Is(err, oauthstore.ErrSessionHeld) {
-			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
-		}
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.store.Commit(txCtx); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+	if err := p.commitSessionUse(ctx, txCtx, session.Decided.Session, useNumber); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	committed = true
 	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, "", take, fixed)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
+}
+
+func (p *Provider) claimDelegatedSession(ctx context.Context, session *oauthstore.ExchangeSession, expires time.Time) (oauthstore.SessionTake, bool, error) {
+	take, fixed, err := p.claimSession(ctx, session, session.Decided, "", "", "", false, expires)
+	if errors.Is(err, oauthstore.ErrSessionHeld) {
+		err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
+	}
+	return take, fixed, err
 }
 
 // delegationActorName is the name a delegation refusal's line gives its actor once the request's
