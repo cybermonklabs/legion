@@ -19,7 +19,7 @@ import (
 
 const queueRepo = "octo-org/octo-repo"
 
-var landedGroup, frontGroup, behindGroup, formedAgainGroup = sha("1"), sha("9"), sha("2"), sha("5")
+var landedGroup, frontGroup, behindGroup, formedAgainGroup = sha("f"), sha("9"), sha("2"), sha("5")
 
 func queueOfGroups(t *testing.T, stored ...string) *itemProtectionRig {
 	t.Helper()
@@ -93,8 +93,11 @@ func settlesLandings(ctx context.Context, pool *store.Pool) error {
 
 // Two groups stand on a commit that Dispatch knows nothing of, until a push tells that it has landed. The settlement of
 // that landing opens them, those behind them and the CI rows of all. A push to a pull request behind, and a batch of the
-// CI rows, take the same groups. So does a push to a pull request in front of them all. A third session holds the group
-// that both writes need last, or the one that they meet at, until both wait.
+// CI rows, take the same groups. So does a push to a pull request in front of them all, and it can meet a batch too. A
+// third session holds the group that both writes need last, or the one that they meet at, until both wait.
+//
+// The commit of the first group sorts last. Were it the first by name too, two writers would meet at it in either order,
+// and a statement that locks the groups by name would pass here.
 //
 // The settlement steps back from a row that stays held for 200 ms. That ends a cycle before PostgreSQL looks for one, so
 // here the settlement waits for longer.
@@ -127,6 +130,7 @@ func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 		{"a landing and a batch of the CI rows of two branches of the queue", two, true, formedAgainGroup, settles, batch(behindGroup, formedAgainGroup)},
 		{"a landing and a push to a pull request with a group in both branches", two, true, formedAgainGroup, settles, pushBehind},
 		{"a push in front of both branches and one to a pull request with a group in each", append([]string{landedGroup}, two...), false, formedAgainGroup, pushInFront, pushBehind},
+		{"a push in front of both groups and a batch of their CI rows", append([]string{landedGroup}, one...), false, behindGroup, pushInFront, batch(frontGroup, behindGroup)},
 	} {
 		for _, swapped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, swapped %t", row.name, swapped), func(t *testing.T) {
