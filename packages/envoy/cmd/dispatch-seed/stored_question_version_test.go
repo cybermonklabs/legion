@@ -1,8 +1,7 @@
-package textversions
+package main
 
 import (
 	"context"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,7 +43,7 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		return database
 	}
 	fill := func(t *testing.T, database *store.Store) error {
-		return testFiller(database, events.NewHorizon(database.Pool), io.Discard).toHorizon(t.Context())
+		return filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
 	}
 	changeQuestion := func(t *testing.T, database *store.Store) pgx.Tx {
 		tx, err := database.Pool.Begin(t.Context())
