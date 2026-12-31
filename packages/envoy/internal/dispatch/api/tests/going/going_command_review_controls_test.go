@@ -667,7 +667,9 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
 	refusing := func(code apicode.Code) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) { core.WriteError(w, r, code, "another write was first") }
+		return func(w http.ResponseWriter, r *http.Request) {
+			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "another write was first")
+		}
 	}
 	for name, failure := range map[string]struct {
 		write          http.HandlerFunc
