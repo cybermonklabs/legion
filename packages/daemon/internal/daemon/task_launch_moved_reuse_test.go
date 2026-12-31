@@ -168,15 +168,23 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				client.during = func(ctx context.Context) {
 					stops := len(r.rt.CallsOf("Stop"))
 					if row.back {
+						var hooked atomic.Bool
 						comeBack := sync.OnceFunc(func() {
 							if _, err := st.Pool().Exec(ctx, `update issues set tree = key, parent = null, generation = generation + 2 where key = $1`, custodyTestIssue); err != nil {
 								t.Error(err)
 							}
 						})
-						beforeEnd.Store(&comeBack)
+						hook := func() { hooked.Store(true); comeBack() }
+						beforeEnd.Store(&hook)
 						stop := mustOutboxRow(t, custodyTestIssue, record.SuperviseRequest{Op: "end_session", Tree: custodyTestIssue,
 							Role: claim.RoleImplementer, Claim: worker, Generation: 1, Reason: "the child moved"}, time.Now())
 						within.err = ob.execute(ctx, stop)
+						beforeEnd.Store(nil)
+						if !hooked.Load() {
+							// The return must come between the end's read of the issue and its cut: a return after the end
+							// proves nothing about the order this row names.
+							t.Error("the move's end reached no start cut, so the child came back only after the end: the row tests nothing")
+						}
 						comeBack()
 						if errors.Is(within.err, wait.ErrWaiting) {
 							within.err = ob.execute(ctx, stop)
