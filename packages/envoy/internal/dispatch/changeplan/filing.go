@@ -101,7 +101,7 @@ func (p *planner) write() (filedIssue, error) {
 		return filedIssue{}, ask(fileTitleQuestion)
 	}
 	if text.Units16(written.Title) > fileTitleMax {
-		written.Title = cut(written.Title, fileTitleMax)
+		written.Title = cutUnits(written.Title, fileTitleMax)
 	}
 	switch {
 	case text.Units16(written.Spec) > fileSpecMax:
@@ -149,7 +149,7 @@ func filedFrom(answer string) (filedIssue, bool) {
 	return written, written.Title != ""
 }
 
-func cut(words string, units int) string {
+func cutUnits(words string, units int) string {
 	kept := make([]rune, 0, len(words))
 	for _, letter := range words {
 		if text.Units16(string(append(kept, letter))) > units {

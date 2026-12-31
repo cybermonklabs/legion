@@ -153,7 +153,7 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	if run.State != "waiting" || run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run is %s with plan %+v and reply %q; want it waiting on the comment's row alone", run.State, run.Plan, w.Replies(t, path))
 	}
-	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on an issue: key "+issue+"; body "+words {
+	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on: issue "+issue+"; comment "+words {
 		t.Fatalf("the row is a %q row that says %q; want the comment route's call with the words the writer wrote", row.Class, row.Says)
 	}
 	if !run.Plan.Rows[0].Undoable {

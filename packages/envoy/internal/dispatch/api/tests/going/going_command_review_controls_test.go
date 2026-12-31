@@ -1254,7 +1254,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	}
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < ends_at from going_requests")
+		return strings.Contains(data.SQL, "select author, now() < r.ends_at and ")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

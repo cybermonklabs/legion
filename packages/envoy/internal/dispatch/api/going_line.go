@@ -31,7 +31,7 @@ type goingLine struct {
 }
 
 func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.ActingPerson(w, r)
+	person, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
@@ -50,6 +50,9 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
+	if err == nil {
+		err = s.HideLostPlaces(r.Context(), person, &chip)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,6 +88,6 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 }
 
 func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
-	line, decided := question.FirstLine(s.readLine(ctx, decide, request))
+	line, decided := question.FirstLine(changeplan.ReadLine(ctx, decide, request, s.SurviveChange))
 	return goingLine{Line: line, Decided: decided}
 }

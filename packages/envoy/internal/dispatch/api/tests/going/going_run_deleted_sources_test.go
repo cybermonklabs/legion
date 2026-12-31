@@ -92,13 +92,13 @@ func TestAnAnswerMadeFromTheListOfPeopleIsWithheldFromARestrictedMember(t *testi
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), carol, "restricted", "VAULT")
 	run := w.Claimed(t, w.Bob, "what is Carol's e-mail address")
-	run.Reads(t, "/api/v1/people", carol)
+	run.Reads(t, "/api/v2/users", carol)
 	run.Finishes(t, "It is "+carol+".")
 	if reply := barRunReply(t, w.Bob, run.RunField.ID); !strings.Contains(reply, carol) {
 		t.Fatalf("a member who may read the list of people is answered %q", reply)
 	}
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
-	apitest.RequireCommandStatus(t, "the list of people as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v1/people", nil, ""), http.StatusForbidden)
+	apitest.RequireCommandStatus(t, "the list of people as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v2/users", nil, ""), http.StatusForbidden)
 	if reply := barRunReply(t, w.Bob, run.RunField.ID); strings.Contains(reply, carol) {
 		t.Errorf("a restricted member, who may not read the list of people, is answered %q", reply)
 	}
@@ -139,7 +139,7 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 		name, path, held string
 		lose             func(*testing.T, testserver.CommandWitness)
 	}{
-		{"the list of people, as its reader is restricted", "/api/v1/people", carol, func(t *testing.T, w testserver.CommandWitness) {
+		{"the list of people, as its reader is restricted", "/api/v2/users", carol, func(t *testing.T, w testserver.CommandWitness) {
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 		}},
 		{"a count of every project's issues, as one turns private", "/api/v2/issues?limit=1&offset=2", `"total":2`, func(t *testing.T, w testserver.CommandWitness) {

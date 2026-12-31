@@ -114,8 +114,8 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		titles := []string{"Paint the hull", "Check the anchor chain"}
 		var changes []agentwire.PlanChange
 		for _, title := range titles {
-			changes = append(changes, agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
-				"project": apitest.CommandWitnessProject, "title": title})})
+			changes = append(changes, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
+				"project": apitest.CommandWitnessProject, "title": title}))
 		}
 		path, _ := w.Propose(t, "file the ship's work", changes...)
 		plan := w.ReadPlan(t, path)

@@ -8,7 +8,7 @@ import {
   freshAnswer,
   type GoingAnswer,
   streamGoingAnswer,
-  withFrame,
+  timedFrame,
 } from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
 import { type RunContext, wireContext } from "../going/plan-card/run-api";
@@ -73,7 +73,7 @@ export function useGoingBar(trial: CardTrial) {
             request.id,
             (frame) => {
               if (active.controller.signal.aborted) return;
-              show(withFrame(active.answer, frame));
+              show(timedFrame(active.answer, frame, trial.started, performance.now()));
             },
             active.controller.signal
           );

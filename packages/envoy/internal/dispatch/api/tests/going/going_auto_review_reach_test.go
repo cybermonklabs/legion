@@ -1,0 +1,376 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+)
+
+// TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue: a move of an issue to the backlog, the icebox
+// or triage, and a removal of its legion label, stop each open descendant (stopCauseOf), so the row
+// waits where an agent session claims a child. Where the person can read the child the reason is
+// agent_session; where they cannot, it is unsure, which names no issue and no session. The claim is
+// read again inside the write: a claim taken after the plan puts the row back and nothing is
+// written. A park of an issue whose child nobody claims passes and is written.
+func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
+	t.Parallel()
+	park := map[string]any{"status": "backlog"}
+	for _, tc := range []struct {
+		name     string
+		body     map[string]any
+		labelled bool
+		private  bool
+		claim    string
+		want     string
+	}{
+		{"a park, a session claims the child", park, false, false, "before", core.ReviewAgentSessionForTest},
+		{"a move to the icebox, a session claims the child", map[string]any{"status": "icebox"}, false, false, "before", core.ReviewAgentSessionForTest},
+		{"a move to triage, a session claims the child", map[string]any{"status": "triage"}, false, false, "before", core.ReviewAgentSessionForTest},
+		{"a removal of the legion label, a session claims the child", map[string]any{"labels": []string{}}, true, false, "before", core.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read", park, false, true, "before", core.ReviewUnsureForTest},
+		{"a removal of the legion label, a session claims a child the person cannot read", map[string]any{"labels": []string{}}, true, true, "before", core.ReviewUnsureForTest},
+		{"a park, a session claims the child after the plan", park, false, false, "after", core.ReviewAgentSessionForTest},
+		{"a park, a session claims a child the person cannot read after the plan", park, false, true, "after", core.ReviewUnsureForTest},
+		{"a park, nobody claims the child", park, false, false, "", core.ReviewAskedForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Overhaul the ferry")
+			child := autoReviewOtherIssue(t, w, tc.private)
+			apitest.SeedExec(t, w.Db, "give the child its parent", `update issues set parent_key = $1 where key = $2`, parent, child)
+			apitest.SeedExec(t, w.Db, "the parent is in progress", `update issues set status = 'in_progress' where key = $1`, parent)
+			if tc.labelled {
+				apitest.SeedExec(t, w.Db, "hand the parent to Legion", `update issues set labels = array['legion'] where key = $1`, parent)
+			}
+			claim := func() {
+				apitest.SeedExec(t, w.Db, "a session claims the child", `update issues set claimed_by = '{"kind":"session","id":"s-child"}'::jsonb,
+					claimed_at = now() where key = $1`, child)
+			}
+			if tc.claim == "before" {
+				claim()
+			}
+			state := func() string {
+				var status, labels string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select status, array_to_string(labels, ',') from issues where key = $1`, parent).Scan(&status, &labels); err != nil {
+					t.Fatal(err)
+				}
+				return status + "|" + labels
+			}
+			before := state()
+			r := w.ProposeReviewed(t, "park "+parent, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, tc.body))
+			switch {
+			case tc.claim == "after":
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				claim()
+				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
+			case tc.want == core.ReviewAskedForTest:
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				if err := r.Write(t, 0); err != nil {
+					t.Fatalf("the park was not written: %v", err)
+				}
+			default:
+				if got := r.Released(); len(got) != 0 {
+					t.Fatalf("the plan answer releases %v, want none", got)
+				}
+			}
+			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Reason != tc.want {
+				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
+			}
+			if after := state(); tc.want != core.ReviewAskedForTest && after != before {
+				t.Fatalf("the parent is %q after a row that waits, want %q as before", after, before)
+			}
+		})
+	}
+}
+
+// TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus: a close of an issue also withdraws each of
+// its open asks and releases its claim, and its Undo restores neither. So in Auto-review a close of
+// an issue with an open ask, or with a claim of the person or of another person, waits with
+// always_waits, also where the judgment says yes; a close of an issue with neither passes and is
+// written. Inside the write it is checked again: an ask opened, or a claim taken, after the plan puts
+// the row back, and the issue stays open.
+func TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus(t *testing.T) {
+	t.Parallel()
+	openAsk := func(t *testing.T, w testserver.CommandWitness, issue string) {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+			map[string]any{"question": "Which paint?", "options": []map[string]string{{"label": "Blue"}, {"label": "Green"}}}, "")
+		apitest.RequireCommandStatus(t, "open an ask", res, http.StatusCreated)
+	}
+	claimBy := func(login string) func(t *testing.T, w testserver.CommandWitness, issue string) {
+		return func(t *testing.T, w testserver.CommandWitness, issue string) {
+			apitest.SeedExec(t, w.Db, "a person claims the issue", `update issues set claimed_by = jsonb_build_object('kind', 'user', 'id', $2::text),
+				claimed_at = now() where key = $1`, issue, login)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		before func(t *testing.T, w testserver.CommandWitness, issue string)
+		after  func(t *testing.T, w testserver.CommandWitness, issue string)
+		want   string
+	}{
+		{"an issue with an open ask", openAsk, nil, core.ReviewAlwaysWaitsForTest},
+		{"an issue the person claims", claimBy(apitest.CommandWitnessAlice), nil, core.ReviewAlwaysWaitsForTest},
+		{"an issue another person claims", claimBy(apitest.CommandWitnessBob), nil, core.ReviewAlwaysWaitsForTest},
+		{"an issue with an ask opened after the plan", nil, openAsk, core.ReviewAlwaysWaitsForTest},
+		{"an issue the person claimed after the plan", nil, claimBy(apitest.CommandWitnessAlice), ""},
+		{"an issue with no ask and no claim", nil, nil, core.ReviewAskedForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Deliver the winch")
+			if tc.before != nil {
+				tc.before(t, w, issue)
+			}
+			r := w.ProposeReviewed(t, "close "+issue, apitest.GoingClose(t, issue))
+			switch {
+			case tc.after != nil:
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				tc.after(t, w, issue)
+				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
+			case tc.want == core.ReviewAskedForTest:
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				if err := r.Write(t, 0); err != nil || !testserver.AutoReviewClosed(t, w, issue) {
+					t.Fatalf("the close was not written (%v)", err)
+				}
+			default:
+				if got := r.Released(); len(got) != 0 {
+					t.Fatalf("the plan answer releases %v, want none", got)
+				}
+			}
+			plan := w.ReadPlan(t, r.Path)
+			if review := apitest.ReviewOf(t, plan.Rows[0]); tc.want != "" && review.Reason != tc.want {
+				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
+			}
+			if tc.want != core.ReviewAskedForTest && (plan.Rows[0].State != "waiting" || plan.State != "waiting") {
+				t.Fatalf("a close that waits leaves the row %s in a plan %s, want both waiting", plan.Rows[0].State, plan.State)
+			}
+			if tc.want != core.ReviewAskedForTest && testserver.AutoReviewClosed(t, w, issue) {
+				t.Fatalf("a close that waits was written")
+			}
+		})
+	}
+}
+
+type goingReachFixture struct {
+	item, parent, child, other string
+}
+
+type goingReachChange struct {
+	name   string
+	method string
+	target func(f goingReachFixture) string
+	body   func(f goingReachFixture) map[string]any
+	seed   func(t *testing.T, w testserver.CommandWitness, f goingReachFixture)
+}
+
+func goingReachPatch(name string, body func(f goingReachFixture) map[string]any) goingReachChange {
+	return goingReachChange{name: name, method: http.MethodPatch, body: body}
+}
+
+func goingReachValue(member string, value any) goingReachChange {
+	return goingReachPatch(member+" "+fmt.Sprint(value), func(goingReachFixture) map[string]any { return map[string]any{member: value} })
+}
+
+// TestGoingRowEventsListEveryEventTheWriteDeliversToASession: for each operation whose route says
+// Auto-review may run it, changes are made for real, as the person, on an issue whose parent and
+// open child, and the issue itself, a session claims, a role is routed to and a session subscribed
+// to. Each event the write stores that eventDestinations sends to a session, or that is sent on the
+// owner subject of one of the three, is one that goingRowEvents listed for the row before the
+// change, by its type and its issue; an event of an issue the write made is matched by its type.
+// The walk fails when it covers no operation, misses one, or nothing it stores reaches a session.
+func TestGoingRowEventsListEveryEventTheWriteDeliversToASession(t *testing.T) {
+	t.Parallel()
+	key := func(f goingReachFixture) string { return f.item }
+	changes := map[string][]goingReachChange{
+		"POST /api/v2/issues": {
+			{name: "a new issue under the issue", method: http.MethodPost, body: func(f goingReachFixture) map[string]any {
+				return map[string]any{"project": apitest.CommandWitnessProject, "title": "Fit a new bow door", "parent": f.item}
+			}},
+			{name: "a new issue under no issue", method: http.MethodPost, body: func(goingReachFixture) map[string]any {
+				return map[string]any{"project": apitest.CommandWitnessProject, "title": "Survey the slipway"}
+			}},
+		},
+		"PUT /api/v2/issues/{key}/claim": {
+			{name: "a claim taken from the session", method: http.MethodPut, body: func(goingReachFixture) map[string]any { return map[string]any{"force": true} }},
+		},
+		"DELETE /api/v2/issues/{key}/claim": {
+			{name: "a release of the session's claim", method: http.MethodDelete, body: func(goingReachFixture) map[string]any { return map[string]any{} }},
+		},
+		"PATCH /api/v2/issues/{key}": {
+			goingReachValue("status", "backlog"),
+			goingReachValue("status", "icebox"),
+			goingReachValue("status", "triage"),
+			goingReachValue("status", "in_progress"),
+			{name: "status done on the open child", method: http.MethodPatch, target: func(f goingReachFixture) string { return f.child },
+				body: func(goingReachFixture) map[string]any { return map[string]any{"status": "done"} }},
+			goingReachValue("title", "Replace the main engine"),
+			goingReachValue("labels", []string{}),
+			goingReachValue("labels_add", []string{"hull"}),
+			goingReachValue("priority", 1),
+			goingReachValue("assignee", apitest.CommandWitnessBob),
+			goingReachValue("route", "role:new-role"),
+			goingReachValue("route", ""),
+			goingReachPatch("parent to another issue", func(f goingReachFixture) map[string]any { return map[string]any{"parent": f.other} }),
+			goingReachValue("parent", nil),
+			goingReachValue("components", map[string]any{"mode": "none", "reason": "hull work, not code"}),
+			goingReachValue("due_date", "2027-02-01"),
+			goingReachValue("external_links", []map[string]any{{"url": "https://example.com/ferry/1"}}),
+			goingReachPatch("rank after another issue", func(f goingReachFixture) map[string]any {
+				return map[string]any{"rank": map[string]any{"after": f.other}}
+			}),
+			goingReachPatch("needs another issue", func(f goingReachFixture) map[string]any { return map[string]any{"needs": []string{f.other}} }),
+			goingReachPatch("blocked by another issue", func(f goingReachFixture) map[string]any { return map[string]any{"blocked_by": []string{f.other}} }),
+			goingReachPatch("needs_add another issue", func(f goingReachFixture) map[string]any { return map[string]any{"needs_add": []string{f.other}} }),
+			{name: "needs_remove another issue", method: http.MethodPatch, body: func(f goingReachFixture) map[string]any {
+				return map[string]any{"needs_remove": []string{f.other}}
+			}, seed: func(t *testing.T, w testserver.CommandWitness, f goingReachFixture) {
+				apitest.SeedExec(t, w.Db, "the issue waits on another", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, f.item, f.other)
+			}},
+		},
+	}
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	var auto []string
+	for _, operation := range catalogue.Operations() {
+		if operation.Auto && operation.Writes() {
+			auto = append(auto, operation.Method+" "+operation.Pattern)
+		}
+	}
+	if len(auto) == 0 {
+		t.Fatalf("the catalogue offers no operation that Auto-review may run")
+	}
+	for _, name := range auto {
+		if len(changes[name]) == 0 {
+			t.Errorf("%s says Auto-review may run it, and the walk makes no change of it", name)
+		}
+	}
+	for name := range changes {
+		if !slices.Contains(auto, name) {
+			t.Errorf("the walk makes changes of %s, which the catalogue does not offer to Auto-review", name)
+		}
+	}
+	var delivered atomic.Int64
+	t.Cleanup(func() {
+		if !t.Failed() && delivered.Load() == 0 {
+			t.Errorf("no change of the walk stored an event that reaches a session")
+		}
+	})
+	for _, name := range auto {
+		pattern := strings.SplitN(name, " ", 2)[1]
+		for _, change := range changes[name] {
+			target := change.target
+			if target == nil {
+				target = key
+			}
+			t.Run(name+" "+change.name, func(t *testing.T) {
+				t.Parallel()
+				delivered.Add(int64(goingReachWalk(t, pattern, target, change)))
+			})
+		}
+	}
+}
+
+func goingReachWalk(t *testing.T, pattern string, target func(goingReachFixture) string, change goingReachChange) int {
+	t.Helper()
+	w := testserver.NewCommandWitness(t)
+	f := goingReachFixture{parent: testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Refit the ferry"),
+		item: w.FileIssue(t, "Replace the engine"), child: w.FileIssue(t, "Order the pistons"), other: w.FileIssue(t, "Paint the hull")}
+	apitest.SeedExec(t, w.Db, "give the issue its parent and its child", `update issues set parent_key = case key when $1 then $2 when $3 then $1 end
+		where key in ($1, $3)`, f.item, f.parent, f.child)
+	apitest.SeedExec(t, w.Db, "the issues are in progress", `update issues set status = 'in_progress' where key in ($1, $2, $3, $4)`,
+		f.parent, f.item, f.child, f.other)
+	apitest.SeedExec(t, w.Db, "hand the issue to Legion", `update issues set labels = array['legion'] where key = $1`, f.item)
+	watched := []string{f.parent, f.item, f.child}
+	for i, key := range watched {
+		apitest.SeedExec(t, w.Db, "a session claims the issue and a role is routed to it", `update issues set
+			claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now(), route = $3 where key = $1`,
+			key, fmt.Sprintf("s-reach-%d", i), fmt.Sprintf("role:reach-%d", i))
+	}
+	if change.seed != nil {
+		change.seed(t, w, f)
+	}
+	path := strings.ReplaceAll(pattern, "{key}", target(f))
+	r := w.ProposeReviewed(t, change.name, apitest.CommandCall(t, change.method, path, change.body(f)))
+	row := w.ReadPlan(t, r.Path).Rows[0]
+	listed, err := core.GoingRowEventsForTest(t.Context(), w.Server.Server, w.Db.Pool, row, apitest.CommandWitnessAlice)
+	if err != nil {
+		t.Fatalf("list the events of the row: %v", err)
+	}
+	owner := func(issue *string) string {
+		if issue == nil {
+			return ""
+		}
+		return *issue
+	}
+	expected := map[string]bool{}
+	for _, event := range listed {
+		expected[event.Type+" "+owner(event.IssueKey)] = true
+	}
+	var existing []string
+	var since int64
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0), array(select key from issues) from events`).Scan(&since, &existing); err != nil {
+		t.Fatal(err)
+	}
+	res := apitest.DispatchRequest(t, w.Alice, change.method, path, change.body(f), "")
+	if res.Code/100 != 2 {
+		t.Fatalf("%s %s answered %d: %s", change.method, path, res.Code, res.Body)
+	}
+	var ids []int64
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(array_agg(id order by id), '{}') from events where id > $1`, since).Scan(&ids); err != nil || len(ids) == 0 {
+		t.Fatalf("the change stored events %v (%v), want some", ids, err)
+	}
+	reached := 0
+	for _, id := range ids {
+		var kind string
+		var issue *string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select type, issue_key from events where id = $1`, id).Scan(&kind, &issue); err != nil {
+			t.Fatal(err)
+		}
+		delivers, owners, err := outbox.WouldDeliverStored(t.Context(), w.Db.Pool, []int64{id})
+		if err != nil {
+			t.Fatalf("read where event %d goes: %v", id, err)
+		}
+		heard := len(owners) > 0 && slices.Contains(watched, owner(issue))
+		if !delivers && !heard {
+			continue
+		}
+		reached++
+		named := owner(issue)
+		if issue != nil && !slices.Contains(existing, named) {
+			named = ""
+		}
+		if !expected[kind+" "+named] {
+			t.Errorf("%s %s stored %s of %q, which reaches a session (sent to one: %t, heard on %v), and goingRowEvents listed %v",
+				change.method, path, kind, named, delivers, owners, slices.Sorted(maps.Keys(expected)))
+		}
+	}
+	return reached
+}

@@ -73,7 +73,7 @@ export interface NewRun {
   readonly key: string;
   readonly kind?: "new_issue";
   readonly level: RunLevel;
-  readonly line: "ask" | "do" | "file";
+  readonly line: "ask" | "do" | "file" | undefined;
   readonly mode?: ApprovalMode;
   readonly words: string;
 }
@@ -119,8 +119,8 @@ export function startChangeRun(
       {
         context: wireContext(context),
         level,
-        line,
         words,
+        ...(line === undefined ? {} : { line }),
         ...(continues === undefined ? {} : { continues }),
         ...(kind === undefined ? {} : { kind }),
         ...(mode === undefined ? {} : { mode }),
