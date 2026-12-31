@@ -68,7 +68,6 @@ var (
 	cutReadsCorpusUsers = []string{
 		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
 		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
-		"TestASearchAtACutWalksNoVectorIndex",
 		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
 		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
 		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
