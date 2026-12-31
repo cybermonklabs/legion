@@ -40,7 +40,7 @@ func Flags(opts Options) []string {
 	if opts.Module != "" {
 		flags = append(flags, "--main="+opts.Module)
 	}
-	return append(flags, "--n-traces="+strconv.Itoa(opts.Traces), "--max-samples="+strconv.Itoa(opts.Samples),
+	return append(flags, "--n-traces="+strconv.Itoa(opts.Traces), "--max-samples="+strconv.Itoa(opts.Steps),
 		"--max-steps="+strconv.Itoa(opts.Steps), "--seed="+opts.Seed,
 		"--mbt", "--n-threads=1", "--backend=rust", "--verbosity=1")
 }
