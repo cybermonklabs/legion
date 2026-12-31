@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const receiptNeed = "11"
@@ -216,7 +216,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		return false, &receiptDatabaseError{cause: err}
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("ci-loss:%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
+	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
@@ -252,6 +252,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	return true, nil
 }
 
-func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
+	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
+	return err
 }
