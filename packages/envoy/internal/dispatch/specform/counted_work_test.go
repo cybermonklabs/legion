@@ -242,7 +242,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(countedRowEnv) == "" {
 		testwait.SkipChildTests("TestCountedWorkOfOneJudgment")
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it

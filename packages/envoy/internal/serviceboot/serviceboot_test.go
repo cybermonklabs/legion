@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(signalChild) == "" {
 		testwait.SkipChildTests("TestServiceBootSignalChild")
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 //nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.

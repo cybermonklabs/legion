@@ -8,11 +8,16 @@ import (
 	"strings"
 )
 
+// SkipChildTests excludes subprocess helpers from the package's ordinary test run.
+// With LEGION_TEST_WAIT_LIST_CHILDREN=1, Go's list mode prints one
+// "legion-testwait-skip-child: <name>" line for each child it excludes.
+// The child pattern goes first because Go can stop at a slash-separated alternative
+// that matches only the test's parent.
 func SkipChildTests(names ...string) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	if os.Getenv("LEGION_TESTWAIT_LIST_CHILDREN") == "1" && flag.Lookup("test.list").Value.String() != "" {
+	if os.Getenv("LEGION_TEST_WAIT_LIST_CHILDREN") == "1" && flag.Lookup("test.list").Value.String() != "" {
 		for _, name := range names {
 			fmt.Printf("legion-testwait-skip-child: %s\n", name)
 		}
@@ -30,7 +35,6 @@ func combineSkip(prior string, names []string) string {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	pattern := "^(?:" + strings.Join(quoted, "|") + ")$"
-	// Go can stop at a slash-separated alternative that only matched the test's parent.
 	if prior != "" {
 		return pattern + "|" + prior
 	}

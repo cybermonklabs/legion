@@ -1169,15 +1169,13 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	if err := child.Start(); err != nil {
 		t.Fatalf("start the child that builds %s: %v", index.Name, err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- child.Wait() }()
+	exited := make(chan string, 1)
+	go func() {
+		err := child.Wait()
+		exited <- fmt.Sprintf("%v; child output:\n%s", err, output.String())
+	}()
 	const waiting = "waiting for writers before build"
-	pid := testwait.Until(t, fmt.Sprintf("a backend building %s in the phase %q", index.Name, waiting), func() (int32, bool) {
-		select {
-		case err := <-exited:
-			t.Fatalf("the child that builds %s exited (%v) before a backend built it in the phase %q; want it alive, its build waiting for the writer. The child's output:\n%s", index.Name, err, waiting, output.String())
-		default:
-		}
+	pid := testwait.UntilBeforeAnswer(t, fmt.Sprintf("a backend builds %s in the phase %q", index.Name, waiting), "the child", exited, func() (int32, bool) {
 		return indexBuildInPhase(t, store, index.Name, waiting)
 	})
 	oid, _, _ := indexValidity(t, store, index.Name)

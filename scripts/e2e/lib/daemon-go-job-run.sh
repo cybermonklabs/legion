@@ -848,7 +848,7 @@ daemon_go_main() {
       step_status=0
       if [ "$whole" = true ]; then
         if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
-          LEGION_TESTWAIT_LIST_CHILDREN=1 ${database_from:+"$database_from"} "${runfiles[@]}" \
+          LEGION_TEST_WAIT_LIST_CHILDREN=1 ${database_from:+"$database_from"} "${runfiles[@]}" \
           "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
