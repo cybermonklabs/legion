@@ -50,6 +50,8 @@ _HOLD_NO_ANSWER = tuple(
         *("threading.py", "tokenize.py", "tomllib/", "xml/", "zipfile/"),
     )
 )
+# Pillow registers the formats that it knows as it opens its first image.
+_LIBRARIES_HOLD_NO_ANSWER = ("-packages/PIL/Image.py",)
 # What this one reads is in the loggers from then on, which change with each message too.
 _SETS_LOGGERS = os.path.join(STANDARD_LIBRARY[1], "logging/config.py")
 _HOST, _LIBRARY, _PROJECT, _PYTHON, _SETS, _OTHER = 1, 2, 3, 4, 5, 6
@@ -222,7 +224,7 @@ class Kept:
             return _OTHER
         if file == _SETS_LOGGERS:
             return _SETS
-        if file.startswith(_HOLD_NO_ANSWER):
+        if file.startswith(_HOLD_NO_ANSWER) or file.endswith(_LIBRARIES_HOLD_NO_ANSWER):
             return _PYTHON
         return _PROJECT if self._is_of_project(file) else _LIBRARY
 
