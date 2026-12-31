@@ -988,8 +988,9 @@ and one whose handler panicked as `5xx`. Those two read the request as its handl
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
 Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
 judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
-A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
-app's pages and files write no request line, so they are not timed.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics`, the web app's
+pages and the files of this build's web app write no request line, so they are not timed. A request
+for a file under `/assets/` that this build does not have writes one, under the route `/assets/`.
 
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
