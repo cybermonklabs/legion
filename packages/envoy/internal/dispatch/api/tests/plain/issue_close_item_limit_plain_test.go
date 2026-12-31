@@ -4,9 +4,11 @@ package plain_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strings"
 	"sync/atomic"
@@ -39,6 +41,7 @@ func TestAnIssueClosesBesideADocumentAtTheItemLimit(t *testing.T) {
 func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	t.Helper()
 	profilePlainClose(t)
+	tracePlainCloseDecodes(t)
 	phaseDone := startPlainClosePhases(t)
 	routes := []struct {
 		method string
@@ -166,6 +169,7 @@ func fullVerificationChecks(attributes string) string {
 func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes bool) {
 	t.Helper()
 	profilePlainClose(t)
+	tracePlainCloseDecodes(t)
 	phaseDone := startPlainClosePhases(t)
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle = time.Hour
@@ -328,6 +332,28 @@ func startPlainClosePhases(t *testing.T) func(string) {
 		t.Logf("plain-close-phase %s %d", name, now.Sub(start).Nanoseconds())
 		start = now
 	}
+}
+
+func tracePlainCloseDecodes(t *testing.T) {
+	const dispatch = "github.com/sjawhar/envoy/internal/dispatch/"
+	stop := docs.CountStoredWorkForTest(func(work docs.StoredWork) {
+		if work.Kind != docs.StoredDecode {
+			return
+		}
+		var pcs [96]uintptr
+		n := runtime.Callers(2, pcs[:])
+		frames := runtime.CallersFrames(pcs[:n])
+		var callers []string
+		for more := true; more; {
+			var frame runtime.Frame
+			frame, more = frames.Next()
+			if function, ok := strings.CutPrefix(frame.Function, dispatch); ok {
+				callers = append(callers, fmt.Sprintf("%s:%d", function, frame.Line))
+			}
+		}
+		t.Logf("plain-close-decode %d %s", work.Bytes, strings.Join(callers, " "))
+	})
+	t.Cleanup(stop)
 }
 
 func profilePlainClose(t *testing.T) {
