@@ -376,8 +376,6 @@ func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *te
 	})
 }
 
-// sessionWatchBucket opens the private projects bucket as theorem-session's watch does, on a
-// connection whose user is seed.
 func sessionWatchBucket(t *testing.T, ctx context.Context, url, seed string) (bus.KeyValue, *nats.Conn, <-chan error) {
 	t.Helper()
 	conn, errs := intakeSeedConnection(t, url, seed, nats.CustomInboxPrefix(natsgrant.SessionWatchInbox))
@@ -388,10 +386,6 @@ func sessionWatchBucket(t *testing.T, ctx context.Context, url, seed string) (bu
 	return kv, conn, errs
 }
 
-// sessionWatchLookups reads the private projects bucket by lookups alone, as theorem-session's
-// watch has to: the stream's state, the keys its stream info lists through that sequence, and
-// each key from the stream's leader, passing over a key deleted after the listing. It answers
-// each key it read and its value.
 func sessionWatchLookups(t *testing.T, url, seed string) (map[string]string, <-chan error, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 3*time.Second)
@@ -420,9 +414,6 @@ func sessionWatchLookups(t *testing.T, url, seed string) (map[string]string, <-c
 	return read, errs, nil
 }
 
-// observeJetStreamAPI records the subject of every JetStream API request of the account that
-// reaches the server's routing, from an admin connection. A request the server refuses is never
-// routed, so a refusal shows only in the refused client's errors.
 func observeJetStreamAPI(t *testing.T, admin *nats.Conn) func() []string {
 	t.Helper()
 	sub, err := admin.SubscribeSync("$JS.API.>")
@@ -443,6 +434,11 @@ func observeJetStreamAPI(t *testing.T, admin *nats.Conn) func() []string {
 	}
 }
 
+// theorem-session's watch reads the private projects bucket by lookups alone: the stream's state,
+// the keys its stream info lists through that sequence, and each key from the stream's leader,
+// passing over a key deleted after the listing. An admin connection records each JetStream API
+// request of the account that reaches the server's routing. A request the server refuses is never
+// routed, so a refusal shows only in the refused client's errors.
 func TestSessionWatchReadsThePrivateProjectsBucketByLookupsAlone(t *testing.T) {
 	const lookups = "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
 	const messageGet = "$JS.API.STREAM.MSG.GET.KV_" + bus.PrivateProjectsBucket
@@ -504,7 +500,9 @@ func TestSessionWatchReadsThePrivateProjectsBucketByLookupsAlone(t *testing.T) {
 
 // The deployed hub is a cluster, so the watch's calls run here on three servers too: the
 // durable's create, its create again over itself, a pull and its acknowledgement on a stream with
-// three replicas, and the bucket's lookups on a bucket with three.
+// three replicas, and the bucket's lookups on a bucket with three. A pull sent before the new
+// durable has a leader finds no responder, so the test waits, as the admin, for the durable's 3
+// copies before the watch's first pull.
 func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	watchSeed, watchKey := testnats.User(t)
@@ -531,7 +529,6 @@ func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	require.NoError(t, err)
 	consumer, err := js.CreateOrUpdateConsumer(ctx, bus.Stream, sessionWatchConsumerConfig())
 	require.NoError(t, err, "the watch creates its durable on the cluster")
-	// A pull sent before the new durable has a leader finds no responder, so wait, as the admin, for its 3 copies.
 	testnats.AwaitConsumerCopies(t, adminJS, bus.Stream, natsgrant.SessionWatchDurable, 3)
 	batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
 	require.NoError(t, err)
