@@ -534,7 +534,8 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if state == "" {
 		return agentrun.Settings{}, claudecode.Settings{}, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
-	socket := filepath.Join(dir, agentSocketFile)
+	root := cmp.Or(m.cfg.RolesDir, m.private)
+	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := dir
 	if m.namespaced {
 		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
@@ -584,7 +585,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		ConfigDir:   filepath.Join(state, agentConfigDir),
 		Temporary:   roleDir,
 		Socket:      roleSocket,
-		RoleText:    roleText,
+		RoleText:    onRealRoot(root, roleText),
 		Model:       order.Model,
 		Plugins:     order.PluginDirs,
 		ToolServers: servers,
