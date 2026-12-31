@@ -27,8 +27,8 @@ const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
 const LEFT_BESIDE_THE_PINNED = { height: 44, width: 51 };
 const WIDTHS = [390, 1280];
-const LONG_TITLE =
-  "A child whose title is as long as the line of its links, so that it stands right over the button that shows the rest of them";
+const CHILD_TITLE =
+  "A child whose title stands right over the button that shows the rest of its links";
 
 function rolesWithTheirMoreAt(length: number): string[] {
   const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
@@ -46,10 +46,10 @@ async function seed() {
   await seedFakeGithub({ "legion/arch": { contents: "read", files, installation_id: 101 } });
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   await syncArchitectureSource("CORE", "legion/arch");
-  const pulls = (from: number) =>
+  const pulls = (from: number, repo = "acme/w") =>
     TWELVE.map((index) => ({
       kind: "github_pr" as const,
-      url: `https://github.com/acme/w/pull/${from + index}`,
+      url: `https://github.com/${repo}/pull/${from + index}`,
     }));
   await patchIssue(full.key, {
     components: { ids, mode: "explicit" },
@@ -71,8 +71,8 @@ async function seed() {
     advances.push(id);
     await patchIssue(full.key, { advances });
   }
-  const child = await createIssue({ parent: full.key, project: "CORE", title: LONG_TITLE });
-  await patchIssue(child.key, { external_links: pulls(40) });
+  const child = await createIssue({ parent: full.key, project: "CORE", title: CHILD_TITLE });
+  await patchIssue(child.key, { external_links: pulls(1, "a/b") });
   for (const title of ["First in the queue", "Second in the queue", "Third in the queue"]) {
     const queued = await createIssue({ project: "CORE", title });
     await patchIssue(queued.key, { labels: ["legion"], status: "todo" });
@@ -94,6 +94,7 @@ interface Place {
   readonly pinnedBesideIt?: boolean;
   readonly prepare?: (page: Page) => Promise<unknown>;
   readonly shows: readonly string[];
+  readonly standsUnder?: string;
   readonly within?: string;
 }
 
@@ -110,6 +111,7 @@ function placesOf(key: string): readonly Place[] {
       name: "an issue's child row",
       path: `/issues/${key}/children`,
       shows: ["links"],
+      standsUnder: "main li a",
       within: "main li",
     },
     {
@@ -217,6 +219,13 @@ test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that cove
           .locator(MORE)
           .filter({ visible: true });
         await expectClear(more, place.shows.length, `${where}, closed`);
+        if (width === 1280 && place.standsUnder !== undefined) {
+          const over = await page.locator(place.standsUnder).first().boundingBox();
+          const button = await more.boundingBox();
+          if (over === null || button === null) throw new Error(`${where}: no box`);
+          expect(over.x + over.width, "the title ends beside the button").toBeGreaterThan(button.x);
+          expect(button.y - over.y - over.height, "a line stands between them").toBeLessThan(16);
+        }
         if (width === 1280 && place.shows.includes("roles")) {
           const above = await page.locator("[data-agent-row]").evaluateAll(
             (rows) =>
@@ -296,8 +305,8 @@ besideTouchTest(
     const advances: string[] = [];
     for (const index of TWELVE) {
       advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
+      await patchIssue(key, { advances });
     }
-    await patchIssue(key, { advances });
     const context = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1024 } });
     try {
       const page = await context.newPage();
