@@ -360,7 +360,9 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 // Tenth's corpus, its variables as the Job's v1_counts sets them. It answers one row for each form
 // of the mix and no other but its checks, which are 0; and a Dispatch built from this tree, read by
 // the load client as the load reads it, answers each form whole with as many issues, but for the
-// route_status forms, whose roster this Dispatch has no listener for. The label and the priority
+// route_status forms, whose roster this Dispatch has no listener for. One project is private, as in
+// Tenfold's seed (writePrivateProject): a person's own token does not see it, so the count of a form
+// read with a token leaves its issues out, and one that does not is too high. The label and the priority
 // the mix writes out are those of Tenfold's corpus, whose run checks them. Each check fails once
 // another value matches more issues.
 func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
@@ -371,12 +373,22 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	private, err := writePrivateProject(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mix, err := loadRouteMix(issueListV1TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := bindIssueList(corpus, "test", mix); err != nil {
 		t.Fatal(err)
+	}
+	var tokenForms []string
+	for _, rt := range mix.Routes {
+		if rt.Identity == identityToken {
+			tokenForms = append(tokenForms, rt.Caller)
+		}
 	}
 	text, err := os.ReadFile(v1TenfoldCountsName)
 	if err != nil {
@@ -387,7 +399,8 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		priorities = append(priorities, p.ID)
 	}
 	variables := map[string]string{"big_project": corpus.LargestProject, "smallest_project": restrictedReaderProject(corpus).Key, "parent": corpus.ParentOf20,
-		"pinned_by": corpus.PinnedBy, "priorities": "{" + strings.Join(priorities, ",") + "}", "reached_sessions": "{}", "held_roles": "{}"}
+		"pinned_by": corpus.PinnedBy, "priorities": "{" + strings.Join(priorities, ",") + "}", "reached_sessions": "{}", "held_roles": "{}",
+		"private_project": private.Key, "token_forms": "{" + strings.Join(tokenForms, ",") + "}"}
 	count := func(variables map[string]string) map[string]int64 {
 		t.Helper()
 		statements := regexp.MustCompile(`:'([a-z_]+)'`).ReplaceAllStringFunc(string(text), func(variable string) string {
@@ -424,6 +437,11 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		return out
 	}
 	counts := count(variables)
+	everyReader := maps.Clone(variables)
+	everyReader["token_forms"] = "{}"
+	if shown, all := counts["v1-page-50"], count(everyReader)["v1-page-50"]; shown != all-int64(private.Issues) {
+		t.Errorf("v1-page-50, read with a token, counts %d of %d issues, want the %d of %s left out", shown, all, private.Issues, private.Key)
+	}
 	var checks []string
 	for form, total := range counts {
 		if !strings.HasPrefix(form, "check:") {
@@ -436,6 +454,10 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	}
 
 	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	tokens, err := mintTokens(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range mix.Routes {
 		rt := &mix.Routes[i]
 		want, counted := counts[rt.Caller]
@@ -448,7 +470,11 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 			continue
 		}
 		rt.form.perSecond = 0
-		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
+		as := who{person: rt.person}
+		if rt.Identity == identityToken {
+			as = who{token: tokens[issuelistseed.Login(0)]}
+		}
+		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), as, "")
 		if res.whole == nil || res.whole.wrong != "" || res.whole.count != want || want == 0 {
 			t.Errorf("%s answers %d, %v and %+v, want its %d issues whole", rt.Caller, res.status, res.err, res.whole, want)
 		}

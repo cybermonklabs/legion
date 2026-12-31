@@ -288,7 +288,10 @@
 #                 step psql counts each form's issues by SQL
 #                 (routes-INFRA-7548-v1-tenfold.counts.sql, v1_counts), on the seeded template and on
 #                 the step's database, which must agree, and the run fails (4) where a check of a
-#                 value the mix writes out is not 0. Then loadgen accesslog -v1-forms judges the
+#                 value the mix writes out is not 0. The people's own tokens do not see the seed's
+#                 private project, so the head's count of a form read with a token leaves that
+#                 project's issues out; the base's list shows them to every reader. Then loadgen
+#                 accesslog -v1-forms judges the
 #                 window rule by rule, into report.md. Its negative control is ISSUE_LIST_SIDE=base,
 #                 which runs part 1 alone. The base's own statements can take the processors that the
 #                 generator needs, so its step is judged though it was set aside, and report.md says
@@ -3729,19 +3732,21 @@ heap_only_judge() {
 }
 
 v1_counts() {
-  local dir=$out/totals pair db checks
+  local dir=$out/totals pair db checks token_forms=""
   local -a vars=()
   mkdir -p -- "$dir"
   listener_port=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
   v2_listener_roster before
+  [ "$side" = base ] || token_forms=$(awk '$3 == "token" { print $2 }' "$lt/routes-INFRA-7548-v1-tenfold.txt" | paste -sd, -)
   while IFS= read -r pair; do
     vars+=(-v "$pair")
   done < <(
     jq -r '"big_project=\(.largest_project)", "smallest_project=\(.projects | map(select(.issues > 0)) | last | .key)", "parent=\(.parent_of_20)", "pinned_by=\(.pinned_by)",
-      "priorities={\(.priorities | map(.id) | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
+      "priorities={\(.priorities | map(.id) | join(","))}", "private_project=\(.private_project // "")"' "$LOADTEST_ROOT/issue-list-corpus.json"
     jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$dir/roster-before.json"
+    printf 'token_forms={%s}\n' "$token_forms"
   )
-  ((${#vars[@]} == 14)) || fail "the corpus and the roster gave ${#vars[@]} of the counts' 14 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
+  ((${#vars[@]} == 18)) || fail "the corpus, the roster and the mix gave ${#vars[@]} of the counts' 18 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
   for db in dispatch_seed dispatch; do
     stack_psql "$db" -F $'\t' "${vars[@]}" -f "$lt/routes-INFRA-7548-v1-tenfold.counts.sql" >"$dir/counts-$db.tsv" ||
       fail "psql did not run routes-INFRA-7548-v1-tenfold.counts.sql on $db (totals/counts-$db.tsv)"
