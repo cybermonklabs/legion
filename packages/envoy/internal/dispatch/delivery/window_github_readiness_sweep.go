@@ -598,7 +598,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	// The repository's row, held shared until this write commits, orders it with a ruleset wake,
-	// which locks the row before the facts rows (writeWindowSource): a wake that commits first
+	// which locks the row before the facts rows (writeRulesetWake): a wake that commits first
 	// leaves its fence for the read below, and one that commits after drops the rules this write
 	// stores, in a facts row this write inserts too, which the wake's update would not see before
 	// this write commits. Without the row there is nothing to hold: a wake may be dropping the

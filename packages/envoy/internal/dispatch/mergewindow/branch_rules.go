@@ -194,7 +194,7 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 // the row's rules unread (reviews_read); rules whose read started, at started on the database's
 // clock, within RulesSettle of the latest wake keep them unread, since that read may have answered
 // the rules from before the change, however late its answer is written. The write first locks the
-// row, which a ruleset wake holds from before its fence until it commits (writeWindowSource in
+// row, which a ruleset wake holds from before its fence until it commits (writeRulesetWake in
 // delivery): the update then reads the fence of a wake it waited for, which a statement that began
 // before that wake committed could not see.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules, started time.Time) error {

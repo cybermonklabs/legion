@@ -261,7 +261,7 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 }
 
 // deliverRulesetWake routes a repository_ruleset delivery of acme/widgets, which wakes the
-// window and the readiness repair (writeWindowSource).
+// window and the readiness repair (writeRulesetWake).
 func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	if err := rulesetWake(t, r)(t.Context()); err != nil {
