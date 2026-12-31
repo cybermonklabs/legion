@@ -826,40 +826,6 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 	return verified, nil
 }
 
-// ReadUnobservedTaskChildClose returns the last verified close under parent in the child's history
-// after its local record and through the revision before its todo. A later close or a parent change
-// ends that close's claim to the todo.
-func ReadUnobservedTaskChildClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue, parent string, after, through int64) (TaskCloseObservation, error) {
-	var verified TaskCloseObservation
-	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		switch event.Type {
-		case "issue.updated":
-			payload, err := taskLifecyclePayloadOf(event)
-			if err != nil {
-				return err
-			}
-			if slices.Contains(payload.Changed, "parent") {
-				verified = TaskCloseObservation{}
-			}
-		case "issue.closed":
-			verified = TaskCloseObservation{}
-			fact, err := taskCloseFactOf(event)
-			if err != nil {
-				return err
-			}
-			closed := fact.(DispatchIssue)
-			if closed.VerifiedCloseAt != nil && closed.Parent == parent && event.Actor.Kind != "" && event.Actor.ID != "" {
-				verified = TaskCloseObservation{Event: event.ID, Fact: closed}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return TaskCloseObservation{}, err
-	}
-	return verified, nil
-}
-
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
