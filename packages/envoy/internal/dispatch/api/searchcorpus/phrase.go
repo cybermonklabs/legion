@@ -283,6 +283,10 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	if corpus.Relations, err = keywordRelations(ctx, database); err != nil {
 		return Phrase{}, err
 	}
+	// PLANT: dead rows in the keyword table after its relations are read.
+	if _, err := database.Pool.Exec(ctx, `update public.search_text_versions set search = search`); err != nil {
+		return Phrase{}, err
+	}
 	return corpus, nil
 }
 
