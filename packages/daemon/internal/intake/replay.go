@@ -324,7 +324,7 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		return fmt.Errorf("read the open give-ups of %s's events: %w", issue.Key, err)
 	}
 	replaying, _ := ctx.Value(replayCloseKey{}).(replayClose)
-	gaps := &GiveUps{pool: pool, spec: spec, held: replaying.held, handlers: handlers}
+	gaps := &GiveUps{pool: pool, spec: spec, handlers: handlers}
 	for _, given := range open {
 		if given.ID == replaying.id {
 			continue
