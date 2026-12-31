@@ -50,6 +50,17 @@ envoy-exit 2 role --json ops-lead
 ! stdout .
 stderr '"envoy role view ROLE --json"'
 
+# envoy role with no ROLE stays invalid and exits 2 (spec line 1837); with one ROLE the refusal
+# keeps cobra's suggestion of the role command it may mean.
+envoy-exit 2 role
+! stdout .
+stderr 'names no ROLE'
+
+envoy-exit 2 role claix
+! stdout .
+stderr '(?m)^- envoy role view ROLE$'
+stderr '(?m)^  claim$'
+
 envoy-exit 2 seed-check envoy.json
 ! stdout .
 stderr '(?m)^- envoy config view --config FILE --fields seed$'

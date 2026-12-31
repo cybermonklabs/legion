@@ -113,6 +113,11 @@ func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []stri
 			return err
 		}
 	case "role":
+		// envoy role with no ROLE stays invalid and exits 2 (spec v58 line 1837), so the bare group
+		// is refused rather than shown as help.
+		if len(args) == 1 {
+			return clikit.Usage("envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands.")
+		}
 		// Without --json the call reaches the role group as a word it does not know, and
 		// groupRefusal refuses it there; --json is no flag of the group, so that form is refused
 		// here, before the flag reader refuses the flag alone.
