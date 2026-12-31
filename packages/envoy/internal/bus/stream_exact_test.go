@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 type streamAnswers struct {
@@ -25,7 +26,7 @@ func (a *streamAnswers) RequestWithContext(_ context.Context, subject string, da
 	require.NotEmpty(a.t, a.replies)
 	next := a.replies[0]
 	a.replies = a.replies[1:]
-	return &nats.Msg{Data: []byte(next)}, nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(next))}, nil
 }
 
 func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
