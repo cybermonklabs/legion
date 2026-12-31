@@ -15,6 +15,8 @@ import (
 )
 
 func TestRetirementIdentityMatrix(t *testing.T) {
+	t.Setenv("CODEGRAPH_DIR", "")
+	template, seed, seedIndex, seedIndexed := retireFixture(t)
 	for _, cell := range []struct {
 		name, receipt, event string
 		legacy, recovery     string
@@ -65,8 +67,18 @@ func TestRetirementIdentityMatrix(t *testing.T) {
 	} {
 		t.Run(cell.name, func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
-			t.Setenv("CODEGRAPH_DIR", "")
-			c, checkout, index, indexed := retireFixture(t)
+			parent, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkout := filepath.Join(parent, "checkout")
+			matrixCopy(t, seed, checkout)
+			index := filepath.Join(checkout, filepath.Base(seedIndex))
+			indexed := filepath.Join(checkout, filepath.Base(seedIndexed))
+			c := Consumer{Root: t.TempDir(), CodeGraph: template.CodeGraph}
+			t.Setenv("LIFECYCLE_CHECKOUT", checkout)
+			t.Setenv("LIFECYCLE_INDEX_PATH", index)
+			t.Setenv("LIFECYCLE_GC_LOCK", filepath.Join(c.Root, "gc.lock"))
 			pending := retirePendingFile(c, checkout)
 			if cell.event == "enqueue-after-preflight" {
 				early := filepath.Join(checkout, ".aaa-index")

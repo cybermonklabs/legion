@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -59,6 +59,12 @@ go_library(
     ],
 )
 
+_PREPARE_TESTS = "^TestPrepare"
+_RETIREMENT_TESTS = "^Test(Retir|R[0-9])"
+_RETIREMENT_MATRIX = anchored(["TestRetirementIdentityMatrix"])
+_RETIREMENT_ROUTES = "^TestRetirement(Route|Verdict)"
+_TEST_TOOLS = ["git", "jj"]
+
 go_test(
     name = "codegraphbases_test",
     size = "small",
@@ -101,12 +107,15 @@ go_test(
         "store_publication_reds_test.go",
         "timestamp_contract_test.go",
     ],
-    data = glob(["testdata/**"]),
-    embed = [":codegraphbases"],
-    tools = [
-        "git",
-        "jj",
+    args = [
+        "-test.skip",
+        _PREPARE_TESTS + "|" + _RETIREMENT_TESTS,
     ],  # keep
+    data = glob(["testdata/**"]),
+    deadline = 60,  # keep
+    embed = [":codegraphbases"],
+    shared_inner = True,  # keep
+    tools = _TEST_TOOLS,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
@@ -120,4 +129,49 @@ go_test(
         "@org_golang_google_api//option",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_prepare_test",
+    of = "codegraphbases_test",
+    args = ["-test.run", _PREPARE_TESTS],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_test",
+    of = "codegraphbases_test",
+    args = [
+        "-test.run",
+        _RETIREMENT_TESTS,
+        "-test.skip",
+        _RETIREMENT_MATRIX + "|" + _RETIREMENT_ROUTES,
+    ],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_routes_test",
+    of = "codegraphbases_test",
+    args = ["-test.run", _RETIREMENT_ROUTES],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_matrix_test",
+    of = "codegraphbases_test",
+    args = ["-test.run", _RETIREMENT_MATRIX],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
 )
