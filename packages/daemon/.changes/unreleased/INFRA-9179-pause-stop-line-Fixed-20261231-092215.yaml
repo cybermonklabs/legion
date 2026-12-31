@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A pause stop that ends a running process, a booting worker's among them, now logs `outbox pause
+  stop ended its stop row` also when the claim's end owes the claim its launch at the pause's end.
+  The line comes when that end's transaction commits. Before, that end closed the stop row itself,
+  so the stop logged no line. A stop that ends no running process, such as a parked launch, still
+  logs none. When a pause's end of a claim is not made, because the pause ended first or the end's
+  stop failed, a later end of that claim no longer records a launch that the pause owes it.
+time: 2026-12-31T09:22:15Z
+custom:
+  Issue: INFRA-9179
