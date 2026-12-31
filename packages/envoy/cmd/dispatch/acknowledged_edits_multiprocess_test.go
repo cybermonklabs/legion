@@ -1265,3 +1265,117 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
 	}
 }
+
+func heldProbe(t *testing.T, alone bool, meanwhile func(t *testing.T, run *acknowledgedEditsRun, began time.Time)) {
+	t.Helper()
+	run := newAcknowledgedEditsRun(t, 2)
+	run.sendWhileTheAgentWrites(t)
+	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
+	gate := holdDocUpdates(t, run.pair)
+	var burst []*keptEdit
+	for index := range burstEdits {
+		if alone && index == 1 {
+			roomAppendsWaitingOnTheLock(t, run.pair)
+		}
+		burst = append(burst, run.browser.send(t, run.ledger.marker(browserWriter)))
+	}
+	run.browser.barrier(t)
+	began := time.Now()
+	t.Logf("backends at the lock before the stop: %v", roomAppendsWaitingOnTheLock(t, run.pair))
+	before := len(run.pair.a.Output.String())
+	run.pair.a.Terminate(t)
+	run.browser.awaitEnd(t)
+	meanwhile(t, run, began)
+	t.Logf("%s after the append began to wait: backends at the lock as it goes: %v; A exited: %t", time.Since(began), heldNow(t, run), heldExited(run))
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends: %v", err)
+	}
+	released := time.Now()
+	run.pair.a.WaitExit(t, "SIGTERM")
+	t.Logf("A exited %s after the lock went", time.Since(released))
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	line := ""
+	for _, edit := range burst {
+		line += fmt.Sprintf(" %s=%d", edit.marker, stored[edit.marker])
+	}
+	t.Logf("PROBE %s stored:%s", t.Name(), line)
+	t.Logf("A from SIGTERM to its exit:\n%s", run.pair.a.Output.String()[before:])
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+}
+
+func heldExited(run *acknowledgedEditsRun) bool {
+	select {
+	case <-run.pair.a.Exited:
+		return true
+	default:
+		return false
+	}
+}
+
+func heldNow(t *testing.T, run *acknowledgedEditsRun) []string {
+	t.Helper()
+	var backends []string
+	if err := run.pair.database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(format('%s %s %s %s', pid, state, coalesce(wait_event, '-'), left(query, 60)) order by pid), '{}') from pg_stat_activity
+		where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-room-appends'`).Scan(&backends); err != nil {
+		t.Fatalf("read the room append backends: %v", err)
+	}
+	return backends
+}
+
+func heldUntil(t *testing.T, run *acknowledgedEditsRun, began time.Time, held time.Duration) {
+	t.Helper()
+	last := ""
+	for time.Since(began) < held {
+		if now := fmt.Sprint(heldNow(t, run), " exited ", heldExited(run)); now != last {
+			t.Logf("%s after the append began to wait: %s", time.Since(began).Round(100*time.Millisecond), now)
+			last = now
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestHeldProbe(t *testing.T) {
+	t.Parallel()
+	exitHeld := func(t *testing.T, run *acknowledgedEditsRun, _ time.Time) { run.awaitExitHeldByTheAppends(t) }
+	for _, probe := range []struct {
+		name      string
+		alone     bool
+		meanwhile func(t *testing.T, run *acknowledgedEditsRun, began time.Time)
+	}{
+		{"together", false, exitHeld},
+		{"alone", true, exitHeld},
+		{"together-past-30s", false, func(t *testing.T, run *acknowledgedEditsRun, began time.Time) { heldUntil(t, run, began, 38*time.Second) }},
+		{"alone-past-30s", true, func(t *testing.T, run *acknowledgedEditsRun, began time.Time) { heldUntil(t, run, began, 38*time.Second) }},
+		{"together-silent", false, heldSilent},
+		{"alone-silent", true, heldSilent},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			t.Parallel()
+			heldProbe(t, probe.alone, probe.meanwhile)
+		})
+	}
+}
+
+func heldSilent(t *testing.T, run *acknowledgedEditsRun, began time.Time) {
+	t.Helper()
+	run.awaitExitHeldByTheAppends(t)
+	silent, err := run.pair.database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Rollback(context.Background()) })
+	if _, err := silent.Exec(context.Background(), `lock table schema_migrations in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s after the append began to wait: A's probes get no answer from now on", time.Since(began))
+	select {
+	case <-run.pair.a.Exited:
+		t.Logf("%s after the append began to wait: A exited by itself; backends %v", time.Since(began), heldNow(t, run))
+	case <-time.After(20 * time.Second):
+		t.Logf("A did not exit within 20s of unanswered probes")
+	}
+	if err := silent.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
