@@ -58,9 +58,9 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-func DeclaredContentWriteRoutes() map[string]bool {
+func DeclaredContentWriteRoutes(table []core.ApiRouteForTest) map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+	for _, route := range table {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -68,8 +68,8 @@ func DeclaredContentWriteRoutes() map[string]bool {
 	return declared
 }
 
-func undeclaredContentWrites() []string {
-	declared := DeclaredContentWriteRoutes()
+func undeclaredContentWrites(table []core.ApiRouteForTest) []string {
+	declared := DeclaredContentWriteRoutes(table)
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}
@@ -89,8 +89,8 @@ func undeclaredContentWrites() []string {
 	return undeclared
 }
 
-func takeContentWriteCensus() apitest.ContentWriteCensus {
-	routes := DeclaredContentWriteRoutes()
+func takeContentWriteCensus(table []core.ApiRouteForTest) apitest.ContentWriteCensus {
+	routes := DeclaredContentWriteRoutes(table)
 	census := apitest.ContentWriteCensus{Declared: len(routes)}
 	for route := range routes {
 		census.Requested += apitest.RequestsTo(route)
@@ -135,10 +135,10 @@ func DocumentServiceOf(documents docs.API) (*docs.Service, bool) {
 	return nil, false
 }
 
-func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
+func unreachedUndeclaredWrites(table []core.ApiRouteForTest) (unreached []string, undeclared, reached int) {
 	apitest.ReachedRoutes.Lock()
 	defer apitest.ReachedRoutes.Unlock()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range table {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}

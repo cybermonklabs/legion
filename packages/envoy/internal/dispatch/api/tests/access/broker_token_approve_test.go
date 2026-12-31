@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,7 +41,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
-	credentials, rig := testserver.NewCredentialRelayRig(t)
+	credentials, rig := testserver.NewCredentialRelayRigServing(t, apptest.RegisterModules)
 	caller := testserver.NewBrokerCaller(t)
 	tokens := approveTestTokens(caller.Jkt)
 	for _, token := range tokens {
@@ -144,7 +145,7 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := []struct {
 		name, token string
