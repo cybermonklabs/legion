@@ -34,7 +34,7 @@ var _ = declareTool(2500, DispatchTool{
 				{Name: "token", Kind: ToolFieldString, Required: true, Description: "That block's full-state token, including inline marks.", Min: new(float64(1))},
 			}}},
 		}},
-		{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
+		{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
 		{Name: "summary", Kind: ToolFieldString, Description: "Optional named-version summary."},
 	},
 	Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"spec\",\"ops\":[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}],\"precondition\":{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}}"),

@@ -750,15 +750,25 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
   attempt is, rather than treating a stored success as a check made now.
-- `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
-  cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
+- `cause` is one fixed sentence for the kind of the attempt's first failure. It is `null` unless the
+  state is `failed`. The kinds are:
+  - `not_found`: GitHub did not find what the read asked for.
+  - `refused`: GitHub refused a request, or the App lacks the access that the read needs.
+  - `rate_limited`: a GitHub rate limit stopped the read.
+  - `no_answer`: GitHub gave no usable answer: none, one of a server error, or one cut short or too
+    large.
+  - `database`: Dispatch's database refused a statement of the read, or was out of reach.
+  - Any other failure says only that the read failed, as does one that a server of an earlier release
+    recorded.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
 Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
-A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
-needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network.
+`/healthz` never gives the words of the failure, because they can name an issue, a branch or a file
+of a private project, and it needs no credential. The server that made the read logs them, in the
+line `dispatch: a GitHub read failed`. Its `read` is the entry's name, its `kind` is one of the words
+above, or empty for any other failure, and its `cause` is the text, at most 1,024 bytes. A longer
+text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
@@ -827,7 +837,7 @@ The second kind is a part of its read that a loop gives up:
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
-the first error that the attempt recorded.
+of the first error that the attempt recorded.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -1554,6 +1564,7 @@ Both search fills, the keyword fill and the BM25 counts fill, run only in proces
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
+Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
 A running build of the meaning graphs and a running step of the search index compaction do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
