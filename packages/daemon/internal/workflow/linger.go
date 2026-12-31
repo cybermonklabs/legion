@@ -993,7 +993,7 @@ func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 	}
 	for _, issue := range issues {
 		if issue.Readmitted() != nil {
-			reaches[issue.Key] = false
+			reaches[issue.Key] = true
 		}
 	}
 	return reaches, nil
