@@ -45,9 +45,9 @@ func (h *Hub) release(session string) {
 
 func (c *client) fork(ctx context.Context, asked request) *acp.RequestError {
 	var params struct {
-		SessionID string         `json:"sessionId"`
-		Cursor    string         `json:"cursorId"`
-		Meta      map[string]any `json:"_meta"`
+		SessionID string   `json:"sessionId"`
+		Cursor    string   `json:"cursorId"`
+		Meta      acp.Meta `json:"_meta"`
 	}
 	if err := json.Unmarshal(asked.Params, &params); err != nil {
 		return invalid(err)
