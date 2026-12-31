@@ -414,7 +414,6 @@ func (r *reader) project(project string, read *storedKeys) {
 		{"PlansOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.PlansOf(ctx, tx, keys)) }},
 		{"PlanVersionsInUse", func(ctx context.Context, tx pgx.Tx) error { return got(s.PlanVersionsInUse(ctx, tx, keys)) }},
 		{"IssuesWithAgentWaiters", func(ctx context.Context, tx pgx.Tx) error { return got(s.IssuesWithAgentWaiters(ctx, tx, keys)) }},
-		{"IssuesWithJoinWaiters", func(ctx context.Context, tx pgx.Tx) error { return got(s.IssuesWithJoinWaiters(ctx, tx, keys)) }},
 		{"Gates", func(ctx context.Context, tx pgx.Tx) error { return got(s.Gates(ctx, tx, keys)) }},
 		{"RootAsks", func(ctx context.Context, tx pgx.Tx) error { return got(s.RootAsks(ctx, tx, keys)) }},
 		{"OpenRuns", func(ctx context.Context, tx pgx.Tx) error { return got(s.OpenRuns(ctx, tx, keys)) }},
