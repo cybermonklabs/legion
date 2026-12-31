@@ -70,6 +70,33 @@ fn a_file_put_back_by_link_is_one_more_name_of_the_object() {
     assert_eq!(fs::metadata(scratch.path("back.txt")).unwrap().mode() & 0o222, 0, "nobody may write it");
 }
 
+/// An object that this user can not read is named where its put by link is refused, as where a copy of it is: the place
+/// of the output, which this user can write, keeps nothing out.
+#[test]
+fn a_file_whose_object_can_not_be_read_is_refused_by_link_and_by_copy_and_both_name_the_object() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads any file
+    }
+    let scratch = Scratch::new();
+    scratch.write("made.txt", "made");
+    let content = stored(&scratch, "made.txt");
+    let store = scratch.store();
+    let object = store.file(&content).unwrap();
+    set_mode(&object, 0o000);
+    let refused =
+        [true, false].map(|by_link| store.restore(&content, &scratch.path("back.txt"), true, by_link).unwrap());
+    set_mode(&object, 0o444);
+    for (by_link, refused) in [true, false].into_iter().zip(refused) {
+        let refused = refused.expect_err("an object that can not be read is not put back");
+        assert_eq!(
+            (refused.path.as_path(), refused.error.raw_os_error()),
+            (object.as_path(), Some(libc::EACCES)),
+            "by link: {by_link}"
+        );
+    }
+    assert!(!scratch.path("back.txt").exists(), "nothing is at the place");
+}
+
 /// The control for the test before: without the word, the output is a copy.
 #[test]
 fn a_file_put_back_without_the_word_is_a_copy() {
