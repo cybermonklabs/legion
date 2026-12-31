@@ -1310,6 +1310,7 @@ So those two steps end the vacuum in a transaction of its own, which holds no ow
 Do not make one transaction of it: a step that has waited takes its owner lock first when it opens its next transaction, so it would hold up every write of the project for as long as it then waits for a vacuum.
 The second transaction locks both tables in that mode again, within 500 ms: another server's attach then waits in its first transaction, where it holds nothing, and no routine autovacuum starts before the exclusive lock.
 The wait for the project ends after 5 s, and a later pass goes on, because the same pass takes away the partition of a project that became private.
+While the project is busy in the same process the step waits with no connection, and behind another process it stands in PostgreSQL's line at one of the process's places (`TurnLimits.Places`).
 The second transaction asks again under the owner lock whether the project is hidden, before it makes a name.
 Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
 It counts what is left in the first transaction, so that a large project gets its table without waiting and no writer waits for the count.
