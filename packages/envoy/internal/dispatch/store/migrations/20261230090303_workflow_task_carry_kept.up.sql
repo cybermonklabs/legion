@@ -6,7 +6,8 @@
 -- rests on its own proof, ends a joined approval recorded there, and keeps the row with no joined
 -- scopes and not joined_withdrawn, so the merger still gets its task to decide while the protected
 -- write waits. A failure leaves the row, as it leaves any carry with no joined scopes. A plan change
--- of its task ends it while its pull request is open (joined_withdrawn, carry_kept false).
+-- of its task ends a kept row that held a joined approval while its pull request is open
+-- (joined_withdrawn, carry_kept false).
 --
 -- The read of an open pull request's carries (workflowstore taskPullEvidenceQuery) counts a row
 -- that is not joined_withdrawn or is carry_kept. The release before this one neither reads nor

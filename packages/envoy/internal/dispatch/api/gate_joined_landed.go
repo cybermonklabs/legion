@@ -140,7 +140,8 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
 			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
 			where c.issue_key = $1 and (not c.joined_withdrawn or c.carry_kept)
-			  and (c.joined_scopes is not null or c.carry_kept and exists (select from pull_request_heads h
+			  and (c.joined_scopes is not null or c.carry_kept and c.joined_approvals -> -1 is not null
+			    and exists (select from pull_request_heads h
 			      where lower(h.repo) = c.repository and h.number = c.pull_request and h.state = 'open'))
 			  and c.landed_sha is null and a.task_key = any($2::text[])
 		)
@@ -317,17 +318,20 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // producer did not report, where only checks that CI does not run and that hold no result there
 // fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
 // the decider when it made the merge, needs the kept carry to get its task
-// (forwardMergeAwaitsDecisions). A merge in that state delivers the work through the carry, as a
-// merge before any approval does. The caller has proved the carry again in the same transaction
-// (recordTaskCarry). It answers whether a row changed.
+// (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
+// ends too, and its row loses its scopes, so no approval resting on the missing result outlives it.
+// A merge in that state delivers the work through the carry, as a merge before any approval does.
+// The caller has proved the carry again in the same transaction (recordTaskCarry). It answers
+// whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_scopes = null, joined_withdrawn = false, carry_kept = true,
+		set joined_scopes = null, joined_withdrawn = c.joined_withdrawn and c.base_sha <> $5,
+		    carry_kept = c.carry_kept or c.base_sha = $5,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
-		  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
-		  and (c.joined_scopes is not null or not c.joined_withdrawn and not c.carry_kept)`,
+		  and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
+		  and (c.joined_scopes is not null or c.base_sha = $5 and not c.joined_withdrawn and not c.carry_kept)`,
 		issue, repo, number, baseRef, base, head, receipt)
 	return err == nil && changed.RowsAffected() != 0, err
 }
