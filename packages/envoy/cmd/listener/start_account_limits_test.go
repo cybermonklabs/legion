@@ -39,8 +39,12 @@ func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamConte
 	if err != nil {
 		t.Fatalf("JetStream in the listener's account: %v", err)
 	}
+	info, err := js.AccountInfo()
+	if err != nil {
+		t.Fatalf("read the listener's account: %v", err)
+	}
 	var fillers []string
-	for i := range n - len(bus.CopiedBuckets()) - 1 {
+	for i := range n - info.Streams {
 		name := fmt.Sprintf("FILLER_%d", i)
 		if _, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{fmt.Sprintf("filler.%d", i)}}); err != nil {
 			t.Fatalf("fill the account's stream slot %d of %d: %v", i+1, n, err)

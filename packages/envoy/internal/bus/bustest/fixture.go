@@ -59,11 +59,7 @@ func provisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) er
 	if err := ProvisionPrivateProjects(js, replicas); err != nil {
 		return err
 	}
-	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
-	if err != nil {
-		return err
-	}
-	_, err = kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+	_, err := js.Publish(testnats.KVSubject(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), []byte(time.Now().UTC().Format(time.RFC3339Nano)))
 	return err
 }
 
