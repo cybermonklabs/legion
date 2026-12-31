@@ -113,13 +113,14 @@ export class QueueWatch {
   private readonly timer: ReturnType<typeof setInterval>;
   constructor(
     readonly root: string,
-    readonly evidence: string
+    readonly evidence: string,
+    readonly codexHome = `${root}/c`
   ) {
     this.timer = setInterval(() => this.look(), 4);
   }
   private look(): void {
     if (Date.now() >= this.scanAt) {
-      this.plugins = owned((environment) => environment.includes(`CODEX_HOME=${this.root}/c`))
+      this.plugins = owned((environment) => environment.includes(`CODEX_HOME=${this.codexHome}`))
         .filter(({ argv }) => argv[1]?.endsWith("envoy-channel.js"))
         .map(({ pid }) => pid);
       this.scanAt = Date.now() + 250;
