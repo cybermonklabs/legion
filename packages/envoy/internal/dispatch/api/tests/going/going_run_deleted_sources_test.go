@@ -170,8 +170,9 @@ func (w *streamingWriter) Run(context.Context, going.Request, func(going.Event) 
 	return nil
 }
 
-func (w *streamingWriter) Prose(ctx context.Context, system, input string, _ func(string) error) (string, int, error) {
-	return w.Write(ctx, system, input)
+func (w *streamingWriter) Prose(ctx context.Context, bound going.Bound, system, input string, _ func(string) error) (going.Prosed, error) {
+	written, err := w.Write(ctx, bound, system, input)
+	return going.Prosed{Words: written.Words, Tokens: written.Tokens, Paced: written.Paced}, err
 }
 
 func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProject(t *testing.T) {
@@ -440,7 +441,7 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 				}](t, read)
 				return got.State + " " + got.Reason, slices.Contains([]string{"waiting", "done", "failed", "stopped"}, got.State)
 			})
-			lost, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest)
+			lost, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest, "")
 			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+lost {
 				t.Errorf("the run is %q, and its writer was given:\n%s", ended, given)
 			}

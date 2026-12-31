@@ -125,6 +125,9 @@ func (b *PlanBackend) Release(ctx context.Context, plan *goingplan.Plan) error {
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
+	if err := goingplan.CheckWrite(*row); err != nil {
+		return err
+	}
 	stop := AuthTimeOf(ctx).Span()
 	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
 	stop()

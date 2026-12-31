@@ -229,7 +229,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					t.Fatalf("record the browser's going run: %v", err)
 				}
 				run = recorded.ID
-				apitest.RunWindowAhead(t, rig.Database, run)
+				apitest.RunLeaseAhead(t, rig.Database, run)
 			}
 			body, contentType := multipartBody(t, test.name+".png", test, content)
 			if test.format != "" {
@@ -845,7 +845,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						run = recorded.ID
 						if state.expireAfterFailure {
-							apitest.RunWindowAhead(t, rig.Database, run)
+							apitest.RunLeaseAhead(t, rig.Database, run)
 						} else if tag, err := rig.Database.Pool.Exec(t.Context(), `
 							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
 						`, run); err != nil || tag.RowsAffected() != 1 {

@@ -103,7 +103,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 	frames := []going.Event{going.Text("The rollback "), going.Text("is in the plan.")}
 	for index, frame := range frames {
 		if sequence, err := api.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
@@ -300,7 +300,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
 	earlier, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
@@ -321,9 +320,13 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
 			removed.RefKey, state, held, earlier.ID)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
+	later, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: alice}, "", "Remove the notes document.")
+	if err != nil {
+		t.Fatalf("record alice's later run: %v", err)
+	}
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, later.ID)
 	if removal.Code != http.StatusNoContent {
-		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
+		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, later.ID, removal.Code, removal.Body.String())
 	}
 	again := apitest.EmptyDocument(t, handler, issue, notes)
 	if again.RefKey != removed.RefKey || again.ID == removed.ID {
@@ -333,12 +336,12 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	for _, document := range []struct{ what, id string }{{"removed document", removed.ID}, {"document made again under its title", again.ID}} {
 		if held := documents.OutOfDocument(t, "after the removal and the remake", document.id); len(held) != 0 {
 			t.Errorf("alice's references of the %s %s (node artifact/%s) hold the changed_by_run %v, want none, to run %s or to the earlier run %s",
-				document.what, document.id, removed.RefKey, held, run.ID, earlier.ID)
+				document.what, document.id, removed.RefKey, held, later.ID, earlier.ID)
 		}
 	}
 	if state, held := documents.StoredNode(t, "after the removal and the remake", again.RefKey); state != graphstore.StateLive || len(held) != 0 {
 		t.Errorf("the node artifact/%s of the document made again is %s and states the changed_by_run %+v, want it live and stating none, to run %s or to the earlier run %s",
-			again.RefKey, state, held, run.ID, earlier.ID)
+			again.RefKey, state, held, later.ID, earlier.ID)
 	}
 }
 
@@ -354,13 +357,21 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %s's run: %v", asker, err)
 		}
-		apitest.RunWindowAhead(t, database, run.ID)
+		apitest.RunLeaseAhead(t, database, run.ID)
 		return run
 	}
 	bobs := record("bob")
-	ended := record("alice")
-	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, ended.ID); err != nil {
-		t.Fatalf("end the run's window: %v", err)
+	lapsed := record("alice")
+	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, lapsed.ID); err != nil {
+		t.Fatalf("let the run's lease lapse: %v", err)
+	}
+	answered := record("alice")
+	if _, err := api.EndGoingRunForTest(ctx, database.Pool, answered.ID, going.End(1, 0)); err != nil {
+		t.Fatalf("store the run's answer as its end: %v", err)
+	}
+	stopped := record("alice")
+	if _, err := api.ServerCancelGoingRunForTest(server, ctx, stopped.ID, api.GoingCancelEndingsForTest[api.GoingCancelStoppedForTest]); err != nil {
+		t.Fatalf("stop the run as its author does: %v", err)
 	}
 	comments := func() int {
 		t.Helper()
@@ -373,7 +384,9 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	held := comments()
 	for _, refused := range []struct{ name, run string }{
 		{"bob's run", bobs.ID},
-		{"alice's run past its window", ended.ID},
+		{"alice's run whose lease lapsed", lapsed.ID},
+		{"alice's run that answered", answered.ID},
+		{"alice's run she stopped", stopped.ID},
 		{"a run the record does not hold", uuid.NewString()},
 		{"a header that is no uuid", "not-a-run"},
 	} {
@@ -505,7 +518,7 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 	for _, spelling := range []struct{ name, header string }{
 		{"the canonical id", run.ID},
 		{"the URN form", "urn:uuid:" + run.ID},
@@ -546,7 +559,7 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 	edited := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
 		"ops": []map[string]any{
 			{"op": "replace", "find": "The first words.", "with": "The second words."},
@@ -606,7 +619,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 	send := func(method, path, id, run, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		data, err := json.Marshal(body)

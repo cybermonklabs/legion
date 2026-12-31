@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -61,6 +63,7 @@ type writersRig struct {
 	documents *docs.Service
 	handler   http.Handler
 	daemon    *ciphertokentest.Caller
+	answerer  *rigAnswerer
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
@@ -74,7 +77,7 @@ type writersRig struct {
 func newWritersRig(t *testing.T) *writersRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := &writersRig{arrived: make(chan struct{}, 1)}
+	rig := &writersRig{arrived: make(chan struct{}, 1), answerer: &rigAnswerer{}}
 	clock := clocktest.Held()
 	released := make(chan struct{})
 	var once sync.Once
@@ -195,6 +198,9 @@ func newWritersRig(t *testing.T) *writersRig {
 		Clock:  clock,
 		Docs:   rig.documents,
 		Events: broker,
+		// The rig's model answers nothing but the runs liveRun holds open (rigAnswerer); the
+		// Decider is there only so the server answers runs at all, since no planning is configured.
+		GoingDepsInput: api.GoingDepsInput{Answerer: rig.answerer, Decider: &core.Decider{}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -283,20 +289,52 @@ func (r *writersRig) putTaskPlan(t *testing.T, id string, body map[string]any) {
 	}
 }
 
+// rigAnswerer is the rig's model of the command bar. A run whose words liveRun named it holds
+// open until the server stops or its person asks again, and tells liveRun that it started; every
+// other run it ends at once with the error of an answer that failed, its one frame.
+type rigAnswerer struct{ held sync.Map }
+
+func (a *rigAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	started, held := a.held.LoadAndDelete(request.Words)
+	if !held {
+		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+	}
+	close(started.(chan struct{}))
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 // askRun asks a question of the command bar as alice under the issue's project and answers the
-// run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
-// starts stores the no-model error as the run's terminal frame, after the POST has answered. The
-// run is live for contracts.GoingRunWindow from its POST, the window a write made for it has.
+// run's id once the run's one frame has landed: the rig's model ends the run with an error frame
+// after the POST has answered (rigAnswerer).
 func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
-	run := decoded[struct {
-		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
-		"alice", http.StatusCreated)).ID
+	run := r.postRun(t, words)
 	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
 		select exists (select 1 from going_events where request_id = $1::uuid)
 	`, run)
 	return run
+}
+
+// liveRun asks a question of the command bar as alice, as askRun does, and answers the run's id
+// once its answer has started: the rig's model holds it open, so the run stays live, which a
+// write made for it needs. A run alice asked before is superseded and ended first, since a
+// person's later card waits for the earlier one to let go (api's holdShortCard).
+func (r *writersRig) liveRun(t *testing.T, words string) string {
+	t.Helper()
+	started := make(chan struct{})
+	r.answerer.held.Store(words, started)
+	run := r.postRun(t, words)
+	testwait.Receive(t, "run "+run+"'s answer starting", started)
+	return run
+}
+
+func (r *writersRig) postRun(t *testing.T, words string) string {
+	t.Helper()
+	return decoded[struct {
+		ID string `json:"id"`
+	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
+		"alice", http.StatusCreated)).ID
 }
 
 // uploadBase is the token an upload replacing the document artifact names, the one it carries

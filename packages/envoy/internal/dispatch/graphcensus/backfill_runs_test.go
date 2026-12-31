@@ -182,6 +182,22 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	}
 }
 
+// TestTheCensusReadsARunWhoseLeaseWasRenewedAsTheSame renews a run's lease after its node was
+// written, as the server answering the run does while it works: the node keeps the lease the run
+// was asked with, and the census reads no difference between them.
+func TestTheCensusReadsARunWhoseLeaseWasRenewedAsTheSame(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	id := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "What does a run that works for a while ask?", "One.")
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the store: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = ends_at + interval '30 seconds' where id = $1::uuid`, id); err != nil {
+		t.Fatalf("renew the run's lease: %v", err)
+	}
+	requireTheCensusAfterTheBackfill(t, database, []checkedKind{{graphstore.KindInteraction, 1, 1}})
+}
+
 func hasDifference(found []Difference, at, cause string) bool {
 	for _, difference := range found {
 		if difference.At == at && strings.HasPrefix(difference.Cause, cause) {

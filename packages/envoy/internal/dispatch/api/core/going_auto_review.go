@@ -544,19 +544,16 @@ func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire
 	if len(candidates) == 0 || a.S.Deps.Decider == nil {
 		return nil
 	}
-	_, remaining, err := goingrun.ReserveDecision(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
-	if err != nil {
+	if _, err := goingrun.ReserveCall(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken); err != nil {
 		a.S.Log().Warn("dispatch: Auto-review could not reserve its decision", "run", request.Run, "error", err)
 		return nil
 	}
 	questions := goingAutoReviewQuestions(plan, candidates)
-	running, cancel := context.WithTimeout(ctx, remaining)
-	defer cancel()
 	decider := *a.S.Deps.Decider
 	if a.DecisionTime != 0 {
 		decider.Timeout = a.DecisionTime
 	}
-	result, err := decider.decide(running, questions, state, func(ctx context.Context) error {
+	result, err := decider.decide(ctx, questions, state, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 			return refusal
 		}
