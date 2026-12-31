@@ -242,9 +242,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 					}
 					var got []string
 					for _, item := range items {
-						if item.SessionID != public || slices.Contains(everyones, public) {
-							got = append(got, item.SessionID)
-						}
+						got = append(got, item.SessionID)
 					}
 					slices.Sort(got)
 					if want := slices.Concat(everyones, viewer.want); !slices.Equal(got, want) {
