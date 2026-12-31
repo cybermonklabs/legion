@@ -64,6 +64,7 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  readonly onWritten?: (line: string) => void;
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;
@@ -90,7 +91,7 @@ export interface DryRunContext {
 
 export const DRY_RUN_DEADLINE_MS = 5_000;
 
-export function askOnceWithinDryRun(deadlineMs = DRY_RUN_DEADLINE_MS): DispatchClientOptions {
+export function askOnceWithin(deadlineMs: number): DispatchClientOptions {
   return { deadlineMs, retryNoRoute: false, writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [] } };
 }
 
