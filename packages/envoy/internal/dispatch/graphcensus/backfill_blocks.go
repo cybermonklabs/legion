@@ -168,6 +168,14 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return nil, 0, fmt.Errorf("write the nodes of a block batch: %w", err)
 	}
+	var stated int64
+	if err := tx.QueryRow(ctx, `
+		select count(*) from graph_tuples
+		where from_kind = $1 and from_id = any($2::text[]) and to_kind = '`+graphstore.KindValue+`' and `+
+		kindIn("kind", []string{graphstore.AttributeVisibility, graphstore.AttributeState, graphstore.AttributeProject, graphstore.AttributeParties}),
+		refs.BlockNodeKind, addresses).Scan(&stated); err != nil {
+		return nil, 0, fmt.Errorf("count the base attributes a block batch states: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `
 		update document_blocks d
 		set node_kind = $4, node_address = b.address
@@ -184,7 +192,7 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, fmt.Errorf("commit a block batch: %w", err)
 	}
-	return held, int64(len(tuples)) + statedOf(nodes), nil
+	return held, int64(len(tuples)) + stated, nil
 }
 
 var BlockBatchMarkStatement = `
