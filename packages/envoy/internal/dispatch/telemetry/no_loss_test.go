@@ -902,11 +902,11 @@ func (m ciMessage) row() string {
 	return strings.Join([]string{m.subject, m.delivery, m.eventID, m.md5}, "\t")
 }
 
-// requiredAspects are the aspects of which the schema makes lines in each replica: a comparison
-// that found no line of one of them on a side compared nothing, which is UNKNOWN, not equal.
+// requiredAspects are the aspects of which the schema or the server's users.xml makes lines in each
+// replica: a comparison that found no line of one of them on a side compared nothing, which is UNKNOWN.
 var requiredAspects = []string{
-	telemetrytest.AspectTables, telemetrytest.AspectColumns, telemetrytest.AspectUsers, telemetrytest.AspectRoles,
-	telemetrytest.AspectGrants, telemetrytest.AspectProfileElements, telemetrytest.AspectDatabaseKeeper,
+	telemetrytest.AspectTables, telemetrytest.AspectColumns, telemetrytest.AspectUsers, telemetrytest.AspectRoles, telemetrytest.AspectGrants,
+	telemetrytest.AspectProfiles, telemetrytest.AspectProfileElements, telemetrytest.AspectQuotas, telemetrytest.AspectDatabaseKeeper,
 	telemetrytest.AspectReplicaKeeper, telemetrytest.AspectRows, telemetrytest.AspectLedger,
 }
 
