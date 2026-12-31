@@ -1792,6 +1792,54 @@ test("a held row takes the height of the rows drawn at the list's new width once
   }
 });
 
+test("a scroll leaves no held row on the screen when the rows it draws are lower than the room they were given", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const tall = (element: Element) => {
+    if (element.hasAttribute("data-issue-threads-read")) return 0;
+    return element.hasAttribute("data-inbox-row-held") ? 73 : 40;
+  };
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
+    const list = this.parentElement;
+    if (list?.getAttribute("aria-label") !== "Threads") return measure.call(this);
+    let top = -(scrollerOf()?.scrollTop ?? 0);
+    for (const row of Array.from(list.children)) {
+      if (row === this) break;
+      top += tall(row);
+    }
+    return new DOMRect(0, top, 800, tall(this));
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    const rows = () => Array.from(scroller.querySelectorAll('ul[aria-label="Threads"] > li'));
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => rows().reduce((sum, row) => sum + tall(row), 0),
+    });
+    act(() => {
+      scroller.scrollTop = 800;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const heldInView = rows()
+      .filter((row) => {
+        const box = row.getBoundingClientRect();
+        return row.hasAttribute("data-inbox-row-held") && box.bottom > 0 && box.top < 100;
+      })
+      .map((row) => row.getAttribute("data-inbox-row"));
+    expect(heldInView).toEqual([]);
+    expect(scroller.scrollTop, "the scroller stays where the reader put it").toBe(800);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
 test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
@@ -2065,7 +2113,7 @@ function drawThreads(client: QueryClient, search = "") {
   );
 }
 
-// happy-dom keeps a descendant's computed visibility after its hidden ancestor is shown, so a role query misses it.
+// The tab hides Jump to latest by an inline visibility on its holder: read it on the button and each ancestor.
 function shownJump(): HTMLElement | null {
   const jump = document.querySelector<HTMLElement>("button[data-issue-threads-jump]");
   for (let at: HTMLElement | null = jump; at !== null; at = at.parentElement) {
