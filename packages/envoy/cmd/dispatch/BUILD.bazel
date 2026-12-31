@@ -62,6 +62,16 @@ _EVENT_STORE_PARTS = [
         "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
+    (
+        "event_store_silent_replica_test",
+        "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
+        "clickhouse_replicas",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:3000",
+        ]},
+    ),
 ]
 
 # keep
@@ -1027,6 +1037,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
