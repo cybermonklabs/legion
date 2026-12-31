@@ -248,8 +248,8 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	if c.replayer == nil {
 		return hold
 	}
-	if err := cievents.Rederive(ctx, c.pool, c.registry); err != nil {
-		c.tuning.log.Error("dispatch ci intake: rederive the projections", "error", err)
+	if err := cievents.RecordVersions(ctx, c.pool, c.registry); err != nil {
+		c.tuning.log.Error("dispatch ci intake: record the projections' versions", "error", err)
 		c.releaseNow(hold)
 		return nil
 	}
