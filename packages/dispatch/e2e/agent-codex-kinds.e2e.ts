@@ -737,7 +737,7 @@ test("a notice is one quiet line that opens to its words, a compaction is a divi
     {
       earlier: null,
       frames: [
-        event(1, "e:notice", "notice", "Codex hook:", noticeWords),
+        event(1, "e:notice", "notice", "Codex hook prompt:", noticeWords),
         event(2, "e:cut", "compaction", "Codex compaction:", summary),
         event(3, "e:bare", "compaction", "Codex compaction:"),
         event(4, "e:card", undefined, "Codex agent message from explorer:", "Words of an agent."),
@@ -757,7 +757,7 @@ test("a notice is one quiet line that opens to its words, a compaction is a divi
       view.locator(`[data-testid="agent-message-event"][data-message-id="${eventId}"]`);
 
     const notice = row("e:notice");
-    const line = notice.getByRole("button", { name: "Codex hook: The hook ran." });
+    const line = notice.getByRole("button", { name: "Codex hook prompt: The hook ran." });
     await expect(line).toHaveAttribute("aria-expanded", "false");
     await expect(notice.getByTestId("agent-event-body")).toBeHidden();
     await expect(notice.locator('[hidden="until-found"]')).toContainText("Its second line.");

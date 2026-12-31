@@ -519,7 +519,8 @@ function bashStarts(rig: LiveStopRig, host: Host): number {
 }
 
 async function send(page: Page, body: string): Promise<void> {
-  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+  await page.getByRole("combobox", { name: "Delivery mode" }).click();
+  await page.getByRole("option", { exact: true, name: "Send" }).click();
   const composer = page.getByTestId("agent-composer");
   await composer.locator("textarea").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();

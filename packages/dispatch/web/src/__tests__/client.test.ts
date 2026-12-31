@@ -26,10 +26,13 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+
+type Api = ReturnType<typeof createApiClient>;
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -696,6 +699,43 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
     expect(attempts).toBe(2);
   });
 });
+
+for (const [revoked, path, revoke] of [
+  [
+    "a machine login",
+    "/api/v2/machine-logins/one",
+    (api, bounds) => api.revokeMachineLogin("one", bounds),
+  ],
+  ["a sign-in", "/api/v2/me/signins/one", (api, bounds) => api.revokeSignIn("one", bounds)],
+] satisfies [string, string, (api: Api, bounds: WriteBounds) => Promise<void>][]) {
+  test(`a revoke of ${revoked} whose first send got no answer is not done when the next answers 404`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => {
+        if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ code: "NOT_FOUND", error: "no such login" }, { status: 404 });
+      });
+      const api = createApiClient(stub.fetch);
+
+      const ended = outcome(
+        writeUnderKey((bounds) => revoke(api, bounds), "press-1", { carried: null })
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+
+      expect(await ended).toMatchObject({ code: "NOT_FOUND", status: 404 });
+      expect(
+        stub.requests.map(({ init, path }) => [
+          init?.method,
+          path,
+          new Headers(init?.headers).get("Idempotency-Key"),
+        ])
+      ).toEqual([
+        ["DELETE", path, "press-1"],
+        ["DELETE", path, "press-1"],
+      ]);
+    });
+  });
+}
 
 test("a write carries the login of the person who pressed it", async () => {
   const stub = stubFetch();

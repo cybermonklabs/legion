@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api } from "../../api/client";
+import { api, revokeSignInRequest } from "../../api/client";
 import type { PersonSignInResp } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -30,7 +30,7 @@ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
 
 export function SignInsSection(): ReactNode {
   const queryClient = useQueryClient();
-  const signIns = useQuery({ ...signInsQuery(), select: (data) => data.signins ?? [] });
+  const signIns = useQuery(signInsQuery());
 
   return (
     <RevocableList
@@ -53,6 +53,7 @@ export function SignInsSection(): ReactNode {
       noun="sign-ins"
       onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
+      request={(signIn) => revokeSignInRequest(signIn.signin_id)}
       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
       rowKey={(signIn) => signIn.signin_id}
       rowName={(signIn) => `your sign-in on ${signIn.machine}`}
