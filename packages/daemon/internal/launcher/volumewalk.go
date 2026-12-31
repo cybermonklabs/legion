@@ -478,7 +478,6 @@ func readBatched(ctx walkTurn, dir *dirHandle) (entries []os.DirEntry, cut bool,
 	defer func() { _ = listing.Close() }()
 	for batch := 0; ; batch++ {
 		if batch > 0 {
-			ctx.rest()
 			if ctx.Err() != nil {
 				return nil, true, nil
 			}
