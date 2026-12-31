@@ -12,9 +12,11 @@ import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadList } from "./ThreadList";
+import type { CommentActionFailure } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -159,11 +161,16 @@ test("a toggled resolved section contains resolved comment threads", () => {
   }
 });
 
+const REFUSED: CommentActionFailure = {
+  id: "resolved",
+  kind: "reopen",
+  message: "Could not save this action.",
+  retryable: true,
+};
+
 test("a refused action on a thread folded under Resolved stays in sight while Resolved is folded", () => {
   const view = renderList({
-    actionFailures: new Map([
-      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
-    ]),
+    actionFailures: new Map([["resolved", REFUSED]]),
   });
   try {
     expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
@@ -177,11 +184,95 @@ test("a refused action on a thread folded under Resolved stays in sight while Re
   }
 });
 
+test.each([
+  { anchored: true, from: "beside its text", showResolved: false, shows: "folded" },
+  { anchored: true, from: "beside its text", showResolved: true, shows: "open" },
+  { anchored: false, from: "in Discussion", showResolved: false, shows: "folded" },
+])(
+  "a refused thread $from takes the focus along when its decision moves it under Resolved, $shows",
+  ({ anchored, showResolved }) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const drawn = (decided: boolean): Thread => {
+      const root: Comment = {
+        ...comment("open", "Comment open", decided),
+        suggestion: { accepted: decided ? false : null, replace_with: "Replacement" },
+      };
+      const anchor = anchored ? root.anchor : null;
+      return { ...thread("open", decided), anchor, root: { comment: root, kind: "comment" } };
+    };
+    const refused: CommentActionFailure = {
+      decided: true,
+      id: "open",
+      kind: "accept",
+      message: "This suggestion was already decided.",
+      retryable: false,
+    };
+    const actionFailures = new Map([[refused.id, refused]]);
+    const view = renderList({ actionFailures, showResolved, threads: [drawn(false)] });
+    try {
+      const reply = within(screen.getByTestId("margin-comment-open")).getByRole("button", {
+        name: "Cancel reply",
+      });
+      act(() => reply.focus());
+      view.rerender(
+        list({ actionFailures, resolvedThreads: [drawn(true)], showResolved, threads: [] })
+      );
+      expect(reply.isConnected).toBe(false);
+      expect(screen.getByTestId("margin-comment-open")).toHaveFocus();
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each([
+  { anchored: true, showResolved: false, shows: "a folded", to: "beside its text" },
+  { anchored: false, showResolved: true, shows: "an open", to: "in Discussion" },
+])(
+  "a focus on the Retry of a failed Reopen under $shows Resolved goes along when another person reopens the thread, $to",
+  ({ anchored, showResolved }) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const drawn = (resolved: boolean): Thread => {
+      const root = comment("back", "Comment back", resolved);
+      const anchor = anchored ? root.anchor : null;
+      return { ...thread("back", resolved), anchor, root: { comment: root, kind: "comment" } };
+    };
+    const failed: CommentActionFailure = {
+      id: "back",
+      kind: "reopen",
+      message: "Could not save this action.",
+      retryable: true,
+    };
+    const view = renderList({
+      actionFailures: new Map([[failed.id, failed]]),
+      resolvedThreads: [drawn(true)],
+      showResolved,
+      threads: [],
+    });
+    try {
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      view.rerender(
+        list({
+          actionFailures: new Map(),
+          resolvedThreads: [],
+          showResolved,
+          threads: [drawn(false)],
+        })
+      );
+      expect(retry.isConnected).toBe(false);
+      expect(screen.getByTestId("margin-comment-back")).toHaveFocus();
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+    }
+  }
+);
+
 test("a refused thread under an open Resolved is drawn once", () => {
   const view = renderList({
-    actionFailures: new Map([
-      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
-    ]),
+    actionFailures: new Map([["resolved", REFUSED]]),
     showResolved: true,
   });
   try {

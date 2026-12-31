@@ -4,16 +4,21 @@ import {
   type RefCallback,
   type RefObject,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
-import { useHandOn } from "../../hooks/useFocusHandOff";
+import { ownStopOf } from "../../components/focus-place";
+import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { placeInView } from "../doc/readers-place";
 import { useCardStack } from "./card-stack";
 import { useMarginHeldReplyIds } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
+import { cardInMargin } from "./useCardHold";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
@@ -173,6 +178,19 @@ export function ThreadList({
     anchorElementFor
   );
 
+  const [arrived, setArrived] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (arrived !== null) placeInView(arrived, { block: "nearest" });
+  }, [arrived]);
+  const cardMoved = useFocusHandOff((left) => {
+    const key = left.dataset.threadPlace;
+    const moved =
+      list.current === null || key === undefined ? null : cardInMargin(list.current, key);
+    if (moved === null) return undefined;
+    setArrived(moved);
+    return moved.contains(document.activeElement) ? undefined : ownStopOf(moved);
+  });
+
   const card = (thread: Thread, composerClassName?: string) => {
     const expanded = expandedThreadKey === thread.key;
     const reply = replyIn(thread);
@@ -207,6 +225,12 @@ export function ThreadList({
     );
   };
 
+  const inPlace = (thread: Thread, drawn: ReactNode = card(thread)) => (
+    <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+      {drawn}
+    </div>
+  );
+
   return (
     <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
@@ -218,25 +242,27 @@ export function ThreadList({
             minHeight: height,
           }}
         >
-          {anchored.map((thread) => (
-            <div
-              key={thread.key}
-              ref={cardRef(thread.key)}
-              style={{
-                left: 0,
-                position: "absolute",
-                right: 0,
-                top: topOf(thread.key),
-              }}
-            >
-              {card(thread)}
-            </div>
-          ))}
+          {anchored.map((thread) =>
+            inPlace(
+              thread,
+              <div
+                ref={cardRef(thread.key)}
+                style={{
+                  left: 0,
+                  position: "absolute",
+                  right: 0,
+                  top: topOf(thread.key),
+                }}
+              >
+                {card(thread)}
+              </div>
+            )
+          )}
         </section>
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => card(thread))}
+          {discussion.map((thread) => inPlace(thread))}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
@@ -246,12 +272,12 @@ export function ThreadList({
           </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
-              {resolvedThreads.map((thread) => card(thread))}
+              {resolvedThreads.map((thread) => inPlace(thread))}
             </section>
           ) : (
             resolvedThreads
               .filter((thread) => actionFailures.has(thread.key))
-              .map((thread) => card(thread))
+              .map((thread) => inPlace(thread))
           )}
         </>
       )}

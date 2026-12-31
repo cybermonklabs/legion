@@ -68,11 +68,9 @@ type taskIssueQueue struct {
 	retryReads        map[string]int64
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
-	bootPass     int64
-	pass         *rosterPass
-	retryReplays []listedReplay
-	// retryAdmissions are the issues whose admission the issue reconcile decides again once the paced
-	// retry is due (deferAdmissionRead).
+	bootPass        int64
+	pass            *rosterPass
+	retryReplays    []listedReplay
 	retryAdmissions map[string]bool
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
@@ -1152,10 +1150,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
-	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
-		return nil, nil
-	}
+	closed, err := intake.ReadUnobservedTaskCloseBeforeStop(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
 	if err != nil {
 		return nil, err
 	}
@@ -1168,9 +1163,6 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	}
 	fact := closed.Fact.(intake.DispatchIssue)
 	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1254,10 +1246,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took && local.StoppedBy != snapshot.Issue {
+			if !took && !held {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took or the issue's own stop", "issue", snapshot.Issue,
+			q.work.log.Info("issue worker: taking a missed move to todo at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			resumed := snapshot
 			if life.Issue.Parent != "" && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage") {
@@ -2055,7 +2047,7 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		q.retryRoster = false
 		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		err := q.readRoster(ctx)
+		err := errors.Join(q.work.recoverReleaseEnd(ctx), q.readRoster(ctx))
 		q.endBootPass(ctx, pass, err)
 		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)
@@ -2224,10 +2216,6 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 	wake(q.work.issueReconcileWake)
 }
 
-// deferAdmissionRead owes the issue reconcile of issue (reconcileIssues), which reads its row and
-// decides its admission again, once the paced retry is due. It is for a listing that could not read
-// what admission needs: a snapshot reload does not decide admission for an issue whose stop is
-// recorded (applyTaskSnapshot).
 func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	q.mu.Lock()
 	if q.retryAdmissions == nil {

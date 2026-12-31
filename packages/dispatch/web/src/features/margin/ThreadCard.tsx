@@ -4,14 +4,14 @@ import { type ReactNode, type RefCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
-import { causedByReader, ownStopOf } from "../../components/focus-place";
+import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
   inlineWarningText,
@@ -55,7 +55,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { marginReplySendKey, useMargin } from "./margin-context";
 import { SuggestionDiff } from "./SuggestionDiff";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -427,10 +427,7 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const undecided = rootSuggestion?.accepted === null;
-  const decisionUnread = undecided && actionFailure?.decided === true;
-  const actionableSuggestion =
-    !isClosed && undecided && !decisionUnread && !root.resolved && root.anchor?.orphaned !== true;
+  const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -543,8 +540,7 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
-  const cardUnlessPressed = (left: HTMLElement) =>
-    articleRef.current === null || causedByReader(left) ? undefined : ownStopOf(articleRef.current);
+  const cardUnlessPressed = (left: HTMLElement) => stopUnlessPressed(left, articleRef.current);
   const replyTaken = useFocusHandOff((left) => {
     const formerParentId = left.getAttribute("data-thread-reply-editor");
     const replaced = showsReplyComposer && formerParentId !== replyParent.id;
@@ -704,9 +700,9 @@ export function ThreadCard({
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <Pill>Suggestion</Pill>
-            {actionableSuggestion ? (
+            {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
-                {root.anchor === null ? null : (
+                {offered.includes("accept") ? (
                   <Button
                     aria-label="Accept suggestion"
                     onClick={(event) => {
@@ -718,7 +714,7 @@ export function ThreadCard({
                   >
                     Accept
                   </Button>
-                )}
+                ) : null}
                 <Button
                   aria-label="Reject suggestion"
                   onClick={(event) => {
@@ -766,12 +762,11 @@ export function ThreadCard({
               <div
                 className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
               >
-                {isClosed || actionableSuggestion || decisionUnread ? null : root.resolved &&
-                  !terminalSuggestion ? (
+                {offered.includes("reopen") ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
-                ) : !root.resolved ? (
+                ) : offered.includes("resolve") ? (
                   <Button
                     key="resolve"
                     onClick={(event) => {
