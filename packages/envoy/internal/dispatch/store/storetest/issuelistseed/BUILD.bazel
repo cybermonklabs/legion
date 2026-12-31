@@ -7,9 +7,6 @@ SEED_IN_BATCHES = [
     "TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite",
 ]
 
-# keep
-PRODUCTION_AT = ["TestTheProductionAtProfileScalesEveryProjectOfProduction"]
-
 go_library(
     name = "issuelistseed",
     srcs = [
@@ -30,7 +27,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(SEED_IN_BATCHES + PRODUCTION_AT),
+        anchored(SEED_IN_BATCHES),
     ],  # keep
     embed = [":issuelistseed"],
     services = ["postgres_dispatch"],
@@ -54,16 +51,5 @@ go_test_part(
     args = [
         "-test.run",
         anchored(SEED_IN_BATCHES),
-    ],
-)
-
-# keep
-go_test_part(
-    name = "issuelistseed_production_at_test",
-    size = "small",
-    of = "issuelistseed_test",
-    args = [
-        "-test.run",
-        anchored(PRODUCTION_AT),
     ],
 )
