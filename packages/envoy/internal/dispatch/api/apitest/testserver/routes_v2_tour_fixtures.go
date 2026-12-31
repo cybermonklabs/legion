@@ -38,6 +38,9 @@ import (
 )
 
 type RouteTour struct {
+	fixtureNearCopy             bool
+	fixtureNearCopyRuns         atomic.Int64
+	fixtureNearCopyFast         atomic.Int64
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
@@ -132,7 +135,12 @@ func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) 
 
 func NewRouteTourServingWithGenericPlans(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, queryTracer, map[string]string{"plan_cache_mode": "force_generic_plan"})
+	tour := newRouteTourOn(t, register, queryTracer, map[string]string{"plan_cache_mode": "force_generic_plan"})
+	tour.fixtureNearCopy = true
+	t.Cleanup(func() {
+		t.Logf("TOUR_NEAR_COPY %s runs=%d empty=%d", t.Name(), tour.fixtureNearCopyRuns.Load(), tour.fixtureNearCopyFast.Load())
+	})
+	return tour
 }
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, runtimeParams map[string]string) *RouteTour {
@@ -246,13 +254,28 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	handler := tour.Handler
+	if tour.fixtureNearCopy {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			ctx := core.WithFixtureNearCopyCheck(request.Context(), func(empty bool) {
+				tour.fixtureNearCopyRuns.Add(1)
+				if empty {
+					tour.fixtureNearCopyFast.Add(1)
+				}
+			})
+			tour.Handler.ServeHTTP(w, request.WithContext(ctx))
+		})
+	}
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	if tour.fixtureNearCopy && apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
+		RoutedDocuments(t, tour.Served).SettleNow(issue.Document)
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
 }
