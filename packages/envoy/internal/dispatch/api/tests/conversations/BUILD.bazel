@@ -98,6 +98,7 @@ go_test(
         "message_command_outcome_test.go",
         "message_command_outcome_tokenless_test.go",
         "message_corrections_test.go",
+        "message_inherited_target_test.go",
         "message_publish_cutoff_test.go",
         "message_queue_publish_test.go",
         "message_replay_release1_test.go",

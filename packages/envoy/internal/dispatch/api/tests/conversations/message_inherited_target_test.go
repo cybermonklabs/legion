@@ -1,19 +1,23 @@
-package api
+//go:build testhooks
+
+package conversations_test
 
 import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestReplyEventsMarkOnlyInheritedTargets(t *testing.T) {
 	t.Parallel()
-	listener, _ := newMentionListener(t)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
-	issue := createInteractionIssue(t, handler, "TEST", "Reply target inheritance", "before")
+	listener, _ := apitest.NewMentionListener(t)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply target inheritance", "before")
 	const threadTarget = "session:s1"
-	root := createIssueMessage(t, handler, issue.Key, map[string]any{
+	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": threadTarget, "delivery": "btw",
 	}, "alice")
 
@@ -51,19 +55,19 @@ func TestReplyEventsMarkOnlyInheritedTargets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.input["body"] = "Here is an update."
 			tc.input["in_reply_to"] = root.ID
-			reply := createIssueMessage(t, handler, issue.Key, tc.input, "alice")
+			reply := apitest.CreateIssueMessage(t, handler, issue.Key, tc.input, "alice")
 			checkEvent(t, reply.ID, tc.wantTarget, tc.wantInherited)
 		})
 	}
 
 	t.Run("session answer to a targeted message", func(t *testing.T) {
-		response := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, ship it.",
 		})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("answer the root: status=%d body=%s", response.Code, response.Body.String())
 		}
-		reply := decodeBody[model.Message](t, response)
+		reply := apitest.DecodeBody[model.Message](t, response)
 		checkEvent(t, reply.ID, threadTarget, "true")
 	})
 }
