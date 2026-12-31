@@ -4,6 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
+import { Icon } from "@legion/design/ui";
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
@@ -201,7 +202,9 @@ export function SessionAgentName({
         title={tooltips ? openLabel : undefined}
         to={to}
       >
-        <span aria-hidden="true">↗</span>
+        <span className="inline-flex align-text-bottom">
+          <Icon name="arrow-up-right" />
+        </span>
       </WorkspaceLink>
     );
   } else if (variant.kind === "static") {
