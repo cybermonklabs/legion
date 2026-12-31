@@ -143,12 +143,12 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 func repeatAnswersAsAFreshWriteOnceHidden(t *testing.T, lane int) {
 	tour := witnessedTour(t)
 	var keyed []testserver.TourStep
-	keyedNames, keyedPatterns := map[string]bool{}, map[string]bool{}
+	keyedNames, stepsByPattern := map[string]bool{}, map[string]int{}
 	for _, step := range testserver.TourSteps() {
 		if route := tour.StepRoute(t, step); core.KeyedMethodForTest(route) {
 			keyed = append(keyed, step)
 			keyedNames[step.NameMethod()] = true
-			keyedPatterns[route.Pattern] = true
+			stepsByPattern[route.Pattern]++
 		}
 	}
 	for _, name := range slices.Concat(stepsSentByAToken, stepsStillTaken) {
@@ -157,18 +157,27 @@ func repeatAnswersAsAFreshWriteOnceHidden(t *testing.T, lane int) {
 		}
 	}
 	for _, pattern := range patternsARepeatRefuses {
-		if !keyedPatterns[pattern] {
-			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+		if stepsByPattern[pattern] == 0 {
+			t.Errorf("the tour holds no keyed step of %s", pattern)
 		}
 	}
 	refused := map[string]int{}
-	heldNames, heldPatterns := map[string]bool{}, map[string]bool{}
+	heldNames := map[string]bool{}
+	laneByPattern := map[string]int{}
+	var laneSizes [repeatLanes]int
 	var sentByAToken, stillTaken []string
-	for at := lane - 1; at < len(keyed); at += repeatLanes {
-		step := keyed[at]
+	for _, step := range keyed {
 		route := tour.StepRoute(t, step)
+		owner, assigned := laneByPattern[route.Pattern]
+		if !assigned {
+			owner = slices.Index(laneSizes[:], slices.Min(laneSizes[:])) + 1
+			laneByPattern[route.Pattern] = owner
+			laneSizes[owner-1] += stepsByPattern[route.Pattern]
+		}
+		if owner != lane {
+			continue
+		}
 		heldNames[step.NameMethod()] = true
-		heldPatterns[route.Pattern] = true
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
@@ -252,7 +261,7 @@ func repeatAnswersAsAFreshWriteOnceHidden(t *testing.T, lane int) {
 		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, want)
 	}
 	for _, pattern := range patternsARepeatRefuses {
-		if heldPatterns[pattern] && refused[pattern] == 0 {
+		if laneByPattern[pattern] == lane && refused[pattern] == 0 {
 			t.Errorf("lane %d of %d holds a step of %s, and no repeat of it was refused", lane, repeatLanes, pattern)
 		}
 	}
