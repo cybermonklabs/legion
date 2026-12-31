@@ -28,7 +28,7 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 
 const missingBucketLine = "listener KV bucket is missing"
 
-const missingBucketRepair = "make it with `envoy-infra buckets create --nats <hub> --inbox-prefix _INBOX. --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE) or a user granted the bucket's create"
+const missingBucketRepair = "make it with `envoy-infra buckets create --nats <hub> --inbox-prefix _INBOX. --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE), or without --inbox-prefix as the bucket operator"
 
 const (
 	bucketWaitInterval       = 2 * time.Second
