@@ -7,6 +7,7 @@ mod common;
 
 use common::*;
 use incremental::apart::{self, Opens};
+use incremental::away::Expect;
 use incremental::drive::End;
 use incremental::message::{Answer, Asked, Question, Why};
 use incremental::place::Places;
@@ -70,7 +71,14 @@ fn read_in_each_way(scratch: &Scratch, see: &mut dyn FnMut(&str, Option<Answer>)
     fs::remove_file(&object).unwrap();
     fs::hard_link(scratch.path("db/base"), &object).unwrap();
     see("the file of the store", scratch.store().file(&content).map(|_| Answer::Absent));
-    assert!(scratch.store().restore(&content, &scratch.path("again"), true, false).unwrap().unwrap());
+    assert!(
+        scratch
+            .store()
+            .restore(&content, &scratch.path("again"), true, false, &Expect::default())
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
     see("an output that is put back", None);
 }
 

@@ -7,6 +7,7 @@
 mod common;
 
 use common::*;
+use incremental::away::Expect;
 use incremental::place::Places;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -64,7 +65,9 @@ fn a_file_put_back_by_link_is_one_more_name_of_the_object() {
     let content = stored(&scratch, "made.txt");
     let store = scratch.store();
     let object = store.file(&content).unwrap();
-    assert!(store.restore(&content, &scratch.path("back.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("back.txt"), true, true, &Expect::default()).unwrap().unwrap().is_some()
+    );
     assert_eq!(number(&scratch.path("back.txt")), number(&object), "the output is a name of the object");
     assert_eq!(fs::read(scratch.path("back.txt")).unwrap(), b"made");
     assert_eq!(fs::metadata(scratch.path("back.txt")).unwrap().mode() & 0o222, 0, "nobody may write it");
@@ -83,8 +86,8 @@ fn a_file_whose_object_can_not_be_read_is_refused_by_link_and_by_copy_and_both_n
     let store = scratch.store();
     let object = store.file(&content).unwrap();
     set_mode(&object, 0o000);
-    let refused =
-        [true, false].map(|by_link| store.restore(&content, &scratch.path("back.txt"), true, by_link).unwrap());
+    let refused = [true, false]
+        .map(|by_link| store.restore(&content, &scratch.path("back.txt"), true, by_link, &Expect::default()).unwrap());
     set_mode(&object, 0o444);
     for (by_link, refused) in [true, false].into_iter().zip(refused) {
         let refused = refused.expect_err("an object that can not be read is not put back");
@@ -105,7 +108,9 @@ fn a_file_put_back_without_the_word_is_a_copy() {
     let content = stored(&scratch, "made.txt");
     let store = scratch.store();
     let object = store.file(&content).unwrap();
-    assert!(store.restore(&content, &scratch.path("back.txt"), true, false).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("back.txt"), true, false, &Expect::default()).unwrap().unwrap().is_some()
+    );
     assert_ne!(number(&scratch.path("back.txt")), number(&object));
     assert_eq!(fs::read(scratch.path("back.txt")).unwrap(), b"made");
 }
@@ -117,7 +122,7 @@ fn each_file_of_a_directory_put_back_by_link_is_a_name_of_its_object() {
     scratch.write("dir/b/c.txt", "c");
     let content = stored(&scratch, "dir");
     let store = scratch.store();
-    assert!(store.restore(&content, &scratch.path("back"), true, true).unwrap().unwrap());
+    assert!(store.restore(&content, &scratch.path("back"), true, true, &Expect::default()).unwrap().unwrap().is_some());
     for (name, bytes) in [("a.txt", "a"), ("b/c.txt", "c")] {
         let at = scratch.path("back").join(name);
         assert_eq!(fs::read(&at).unwrap(), bytes.as_bytes());
@@ -135,7 +140,9 @@ fn an_object_that_somebody_may_write_is_put_back_as_a_copy() {
     let store = scratch.store();
     let object = store.file(&content).unwrap();
     set_mode(&object, 0o644);
-    assert!(store.restore(&content, &scratch.path("back.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("back.txt"), true, true, &Expect::default()).unwrap().unwrap().is_some()
+    );
     assert_ne!(number(&scratch.path("back.txt")), number(&object));
 }
 
@@ -148,7 +155,9 @@ fn an_object_whose_right_to_run_does_not_fit_is_put_back_as_a_copy() {
     let store = scratch.store();
     let object = store.file(&content).unwrap();
     set_mode(&object, 0o555);
-    assert!(store.restore(&content, &scratch.path("back.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("back.txt"), true, true, &Expect::default()).unwrap().unwrap().is_some()
+    );
     let back = fs::metadata(scratch.path("back.txt")).unwrap();
     assert_ne!((back.dev(), back.ino()), number(&object));
     assert_eq!(back.mode() & 0o111, 0);
@@ -164,7 +173,9 @@ fn an_object_written_through_another_name_is_not_put_back_by_a_later_store() {
     let object = scratch.store().file(&content).unwrap();
     write_through(&object);
     let store = scratch.store();
-    assert!(!store.restore(&content, &scratch.path("back.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("back.txt"), true, true, &Expect::default()).unwrap().unwrap().is_none()
+    );
     let (was, now) = store.damaged_object().expect("the object is named");
     assert_eq!(was, object);
     assert!(now.starts_with(scratch.store_dir().join("damaged")) && now.exists() && !object.exists(), "{now:?}");
@@ -181,9 +192,17 @@ fn an_object_written_through_the_name_it_gave_out_is_not_put_back_again() {
     let content = stored(&scratch, "made.txt");
     let store = scratch.store();
     let object = store.file(&content).unwrap();
-    assert!(store.restore(&content, &scratch.path("first.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store.restore(&content, &scratch.path("first.txt"), true, true, &Expect::default()).unwrap().unwrap().is_some()
+    );
     write_through(&scratch.path("first.txt"));
-    assert!(!store.restore(&content, &scratch.path("second.txt"), true, true).unwrap().unwrap());
+    assert!(
+        store
+            .restore(&content, &scratch.path("second.txt"), true, true, &Expect::default())
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
     let (was, now) = store.damaged_object().expect("the object is named");
     assert_eq!(was, object);
     assert!(now.starts_with(scratch.store_dir().join("damaged")) && !object.exists(), "{now:?}");
@@ -206,7 +225,11 @@ fn only_the_store_s_own_names_spare_a_read() {
         put();
         incremental::world::files_read().iter().filter(|path| **path == object).count()
     };
-    let back = |name: &str| assert!(store.restore(&content, &scratch.path(name), true, true).unwrap().unwrap());
+    let back = |name: &str| {
+        assert!(
+            store.restore(&content, &scratch.path(name), true, true, &Expect::default()).unwrap().unwrap().is_some()
+        )
+    };
     assert_eq!(reads(&|| back("one.txt")), 0, "found sound by this process before");
     assert_eq!(reads(&|| back("two.txt")), 0, "after the store's own name and rename");
     fs::hard_link(&object, scratch.path("elsewhere.txt")).unwrap();

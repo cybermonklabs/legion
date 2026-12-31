@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use incremental::Result;
+use incremental::away::Expect;
 use incremental::clock::{TICK, settle};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
@@ -3224,7 +3225,7 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
     // And each of them comes back whole.
     for content in contents {
         assert!(
-            store.restore(&content, &scratch.path("back"), true, false).unwrap().unwrap(),
+            store.restore(&content, &scratch.path("back"), true, false, &Expect::default()).unwrap().unwrap().is_some(),
             "{content} does not come back"
         );
     }

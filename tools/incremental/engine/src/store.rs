@@ -1,7 +1,7 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::away::{self, Found, Note};
+use crate::away::{self, Expect, Found, Note, Other, Outcome};
 use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
@@ -1831,9 +1831,13 @@ impl Store {
         self.file_device.get()
     }
 
-    /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
+    /// Puts this content at a path, in place of what is there. `None` where the store does not have all of it as it was;
     /// nothing is changed then, and [`Store::damaged_object`] names an object that is there with other bytes. `Refused` where
     /// the system refused a step in the project, with the path that it names.
+    ///
+    /// `there` is what the engine found at the path as it decided ([`World::stands`](crate::world::World::stands)), and only
+    /// that goes. Anything else is somebody's and lies beside the path then, which a line has to say ([`tell_beside`]).
+    ///
     /// A directory that stands at the path is removed only with `dir_goes`, which the caller gives where it is the
     /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
     /// says `EISDIR`, as an open of a directory does.
@@ -1845,7 +1849,8 @@ impl Store {
         path: &Path,
         dir_goes: bool,
         by_link: bool,
-    ) -> Result<std::result::Result<bool, Refused>> {
+        there: &Expect,
+    ) -> Result<std::result::Result<Option<Outcome>, Refused>> {
         self.object_damaged.borrow_mut().take();
         self.put.borrow_mut().take();
         let Some(parent) = path.parent() else {
@@ -1855,20 +1860,18 @@ impl Store {
         if let Err(refused) = make_dirs(parent) {
             return Ok(Err(refused));
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let beside = parent.join(format!(".{name}.incremental-{}", engine()));
-        if let Err(refused) = remove_refused(&beside) {
-            return Ok(Err(refused));
-        }
-        // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
+        let beside = away::private_name(path);
         let note = Note::of(&self.halves(), &beside).on(self.halves().display())?;
-        let restored = self.restore_beside(content, path, &beside, dir_goes, by_link);
-        // What was built beside goes where the output could not take it: the note stays only where it could not go.
-        if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
-            return Ok(restored);
+        match self.build_beside(content, path, &beside, dir_goes, by_link) {
+            Ok(Some(built)) => Ok(self.come_in(note, content, path, &beside, there, built).map(Some)),
+            // What was built beside goes where the output could not take it: the note stays only where it could not go.
+            not => {
+                if remove_refused(&beside).is_ok() {
+                    note.done();
+                }
+                Ok(not.map(|_| None))
+            }
         }
-        note.done();
-        Ok(restored)
     }
 
     /// The object that the last [`Store::restore`] found with other bytes than its digest says, where it found one, and where
@@ -2146,62 +2149,54 @@ impl Store {
         Ok(())
     }
 
-    fn restore_beside(
+    /// Builds this content under a name of its own beside its place, which nobody else knows, and gives each part of it with its
+    /// stamp, right after the store wrote it. `None` as for [`Store::restore`].
+    fn build_beside(
         &self,
         content: &str,
         path: &Path,
         beside: &Path,
         dir_goes: bool,
         by_link: bool,
-    ) -> std::result::Result<bool, Refused> {
+    ) -> std::result::Result<Option<Built>, Refused> {
         // The system names the half beside the output, which nobody knows of: the output is what it is about.
         let named = |refused: Refused| match refused.path == beside {
             true => Refused { path: path.to_owned(), ..refused },
             false => refused,
         };
         if !self.build(content, beside, by_link).map_err(named)? {
-            return Ok(false);
+            return Ok(None);
         }
-        // Right after the store wrote it, under the name beside the output, which nobody else knows. The rename into the place
-        // moves the time of a change of what is at the top, and of nothing in it.
-        let mut built = Vec::new();
-        let is_stamped = stamps(beside.to_owned(), &mut built).is_ok();
         // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
-        let is_dir = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
-        if is_dir(path) {
+        if !dir_goes && fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) {
             // A directory that the unit did not write itself stays where it is, with every file in it: `build` makes
             // the tree of this content beside the output, never here, so nothing of the result is lost by leaving it.
-            if !dir_goes {
-                return Err(Refused { path: path.to_owned(), error: io::Error::from_raw_os_error(libc::EISDIR) });
-            }
-            remove_refused(path)?;
-        } else if is_dir(beside) {
-            remove_refused(path)?;
+            return Err(Refused { path: path.to_owned(), error: io::Error::from_raw_os_error(libc::EISDIR) });
         }
-        let top = self.rename_named(content, beside, path).map_err(|error| Refused::of(path, error))?;
-        let put = |(at, stamp): (PathBuf, world::Stamp)| match at.strip_prefix(beside) {
-            Ok(below) if below.as_os_str().is_empty() => Some((path.to_owned(), top?)),
-            Ok(below) => Some((path.join(below), stamp)),
-            Err(_) => None,
-        };
-        let put: Option<Vec<_>> = built.into_iter().map(put).collect();
-        *self.put.borrow_mut() = put.filter(|_| is_stamped);
-        Ok(true)
+        let mut built = Vec::new();
+        Ok(Some(stamps(beside.to_owned(), &mut built).ok().map(|()| built)))
     }
 
-    /// Renames what was built beside the output into its place. Where that is a name of the store's object, the rename moves
-    /// the object's time of a change too: the look right before, the clock, the rename, the clock, the look after, with nothing
-    /// between them, note that move as the store's own ([`Store::named`]), as for the name itself ([`Store::link_object`]).
-    ///
-    /// Gives the stamp of what is at the place right after the rename, where the rename moved nothing else of it.
-    fn rename_named(&self, content: &str, beside: &Path, path: &Path) -> io::Result<Option<world::Stamp>> {
+    /// Puts what was built beside its place there ([`Note::put_in`]). The step moves the time of a change of what is at the top,
+    /// and of nothing in it. Where that is a name of the store's object, it moves the object's time of a change too: the look
+    /// right before, the clock, the step, the clock, the look after, with nothing between them, note that move as the store's
+    /// own ([`Store::named`]), as for the name itself ([`Store::link_object`]).
+    fn come_in(
+        &self,
+        note: Note,
+        content: &str,
+        path: &Path,
+        beside: &Path,
+        there: &Expect,
+        built: Built,
+    ) -> std::result::Result<Outcome, Refused> {
         let (kind, digest) = world::kind_of(content);
         let checked = self.checked.borrow().get(digest).map(|(stamp, _)| *stamp);
         let before = fs::symlink_metadata(beside).ok().map(|there| world::Stamp::of(&there));
         let is_object = matches!(kind, Kind::File | Kind::Program) && before.is_some() && before == checked;
         let from = SystemTime::now();
-        fs::rename(beside, path)?;
-        let to = SystemTime::now();
+        let outcome = note.put_in(path, there, Other::Beside).map_err(|error| Refused::of(path, error))?;
+        let to = outcome.moved.unwrap_or(from);
         let now = fs::symlink_metadata(path).ok();
         let after = now.as_ref().map(world::Stamp::of);
         if let (true, Some(before), Some(now), Some(after)) = (is_object, before, &now, after)
@@ -2214,7 +2209,14 @@ impl Store {
         let is_moved = |before: world::Stamp, after: world::Stamp| {
             before == after || world::is_named_between(&before, &after, from, to)
         };
-        Ok(before.zip(after).filter(|(before, after)| is_moved(*before, *after)).map(|(_, after)| after))
+        let top = before.zip(after).filter(|(before, after)| is_moved(*before, *after)).map(|(_, after)| after);
+        let put = |(at, stamp): (PathBuf, world::Stamp)| match at.strip_prefix(beside) {
+            Ok(below) if below.as_os_str().is_empty() => Some((path.to_owned(), top?)),
+            Ok(below) => Some((path.join(below), stamp)),
+            Err(_) => None,
+        };
+        *self.put.borrow_mut() = built.and_then(|built| built.into_iter().map(put).collect());
+        Ok(outcome)
     }
 
     /// Puts the object of a file or a program at a path as another name of it ([`crate::message::PutAnswer::Link`]):
@@ -2336,6 +2338,9 @@ pub fn damaged_line(was: &Path, now: &Path) -> String {
     let line = format!("the store's file {} has other bytes than it had", was.display());
     if was == now { line } else { format!("{line}, and goes to {}", now.display()) }
 }
+
+/// Each part of what [`Store::restore`] built beside its place, by its path, with its stamp. `None` where it could not be asked.
+type Built = Option<Vec<(PathBuf, world::Stamp)>>;
 
 /// Where the system refused a step of a restore in the project, and its error.
 #[derive(Debug)]

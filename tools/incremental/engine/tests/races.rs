@@ -270,7 +270,7 @@ fn began_while_a_file_came_back(after: u64) -> bool {
                 let dir = place.parent().unwrap().to_owned();
                 let is_copying = || {
                     let mut halves = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-                    halves.any(|one| one.file_name().to_string_lossy().starts_with(".x.incremental-"))
+                    halves.any(|one| one.file_name().to_string_lossy().starts_with(".incremental-"))
                 };
                 let since = SystemTime::now();
                 while !is_copying() && since.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3)) {
