@@ -18,7 +18,7 @@ import (
 // later migration takes them away.
 var stillOpenToRequests = []string{
 	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
-	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_runner_events",
+	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_runner_events",
 	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
 	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
 	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",

@@ -45,6 +45,7 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 		system := database.Pool
 		execTest(t, system, `insert into projects (key, name, default_assignee, visibility)
 			values ('HID', 'Hidden', 'alice', 'private'), ('PUB', 'Public', 'alice', 'public')`)
+		execTest(t, system, `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')`)
 		requests := storetest.Request(t, database).Pool
 		as := func(login string) context.Context {
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: reader.sees, Open: true})
