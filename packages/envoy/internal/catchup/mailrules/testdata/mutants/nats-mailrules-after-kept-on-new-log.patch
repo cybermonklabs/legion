@@ -1,0 +1,10 @@
+# nats-mailrules-after-kept-on-new-log: a returned project's old number suppresses notices in a new log.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReturnedRightsForgetNumbersUnderANewLogIdentity
+--- a/packages/envoy/internal/catchup/mailrules/list_rights.go
++++ b/packages/envoy/internal/catchup/mailrules/list_rights.go
+@@ -60,3 +60,3 @@
+ 	if !sameLog {
+-		out.After = 0
++		out.After = out.After
+ 	}
