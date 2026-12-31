@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type requestOutcome string
@@ -47,6 +48,7 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeRolePassBusy            requestOutcome = "role_pass_busy"
 	outcomeListenerStopping        requestOutcome = "listener_stopping"
 )
 
@@ -59,6 +61,7 @@ type requestRecord struct {
 	logger *logging.Logger
 
 	line, route, requestID      string
+	publicationID               string
 	peer, credential, principal string
 	laneKey, lane, role         string
 	source, sourceSession       string
@@ -92,6 +95,9 @@ func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (e
 			return eventline.CallerDaemon, caller.Session
 		}
 		return eventline.CallerSession, caller.Session
+	}
+	if r.Context().Value(passedKindKey{}) == native.RoleCallerDispatch {
+		return eventline.CallerDispatch, string(eventline.CallerDispatch)
 	}
 	if principal := verifiedPrincipal(r); principal != "" {
 		if principal == dispatchPrincipal {
@@ -254,7 +260,11 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
+	code := ""
+	if rec.handedOver() {
+		code = listenerwire.CodeRoleNotKept
+	}
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
@@ -275,6 +285,8 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 	w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfterSeconds))
 	rec.refuseWith(w, http.StatusTooManyRequests, outcomeSenderRateLimited, refusal.answer())
 }
+
+func (rec *requestRecord) handedOver() bool { return rec.credential == credentialRolePass }
 
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.writeRoleSend()
@@ -301,6 +313,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.legionKey.verdict != "" {
 		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
+	}
+	if rec.publicationID != "" {
+		attrs = append(attrs, slog.String("publication_id", rec.publicationID))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))
