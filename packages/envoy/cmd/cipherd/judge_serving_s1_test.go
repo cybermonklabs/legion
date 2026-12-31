@@ -205,7 +205,7 @@ func TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard(t
 	})
 	if cleaned && timedOut {
 		requireServingJudgeBudget(t, "after owned-resource cleanup")
-		t.Fatal("entry16 S1 classified live-serving Client.Timeout ended the held judge issue before fixture release; want the judge issue read live for 12s and until fixture release")
+		t.Fatal("Client.Timeout ended the held judge issue read before fixture release. The read must stay live for 12s and until fixture release.")
 	}
 }
 
