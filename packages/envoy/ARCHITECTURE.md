@@ -1725,6 +1725,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
   Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone write a record, and the time in seconds is the lowest number that they give: after a loss of both nobody can read the last number, and every process that has seen it must still follow the new record.
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
+  It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
