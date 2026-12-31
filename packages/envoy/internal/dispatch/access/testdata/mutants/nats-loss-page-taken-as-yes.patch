@@ -1,0 +1,25 @@
+# nats-loss-page-taken-as-yes: a 200 with a page, which is not the broker's yes, deletes the notes
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/cipher/client.go
++++ b/packages/envoy/internal/dispatch/cipher/client.go
+@@ -4,7 +4,6 @@
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
+ 	"io"
+ 	"log/slog"
+@@ -215,10 +214,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+ 	}
+-	answer, err := c.do(ctx, http.MethodPost, "/v1/access-losses", body)
+-	if err == nil && len(answer) > 0 {
+-		return errors.New("agent-secrets: POST /v1/access-losses was answered with a body, want 204 with none")
+-	}
++	_, err = c.do(ctx, http.MethodPost, "/v1/access-losses", body)
+ 	return err
+ }
+ 
