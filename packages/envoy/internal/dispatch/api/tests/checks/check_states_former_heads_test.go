@@ -110,18 +110,54 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		requireMarks(t, marksAfter(t, r.Database, before), nil, []string{"ACME-1"})
 	})
 
-	t.Run("a head the reconcile learns records no former head", func(t *testing.T) {
+	t.Run("a head the reconcile learns keeps the head it replaced as a former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
 		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
-		r.RequireFormerHeads(t, "the reconcile's move from A to C", repo, 74)
+		r.RequireFormerHeads(t, "the reconcile's move from A to C", repo, 74, apitest.FormerA)
+		r.RequireHead(t, "the reconcile's move from A to C", repo, 74, "open", apitest.FormerC)
 		r.Settle(t)
 		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
-		if events := r.Settle(t); len(events) != 0 {
-			t.Fatalf("a result at A, which no push named, published %v, want nothing", apitest.EventLines(events))
+		apitest.WantEvents(t, "a tester's fail at A once the reconcile read C", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerA, State: "no", Reason: "fail"})
+		r.RequireSubjects(t, "a result at A", "ACME-1", repo, map[string][]int{apitest.FormerA: {74}, apitest.FormerC: {74}})
+	})
+
+	t.Run("a read a second after a reopen keeps the head it replaced, and one in the reopen's own second keeps none", func(t *testing.T) {
+		t.Parallel()
+		r := newSettlingMarksRig(t, 1)
+		for number, second := range map[int]int{77: 10, 78: 11} {
+			r.WriteHead(t, repo, number, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+			r.WriteHead(t, repo, number, "ACME-1", apitest.PrEventOf("closed", apitest.FormerA, 5))
+			r.WriteHead(t, repo, number, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerA, 10))
+			r.WriteHead(t, repo, number, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, second))
+			r.RequireHead(t, fmt.Sprintf("the read of C at second %d", second), repo, number, "open", apitest.FormerC)
 		}
-		r.RequireSubjects(t, "a result at A", "ACME-1", repo, map[string][]int{apitest.FormerC: {74}})
+		r.RequireFormerHeads(t, "the read of C in the reopen's own second", repo, 77)
+		r.RequireFormerHeads(t, "the read of C a second after the reopen", repo, 78, apitest.FormerA)
+	})
+
+	t.Run("a read that finds a stored close open at another head keeps no former head", func(t *testing.T) {
+		t.Parallel()
+		r := newSettlingMarksRig(t, 1)
+		r.WriteHead(t, repo, 79, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 79, "ACME-1", apitest.PrEventOf("closed", apitest.FormerA, 10))
+		r.WriteHead(t, repo, 79, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
+		r.RequireHead(t, "the read of C after the close", repo, 79, "open", apitest.FormerC)
+		r.RequireFormerHeads(t, "the read of C after the close", repo, 79)
+	})
+
+	t.Run("a read no newer than the row keeps no former head", func(t *testing.T) {
+		t.Parallel()
+		r := newSettlingMarksRig(t, 1)
+		r.WriteHead(t, repo, 86, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 86, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 20))
+		r.WriteHead(t, repo, 86, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 10))
+		r.RequireHead(t, "the older read of C", repo, 86, "open", apitest.FormerB)
+		r.RequireFormerHeads(t, "the older read of C", repo, 86, apitest.FormerA)
+		r.WriteHead(t, repo, 86, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
+		r.RequireHead(t, "the read of C in the push's own second", repo, 86, "open", apitest.FormerC)
+		r.RequireFormerHeads(t, "the read of C in the push's own second", repo, 86, apitest.FormerA)
 	})
 
 	t.Run("a force push back to a head leaves it the open head and one former head", func(t *testing.T) {

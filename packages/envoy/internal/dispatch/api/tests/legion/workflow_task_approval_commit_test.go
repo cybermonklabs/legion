@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -489,6 +490,83 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	}
 }
 
+// TestAFailAtAMergeOfMainThatTheReconcileLearnedKeepsTheCheckOutAtTheNextMergeOfMain is the case
+// of TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain where G merges main into F, with
+// each head after H learned by the delivery reconcile alone: its refresh
+// (delivery.Attributor.RefreshPullRequestHead) reads the pull request from GitHub at F, the
+// merger's first merge of main, and later at G, and no step writes pull_request_former_heads.
+// proof's run at F fails, and proof holds no result at G. The reconcile keeps H and F as heads
+// that a later head replaced. The gate at G fails proof and the bot does not waive it: with
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS off, the gate's reuse walks G's chain back to F and takes
+// F's fail, and the interim waiver finds that fail at F; with the setting on, the setting ends the
+// waiver of a check that CI does not run. It fails where a head that the reconcile learns keeps no
+// former head: F is then no former head, and with the setting off the waiver finds no fail and the
+// bot is ready at G.
+func TestAFailAtAMergeOfMainThatTheReconcileLearnedKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
+	t.Parallel()
+	for _, manualResults := range []bool{true, false} {
+		t.Run(fmt.Sprintf("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on=%t", manualResults), func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigWith(t, manualResults)
+			r.reconciles = true
+			f := r.f
+			r.mergerMergesMain(t)
+			if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+				t.Fatalf("the gate at the merge of main %s: %v", r.forward, err)
+			}
+			apitest.WantStatus(t, "record proof's fail at "+r.forward, testserver.RecordResult(t, f.Handler, f.Issue.Key,
+				apitest.ResultBody("proof", "fail", r.forward, map[string]any{"role": "", "failed": 1,
+					"observed": "The delivered work failed at " + r.forward + "."})), http.StatusCreated)
+			r.Settle(t)
+
+			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves after the first merge of main", map[string]string{"main_next.txt": "next\n"})
+			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.base = main
+			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.forward)
+			next := r.git(t, "commit-tree", tree, "-p", r.forward, "-p", r.base, "-m", "Merge the new main into the first merge of main")
+			r.h.Origin.Push(t, r.worktree, next)
+			r.learnHead(t, next)
+			r.Settle(t)
+
+			results, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, next, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if err != nil || !results.Read || !results.AcceptancePassed || !slices.Contains(results.Failing, "proof") ||
+				slices.Contains(results.NoBranchNoResult, "proof") {
+				t.Fatalf("the gate at the next merge of main %s = %+v, %v; want the acceptance carried and proof failing, not waived", next, results, err)
+			}
+			if readiness := r.botReadiness(next, results); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+				t.Fatalf("the bot at %s reads %+v; want it left out as its issue's results did not pass", next, readiness)
+			}
+			want := []string{r.reported, r.forward}
+			slices.Sort(want)
+			if former := r.formerHeads(t); !slices.Equal(former, want) {
+				t.Fatalf("after the reconcile learned %s and then %s, the former heads are %q; want H %s and F %s", r.forward, next, former, r.reported, r.forward)
+			}
+		})
+	}
+}
+
+func (r *approvalCommitRig) formerHeads(t *testing.T) []string {
+	t.Helper()
+	rows, err := r.f.Database.Pool.Query(t.Context(), `select head_sha from pull_request_former_heads
+		where lower(repo) = lower($1) and number = $2 order by head_sha`, mergewindowtest.Repo, apitest.SettlementPull)
+	if err != nil {
+		t.Fatalf("read the former heads of %s#%d: %v", mergewindowtest.Repo, apitest.SettlementPull, err)
+	}
+	defer rows.Close()
+	var heads []string
+	for rows.Next() {
+		var head string
+		if err := rows.Scan(&head); err != nil {
+			t.Fatalf("read a former head of %s#%d: %v", mergewindowtest.Repo, apitest.SettlementPull, err)
+		}
+		heads = append(heads, head)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the former heads of %s#%d: %v", mergewindowtest.Repo, apitest.SettlementPull, err)
+	}
+	return heads
+}
+
 func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.TourCaller, func() bool) {
 	t.Helper()
 	f := r.f
@@ -501,7 +579,7 @@ func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.T
 	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
 	worker := f.Worker(t, "session-approval-merger")
 	r.launch(t, attempt, worker, r.reported, true)
-	r.readHead(t, r.forward, "main")
+	r.learnHead(t, r.forward)
 	r.Settle(t)
 	return attempt, worker, func() bool {
 		t.Helper()
@@ -549,6 +627,8 @@ type approvalCommitRig struct {
 	receipt, reviewReceipt, testReceipt string
 	reviewBinding                       string
 	reviewer, owner                     testserver.TourCaller
+	reconciles                          bool
+	updated                             time.Time
 }
 
 func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
@@ -685,6 +765,35 @@ func (r *approvalCommitRig) readHead(t *testing.T, head, baseRef string) {
 	r.h.Exec(`update pull_request_heads set attribution_complete = true,
 		verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at
 		where repo = $1 and number = $2 and issue_key = $3`, mergewindowtest.Repo, apitest.SettlementPull, r.f.Issue.Key)
+}
+
+func (r *approvalCommitRig) learnHead(t *testing.T, head string) {
+	t.Helper()
+	if !r.reconciles {
+		r.readHead(t, head, "main")
+		return
+	}
+	updated := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+	if !updated.After(r.updated) {
+		updated = r.updated.Add(time.Second)
+	}
+	r.updated = updated
+	r.h.GitHub.ServePullReads()
+	r.h.GitHub.SetPull(mergewindowtest.Pull{Number: apitest.SettlementPull, Head: head, HeadRef: "legion/work", BaseRef: "main",
+		Title: r.f.Issue.Key + ": the delivered work", Commits: []string{"The work at the pull request's head"}, UpdatedAt: updated})
+	if err := r.h.Attributor.RefreshPullRequestHead(t.Context(), r.f.Database.Pool, r.h.GitHubClient(), nil, nil,
+		mergewindowtest.Repo, apitest.SettlementPull, time.Now()); err != nil {
+		t.Fatalf("the delivery reconcile's read of %s#%d at %s: %v", mergewindowtest.Repo, apitest.SettlementPull, head, err)
+	}
+	var stored string
+	var issue *string
+	var complete, read bool
+	if err := r.f.Database.Pool.QueryRow(t.Context(), `select head_sha, issue_key, attribution_complete, checked_at is not null
+		from pull_request_heads where repo = $1 and number = $2`, mergewindowtest.Repo, apitest.SettlementPull).Scan(&stored, &issue, &complete, &read); err != nil ||
+		stored != head || issue == nil || *issue != r.f.Issue.Key || !complete || !read {
+		t.Fatalf("after the reconcile's read at %s, the row is at %s credited to %v, complete=%t and read=%t (%v); want it read at that head, credited to %s",
+			head, stored, issue, complete, read, err, r.f.Issue.Key)
+	}
 }
 
 func (r *approvalCommitRig) Settle(t *testing.T) {

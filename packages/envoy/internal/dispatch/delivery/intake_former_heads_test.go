@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,12 +57,14 @@ func (e prEvent) String() string {
 }
 
 type formerHeadsRig struct {
-	t      *testing.T
-	ctx    context.Context
-	pool   *store.Pool
-	fake   *fakeGitHub
-	intake *Intake
-	issue  string
+	t       *testing.T
+	ctx     context.Context
+	pool    *store.Pool
+	fake    *fakeGitHub
+	intake  *Intake
+	issue   string
+	mu      sync.Mutex
+	answers map[int]prEvent
 }
 
 func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
@@ -70,7 +73,8 @@ func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
 	fake := newFakeGitHub(t)
 	return &formerHeadsRig{
 		t: t, ctx: ctx, pool: pool, fake: fake, issue: seedHeadIssue(t, ctx, pool, issueNumber),
-		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor()),
+		intake:  newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor()),
+		answers: map[int]prEvent{},
 	}
 }
 
@@ -103,6 +107,25 @@ func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	r.t.Helper()
 	if _, err := r.intake.handlePullRequestEnvelope(r.ctx, nil, payload); err != nil {
 		r.t.Fatalf("deliver the %s envelope of %s#%s: %v", payload["action"], payload["repo"], payload["number"], err)
+	}
+}
+
+func (r *formerHeadsRig) read(repo string, number int, event prEvent) {
+	r.t.Helper()
+	r.mu.Lock()
+	_, served := r.answers[number]
+	r.answers[number] = event
+	r.mu.Unlock()
+	if !served {
+		r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+			r.mu.Lock()
+			answer := r.answers[number]
+			r.mu.Unlock()
+			mustEncode(r.t, w, r.webhook(repo, number, answer)["pull_request"])
+		})
+	}
+	if err := NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), nil, nil, repo, number, time.Now()); err != nil {
+		r.t.Fatalf("the delivery reconcile's read of %s#%d at %.4s: %v", repo, number, event.head, err)
 	}
 }
 
@@ -379,6 +402,87 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 		}
 		if got, want := rig.formerHeads(repo, number), []string{formerAt(formerH1, at(40))}; !slices.Equal(got, want) {
 			t.Fatalf("#%d keeps the former heads %v, want %v", number, got, want)
+		}
+	})
+}
+
+// TestADeliveryReconcileReadKeepsTheHeadItReplaced: a read of GitHub that moves an open pull
+// request's head, here the delivery reconcile's (RefreshPullRequestHead), keeps the head the row
+// held as a former head at the read's event time, under the rule a push keeps: only while the pull
+// request stays open, and only for a read strictly after the later of the moments it last closed
+// and reopened. A read at the head the row holds, a read no newer than the row, a read in the
+// reopen's own second and a read of a pull request whose close Dispatch stored keep none. It fails
+// where a read that moves the head keeps no former head.
+func TestADeliveryReconcileReadKeepsTheHeadItReplaced(t *testing.T) {
+	t.Parallel()
+	const repo = deliveryRepo
+	at := formerHeadsAt
+
+	t.Run("a read at a new head keeps the head it replaced, and a read at the same head none", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 421)
+		const number = 121
+		rig.deliver(repo, number, opened(formerH1, at(0)))
+		rig.read(repo, number, opened(formerH1, at(10)))
+		if got := rig.formerHeads(repo, number); len(got) != 0 {
+			t.Fatalf("#%d keeps the former heads %v after a read at the head it holds, want none", number, got)
+		}
+		rig.read(repo, number, opened(formerH2, at(20)))
+		if got, want := rig.formerHeads(repo, number), []string{formerAt(formerH1, at(20))}; !slices.Equal(got, want) {
+			t.Fatalf("#%d keeps the former heads %v after the read at %.4s, want %v", number, got, formerH2, want)
+		}
+		if row := rig.lifetime(repo, number); row.state != "open" || row.head != formerH2 {
+			t.Fatalf("#%d = %s at %.4s after the read, want open at %.4s", number, row.state, row.head, formerH2)
+		}
+	})
+
+	t.Run("a read no newer than the row keeps none", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 422)
+		const number = 122
+		rig.deliver(repo, number, opened(formerH1, at(0)))
+		rig.deliver(repo, number, pushed(formerH1, formerH2, at(20)))
+		rig.read(repo, number, opened(formerH3, at(10)))
+		if got, want := rig.formerHeads(repo, number), []string{formerAt(formerH1, at(20))}; !slices.Equal(got, want) {
+			t.Fatalf("#%d keeps the former heads %v after an older read, want %v", number, got, want)
+		}
+		if row := rig.lifetime(repo, number); row.head != formerH2 {
+			t.Fatalf("#%d is at %.4s after an older read, want %.4s", number, row.head, formerH2)
+		}
+	})
+
+	t.Run("a read in the reopen's own second keeps none, and one a second later keeps the head it replaced", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 423)
+		for number, second := range map[int]int{123: 10, 124: 11} {
+			rig.deliver(repo, number, opened(formerH1, at(0)))
+			rig.deliver(repo, number, closedUnmerged(formerH1, at(5)))
+			rig.deliver(repo, number, reopened(formerH1, at(10)))
+			rig.read(repo, number, opened(formerH2, at(second)))
+			if row := rig.lifetime(repo, number); row.state != "open" || row.head != formerH2 {
+				t.Fatalf("#%d = %s at %.4s after the read at %s, want open at %.4s", number, row.state, row.head, at(second).Format(time.TimeOnly), formerH2)
+			}
+		}
+		if got := rig.formerHeads(repo, 123); len(got) != 0 {
+			t.Fatalf("#123 keeps the former heads %v after a read in the reopen's own second, want none", got)
+		}
+		if got, want := rig.formerHeads(repo, 124), []string{formerAt(formerH1, at(11))}; !slices.Equal(got, want) {
+			t.Fatalf("#124 keeps the former heads %v after a read a second after the reopen, want %v", got, want)
+		}
+	})
+
+	t.Run("a read that finds a stored close open at another head keeps none", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 425)
+		const number = 125
+		rig.deliver(repo, number, opened(formerH1, at(0)))
+		rig.deliver(repo, number, closedUnmerged(formerH1, at(10)))
+		rig.read(repo, number, opened(formerH2, at(20)))
+		if row := rig.lifetime(repo, number); row.state != "open" || row.head != formerH2 {
+			t.Fatalf("#%d = %s at %.4s after the read, want open at %.4s", number, row.state, row.head, formerH2)
+		}
+		if got := rig.formerHeads(repo, number); len(got) != 0 {
+			t.Fatalf("#%d keeps the former heads %v, want none: the head it held before its close may be of the lifetime the close ended", number, got)
 		}
 	})
 }
