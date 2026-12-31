@@ -1,10 +1,10 @@
 # shellcheck shell=bash
 
 live_snapshot() {
-  pg_url_run "$1" psql -X -qAt -v ON_ERROR_STOP=1 3<"$2" << 'SQL'
+  pg_url_run "$1" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
-\copy live_sends FROM '/dev/fd/3'
+\copy live_sends FROM '$2'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
