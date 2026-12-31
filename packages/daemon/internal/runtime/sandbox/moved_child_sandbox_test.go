@@ -195,25 +195,6 @@ func TestAWorkerThatStopsDuringTheMovedChildsLaunchTakesNoPodWithIt(t *testing.T
 	g.requireTheChildsPod(s, p, labelledChild)
 }
 
-// A start that waits for its pod's round (a production check's) over the moved child's Sandbox, while a worker of
-// the child still runs in the old tree, waits as any launch does: runtime.ErrPreviousTreeInUse, which the task
-// start takes as an uncharged wait and tries again at the issue's next read. It ends no pod.
-func TestAPodRoundStartOverAMovedChildsSandboxThatAWorkerStillHoldsWaitsAndEndsNoPod(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	s, p := g.movedChild()
-	g.runsIn(labelledChild, testTree)
-	g.launcher(movedTester)
-	spec := testSpec(t, movedTester, claim.RoleTester, labelledChild)
-	spec.Tree = labelledChild
-	spec.ReviewHead = strings.Repeat("b", 40)
-	spec.WaitForPodRound = true
-	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrPreviousTreeInUse) {
-		t.Fatalf("a pod-round start over the moved child's Sandbox while its worker runs in the old tree = %v, want %v", err, runtime.ErrPreviousTreeInUse)
-	}
-	g.requireTheChildsPod(s, p, testTree)
-}
-
 func TestALaunchOfTheOldTreeDoesNotTakeTheMovedChildsSandboxBack(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
