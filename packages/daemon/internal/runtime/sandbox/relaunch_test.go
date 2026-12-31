@@ -2183,7 +2183,7 @@ func TestAnOrderedAgentStartsOnlyAfterTheEarlierGenerationHasEnded(t *testing.T)
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				sandboxed := o.Sandbox
 				codexSandboxOptions(o)
-				o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+				o.Sandbox, o.AgentRuns = sandboxed, orderedAgentRuns{}
 			}))
 			g.agentPrograms = []string{shimwire.AgentProgramCodex}
 			spec := codexAgentSpec(t)

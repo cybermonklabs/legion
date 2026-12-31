@@ -618,6 +618,16 @@ func (a action) String() string {
 	return s + " " + a.name
 }
 
+// orderedAgentRuns is the daemon's side of a launcher that runs agent programs: it takes each order, and the
+// states that the launcher tells.
+type orderedAgentRuns struct{ launcherconn.AgentRuns }
+
+func (orderedAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+
+func (orderedAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+
 type rig struct {
 	t         *testing.T
 	ctx       context.Context

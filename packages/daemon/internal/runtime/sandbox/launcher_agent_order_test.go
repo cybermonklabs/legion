@@ -344,7 +344,7 @@ func TestACodexRunOfTheNewWayTakesItsModelKeyFromTheCommand(t *testing.T) {
 		sandboxed := o.Sandbox
 		codexSandboxOptions(o)
 		withoutModelToken(o)
-		o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+		o.Sandbox, o.AgentRuns = sandboxed, orderedAgentRuns{}
 	}
 	g := newRig(t, nil, withOptions(options))
 	g.agentPrograms = []string{shimwire.AgentProgramCodex}
@@ -435,7 +435,7 @@ func TestACodexRunOfTheNewWayNeedsNoKeptVolumeAndGoesOnInANewPod(t *testing.T) {
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		sandboxed := o.Sandbox
 		codexSandboxOptions(o)
-		o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+		o.Sandbox, o.AgentRuns = sandboxed, orderedAgentRuns{}
 	}))
 	spec := codexAgentSpec(t)
 	g.agentPrograms = []string{shimwire.AgentProgramCodex}
