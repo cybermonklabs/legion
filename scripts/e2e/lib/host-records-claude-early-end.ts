@@ -4614,7 +4614,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, how:
   };
   try {
     if (isHeld) steer("mod-moves", "hold");
-    else await sends("agent", host.id, "just-before-the-clear");
+    else if (beside === null) await sends("agent", host.id, "just-before-the-clear");
     await host.prompt("/clear");
     const session = await sessionNamedAtTheClear(own);
     const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
@@ -5129,11 +5129,11 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       assert(isDone, `${name} shows and is never settled: ${said}`);
     }
     // A repair may keep a plugin from another terminal's server. The messages then come right, and this order is not tested.
+    if (!hasWon) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
     if (hasEnded) {
       assert(!seen.standsAtTheOldSocket, `The server stays at the socket of a session that no terminal has: ${said}`);
       if (namedAfterMs > 24_500) throw new Refusal(`The /clear came too late for the first plugin's third post: ${said}`);
     }
-    if (!hasWon) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
   } finally {
     goOnAgain();
   }
@@ -5287,14 +5287,25 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   const asked = model.requests.length;
   const servers = serversOf(host).map(({ pid }) => pid);
   const terminal = terminalOf(host);
-  const hooksOf = (): number[] =>
-    owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
-      .filter(({ argv }) => argv.includes("open-asks") && argv.some((each) => each.endsWith("session-hook.js")))
-      .map(({ pid }) => pid);
-  let hooks: number[] = [];
+  const known = new Set(readdirSync("/proc"));
+  const partsOf = (pid: string, file: "cmdline" | "environ"): string[] => {
+    try {
+      return readFileSync(`/proc/${pid}/${file}`, "utf8").split("\0");
+    } catch {
+      return [];
+    }
+  };
+  const hooks: number[] = [];
+  // The hook names the new session almost first, so it is stopped in the same round that finds it.
   const stopsTheHook = (async (): Promise<void> => {
-    for (const end = Date.now() + HEARS_MS; Date.now() < end && hooks.length === 0; await Bun.sleep(5)) hooks = hooksOf();
-    for (const pid of hooks) signal(pid, "SIGSTOP");
+    for (const end = Date.now() + HEARS_MS; Date.now() < end && hooks.length === 0; await Bun.sleep(1))
+      for (const pid of readdirSync("/proc").filter((each) => /^\d+$/.test(each) && !known.has(each))) {
+        const argv = partsOf(pid, "cmdline");
+        if (!argv.includes("open-asks") || !argv.some((each) => each.endsWith("session-hook.js"))) continue;
+        if (!partsOf(pid, "environ").includes(`HOST_RECORDS_RUN=${host.run}`)) continue;
+        signal(Number(pid), "SIGSTOP");
+        hooks.push(Number(pid));
+      }
   })();
   await host.prompt("/clear");
   await stopsTheHook;
@@ -5308,6 +5319,8 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   await Bun.sleep(1_000);
   const stoppedAt = Date.now();
   const atTheStop = serverStandings(host);
+  const named = join(host.root, "config", PLUGIN_DIR_DATA, "sessions", String(terminal.at(-1)), "session-id");
+  const namedAtTheStop = existsSync(named) ? readFileSync(named, "utf8").trim() : null;
   let wasStill = false;
   try {
     for (const pid of all) signal(pid, "SIGSTOP");
@@ -5341,6 +5354,7 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
     wasStill,
     asleepForMs: wokeAt - stoppedAt,
     hooks,
+    namedAtTheStop,
     missing,
     sockets: { before, atTheStop, after: serverStandings(host) },
     refusals: [...new Set(refusals)],
@@ -5364,6 +5378,7 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
     assert(isDone, `${name} shows and is never settled: ${said}`);
   }
   if (!wasStill || hooks.length === 0) throw new Refusal(`The hook was not stopped, or a process ran while the computer slept: ${said}`);
+  if (namedAtTheStop === null || namedAtTheStop.includes(session)) throw new Refusal(`The hook had named the new session before the computer slept: ${said}`);
 }
 
 export async function claudeAsleepAfterAClear(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
