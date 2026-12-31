@@ -1459,6 +1459,94 @@ fn an_output_that_another_unit_wrote_over_while_its_owner_ran_is_made_again_in_t
     }
 }
 
+/// The writer makes the directory in which the owner's output lies while the owner runs, as the first of several Pivot stages
+/// that write into a directory that is not there yet makes it for all. A directory that it only made held nothing before, so
+/// it wrote over nothing below it: each starts once, whichever end the engine hears first, and nothing is said. The same holds
+/// for directories made one in the other. A directory that it renamed there, or a file below one that it made, is a write over
+/// the owner's output: the owner starts again in that run, as for any other write.
+#[test]
+fn a_directory_that_another_unit_only_made_while_the_owner_ran_is_no_write_over_its_output() {
+    // What the writer does there, the paths that it says, those that it only made, and where the owner's output is.
+    type Form = (&'static str, fn(&Scratch, &str), &'static [&'static str], &'static [&'static str], &'static str);
+    let new = |path: &str| Below { place: String::new(), path: path.to_owned() };
+    let forms: [Form; 4] = [
+        ("made", |scratch, _| fs::create_dir(scratch.path("new")).unwrap(), &["new"], &["new"], "new"),
+        (
+            "made in each other",
+            |scratch, _| fs::create_dir_all(scratch.path("a/b/c")).unwrap(),
+            &["a", "a/b", "a/b/c"],
+            &["a", "a/b", "a/b/c"],
+            "a/b/c",
+        ),
+        (
+            "renamed",
+            |scratch, owner| {
+                scratch.write(&format!(".t/{owner}"), "by the writer");
+                fs::rename(scratch.path(".t"), scratch.path("new")).unwrap();
+            },
+            &[".t", "new"],
+            &[],
+            "new",
+        ),
+        (
+            "made, and wrote below",
+            |scratch, owner| scratch.write(&format!("new/{owner}"), "by the writer"),
+            &["new", "new/{owner}"],
+            &["new"],
+            "new",
+        ),
+    ];
+    for (form, does, says, only_made, folder) in forms {
+        for (case, writer_ends_first) in [("its end first", false), ("the writer's end first", true)] {
+            let owner = format!("owner in a folder that another one makes, {form}, {case}");
+            let writer = format!("makes the folder of another one's output, {form}, {case}");
+            again_lines(&owner);
+            put_back_lines(&owner);
+            let scratch = Scratch::new();
+            [&owner, &writer].iter().for_each(|name| scratch.write(&format!("{name}.src"), "0"));
+            let ran = RefCell::new(Vec::new());
+            let at = format!("{folder}/{owner}");
+            let run = |name: &str| {
+                ran.borrow_mut().push(name.to_owned());
+                let question = file(&format!("{name}.src"));
+                if name == owner {
+                    let got = World::new(scratch.path("")).answer(&question).unwrap();
+                    scratch.write(&at, "by the owner");
+                    return with_path(done(name, vec![Asked::Got(question, got)]), "text", &at);
+                }
+                does(&scratch, &owner);
+                let mut done = asks(&scratch, name, &question);
+                done.touched = says.iter().map(|path| new(path.replace("{owner}", &owner).as_str())).collect();
+                done.only_made = only_made.iter().copied().map(new).collect();
+                done
+            };
+            let mut plugin = Closures::new(vec![unit(&writer), unit(&owner)], |_, asked| yes(asked), run);
+            // Two requests at a time, as Pivot with two workers: both start before the engine hears any end
+            plugin.takes = 2;
+            plugin.slowest = Some(if writer_ends_first { owner.clone() } else { writer.clone() });
+            let ends = scratch.drive(&mut plugin);
+            let what = format!("{form}, {case}: {ends:?}");
+            assert_eq!(ran.borrow()[..2], [writer.clone(), owner.clone()], "{what}: the scene needs the writer first");
+            assert_eq!(scratch.read(&at), "by the owner", "{what}");
+            if only_made.len() == says.len() {
+                assert_eq!(ran.take(), [writer.clone(), owner.clone()], "{what}");
+                assert_eq!(again_lines(&owner), Vec::<String>::new(), "{what}");
+            } else {
+                let path = says.iter().map(|path| path.replace("{owner}", &owner)).rfind(|path| path != ".t").unwrap();
+                assert_eq!(ran.take(), [writer.clone(), owner.clone(), owner.clone()], "{what}");
+                let line = format!(
+                    "{owner} runs again: {writer} wrote {path}, which is an output of {owner}, while {owner} ran"
+                );
+                assert_eq!(again_lines(&owner), vec![line], "{what}");
+            }
+            assert_eq!(put_back_lines(&owner), Vec::<String>::new(), "{what}");
+            let ends = scratch.drive(&mut plugin);
+            assert!(ends.values().all(|end| *end == KEPT), "{form}, {case}: {ends:?}");
+            assert_eq!((ran.take(), scratch.read(&at)), (Vec::new(), "by the owner".to_owned()), "{form}, {case}");
+        }
+    }
+}
+
 /// The writer says that it wrote over the output of the owner, which was kept before the writer ended, and declares nothing
 /// there itself. The owner is put back in that run, with one line, and the next run keeps both.
 #[test]

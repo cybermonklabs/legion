@@ -158,8 +158,11 @@ pub struct Engine<'a> {
     touched: Makers,
     /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
     touched_by: BTreeMap<String, Vec<PathBuf>>,
+    /// Of those paths, the directories that each run of the unit that had one only made ([`Ran::only_made`]).
+    only_made_by: BTreeMap<String, BTreeSet<PathBuf>>,
     /// Of each unit that ended since [`Engine::take_wrote_over`] was called last, the settled units with an output at a path that
-    /// its run wrote, above it or below it, where no output of its own stands for that path ([`Ran::touched`]).
+    /// its run wrote, above it or below it, where no output of its own stands for that path ([`Ran::touched`]). Below a
+    /// directory that the run only made, it wrote over nothing.
     wrote_over: Vec<WroteOver>,
     /// How many decisions there were.
     turn: u64,
@@ -742,6 +745,7 @@ impl<'a> Engine<'a> {
             gone: Makers::default(),
             touched: Makers::default(),
             touched_by: BTreeMap::new(),
+            only_made_by: BTreeMap::new(),
             wrote_over: Vec::new(),
             turn: 0,
             forced: BTreeSet::new(),
@@ -3898,33 +3902,48 @@ impl<'a> Engine<'a> {
 
     /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
     /// nothing of them and lets two units write the same one. They say only that whoever asks about such a path reads from
-    /// this unit, so [`crate::drive`] decides that one again once this one has ended.
-    fn note_touched(&mut self, unit: &str, touched: &[Below]) {
-        let paths = touched.iter().filter_map(|path| self.world.places().at(path));
+    /// this unit, so [`crate::drive`] decides that one again once this one has ended. A directory that it only made counts
+    /// for that too, since a list of it changed.
+    fn note_touched(&mut self, unit: &str, touched: &[Below], only_made: &BTreeSet<&Below>) {
         let mut ways = Ways::new(&self.world);
-        let paths: Vec<PathBuf> =
-            paths.flat_map(|at| ways.of_output(at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect();
+        let mut paths: Vec<(PathBuf, bool)> = Vec::new();
+        for path in touched {
+            let Some(at) = self.world.places().at(path) else { continue };
+            let is_made = only_made.contains(path);
+            paths.extend(ways.of_output(at).as_output().map(|place| (place.to_owned(), is_made)));
+        }
         if paths.is_empty() {
             return;
         }
         let name: Rc<str> = unit.into();
-        paths.iter().for_each(|path| self.touched.insert(path, &name));
+        paths.iter().for_each(|(path, _)| self.touched.insert(path, &name));
         let mine = self.touched_by.entry(unit.to_owned()).or_default();
-        for path in paths {
-            if !mine.contains(&path) {
+        let made = self.only_made_by.entry(unit.to_owned()).or_default();
+        for (path, is_made) in paths {
+            let is_new = !mine.contains(&path);
+            // One run that wrote there more than make it counts for all of them.
+            if !is_made {
+                made.remove(&path);
+            } else if is_new {
+                made.insert(path.clone());
+            }
+            if is_new {
                 mine.push(path);
             }
         }
     }
 
     /// Notes each settled unit that has an output at one of these paths that this unit wrote, or above or below one, for
-    /// [`crate::drive`] ([`Engine::take_wrote_over`]).
-    fn note_wrote_over(&mut self, unit: &str, touched: &[Below]) {
+    /// [`crate::drive`] ([`Engine::take_wrote_over`]). Below a directory that the unit only made, there was nothing to write over.
+    fn note_wrote_over(&mut self, unit: &str, touched: &[Below], only_made: &BTreeSet<&Below>) {
         let mut ways = Ways::new(&self.world);
         let mut over: BTreeMap<&str, PathBuf> = BTreeMap::new();
-        for at in touched.iter().filter_map(|path| self.world.places().at(path)) {
+        for path in touched {
+            let Some(at) = self.world.places().at(path) else { continue };
+            let is_made = only_made.contains(path);
             for place in ways.of_output(at).as_output() {
-                for owner in self.made.around(place).into_iter().filter(|owner| *owner != unit) {
+                let owners = if is_made { self.made.at_or_above(place) } else { self.made.around(place) };
+                for owner in owners.into_iter().filter(|owner| *owner != unit) {
                     over.entry(owner).or_insert_with(|| place.to_owned());
                 }
             }
@@ -5946,8 +5965,9 @@ impl<'a> Engine<'a> {
         } else {
             ran.said_at = None;
         }
-        self.note_touched(&unit, &ran.touched);
-        self.note_wrote_over(&unit, &ran.touched);
+        let only_made: BTreeSet<&Below> = ran.only_made.iter().collect();
+        self.note_touched(&unit, &ran.touched, &only_made);
+        self.note_wrote_over(&unit, &ran.touched, &only_made);
         if let Some(wrote) = &mut self.wrote_first
             && let Some(first) = ran.touched.iter().find_map(|path| self.world.places().at(path))
         {
@@ -6049,10 +6069,17 @@ impl<'a> Engine<'a> {
     }
 
     /// Where the writer said that it wrote at an output of `owner`, or above or below one, in this run ([`Ran::touched`]): that
-    /// path, below the root of the project where it is in that. Only an output of a unit that is settled counts.
+    /// path, below the root of the project where it is in that. Only an output of a unit that is settled counts, and none below a
+    /// directory that the writer only made.
     pub(crate) fn wrote_over_by(&self, owner: &str, writer: &str) -> Option<String> {
         let touched = self.touched_by.get(writer)?;
-        let at = touched.iter().find(|at| self.made.around(at).contains(&owner))?;
+        let made = self.only_made_by.get(writer);
+        let is_over = |at: &&PathBuf| {
+            let is_made = made.is_some_and(|made| made.contains(*at));
+            let owners = if is_made { self.made.at_or_above(at) } else { self.made.around(at) };
+            owners.contains(&owner)
+        };
+        let at = touched.iter().find(is_over)?;
         Some(self.shown(at))
     }
 

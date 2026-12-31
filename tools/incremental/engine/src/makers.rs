@@ -104,6 +104,11 @@ impl Makers {
         self.above(&path).chain(self.below(&path).map(|(_, unit)| unit)).collect()
     }
 
+    /// The units that make what is at this path or something above it, and not those that make something below it.
+    pub fn at_or_above(&self, path: &Path) -> Vec<&str> {
+        self.above(&plain(path)).collect()
+    }
+
     /// Who makes what is at this path, and then each directory above it.
     fn above<'m>(&'m self, path: &[u8]) -> impl Iterator<Item = &'m str> {
         std::iter::successors(Some(path), |path| parent(path)).filter_map(|path| self.of.get(path)).map(|unit| &**unit)
@@ -138,6 +143,13 @@ mod tests {
             let below = self.0.range(path.to_owned()..).take_while(|(one, _)| one.starts_with(path));
             above.chain(below.map(|(_, one)| one)).find(|one| *one != unit).map(String::as_str)
         }
+
+        fn at_or_above(&self, path: &Path) -> Vec<&str> {
+            let mut found: Vec<&str> =
+                path.ancestors().filter_map(|path| self.0.get(path)).map(String::as_str).collect();
+            found.sort_unstable();
+            found
+        }
     }
 
     /// Three outputs at each of these paths in each order, of two units, one of which is forgotten or not.
@@ -162,6 +174,9 @@ mod tests {
             }
             for path in PATHS.map(Path::new) {
                 let around = makers.around(path);
+                let mut above = makers.at_or_above(path);
+                above.sort_unstable();
+                assert_eq!(above, slow.at_or_above(path), "{path:?} among {:?}", slow.0);
                 for unit in &units {
                     let other = slow.other(path, unit);
                     assert_eq!(makers.other(path, unit), other, "{path:?} for {unit} among {:?}", slow.0);

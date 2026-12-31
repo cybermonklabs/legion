@@ -814,6 +814,12 @@ pub struct Ran<Q = Question> {
     /// are no outputs: nothing is kept of them, nothing is put back, and two units may write the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<Below>,
+    /// Of `touched`, each directory that it only made: nothing was there before it made it, and what it changed below it,
+    /// `touched` names apart. So it wrote over no output of another unit below such a directory; one at the directory or above
+    /// it counts as written over, as at any other path of `touched`. Where several units write into a directory that is not
+    /// there yet, the first of them makes it for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_made: Vec<Below>,
     /// The places that are its own doing and that no output of it stands for, where it looked at them after it had changed
     /// them. A look at such a place is in no question of the record. Another unit that changed the place while this one ran
     /// can have left what it found there: then nobody knows on what it rests, and its record is not used ([`crate::races`]).

@@ -748,6 +748,7 @@ fn not_done(unit: &str) -> Ran {
         parts: Vec::new(),
         used: None,
         touched: Vec::new(),
+        only_made: Vec::new(),
         own: None,
         sets: Vec::new(),
         shared: Vec::new(),

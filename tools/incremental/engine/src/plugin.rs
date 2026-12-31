@@ -315,6 +315,7 @@ impl Names {
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
             touched: ran.touched,
+            only_made: ran.only_made,
             own: ran.own,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
