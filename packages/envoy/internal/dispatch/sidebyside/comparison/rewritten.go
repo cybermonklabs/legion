@@ -7,8 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// Rewrite is a row that one transaction wrote in other steps on the two sides, at a request where each row
-// ends with the same values, the events are the same in the same order and the answers are the same.
+// Rewrite is a row that one transaction, or the search index's batches together, wrote in other steps on the
+// two sides, at a request where each row ends with the same values, the events are the same in the same order
+// and the answers are the same.
 // Base and Head are how often each side wrote it.
 type Rewrite struct {
 	Request    int
@@ -22,7 +23,8 @@ const documentUpdates = "doc_updates"
 
 // Fold answers the rows as each transaction left them, the writes of one row in one transaction folded to
 // its last state, and how many writes stand behind each row that a transaction left as it was, by table.
-// Each write of a settlement's mark stays a row of its own, of no transaction.
+// Each write of a settlement's mark stays a row of its own, of no transaction, and the writes of a row of
+// batchedTables fold together whatever transaction made them.
 func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map[string][]int) {
 	type rowOf struct{ xact, table, key string }
 	var ended []Change
@@ -46,14 +48,18 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 			marks = append(marks, markRow{row: len(ended) - 1, at: at})
 			continue
 		}
-		from := rowOf{written.Xact, written.Table, identityOf(key, before)}
+		by := written.Xact
+		if batchedTables[written.Table] {
+			by = ""
+		}
+		from := rowOf{by, written.Table, identityOf(key, before)}
 		at, again := last[from]
 		if !again {
 			at = len(ended)
 			ended = append(ended, Change{Table: written.Table, Xact: written.Xact, Old: written.Old})
 		}
 		delete(last, from)
-		last[rowOf{written.Xact, written.Table, identityOf(key, image(written))}] = at
+		last[rowOf{by, written.Table, identityOf(key, image(written))}] = at
 		row := &ended[at]
 		row.steps, row.New = append(row.steps, written), written.New
 		switch {

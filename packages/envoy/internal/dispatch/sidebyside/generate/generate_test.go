@@ -562,6 +562,21 @@ func TestEachBodyMemberIsGivenAnOddValue(t *testing.T) {
 	}
 }
 
+func TestABodyOfTrueAndFalseAloneSaysWhyItHasNoOddValue(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	of.Members = ObjectOf(reflect.TypeFor[struct {
+		On bool `json:"on"`
+	}]())
+	valid.Body = []byte(`{"on":false}`)
+	_, unmade := Variants(of, valid, sidebyside.Answer{Status: http.StatusOK})
+	if !slices.ContainsFunc(unmade, func(missing sidebyside.Unmade) bool {
+		return missing.Kind == sidebyside.KindOddValue && missing.Reason != ""
+	}) {
+		t.Errorf("a body with no odd value names %+v, want the reason it has none", unmade)
+	}
+}
+
 // The text made long is the longest of several words, wherever a declared object holds it, and never an
 // id beside it.
 func TestTheLongestTextIsFoundInsideADeclaredObject(t *testing.T) {
