@@ -48,7 +48,8 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		)
 		select p.issue, p.id::text, a.task_id, a.task_key,
 		       a.plan_id, a.plan_version, a.task, p.started_at, coalesce(a.fix_check, ''),
-		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
+		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at, l.scope_ended_at,
+		       coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''), s.closed_at,
 		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
 		from picked p
@@ -58,10 +59,12 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 			limit 1
 		) a
 		cross join lateral (
-			select l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at
+			select l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
+			       (l.scope_end->>'at')::timestamptz as scope_ended_at
 			from workflow_run_launches l where l.issue_key = p.issue and l.run_id = p.id and l.launch = p.launch
 			limit 1
 		) l
+		left join workflow_task_slots s on s.issue_key = p.issue and s.task_key = a.task_key
 		left join lateral (
 			select r.id, r.summary, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
 			from workflow_run_reports r where r.issue_key = p.issue and r.run_id = p.id and r.launch = p.launch
@@ -84,9 +87,11 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		var stored storedTaskDefinition
 		var receipt report.Receipt
 		var decision report.TaskDecision
+		var slot TaskSlot
 		if err := rows.Scan(&issue, &attempt.ID, &attempt.Task, &attempt.TaskKey,
 			&attempt.PlanID, &attempt.PlanVersion, &stored, &attempt.StartedAt, &attempt.FixCheck,
-			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
+			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt,
+			&slot.Attempt, &slot.ReleaseID, &slot.ClosedAt,
 			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
 			return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
 		}
@@ -95,14 +100,16 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 			attempt.Report = &receipt
 			receipts[receipt.ID] = nativeStepReceipt{issue, attempt.ID}
 		}
-		attempt.Definition = report.AttemptPlanTask(stored.PlanTask)
+		attempt.Definition, attempt.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TeamIssue
 		launch.RoleType = stored.LaunchRoleTypes[launch.Number]
 		attempt.Launches = []AttemptLaunch{launch}
 		w := workflows[issue]
 		if w == nil {
-			w = &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: issue}, byAttempt: map[string]taskAttemptState{}}
+			w = &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: issue}, byAttempt: map[string]taskAttemptState{}, byTaskKey: map[string]taskSlotState{}}
 			workflows[issue] = w
 		}
+		slot.Key = attempt.TaskKey
+		w.keepListedSlot(slot)
 		w.Attempts = append(w.Attempts, attempt)
 		w.byAttempt[attempt.ID] = taskAttemptState{decision: decision}
 		if newest := read.plans[issue].newest; newest != nil && newest.Plan.TaskForm() {
@@ -127,6 +134,21 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		steps[issue] = listedNativeStepRecords(w.Attempts, twins[issue])
 	}
 	return steps, nil
+}
+
+// keepListedSlot keeps the custody facts of a listed attempt's task slot once, so a listed record
+// reads its result by the rule of the issue's own workflow read.
+func (w *TaskWorkflow) keepListedSlot(slot TaskSlot) {
+	if _, kept := w.byTaskKey[slot.Key]; kept {
+		return
+	}
+	if slot.Key == PlanningTaskKey {
+		w.PlanCustody = &slot
+		w.byTaskKey[slot.Key] = taskSlotState{index: -1}
+		return
+	}
+	w.byTaskKey[slot.Key] = taskSlotState{index: len(w.Tasks)}
+	w.Tasks = append(w.Tasks, slot)
 }
 
 func listedNativeStepRecords(attempts []TaskAttempt, twins []listedNativeTwin) []model.StepRecord {

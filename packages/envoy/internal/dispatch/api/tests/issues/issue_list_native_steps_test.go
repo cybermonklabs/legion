@@ -917,6 +917,74 @@ func TestIssueListsKeepTheNativeReportOnItsAcceptingLaunch(t *testing.T) {
 	checkNativeStepListParity(t, rig, reader, steps, nil)
 }
 
+// An issue list reads a launch ended under its task's release as the issue's own steps do: stopped
+// when the end is at or after the release's close, and for outside work only with its scope end.
+func TestIssueListsReadAReleasedLaunchAsTheIssueStepsDo(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		outside bool
+		after   string
+		scope   bool
+		then    string
+		unended bool
+		want    string
+	}{
+		{name: "an end after the release", after: "1 second", want: "stopped"},
+		{name: "an end before the release", after: "-1 second", want: ""},
+		{name: "outside work ended after the release with its scope end", outside: true, after: "1 second", scope: true, want: "stopped"},
+		{name: "outside work ended after the release with no scope end", outside: true, after: "1 second", want: ""},
+		{name: "an end after a close with no release", after: "1 second", want: "",
+			then: `update workflow_task_slots set release_id = null where issue_key = $1 and attempt = $2::uuid`},
+		{name: "a release with no end", after: "1 second", unended: true, want: "",
+			then: `update workflow_run_launches set ended_at = null where issue_key = $1 and run_id = $2::uuid and launch = 1`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			source := testserver.NewTaskWorkflowRig(t)
+			reader, launcher := testserver.TourPerson("alice"), source
+			var team, attempt string
+			if c.outside {
+				launcher, team, attempt = takeNativeStepFromPrivateTeam(t, source)
+				reader = launcher.Daemon
+			} else {
+				source.SetPlan(t, apitest.GraphTask("work"))
+				team = uuid.NewString()
+				attempt = source.Take(t, "work", team)
+			}
+			daemon, worker := launcher.Daemon, launcher.Worker(t, "released-launch-"+source.Issue.Key)
+			apitest.WantStatus(t, "confirm the launch", source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, daemon,
+				map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+					"readiness_revision": source.LaunchRevision(t, attempt)}), http.StatusOK)
+			apitest.WantStatus(t, "close the task's release", source.Call(t, http.MethodPost, "/tasks/work/release/close", daemon,
+				map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK)
+			apitest.SeedExec(t, source.Database, "end the launch against the release's close", `
+				update workflow_run_launches l set ended_at = s.closed_at + $3::interval,
+				    scope_end = case when $4 then jsonb_build_object('kind', 'stopped', 'session', l.session, 'generation', 1,
+				        'at', s.closed_at + $3::interval) end
+				from workflow_task_slots s
+				where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = 1
+				    and s.issue_key = l.issue_key and s.attempt = l.run_id and s.closed_at is not null and s.release_id is not null`,
+				source.Issue.Key, attempt, c.after, c.scope)
+			if c.then != "" {
+				apitest.SeedExec(t, source.Database, "change the released slot or launch", c.then, source.Issue.Key, attempt)
+			}
+			steps := nativeParitySteps(t, source, reader)
+			if steps.Total != 1 || len(steps.Items) != 1 {
+				t.Fatalf("dedicated route returned %d of %d records, want the one released attempt", len(steps.Items), steps.Total)
+			}
+			var step model.StepRecord
+			if err := json.Unmarshal(steps.Items[0], &step); err != nil {
+				t.Fatal(err)
+			}
+			if step.ID != attempt || step.Result != c.want || (step.EndedAt == nil) != c.unended {
+				t.Fatalf("dedicated step = %s, want attempt %s with the result %q and no end %t", steps.Items[0], attempt, c.want, c.unended)
+			}
+			checkNativeStepListParity(t, source, reader, steps, nil)
+		})
+	}
+}
+
 func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
 	counter := &testserver.RoundTrips{}

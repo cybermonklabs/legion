@@ -81,6 +81,7 @@ go_test(
         "record_fields_test.go",
         "review_checks_snapshot_test.go",
         "runs_signal_test.go",
+        "stopped_step_projection_test.go",
         "successor_readiness_test.go",
         "task_merge_evidence_test.go",
         "task_plan_test.go",
