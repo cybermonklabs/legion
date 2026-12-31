@@ -7,8 +7,21 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const unseenDeliveryError = "The last delivery reconcile failed."
+
+// DeliveryErrorFor is lastError, the delivery settings' last error, as viewer reads it. Its words can
+// name any project's issue, so a viewer who does not see every project learns only that there is one.
+func DeliveryErrorFor(viewer model.Viewer, lastError *string) *string {
+	if lastError == nil || access.SeesEveryRow(viewer) {
+		return lastError
+	}
+	return new(unseenDeliveryError)
+}
 
 type deliveryFreshnessRow struct {
 	LastEventAt     *time.Time `json:"last_event_at"`
