@@ -519,7 +519,10 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	changeRow(t, p.database, `insert into key_fills (table_name, next_block) values ($1, $2)
 		on conflict (table_name) do update set next_block = excluded.next_block, stale = 0, filled = 0, done_at = null`, fill.progress, run.number)
 	p.meter.take()
-	err := p.database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{fill})
+	var err error
+	if fill.table != "ask_attachments" { // CONTROL (tester, scratch): the planted ask_attachments rows get no fill
+		err = p.database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{fill})
+	}
 	run.tries, run.batches = p.meter.take()
 	if err != nil {
 		return run, err
