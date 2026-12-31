@@ -138,7 +138,7 @@ export async function decisionContext(
     },
   });
   const limits: string[] = options.qualification?.unreadable
-    ? [`Sample records could not be read: ${options.qualification.unreadable}`]
+    ? [`Decision attribution could not be read: ${options.qualification.unreadable}`]
     : [];
   let records: DecisionEvidence[];
   try {

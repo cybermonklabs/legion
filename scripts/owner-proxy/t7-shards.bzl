@@ -121,38 +121,81 @@ _SHARDS = {
         "t7-daily-learning": ["daily learning retries an interrupted create and KEY_IN_FLIGHT with one key"],
     },
     "daily_ask_recovery": {
-        "t7-daily-learning": [
-            "daily learning reads back a committed ask without resending",
-            "daily learning holds a pending own ask under its artifact slug and UUID",
-        ],
+        "t7-daily-learning": ["daily learning reads back a committed ask without resending"],
     },
-    "daily_unattributed": {
+    "daily_pending_qualification": {
+        "t7-daily-learning": ["daily learning holds a pending own ask under its artifact slug and UUID"],
+    },
+    "daily_pending_off": {
+        "t7-daily-learning": ["daily learning leaves its pending own ask with the owner after restart while off"],
+    },
+    "daily_unattributed_identity": {
         "t7-daily-learning": ["daily learning records one unattributed commit for %s" % reason for reason in [
-            "wrong key",
             "wrong session",
             "delegated writer",
+        ]],
+    },
+    "daily_unattributed_receipt": {
+        "t7-daily-learning": ["daily learning records one unattributed commit for %s" % reason for reason in [
+            "wrong key",
             "wrong receipt",
             "committed missing",
         ]],
     },
-    "daily_selection": {
+    "daily_selection_event": {
         "t7-daily-learning": ["daily learning refuses an unproved owner selection with %s" % reason for reason in [
             "missing event",
             "delegated event",
-            "wrong ticks",
         ]],
     },
-    "daily_stale_and_overflow": {
-        "t7-daily-learning": [
-            "daily learning leaves a stale approved paragraph alone and applies an independent tick",
-            "daily learning opens a second ask for the ninth edit",
-        ],
+    "daily_selection_answer": {
+        "t7-daily-learning": ["daily learning refuses an unproved owner selection with %s" % reason for reason in [
+            "wrong ticks",
+            "delegated answer",
+        ]],
     },
-    "daily_model_output": {
+    "daily_selection_wording": {
+        "t7-daily-learning": ["daily learning refuses an unproved owner selection with changed answer choices"],
+    },
+    "daily_stale": {
+        "t7-daily-learning": ["daily learning leaves a stale approved paragraph alone and applies an independent tick"],
+    },
+    "daily_stale_reoffer": {
+        "t7-daily-learning": ["daily learning asks again for a stale approved paragraph and keeps an unselected edit rejected"],
+    },
+    "daily_overflow": {
+        "t7-daily-learning": ["daily learning opens a second ask for the ninth edit"],
+    },
+    "daily_without_review": {
+        "t7-daily-learning": ["daily learning runs on a due day with no review receipt"],
+    },
+    "daily_cursor": {
+        "t7-daily-learning": ["daily learning consumes decisions only through the captured event ID"],
+    },
+    "daily_partial_cursor": {
+        "t7-daily-learning": ["daily learning leaves its event cursor unchanged after a partial read"],
+    },
+    "daily_project_recovery": {
+        "t7-daily-learning": ["daily learning retains a decision when another project is readable"],
+    },
+    "daily_pending_isolation": {
+        "t7-daily-learning": ["daily learning keeps another project moving when a pending own ask is unreadable"],
+    },
+    "daily_history": {
+        "t7-daily-learning": ["daily learning verifies its immutable approved version after a later owner edit"],
+    },
+    "daily_history_mismatch": {
+        "t7-daily-learning": ["daily learning rejects a receipt whose immutable version does not contain the approved edit"],
+    },
+    "daily_model_shape": {
         "t7-daily-learning": ["daily learning leaves spec documents alone after %s model output" % reason for reason in [
             "malformed",
             "duplicate",
             "extra",
+        ]],
+    },
+    "daily_model_scope": {
+        "t7-daily-learning": ["daily learning leaves spec documents alone after %s model output" % reason for reason in [
             "wrong source",
             "heading",
             "refusal",

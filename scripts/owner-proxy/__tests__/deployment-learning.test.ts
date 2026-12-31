@@ -138,7 +138,10 @@ test("legacy deployment sample flags hold approvals and rejections", () => {
       ))),
     ));
   `);
-  expect(result).toEqual([[[], [], [], []], [[], [], [], []]]);
+  expect(result).toEqual([
+    [[], [], [], []],
+    [[], [], [], []],
+  ]);
 });
 
 test("deployment learning separates owner prose from the proxy's published act", () => {

@@ -9,15 +9,13 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 
 3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped` and `error` before using its work. A stopped result ends this wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
-4. **Run daily learning.** For a `learning` row, start a fresh agent to run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-daily --config <path> --day <entry_id>`.
-   The date is the completed daily review's date.
-   Use the same command on a later wake to apply the owner's selections or resume an interrupted ask.
+4. **Route the work in the returned order.** For a `review` row, run `owner-proxy review` and `owner-proxy report`. Finish a due daily review before starting that day's learning.
+   For a `learning` row, start a fresh agent to run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-daily --config <path> --day <entry_id>` with the date from the row. Use the same command on a later wake to apply the owner's selections or resume an interrupted ask.
+   Give the complete work row with a `slot` to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.
 
-5. **Route the remaining work.** Use the returned work order. Give the complete work row with a `slot` to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. A `review` row uses `owner-proxy review` and `owner-proxy report`. An `intent` row uses the act command for its kind and phase.
+5. **Route a GitHub delivery.** Subscribe to `notifications.github.<org>.*.pr.>` for each organization with live code-owner reviews. For a review request or change of head, pipe `{repository, number, at, action}` for the named pull request into `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path> --github-event-json -`. Use the returned work in order. Keep the ordinary wake for recovering items without a delivery.
 
-6. **Route a GitHub delivery.** Subscribe to `notifications.github.<org>.*.pr.>` for each organization with live code-owner reviews. For a review request or change of head, pipe `{repository, number, at, action}` for the named pull request into `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path> --github-event-json -`. Use the returned work in order. Keep the ordinary wake for recovering items without a delivery.
-
-7. **Read owner messages before the next act.** Answer status with `bun "$SKILL_DIR/scripts/owner-proxy.ts" status --config <path>`, including last wake, last read of each source, each kind's mode, grants with expiry, and waiting items. On stop, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" stop --config <path>` and use the returned `pending` rows. A judge without an intent stops. An unsent intent is cancelled. A `sending` or `sent` intent gets read back. Reply with status after the last judge or read-back finishes.
+6. **Read owner messages before the next act.** Answer status with `bun "$SKILL_DIR/scripts/owner-proxy.ts" status --config <path>`, including last wake, last read of each source, each kind's mode, grants with expiry, and waiting items. On stop, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" stop --config <path>` and use the returned `pending` rows. A judge without an intent stops. An unsent intent is cancelled. A `sending` or `sent` intent gets read back. Reply with status after the last judge or read-back finishes.
 
 For a pending `follow_claim` with `action: read_back`, use `owner-proxy follow --entry <entry_id>` after its original worker exits.
 

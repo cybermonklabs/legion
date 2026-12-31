@@ -173,7 +173,9 @@ export function latestDispatchAct(
   if (!latest || acts.has(latest)) return latest;
   const checkpoint =
     latest.type === "review_repaired"
-      ? records.findLast((entry) => isCompletedRepairAlias(latest, entry) && isRepairCheckpoint(entry))
+      ? records.findLast(
+          (entry) => isCompletedRepairAlias(latest, entry) && isRepairCheckpoint(entry)
+        )
       : latest;
   if (!checkpoint) return null;
   const original = confirmed.get(String(checkpoint.repair_of));

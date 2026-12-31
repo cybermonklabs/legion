@@ -180,8 +180,7 @@ async function runJudge(job: JudgeJob) {
           latestRecords,
           inputs?.item.evidence_at,
           judgedRevision,
-          instructionsRevision,
-          inputs?.repository
+          instructionsRevision
         );
     if (mode === "off") {
       await cancel();

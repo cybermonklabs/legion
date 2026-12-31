@@ -2,6 +2,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import type { DecisionEvidence } from "./judge-reader-tools.ts";
+import { pendingDailyAsks } from "./learning-daily-schedule.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { readLearningSamples } from "./learning-samples.ts";
 import { type SampleAnswer, sampleChoice } from "./sample-draw.ts";
@@ -19,11 +20,16 @@ export async function decisionQualification(
   config: ProxyConfig,
   records: readonly ProxyEntry[]
 ): Promise<DecisionQualification> {
-  const reviews = records.flatMap((row) => learningReviewAskId(row) ?? []);
+  const generated = new Set(records.flatMap((row) => learningReviewAskId(row) ?? []));
+  const limits: string[] = [];
   try {
+    for await (const pending of pendingDailyAsks(records, config.owner.email.toLowerCase())) {
+      if ("error" in pending) limits.push(`${pending.roots[0]}: ${String(pending.error)}`);
+      else generated.add(pending.id);
+    }
     const samples = await readLearningSamples(config, records);
     return {
-      generated: [...new Set([...samples.asks, ...reviews])],
+      generated: [...new Set([...generated, ...samples.asks])],
       disagreements: Object.fromEntries(
         [...samples.lessons].flatMap(([ref, { answer }]) => {
           const id = reviewAskId(ref);
@@ -32,9 +38,14 @@ export async function decisionQualification(
           return [[id, { at, user, choice, selected, text }]];
         })
       ),
+      ...(limits.length ? { unreadable: limits.join("\n") } : {}),
     };
   } catch (error) {
-    return { generated: reviews, disagreements: {}, unreadable: String(error) };
+    return {
+      generated: [...generated],
+      disagreements: {},
+      unreadable: [...limits, String(error)].join("\n"),
+    };
   }
 }
 

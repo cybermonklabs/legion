@@ -52,3 +52,7 @@ export function batchRows(records: readonly ProxyEntry[], batch: Batch) {
     (row) => row.type === "learning_batch" && row.batch_key === batch.write.key
   );
 }
+
+export function dailyEditKey(batchKey: string, index: number) {
+  return dispatchCreateKey("learning-daily-edit", batchKey, String(index));
+}

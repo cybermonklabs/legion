@@ -1,17 +1,15 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
-import { completedDailyReviews, windowForDay } from "./daily-schedule.ts";
+import { windowForDay } from "./daily-schedule.ts";
 import { newEntry } from "./entry.ts";
 import { proxySession, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import { dailySelection } from "./learning-daily-answer.ts";
-import { applyDailyEdit } from "./learning-daily-apply.ts";
-import { ensureDailyAsk, type LearningJournal } from "./learning-daily-asks.ts";
-import { batchRows, dailyBatches } from "./learning-daily-batches.ts";
+import type { LearningJournal } from "./learning-daily-asks.ts";
+import { getLearning } from "./learning-daily-events.ts";
 import { planDailyEdits } from "./learning-daily-plans.ts";
-import { dayPlans, unfinishedBatch } from "./learning-daily-schedule.ts";
-import { getLearning } from "./learning-daily-sources.ts";
-import { LearningUnattributedError, LearningWriteRefused } from "./learning-dispatch-create.ts";
+import { dayPlans } from "./learning-daily-schedule.ts";
+import { settleLearningBatches } from "./learning-daily-settle.ts";
+import { LearningUnattributedError } from "./learning-dispatch-create.ts";
 import { type Ledger, LedgerConflictError, stopIsCurrent } from "./ledger.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 
@@ -19,8 +17,6 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
   if (config.learning !== "propose") return { state: "off" };
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) return { state: "stopped" };
-  const review = completedDailyReviews(records).get(day);
-  if (!review) return { state: "waiting_for_review", day };
   const session = proxySession();
   const owner = config.owner.email.toLowerCase();
   const journal: LearningJournal = {
@@ -63,16 +59,32 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
     items.add(ref);
     failures.set(cause, items);
   }
-  let plans = dayPlans(records, owner);
+  const plans = dayPlans(records, owner);
+  let pending = await settleLearningBatches(journal, plans, failed);
   if (!plans.some((plan) => plan.day === day)) {
     const window = windowForDay(day, config.review_at);
-    const to =
-      typeof review.to === "string" && Number.isFinite(Date.parse(review.to))
-        ? new Date(review.to)
-        : window.to;
-    const from = new Date(+to - 86_400_000);
     try {
-      const edits = await planDailyEdits(config, records, day, from, to, failed);
+      records.splice(0, records.length, ...(await ledger.readDays()));
+      const initial = records.find(
+        (row) => row.type === "learning_source" && row.learning_owner === owner
+      );
+      if (!initial && !plans.some((plan) => plan.cursor !== undefined)) {
+        await journal.beforeWrite();
+        await journal.append({
+          type: "learning_source",
+          learning_owner: owner,
+          source_from: window.from.toISOString(),
+        });
+      }
+      const from =
+        typeof initial?.source_from === "string" ? new Date(initial.source_from) : window.from;
+      const { edits, sourceCursor, sourceIds } = await planDailyEdits(
+        config,
+        records,
+        day,
+        from,
+        failed
+      );
       await journal.beforeWrite();
       try {
         records.push(
@@ -88,7 +100,9 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
               day,
               learning_owner: owner,
               edits,
-              arrived: to.toISOString(),
+              source_cursor: sourceCursor,
+              source_ids: sourceIds,
+              arrived: window.to.toISOString(),
               state: "final",
             }),
             { ifRunning: true, ifLatest: null }
@@ -98,68 +112,13 @@ export async function runDailyLearning(config: ProxyConfig, ledger: Ledger, day:
         if (!(error instanceof LedgerConflictError)) throw error;
         records.splice(0, records.length, ...(await ledger.readDays()));
       }
-      plans = dayPlans(records, owner);
+      pending += await settleLearningBatches(
+        journal,
+        dayPlans(records, owner).filter((plan) => plan.day === day),
+        failed
+      );
     } catch (error) {
       failed(`dispatch://owner-proxy/daily-learning/${day}`, error);
-    }
-  }
-  let pending = 0;
-  for (const plan of plans) {
-    for (const batch of dailyBatches(plan.day, plan.edits, owner)) {
-      const { write } = batch;
-      if (!unfinishedBatch(records, write.key)) continue;
-      try {
-        const rows = batchRows(records, batch);
-        const opened =
-          rows.findLast(({ state }) => state === "open") ?? (await ensureDailyAsk(journal, batch));
-        if (!opened) {
-          pending++;
-          continue;
-        }
-        const selected = await dailySelection(journal, batch, opened);
-        if (!selected) {
-          pending++;
-          continue;
-        }
-        const savedAnswer = asObject(rows.findLast(({ state }) => state === "answer")?.answer);
-        if (!savedAnswer || savedAnswer.answer_event_id !== selected.answer_event_id) {
-          await journal.append({
-            type: "learning_batch",
-            batch_key: write.key,
-            state: "answer",
-            answer: selected,
-          });
-        }
-        let unsettled = false;
-        for (const [index, edit] of batch.edits.entries()) {
-          if (!selected.selected.includes(batch.options[index].label)) continue;
-          try {
-            const applied = await applyDailyEdit(journal, write.key, edit, index);
-            if (applied === undefined) unsettled = true;
-            if (applied === false)
-              failed(
-                `dispatch://${edit.project}/artifact/${edit.artifact}`,
-                "The approved spec edit is stale or refused. The document was left as it is."
-              );
-          } catch (error) {
-            unsettled = true;
-            failed(`dispatch://${edit.project}/artifact/${edit.artifact}`, error);
-          }
-        }
-        if (unsettled) pending++;
-        else
-          await journal.append({ type: "learning_batch", batch_key: write.key, state: "closed" });
-      } catch (error) {
-        if (error instanceof LearningWriteRefused) {
-          await journal.append({
-            type: "learning_batch",
-            batch_key: write.key,
-            state: "refused",
-            code: error.code,
-          });
-        } else pending++;
-        failed(write.ref, error);
-      }
     }
   }
   for (const [cause, items] of failures) {

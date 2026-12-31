@@ -51,11 +51,12 @@ export async function scheduledWakeWork({ config, ledger, now }: ActiveWake, rev
       ? await ledger.readDays()
       : [];
   const work: WorkItem[] = [];
-  for (const hook of wakeHooks) {
-    if (scheduleDailyWork)
+  if (scheduleDailyWork) {
+    for (const hook of wakeHooks)
       work.push(...((await hook.scheduledWork?.({ config, records, now })) ?? []));
-    work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
   }
+  for (const hook of wakeHooks)
+    work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
   return work;
 }
 

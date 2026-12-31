@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
 import {
   describeDispatchItem,
@@ -9,6 +10,7 @@ import {
   dispatchAskTarget,
   dispatchFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const project = "EXAMPLE";
 const issue = `${project}-12`;
@@ -19,6 +21,74 @@ const at = "2026-04-01T01:00:00Z";
 const askPath = `/api/v1/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
 const ask = { id: askId, kind: "question", created_at: at };
+
+test("the judge command leaves a saved learning ask with the owner under either reference", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-learning-"));
+  try {
+    const path = join(dir, "proxy.yaml");
+    const ledgerPath = join(dir, "records.md");
+    await writeFile(
+      path,
+      `owner:\n  email: owner@example.test\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledgerPath}\nreport_to: file\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
+    );
+    await writeFile(join(dir, "dispatch"), "#!/bin/sh\nexit 79\n", { mode: 0o700 });
+    const ledger = openLedger(ledgerPath);
+    const uuidRef = `dispatch://${project}/artifact/${artifact}/ask/${askId}`;
+    const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
+    await ledger.append(
+      newEntry({
+        type: "learning_batch",
+        kind: "proxy",
+        actor: "agent:fixture",
+        session: "fixture",
+        state: "open",
+        batch_key: `owner-proxy:${"a".repeat(64)}`,
+        ask_id: askId,
+        ask_ref: uuidRef,
+        opened_event_id: 19,
+      })
+    );
+    const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
+      .pathname;
+    const env = {
+      ...process.env,
+      DISPATCH_URL: "http://127.0.0.1:1",
+      PATH: `${dir}:${process.env.PATH}`,
+      XDG_STATE_HOME: dir,
+    };
+    const inputs = [
+      { args: ["--item", slugRef, "--ledger", ledgerPath], stdin: undefined },
+      {
+        args: ["--work-json", "-"],
+        stdin: Buffer.from(
+          JSON.stringify({
+            kind: "questions",
+            item: uuidRef,
+            project,
+            revision: null,
+            arrived: at,
+            free_at: at,
+            entry_id: null,
+            mode: "shadow",
+          })
+        ),
+      },
+    ];
+    for (const { args, stdin } of inputs) {
+      const response = Bun.spawnSync([process.execPath, cli, "judge", "--config", path, ...args], {
+        env,
+        stdin,
+      });
+      expect(response.exitCode).toBe(1);
+      expect(JSON.parse(response.stdout.toString())).toEqual({
+        error: "The owner answers the proxy's learning asks",
+      });
+    }
+    expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["learning_batch"]);
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+}, 20_000);
 
 test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;

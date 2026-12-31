@@ -1,15 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   EventIndexRow,
   SourceEvent,
   SourceResult,
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { scheduledDailyWakeWork } from "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   runWake,
   type WakeEntry,
   type WakeRuntime,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import {
+  registerWakeHooks,
+  scheduledWakeWork,
+  wakeHooks,
+} from "../../../skills/owner-proxy/scripts/lib/wake-hooks.ts";
 
 const at = "2026-12-29T10:00:00.000Z";
 const waited = "2026-12-29T09:58:00.000Z";
@@ -163,6 +174,51 @@ describe("one owner-proxy wake", () => {
     expect((await run.execute()).work).toEqual([]);
     expect(run.calls).toEqual([]);
     expect(run.records).toHaveLength(count);
+  });
+
+  test("returns the due daily review before learning work regardless of hook registration", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-wake-learn-"));
+    const registered = wakeHooks.length;
+    try {
+      const path = join(dir, "proxy.yaml");
+      const ledger = join(dir, "record.md");
+      await writeFile(
+        path,
+        `owner:\n  email: owner@example.test\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledger}\nreport_to: file\nlearning: propose\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n`
+      );
+      const day = "2026-12-29";
+      registerWakeHooks({
+        async learningWork() {
+          return [
+            {
+              kind: "proxy",
+              reason: "learning",
+              item: "dispatch://owner-proxy/daily-learning",
+              entry_id: day,
+              revision: day,
+              project: "",
+              mode: "shadow",
+              arrived: at,
+              free_at: at,
+            },
+          ];
+        },
+      });
+      registerWakeHooks({ scheduledWork: scheduledDailyWakeWork });
+      const work = await scheduledWakeWork(
+        {
+          config: loadConfig(path),
+          ledger: openLedger(ledger),
+          now: new Date(at),
+          session: "fixture",
+        },
+        true
+      );
+      expect(work.map(({ reason }) => reason)).toEqual(["review", "learning"]);
+    } finally {
+      wakeHooks.splice(registered);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("opens only the pull request named in a GitHub event without polling sources", async () => {

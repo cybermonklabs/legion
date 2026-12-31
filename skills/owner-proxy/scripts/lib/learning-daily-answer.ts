@@ -35,6 +35,7 @@ export async function dailySelection(
     !verifyChoices(ask.options, batch)
   )
     throw new Error(`The learning ask's approved choices cannot be established (${saved.ask_ref})`);
+  if (ask.state === "open") return;
   const events = `/api/v1/artifacts/${batch.artifact}/events`;
   const log = await getLearning(`${events}?ids=${saved.opened_event_id}`);
   const opening = Array.isArray(log) && log.length === 1 ? asObject(log[0]) : null;
@@ -52,7 +53,6 @@ export async function dailySelection(
   ) {
     throw new Error(`The original choices cannot be established (${saved.ask_ref})`);
   }
-  if (ask.state === "open") return;
   const answer = asObject(ask.answer);
   if (ask.state === "resolved" && !answer) return { selected: [], answer_event_id: null };
   if (
@@ -84,6 +84,12 @@ export async function dailySelection(
       const native = asObject(payload?.answer);
       if (
         payload?.id === id &&
+        payload.artifact_id === batch.artifact &&
+        payload.asked_of === journal.owner &&
+        payload.opened_event_id === opening.id &&
+        payload.multiple === true &&
+        payload.restored !== true &&
+        verifyChoices(payload.options, batch) &&
         actor?.kind === "user" &&
         actor.proven === true &&
         actor.act == null &&

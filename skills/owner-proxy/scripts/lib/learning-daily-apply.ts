@@ -1,6 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
+import { dailyEditKey } from "./learning-daily-batches.ts";
 import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
 import { getLearning } from "./learning-daily-sources.ts";
 import {
@@ -14,7 +15,7 @@ import {
 
 interface EditReceipt {
   version: number;
-  block: string | null;
+  block: string;
 }
 
 export async function applyDailyEdit(
@@ -26,7 +27,7 @@ export async function applyDailyEdit(
   const { records, append, session, beforeWrite } = journal;
   const root = `/api/v1/artifacts/${edit.artifact}`;
   const ref = `dispatch://${edit.project}/artifact/${edit.artifact}`;
-  const key = dispatchCreateKey("learning-daily-edit", batchKey, String(index));
+  const key = dailyEditKey(batchKey, index);
   const write: LearningDispatchCreate = { key, ref, operation: "learning_daily_edit" };
   const rows = records.filter((row) => row.type === "learning_edit" && row.edit_key === key);
   const checkpoint = rows.find((row) => row.state === "sending");
@@ -48,15 +49,15 @@ export async function applyDailyEdit(
       return false;
     }
     const current = await readSpecText(edit.artifact);
-    if (edit.block === null) {
-      if ([...current.paragraphs.values()].includes(edit.text)) {
-        await save("stale");
-        return false;
-      }
-    } else if (
-      current.paragraphs.get(edit.block) !== edit.old ||
-      !edit.old ||
-      current.markdown.indexOf(edit.old) !== current.markdown.lastIndexOf(edit.old)
+    if ([...current.paragraphs.values()].includes(edit.text)) {
+      await save("stale");
+      return false;
+    }
+    if (
+      edit.block !== null &&
+      (current.paragraphs.get(edit.block) !== edit.old ||
+        !edit.old ||
+        current.markdown.indexOf(edit.old) !== current.markdown.lastIndexOf(edit.old))
     ) {
       await save("stale");
       return false;
@@ -68,6 +69,8 @@ export async function applyDailyEdit(
     revision = {
       token: current.token,
       delete_count: current.deleteCount,
+      version: current.version,
+      ...(edit.block === null && { block_ids: [...current.paragraphs.keys()] }),
       expected: dispatchCreateKey("learning-markdown", markdown.trimEnd()),
     };
   }
@@ -81,13 +84,6 @@ export async function applyDailyEdit(
   const committed = savedLearningCommit(records, write);
   const sessions = rows.filter(({ state }) => state === "sending").map(({ session }) => session);
   async function lookup(version?: unknown): Promise<EditReceipt | undefined> {
-    const meta = asObject(await getLearning(root));
-    if (
-      meta?.id !== edit.artifact ||
-      meta.project !== edit.project ||
-      !Array.isArray(meta.versions)
-    )
-      return;
     function attributable(point: Record<string, unknown> | null) {
       const authors = point?.authors;
       return (
@@ -97,42 +93,60 @@ export async function applyDailyEdit(
         sessions.some((writer) => learningWriter(authors[0], writer))
       );
     }
-    const matched = meta.versions
-      .map(asObject)
-      .filter(
-        (point) => attributable(point) && (version === undefined || version === point?.number)
-      );
-    const number = matched[0]?.number;
+    let number = version;
+    if (number === undefined) {
+      const meta = asObject(await getLearning(root));
+      if (
+        meta?.id !== edit.artifact ||
+        meta.project !== edit.project ||
+        !Array.isArray(meta.versions)
+      )
+        return;
+      const matched = meta.versions.map(asObject).filter(attributable);
+      if (matched.length !== 1) return;
+      number = matched[0]?.number;
+    }
     if (
-      matched.length !== 1 ||
       typeof number !== "number" ||
       !Number.isSafeInteger(number) ||
-      number < 1
+      number < 1 ||
+      (typeof revision?.version === "number" && number <= revision.version)
     )
       return;
-    const immutable = asObject(await getLearning(`${root}/versions/${number}?blocks=true`));
+    const immutable = asObject(await getLearning(`${root}/versions/${number}`));
     if (
       immutable?.number !== number ||
       !attributable(immutable) ||
+      typeof immutable.created_at !== "string" ||
+      !Number.isFinite(Date.parse(immutable.created_at)) ||
       typeof immutable.markdown !== "string" ||
       dispatchCreateKey("learning-markdown", immutable.markdown.trimEnd()) !== expected
     )
       return;
-    const current = await readSpecText(edit.artifact).catch(() => undefined);
-    if (current?.version === number) {
-      const blocks = [...current.paragraphs].filter(([, text]) => text === edit.text);
-      if (
-        edit.block === null ? blocks.length !== 1 : current.paragraphs.get(edit.block) !== edit.text
-      )
-        return;
-      return { version: number, block: edit.block ?? blocks[0]?.[0] ?? null };
-    }
-    return { version: number, block: edit.block };
+    const historical = await readSpecText(edit.artifact, immutable.created_at);
+    if (
+      historical.version !== number ||
+      dispatchCreateKey("learning-markdown", historical.markdown.trimEnd()) !== expected
+    )
+      return;
+    const matches = [...historical.paragraphs].filter(([, text]) => text === edit.text);
+    const block = matches[0]?.[0];
+    if (
+      matches.length !== 1 ||
+      !block ||
+      (edit.block !== null && block !== edit.block) ||
+      (Array.isArray(revision?.block_ids) && revision.block_ids.includes(block))
+    )
+      return;
+    return { version: number, block };
   }
 
+  let returned = rows.findLast(({ state }) => state === "receipt");
+  const readBack = () =>
+    returned?.version === null ? Promise.resolve(undefined) : lookup(returned?.version);
   let receipt: EditReceipt;
-  if (committed) {
-    receipt = await attributeCommittedLearningCreate(write, committed, lookup, append);
+  if (committed || returned) {
+    receipt = await attributeCommittedLearningCreate(write, committed, readBack, append);
   } else {
     await beforeWrite();
     if (!sessions.includes(session)) {
@@ -158,17 +172,20 @@ export async function applyDailyEdit(
       await save("stale");
       return false;
     }
-    receipt = await attributeCommittedLearningCreate(
-      write,
-      undefined,
-      async () => {
-        if (outcome.status === "committed_no_receipt") return lookup();
-        const version = asObject(native?.version)?.number;
-        if (native?.applied === 1 && native.changed === true && typeof version === "number")
-          return lookup(version);
-      },
-      append
-    );
+    if (outcome.status === "receipt") {
+      const version = asObject(native?.version)?.number;
+      returned = await save("receipt", {
+        version:
+          native?.applied === 1 &&
+          native.changed === true &&
+          typeof version === "number" &&
+          Number.isSafeInteger(version) &&
+          version > 0
+            ? version
+            : null,
+      });
+    }
+    receipt = await attributeCommittedLearningCreate(write, undefined, readBack, append);
   }
   await save("applied", { ...receipt });
   return true;

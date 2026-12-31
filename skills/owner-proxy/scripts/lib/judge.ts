@@ -1,10 +1,12 @@
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
 import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
+import { isOwnLearningAsk } from "./learning-daily-schedule.ts";
 import { openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
@@ -17,6 +19,15 @@ interface JudgeCommandDependencies<WorkItem> {
   ) =>
     | ((work: WorkItem, config: ProxyConfig) => Promise<{ session: string; pid: number }>)
     | undefined;
+}
+
+async function requireJudgeableAsk(
+  config: ProxyConfig,
+  records: readonly ProxyEntry[],
+  item: string
+) {
+  if (await isOwnLearningAsk(config, records, item))
+    throw new Error("The owner answers the proxy's learning asks");
 }
 
 export async function judgeCommand<WorkItem>(
@@ -46,12 +57,13 @@ export async function judgeCommand<WorkItem>(
     const registeredJudge = typeof kind === "string" ? deps.registeredJudge?.(kind) : undefined;
     if (registeredJudge) return await registeredJudge(raw as WorkItem, config);
     const work = readWork(raw);
+    const resume = field(raw, "reason") === "resume";
+    const records = resume || work.kind === "questions" ? await openLedger(ref).readDays() : [];
+    if (work.kind === "questions") await requireJudgeableAsk(config, records, work.item);
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
-    if (field(raw, "reason") === "resume") {
-      const latest = (await openLedger(ref).readDays()).findLast((entry) =>
-        matchesWork(entry, work)
-      );
+    if (resume) {
+      const latest = records.findLast((entry) => matchesWork(entry, work));
       if (
         latest &&
         (latest.type === "judging" || latest.type === "verdict_before") &&
@@ -72,6 +84,7 @@ export async function judgeCommand<WorkItem>(
   ) {
     throw new Error("This project has no live Dispatch kind");
   }
+  await requireJudgeableAsk(config, await openLedger(config.ledger).readDays(), values.item);
   const item = await describeDispatchItem(values.item);
   const ref = values.ledger;
   const result = await startJudge(

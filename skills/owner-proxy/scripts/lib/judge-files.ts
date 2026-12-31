@@ -16,7 +16,6 @@ import {
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
 import { decisionQualification } from "./learning-decision-evidence.ts";
-import { resolveItemRepository } from "./learning-github-api.ts";
 import { timestampMicros } from "./timestamp.ts";
 
 interface WithheldField {
@@ -149,23 +148,6 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   return packet;
 }
 
-function judgeRepository(item: JudgedItem, facts: JudgeFacts) {
-  const issue = item.issue;
-  return resolveItemRepository(
-    item.item,
-    item.project,
-    issue
-      ? () => {
-          const record = facts.evidence.find((entry) => entry.link === `dispatch://${issue}`);
-          if (!record) throw new Error(`The facts omit Dispatch issue ${issue}`);
-          const evidence = asObject(JSON.parse(record.text));
-          if (!evidence) throw new Error(`The facts contain invalid Dispatch issue ${issue}`);
-          return evidence.resolved_repo;
-        }
-      : undefined
-  ).catch(() => undefined);
-}
-
 export async function prepareJudgeInputs(
   directory: string,
   job: JudgeJob,
@@ -173,7 +155,6 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
-  const repository = await judgeRepository(item, facts);
   const qualification = await decisionQualification(config, records);
   const [, , instructionsRevision] = await Promise.all([
     writeFile(
@@ -193,16 +174,9 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(
-      directory,
-      config,
-      job.work.project,
-      records,
-      item.evidence_at,
-      repository
-    ),
+    writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
   ]);
-  return { item, facts, instructionsRevision, repository };
+  return { item, facts, instructionsRevision };
 }
 
 export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {
