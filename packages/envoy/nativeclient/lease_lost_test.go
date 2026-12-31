@@ -14,6 +14,8 @@ type lostCheck struct {
 	word                      int
 	isOpen, isForce, isDenied bool
 	isTold                    bool
+	isWanted                  bool
+	isStandIn                 bool
 	isServed                  bool
 	last                      string
 
@@ -25,6 +27,7 @@ type lostCheck struct {
 	settled    time.Time
 	askedAt    time.Time
 	learned    int
+	at         time.Time
 	stateAsked int
 	read       int
 	heldAt     int
@@ -36,9 +39,11 @@ type lostCheck struct {
 	found      uint64
 	isBlind    bool
 	findsFrom  int
+	sawNobody  bool
 	under      uint64
 
 	calls                            []*lostCall
+	rights                           int
 	claimTill, readTill, releaseTill time.Time
 	releaseWaits                     uint64
 	restored                         uint64
@@ -47,7 +52,8 @@ type lostCheck struct {
 	isEnding                         bool
 	idle                             time.Time
 
-	wrong []string
+	wrong    []string
+	isUntold bool
 }
 
 type lostWho int
@@ -68,6 +74,7 @@ type lostCall struct {
 	epoch  uint64
 
 	at          time.Time
+	rights      int
 	order, word int
 	knewTop     uint64
 	knewHolder  lostHolder
@@ -95,6 +102,7 @@ const (
 
 	lostAtOnce = "the host's wish ends with lost, and by what is known the role can still be won"
 	lostLater  = "the host's wish has ended, and by what is known the role could still be won"
+	lostUntold = "the host's wish is open, another process of the session has the role, and the host has last heard lost"
 )
 
 func newLostCheck(me lostHolder, previous string, now time.Time, isNamed bool) *lostCheck {
@@ -110,8 +118,8 @@ func (l *lostCheck) tick(now time.Time) {
 
 func (l *lostCheck) says(now time.Time, claims, byForce bool) {
 	l.tick(now)
-	l.word, l.isOpen, l.isForce, l.isDenied, l.isTold = l.order, claims, byForce, false, false
-	l.found, l.isBlind, l.isServed, l.findsFrom, l.heldAt, l.backAt, l.twinAt = 0, false, false, l.order, 0, 0, 0
+	l.word, l.isWanted, l.isOpen, l.isForce, l.isDenied, l.isTold = l.order, claims, claims, byForce, false, false
+	l.found, l.isBlind, l.isServed, l.isStandIn, l.isUntold, l.sawNobody, l.findsFrom, l.heldAt, l.backAt, l.twinAt = 0, false, false, false, false, false, l.order, 0, 0, 0
 	if !claims || l.last == "lost" || l.last == "pending" {
 		l.last = ""
 	}
@@ -122,9 +130,10 @@ func (l *lostCheck) moves() { l.idle = l.now }
 
 func (l *lostCheck) goes(now time.Time, c *lostCall) *lostCall {
 	l.tick(now)
-	c.at, c.order, c.word, c.knewTop, c.knewHolder = now, l.order, l.word, l.top, l.holder
+	c.at, c.rights, c.order, c.word, c.knewTop, c.knewHolder = now, l.rights, l.order, l.word, l.top, l.holder
 	l.calls = append(l.calls[max(0, len(l.calls)-400):], c)
 	if c.verb == "claim" {
+		l.isOpen = l.isOpen || l.isWanted && l.last == "lost"
 		l.moves()
 	}
 	return c
@@ -144,6 +153,7 @@ func (l *lostCheck) links(now time.Time, isOnline bool) {
 func (l *lostCheck) changesRights(now time.Time) {
 	l.tick(now)
 	l.isDenied = false
+	l.rights++
 	l.moves()
 }
 
@@ -162,7 +172,7 @@ func (l *lostCheck) lastClaim() *lostCall {
 }
 
 func (l *lostCheck) learns(c *lostCall, who lostWho, holder lostHolder, keeps bool) {
-	l.under = 0
+	l.under, l.at = 0, l.now
 	if who != l.who || holder != l.holder || keeps != l.keeps {
 		l.moves()
 	}
@@ -216,8 +226,9 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 		}
 	}
 	switch {
+	case a.result == "not_allowed" && c.rights != l.rights:
 	case a.result == "not_allowed":
-		l.isDenied, l.isForce, l.who, l.holder, l.keeps, l.isUnheard = true, false, lostUnknown, lostHolder{}, false, false
+		l.isDenied, l.isStandIn, l.isForce, l.who, l.holder, l.keeps, l.isUnheard = true, true, false, lostUnknown, lostHolder{}, false, false
 	case c.verb == "claim" && a.result == "held":
 		if l.isServed = l.isServed || c.word == l.word; c.word == l.word {
 			l.heldAt = l.order
@@ -229,6 +240,8 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 			if c.word == l.word {
 				l.isOpen = false
 			}
+		} else if c.word == l.word && l.who == lostMe {
+			l.isOpen = false
 		} else if c.word == l.word && c.knewTop >= a.epoch {
 			l.found, l.isBlind, l.findsFrom = 0, false, l.order
 		}
@@ -297,6 +310,7 @@ func (l *lostCheck) looked(c *lostCall, a lostAnswer) {
 		l.found, l.isBlind = a.epoch, a.epoch == 0
 		l.moves()
 	}
+	l.sawNobody = l.sawNobody || c.word == l.word && a.epoch == 0
 	keeps := l.isKept(who, a)
 	isOver := who == lostMe && (a.epoch <= l.over || a.epoch < l.top)
 	switch {
@@ -352,7 +366,7 @@ func (l *lostCheck) mayEnd() bool {
 	case l.asked < l.word:
 		return false
 	case claim == nil && l.isForce && l.found != 0:
-		return l.top > l.found
+		return l.top > l.found || l.sawNobody
 	case claim != nil && claim.isHard && claim.epoch != 0:
 		return l.top > claim.epoch
 	}
@@ -406,6 +420,7 @@ func (l *lostCheck) hears(now time.Time, word string) {
 		l.last = word
 	case "lost":
 		l.last, l.isTold = word, true
+		l.isOpen = l.isOpen && !l.isStandIn
 		if l.isOpen && !l.isEnding && (last == "pending" && !l.mayEnd() || last == "" && l.isTooEarly()) {
 			l.isOpen, l.wrong = false, append(l.wrong, lostAtOnce)
 			return
@@ -442,6 +457,9 @@ func (l *lostCheck) passes(now time.Time) {
 	l.now = now
 	if l.weighs(); !l.isOpen || !l.isTold || l.isEnding || l.isDenied || !l.isOnline || l.who == lostMe {
 		return
+	}
+	if l.who == lostTwin && !l.isForce && l.asked > l.word && l.last == "lost" && !l.isUntold && now.After(l.at.Add(lostSlack)) {
+		l.isUntold, l.wrong = true, append(l.wrong, lostUntold)
 	}
 	switch till := l.heldBack(); {
 	case till.After(now.Add(lostIdle)) && !till.Equal(l.claimTill):

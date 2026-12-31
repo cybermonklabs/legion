@@ -11,7 +11,8 @@ import (
 // random part of up to a quarter included. PauseLeast is the shortest wait after an answer that names one.
 // ClaimMost is the longest wait between two claims of the session's own accord, before a random part of up to a
 // quarter, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long a claim can still
-// be on its way, and a heartbeat's time.
+// be on its way, and a heartbeat's time. LookAgain is how old the last answered look at a role that the host no
+// longer has may be before a heartbeat brings the next one: the role's lease can name the session again at any time.
 // ReadAnew is how old the last read from the first message is when a push brings the next one. LossWithin is when
 // the host hears at the latest that a role is lost. Still is after how long a role that does not move is told and
 // logged.
@@ -31,7 +32,7 @@ type Times struct {
 	Repeat, RepeatMost                        time.Duration
 	PauseLeast                                time.Duration
 	ClaimMost, ClaimQuiet                     time.Duration
-	ClaimLate                                 time.Duration
+	ClaimLate, LookAgain                      time.Duration
 	ReadAnew                                  time.Duration
 	LossWithin                                time.Duration
 	Still                                     time.Duration
@@ -45,7 +46,7 @@ type Times struct {
 func DefaultTimes() Times {
 	return Times{
 		Repeat: 5 * time.Second, RepeatMost: 30 * time.Second, PauseLeast: time.Second,
-		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, ReadAnew: time.Minute,
+		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, LookAgain: 5 * time.Minute, ReadAnew: time.Minute,
 		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
 		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
 		Dial: 20 * time.Second, Redial: 4 * time.Second, Lasting: 10 * time.Second, PutOff: 5 * time.Second,
@@ -57,7 +58,7 @@ func (t Times) withDefaults() Times {
 	d := DefaultTimes()
 	for _, f := range []struct{ own, standard *time.Duration }{
 		{&t.Repeat, &d.Repeat}, {&t.RepeatMost, &d.RepeatMost}, {&t.PauseLeast, &d.PauseLeast}, {&t.ClaimMost, &d.ClaimMost},
-		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
+		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.LookAgain, &d.LookAgain}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
 		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatAnswer, &d.HeartbeatAnswer},
 		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.Redial, &d.Redial}, {&t.Lasting, &d.Lasting},
 		{&t.PutOff, &d.PutOff}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},

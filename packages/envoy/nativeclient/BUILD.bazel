@@ -150,6 +150,7 @@ go_test(
         "lease_rows_test.go",
         "lease_runs_test.go",
         "lease_scripts_test.go",
+        "lease_slow_test.go",
         "lease_steady_test.go",
         "lease_test.go",
         "lease_wishes_test.go",
