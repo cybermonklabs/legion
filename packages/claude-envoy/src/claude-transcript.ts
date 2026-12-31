@@ -964,7 +964,7 @@ async function readRow(file: FileHandle, row: NativeRow): Promise<JsonObject> {
 }
 
 async function assistantParts(
-  file: FileHandle,
+  takeBody: (row: NativeRow) => Promise<JsonObject>,
   group: ResponseGroup,
 ): Promise<ClaudeStreamMessage["content"]> {
   const content: Exclude<ClaudeStreamMessage["content"], string>[number][] = []
@@ -972,7 +972,7 @@ async function assistantParts(
   for (const { row, summarized } of group.rows.toSorted(
     (left, right) => left.index - right.index,
   )) {
-    const data = await readRow(file, row)
+    const data = await takeBody(row)
     const message = data["message"]
     if (!isObject(message) || data["uuid"] !== row.uuid || message["id"] !== group.id) {
       throw new Error("an indexed response could not be read")
@@ -1178,13 +1178,17 @@ async function rebuiltPlans(file: FileHandle, native: JsonlIndex<NativeRow>): Pr
   return plans
 }
 
-function planFold(file: FileHandle, plans: PlanIndex) {
+function planFold(plans: PlanIndex, readBody: (row: NativeRow) => Promise<JsonObject>) {
   let plan: ClaudePlan | undefined
   let next = 0
   const answers = new Map<string, PlanView | null>()
   const answer = (id: string, view: PlanView | undefined): void =>
     rememberBoundedEntry(answers, id, view ?? null, PLAN_ANSWERS_KEPT)
-  return async (row: NativeRow, toolCallId: string): Promise<PlanView | undefined> => {
+  return async (
+    row: NativeRow,
+    toolCallId: string,
+    data: JsonObject,
+  ): Promise<PlanView | undefined> => {
     if (answers.has(toolCallId)) return answers.get(toolCallId) ?? undefined
     const target = plans.position(row)
     if (target === undefined) return undefined
@@ -1200,7 +1204,7 @@ function planFold(file: FileHandle, plans: PlanIndex) {
         plan.turnStarted()
         continue
       }
-      plan.row(await readRow(file, planned), answer)
+      plan.row(planned === row ? data : await readBody(planned), answer)
       for (const { toolCallId: id } of planned.append?.results ?? []) {
         if (!answers.has(id)) answer(id, undefined)
       }
@@ -1214,8 +1218,41 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
   plans: PlanIndex | undefined,
+  candidates: readonly NativeMessage[] | undefined,
 ) {
-  const planned = plans === undefined ? undefined : planFold(file, plans)
+  const upcoming = new Set<NativeRow>()
+  if (plans !== undefined && candidates !== undefined) {
+    for (const candidate of candidates) {
+      if (candidate.role === "assistant") {
+        for (const { row } of candidate.group.rows) upcoming.add(row)
+      } else {
+        upcoming.add(candidate.row)
+      }
+    }
+  }
+  const pending = new Map<NativeRow, JsonObject>()
+  let pendingBytes = 0
+  const takeBody = async (row: NativeRow): Promise<JsonObject> => {
+    upcoming.delete(row)
+    const saved = pending.get(row)
+    if (saved === undefined) return readRow(file, row)
+    pending.delete(row)
+    pendingBytes -= row.bytes
+    return saved
+  }
+  const planned =
+    plans === undefined
+      ? undefined
+      : planFold(plans, async (row) => {
+          const saved = pending.get(row)
+          if (saved !== undefined) return saved
+          const data = await readRow(file, row)
+          if (upcoming.has(row) && pendingBytes + row.bytes <= AGENT_STREAM_LIMITS.historyBytes) {
+            pending.set(row, data)
+            pendingBytes += row.bytes
+          }
+          return data
+        })
   let lastAppend:
     | {
         readonly row: NativeRow
@@ -1227,7 +1264,7 @@ function indexedBodies(
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
       return {
-        content: await assistantParts(file, group),
+        content: await assistantParts(takeBody, group),
         ...(group.model === undefined ? {} : { model: group.model }),
         provider: CLAUDE_PROVIDER,
         role,
@@ -1264,14 +1301,14 @@ function indexedBodies(
     const { append } = row
     if (append === undefined) throw new Error("an indexed append has no body")
     if (lastAppend?.row !== row) {
-      const data = await readRow(file, row)
+      const data = await takeBody(row)
       const input = nativeAppend(data, append.type, row.uuid, row.time, options.child !== undefined)
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
       const view =
         message.role === "toolResult" && planned !== undefined && PLAN_EDITS.has(message.toolName)
-          ? await planned(row, message.toolCallId)
+          ? await planned(row, message.toolCallId, data)
           : undefined
       const record = claudeToolRecord(data, (id) =>
         message.role === "toolResult" && id === message.toolCallId ? view : undefined,
@@ -1591,7 +1628,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         responseKeys ??= responseKeysOf(messages)
         return responseKeys
       },
-      async withMessageBodies(use) {
+      async withMessageBodies(use, candidates) {
         try {
           const file = await open(source, READ_FLAGS)
           try {
@@ -1599,7 +1636,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
             const before = await stateAcrossAppends(source, snapshot, wait, file)
             if (before !== "current") return refuseSnapshot(before)
             const result = await use(
-              indexedBodies(file, options, tagOf, await plansFor(file, snapshot)),
+              indexedBodies(file, options, tagOf, await plansFor(file, snapshot), candidates),
             )
             if (annotations !== undefined) {
               const state = await stateAcrossAppends(index, annotations, wait)

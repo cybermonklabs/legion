@@ -3080,8 +3080,9 @@ test("each page of TaskUpdate results reads a bounded number of plan rows beside
           const reads = spy.mock.calls
             .slice(from)
             .filter((args) => planStarts.has(args[3] as number))
-          return { reads: reads.length, views }
-        }),
+            .map((args) => args[3])
+          return { reads: reads.length, uniqueReads: new Set(reads).size, views }
+        }, page),
       )
     }
     for (const pageCount of counted) {
@@ -3091,6 +3092,7 @@ test("each page of TaskUpdate results reads a bounded number of plan rows beside
         { changes: [{ content: "Write the summary", from: "pending", to: "in_progress" }] },
       ])
       expect(pageCount?.reads).toBeGreaterThanOrEqual(25)
+      expect(pageCount?.reads).toBe(pageCount?.uniqueReads)
       expect(pageCount?.reads).toBeLessThanOrEqual(50 + 128)
     }
   } finally {

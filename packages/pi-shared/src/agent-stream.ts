@@ -2881,60 +2881,73 @@ export class AgentStreamPublisher {
       const indexed = index.rows.page(boundary, kept);
       const selection = selectHistoryPage([...rows, ...indexed], boundary);
       if (selection === undefined) return undefined;
+      const candidates: M[] = [];
+      for (const entry of selection.candidates) {
+        if (!("position" in entry)) continue;
+        const message = messages[entry.position];
+        if (message !== undefined) candidates.push(message);
+      }
       let moved = false;
-      const page = await transcript.withMessageBodies((materialize) =>
-        buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-          if (!current()) return undefined;
-          const presentation = { page: "earlier" as const, remainingBytes };
-          if (!("position" in entry)) {
-            const row = this.#history.get(entry.key);
-            if (row?.at === entry.at && row.historyTie === entry.historyTie)
-              return this.#frame(row, history, presentation);
-            moved = true;
-            return undefined;
-          }
-          const raw = messages[entry.position];
-          if (raw === undefined) return undefined;
-          return materialize(raw).then((data) => {
-            if (!current()) return undefined;
-            const indexedRow = index.rows.rowOf(entry.indexKey);
-            if (
-              messages[entry.position] !== raw ||
-              indexedRow?.at !== entry.at ||
-              indexedRow.position !== entry.position
-            ) {
-              moved = true;
-              return undefined;
-            }
-            const slot = readSlot(data, entry.at);
-            if (slot === null) return { kind: "hidden" } as const;
-            if (transcriptIndexKey(slot.key) !== entry.indexKey) return undefined;
-            const body = this.#render(
-              slot.message,
-              slot.key,
-              transcript.dispatchMessageIdOf?.(data),
-              [],
-              false
-            );
-            if (body === undefined) return { kind: "hidden" } as const;
-            return frameOf(
-              {
-                ...entry,
-                body,
-                seq: AGENT_STREAM_TRANSCRIPT_SEQ,
-                streaming: false,
-                historyTie: entry.tie,
-              },
-              {
-                ...presentation,
-                cleared: this.#cleared,
-                hasHistory: true,
-                images: this.#images(history),
-                tools: this.#tools,
+      const page = await transcript.withMessageBodies(
+        (materialize) =>
+          buildHistoryPage(
+            history.sessionID,
+            history.secret,
+            selection,
+            (entry, remainingBytes) => {
+              if (!current()) return undefined;
+              const presentation = { page: "earlier" as const, remainingBytes };
+              if (!("position" in entry)) {
+                const row = this.#history.get(entry.key);
+                if (row?.at === entry.at && row.historyTie === entry.historyTie)
+                  return this.#frame(row, history, presentation);
+                moved = true;
+                return undefined;
               }
-            );
-          });
-        })
+              const raw = messages[entry.position];
+              if (raw === undefined) return undefined;
+              return materialize(raw).then((data) => {
+                if (!current()) return undefined;
+                const indexedRow = index.rows.rowOf(entry.indexKey);
+                if (
+                  messages[entry.position] !== raw ||
+                  indexedRow?.at !== entry.at ||
+                  indexedRow.position !== entry.position
+                ) {
+                  moved = true;
+                  return undefined;
+                }
+                const slot = readSlot(data, entry.at);
+                if (slot === null) return { kind: "hidden" } as const;
+                if (transcriptIndexKey(slot.key) !== entry.indexKey) return undefined;
+                const body = this.#render(
+                  slot.message,
+                  slot.key,
+                  transcript.dispatchMessageIdOf?.(data),
+                  [],
+                  false
+                );
+                if (body === undefined) return { kind: "hidden" } as const;
+                return frameOf(
+                  {
+                    ...entry,
+                    body,
+                    seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+                    streaming: false,
+                    historyTie: entry.tie,
+                  },
+                  {
+                    ...presentation,
+                    cleared: this.#cleared,
+                    hasHistory: true,
+                    images: this.#images(history),
+                    tools: this.#tools,
+                  }
+                );
+              });
+            }
+          ),
+        candidates
       );
       if (!current()) return undefined;
       if (!moved) return page;

@@ -26,7 +26,8 @@ export interface AgentStreamHistoryRead<M, Body = M> {
   readonly positionOf?: (message: M) => { readonly at: number } | undefined;
   readonly transcriptSources?: () => TranscriptSources;
   readonly withMessageBodies: <T>(
-    use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>
+    use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>,
+    candidates?: readonly M[]
   ) => Promise<T | undefined>;
 }
 

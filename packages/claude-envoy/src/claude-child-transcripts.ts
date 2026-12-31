@@ -121,9 +121,10 @@ function childSource(transcript: ClaudeTranscript): AgentStreamHistorySource<unk
       return {
         messages: read.messages,
         positionOf: (message) => read.positionOf?.(message as ChildMessage),
-        withMessageBodies: (use) =>
-          read.withMessageBodies((materialize) =>
-            use((message) => materialize(message as ChildMessage)),
+        withMessageBodies: (use, candidates) =>
+          read.withMessageBodies(
+            (materialize) => use((message) => materialize(message as ChildMessage)),
+            candidates as readonly ChildMessage[] | undefined,
           ),
       }
     },
