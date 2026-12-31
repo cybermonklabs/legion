@@ -307,13 +307,22 @@ func TestStatusReachedBetweenEndsAtTheFirstEventPastItsUpperBound(t *testing.T) 
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","seq":%d,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":{"status":%q}}`,
 			seq, seq, status))
 	}
-	atLowerBound := []json.RawMessage{json.RawMessage(`{"id":2,"issue_key":"ACME-1","seq":2,"type":7}`), event(3, "todo")}
-	if reached, err := StatusReachedBetween(atLowerBound, 2, 4, "todo"); err != nil || reached != 3 {
-		t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) over a malformed event at 2 = %d, %v; want 3 and no error: event 2 is not after the bound", reached, err)
-	}
-	pastUpperBound := []json.RawMessage{event(3, "triage"), event(5, "todo"), json.RawMessage(`{"id":6,"issue_key":"ACME-1","seq":"six"}`)}
-	if reached, err := StatusReachedBetween(pastUpperBound, 2, 4, "todo"); err != nil || reached != 0 {
-		t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want 0 and no error: the scan ends at event 5, before the malformed event 6", reached, err)
+	for _, tc := range []struct {
+		name    string
+		events  []json.RawMessage
+		reached int64
+	}{
+		{name: "a malformed event at the lower bound", reached: 3,
+			events: []json.RawMessage{json.RawMessage(`{"id":2,"issue_key":"ACME-1","seq":2,"type":7}`), event(3, "todo")}},
+		{name: "a malformed event after the first event past the upper bound",
+			events: []json.RawMessage{event(3, "triage"), event(5, "todo"), json.RawMessage(`{"id":6,"issue_key":"ACME-1","seq":"six"}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reached, err := StatusReachedBetween(tc.events, 2, 4, "todo"); err != nil || reached != tc.reached {
+				t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want %d and no error", reached, err, tc.reached)
+			}
+		})
 	}
 }
 
