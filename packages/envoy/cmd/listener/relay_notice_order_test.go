@@ -102,6 +102,17 @@ func newNoticeOrderRig(t *testing.T, holder, role, key string) noticeOrderRig {
 	return noticeOrderRig{outcomeRig: rig, session: session, message: newNearLimitRoleMessage(t, rig.relayRig, holder, role, key), receipts: receipts}
 }
 
+func (r noticeOrderRig) requireSettledAfterItsReceipt(t *testing.T, holder string, seq uint64) {
+	t.Helper()
+	awaitAcked(t, r.consumers, holder, seq)
+	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	awaitAcked(t, r.consumers, holder, seq)
+	testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
+		pending := r.relays.lines.pending()
+		return pending, pending == 0
+	})
+}
+
 func (r noticeOrderRig) requireNoReceipt(t *testing.T) {
 	t.Helper()
 	if n := r.receipts.Load(); n != 0 {
@@ -154,7 +165,7 @@ func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t 
 	for _, sent := range arrived {
 		r.session.reply(sent, bus.RelayReplyDone)
 	}
-	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	r.requireSettledAfterItsReceipt(t, holder, seq)
 	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 0, doneOutcome: 2, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
 	requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
 }
@@ -209,7 +220,7 @@ func TestAWholeCopyFramedBeforeItsNoticeSettledIsANewDeliveryOnlyIfItsFirstAnswe
 					r.session.reply(sent, bus.RelayReplyDone)
 				}
 			}
-			r.requireSettledBeforeFence(t, r.session, row.holder, seq)
+			r.requireSettledAfterItsReceipt(t, row.holder, seq)
 			want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 0}
 			if row.after {
 				want[doneOutcome], want[openReceiptsMetric] = 2, 0
@@ -289,7 +300,7 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 			for _, answer := range row.answers {
 				r.session.reply(whole, answer)
 			}
-			r.requireSettledBeforeFence(t, r.session, row.holder, seq)
+			r.requireSettledAfterItsReceipt(t, row.holder, seq)
 			requireCounts(t, r.met, outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 2, doneOutcome: 4, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
 			requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, row.holder, role)
 		})
@@ -323,7 +334,7 @@ func TestAWholeCopysDoneThroughAForgottenTokenOwesItsRoleReceiptToTheNoticesFram
 	for _, sent := range []relayedFrame{whole, notice} {
 		r.session.reply(sent, bus.RelayReplyDone)
 	}
-	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	r.requireSettledAfterItsReceipt(t, holder, seq)
 	want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 2, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
 	requireCounts(t, r.met, want)
 	requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
@@ -386,7 +397,7 @@ func TestAProbeNoticeOfANearLimitFrameThenAWholeCopyCountsOneCompletionAndNoRefu
 	r.session.reply(notice, bus.RelayReplyNak)
 	r.session.reply(whole, bus.RelayReplyReceived)
 	r.session.reply(whole, bus.RelayReplyDone)
-	r.requireSettledBeforeFence(t, r.session, holder, seq)
+	r.requireSettledAfterItsReceipt(t, holder, seq)
 	want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 2, nakOutcome: 1, refusedOutcome: 0, tooLargeRefusal: 0, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
 	requireCounts(t, r.met, want)
 	requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, holder, role)
