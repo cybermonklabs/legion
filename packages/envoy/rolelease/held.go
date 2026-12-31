@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-const goneAfter = time.Hour
+const (
+	goneAfter = time.Hour
+	firstBeat = 2 * time.Minute
+)
 
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
@@ -58,13 +61,23 @@ func (p Presence) State(now time.Time) native.HolderState {
 	return native.HolderLive
 }
 
-// Held weighs the lease and the presence. A role that was handed back is free one live window later.
+func (f Facts) state() native.HolderState {
+	state, holder := f.Presence.State(f.Now), f.Lease.Holder
+	if state != native.HolderLive && holder != nil && f.Presence.Seen.Before(holder.ClaimedAt) && f.Now.Sub(holder.ClaimedAt) < firstBeat {
+		return ""
+	}
+	return state
+}
+
+// Held weighs the lease and the presence. A role that was handed back is free one live window later. A session
+// claims before its first heartbeat has landed. So for firstBeat after a claim nobody knows the state of a holder
+// that looks silent and was not seen since.
 func (f Facts) Held() Held {
 	holder := f.Lease.Holder
 	if holder == nil || !holder.HandedBackAt.IsZero() && f.Now.Sub(holder.HandedBackAt) >= sessiontiming.LiveWindow {
 		return Held{}
 	}
-	return Held{Holds: true, Holder: holder, Epoch: f.Lease.Epoch, State: f.Presence.State(f.Now)}
+	return Held{Holds: true, Holder: holder, Epoch: f.Lease.Epoch, State: f.state()}
 }
 
 func (f Facts) justLost() bool {

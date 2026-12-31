@@ -142,7 +142,7 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	case "held":
 		by := caller(w.Lease.Holder)
 		f.Lease.Holder = &rolelease.Holder{
-			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: at(w.Lease.Epoch),
+			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: now.Add(-time.Hour),
 		}
 		if w.Lease.HandedBack {
 			f.Lease.Holder.HandedBackAt = back
