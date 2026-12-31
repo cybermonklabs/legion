@@ -92,7 +92,7 @@ FROM (
         FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
         GROUP BY run_id, run_attempt
     ) AS j ON j.run_id = r.run_id AND j.run_attempt = r.run_attempt
-    ARRAY JOIN arrayFilter(x -> x != '', [if(r.run_attempt > 1, 're-run', ''),
+    ARRAY JOIN arrayFilter(x -> x != '', [if(r.run_attempt > 2, 're-run', ''),
         if(r.status = 'completed' AND r.conclusion = 'cancelled', 'cancelled run', '')]) AS item
     UNION ALL
     SELECT item, run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, toUInt64(1), runner_minutes,
