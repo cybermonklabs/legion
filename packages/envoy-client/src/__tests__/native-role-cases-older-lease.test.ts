@@ -288,13 +288,13 @@ describe("a claim by force for which the host names no epoch", () => {
     });
   }
 
-  test("K4: after no_lease it names none", async () => {
+  test("K4: after no_lease a soft claim goes in its place", async () => {
     const bench = newBench();
     bench.start({ roles: [] });
     await bench.run(1);
     bench.program.mail.take(REVIEWER);
     await bench.run(1);
-    expect(bench.asked("claim", "read")).toEqual(["read reviewer", "claim reviewer hard"]);
+    expect(bench.asked("claim", "read")).toEqual(["read reviewer", "claim reviewer soft"]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
 });
@@ -379,7 +379,7 @@ describe("the pause after an answer that says nothing new", () => {
     expect(bench.asked("claim", "read")).toEqual([
       "read reviewer",
       "read reviewer",
-      "claim reviewer hard",
+      "claim reviewer soft",
     ]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });

@@ -302,6 +302,18 @@ describe("the session's heartbeat", () => {
     expect(answeredAfter(14 * SECOND)).toEqual([]);
   });
 
+  test("rule 14: a refusal that comes after the next one has gone out counts against each one before it too", () => {
+    const refusal = { result: "refused", code: "bad_request" } as const;
+    const rig = new Rig().answering(refusal).on({ kind: "up" }).answering(undefined);
+    const sends = () => rig.on({ kind: "down" }).on({ kind: "up" }).state.beats;
+    rig.wait(80 * SECOND).reads();
+    const [old, refused, next] = [sends(), sends(), sends()];
+    rig.on({ kind: "answer", beat: refused, answer: refusal });
+    rig.on({ kind: "answer", beat: old, answer: STANDS }).since();
+    expect(rig.on({ kind: "answer", beat: next, answer: refusal }).since()).toEqual([]);
+    expect(rig.wait(20 * SECOND).reads()).toEqual([90]);
+  });
+
   test("E1: after the end only the end goes, again until it is confirmed", () => {
     const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(89_900).answering(undefined);
     rig.since();

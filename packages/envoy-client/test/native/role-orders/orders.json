@@ -707,8 +707,10 @@
     {
       "name": "a release after a read has named the epoch of a claim whose answer was lost, and the next claim is told to wait",
       "events": [
+        "hidden session holds",
         "take blind",
         "read served",
+        "claim served",
         "claim arrives",
         "claim answer lost",
         "time",
@@ -2786,8 +2788,10 @@
     {
       "name": "rule 2: a claim by force without an epoch is on its way, a look names another session, and that claim wins",
       "events": [
+        "hidden session holds",
         "take blind",
         "read served",
+        "claim served",
         "other takes",
         "connection",
         "read served",
@@ -2821,8 +2825,10 @@
     {
       "name": "rule 2: a claim by force without an epoch is on its way, a look names another session, and it keeps the role",
       "events": [
+        "hidden session holds",
         "take blind",
         "read served",
+        "claim served",
         "other takes",
         "connection",
         "read served",

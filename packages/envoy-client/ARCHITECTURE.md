@@ -556,7 +556,11 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   A `read` goes first, and the claim goes directly after the answer that nobody has the role, with no other call or word between.
   The claim names the epoch of that `read`, also an older one than the newest, and also where the `read` shows the session's own lease as handed back.
   So a claim that arrives late takes the role from nobody who came after that `read`.
-  Only after `no_lease`, which gives no epoch, does the claim name none.
+  After `no_lease`, which gives no epoch, a soft claim goes first, since one by force without an epoch takes the role from whoever has it when it arrives.
+  `no_lease` is also the answer about a holder whom the session may not see, and then the refusal of the soft claim has no name.
+  Only that refusal brings a claim by force without an epoch, one, and at once.
+  Where that one cannot go at once, or its answer is lost, the wish begins again with the `read`, and each further round waits for the growing pauses of a claim after a loss.
+  An answer that names another session, or another process of this one, makes the wish a soft one.
   Where the claim has to wait at that moment, a new `read` goes once the wait is over.
   Where that `read` names another session that keeps the role, the wish is over and the host hears `lost`.
   A `read` that went out before the host's word ends no wish.
@@ -723,7 +727,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The service pushes a message only to a session that it counts as `live`.
   So once the host has heard that no heartbeat stands, the library reads the mail of each role that it holds as after a push, every 90 seconds, until one stands.
   A heartbeat stands once the service has taken it: one that is refused, or that is not sent since the presence does not fit, does not.
-  One stands also where its answer comes after the next one has gone out, for 10 seconds after it went out itself and unless the next one has been refused before.
+  One stands also where its answer comes after the next one has gone out, for 10 seconds after it went out itself and unless a later one has been refused before or did not fit.
   A wait that the service named for this read holds here too.
 
 - The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
