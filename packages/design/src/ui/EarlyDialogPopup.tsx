@@ -18,6 +18,7 @@ export type EarlyDialogPopupProps = ComponentPropsWithRef<"div"> & {
   onPressBackdrop: () => void;
   placement?: DialogPlacement;
   render?: ReactElement<ComponentPropsWithRef<"div">>;
+  surface?: boolean;
   width?: DialogWidth;
 };
 
@@ -30,6 +31,7 @@ export function EarlyDialogPopup({
   placement,
   ref,
   render = <div />,
+  surface,
   width,
   ...props
 }: EarlyDialogPopupProps) {
@@ -52,7 +54,7 @@ export function EarlyDialogPopup({
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>
         ),
-        className: `${dialogLook(placement, width)} ${className ?? ""}`,
+        className: `${dialogLook(placement, width, surface)} ${className ?? ""}`,
         hidden,
         ref: popupRef,
         role: "dialog",

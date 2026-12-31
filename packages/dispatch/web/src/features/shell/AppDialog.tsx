@@ -17,6 +17,7 @@ export interface AppDialogProps
     | "onKeyDownCapture"
     | "placement"
     | "render"
+    | "surface"
     | "width"
   > {
   readonly "data-testid"?: string;
