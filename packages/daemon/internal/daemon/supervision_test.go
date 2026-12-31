@@ -1246,8 +1246,8 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
-	if c := d.claim(failed); !claimHeldIn(c, supervise.StateFailed, nil) || c.Budgets.LaunchFailures != 2 {
-		t.Fatalf("the claim is %s after %d launch failures, want failed after the configured 2", c.State, c.Budgets.LaunchFailures)
+	if c := d.claim(failed); !claimHeldIn(c, supervise.StateLaunching, nil) || c.Budgets.LaunchFailures != 2 {
+		t.Fatalf("the claim is %s after %d launch failures, want its next launch held after the configured 2", c.State, c.Budgets.LaunchFailures)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("spawns = %d, want the configured 2", len(spawns))
