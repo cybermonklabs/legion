@@ -504,7 +504,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - `docs.LoadBeforeLock` names what an edit loads before its transaction, and `store.Pool.BeginInTurnLoading` runs that load as a step of the edit's turn, with no connection held by the turn and no lock.
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
-  While an edit loads, neither it nor a write that waits for its document holds up any other write of the issue, so a message can pass them; after the load the edit goes on in its old place.
+  While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
+  A write that waits for one document and needs another keeps its place at both, so a later edit of either waits behind it.
   Each other write that changes the document waits for the load too, such as an upload, a removal, a comment that quotes the document or a reply in its thread.
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer; a resident room needs no preload.
@@ -1424,6 +1425,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
   The write has given its issue back by then, and keeps only its claim on the document (`store.ClaimDocument`, `store.LeaveOwners`), so the next write of the issue does not wait for a check.
   The claim is in the process's memory alone, and each write that changes a document takes it in its opening: the next one of the same document waits for the check without a connection, and cannot change what the check finds.
+  A write of several documents claims them in one call, so that it has its place at each from its first try on.
 
 - `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 

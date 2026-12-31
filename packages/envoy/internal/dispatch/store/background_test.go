@@ -473,7 +473,7 @@ func TestAStepOfOneIssueAndItsDocumentKeepsItsPlacePastARound(t *testing.T) {
 	limits := quickTurns
 	limits.GiveWay, limits.Round = -1, 300*time.Millisecond
 	process := newTurnProcess(t, database, "step-document", limits)
-	opening := claimDocument(issues[0], "one-document")
+	opening := claimDocuments(issues[0], "one-document")
 	checking := process.granted(process.start(turnRequestContext(t), "the write that checks", opening), "the write that checks")
 	release := HoldTurn(checking)
 	requireTurnCommit(t, checking)
