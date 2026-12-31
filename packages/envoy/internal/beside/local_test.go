@@ -198,6 +198,10 @@ func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	p.server.EndSession(t, hubSession)
 	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, role).Holder == "" })
 	p.wire.Restore()
+	testwait.Eventually(t, "the session to be registered again", func() bool { return p.registered(t).SessionID == hubSession })
+	// The next look comes with the connection, and not only after half a minute.
+	cut()
+	p.wire.Restore()
 	testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
 	require.Equal(t, http.StatusOK, p.tellRole(t, role))
 	p.awaitWaiting(t, 1)
@@ -224,9 +228,10 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 		listed  [][]string
 		want    []string
 	}{
-		{"one that the listener lost", nil, [][]string{{"lead"}, {}}, []string{"lead"}},
-		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}}, []string{"second"}},
-		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}}, nil},
+		{"one that the listener lost", nil, [][]string{{"lead"}, {}, {}}, []string{"lead"}},
+		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}}, nil},
+		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, []string{"second"}},
+		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -251,7 +256,7 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 			})
 			require.NoError(t, l.change(func(a *asked) { a.Leaving = row.leaving }))
 			for _, now = range row.listed {
-				require.NoError(t, l.register(t.Context()))
+				_ = l.register(t.Context())
 			}
 			require.Equal(t, row.want, claimed)
 			require.Empty(t, *told)

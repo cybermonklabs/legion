@@ -154,7 +154,9 @@ type link struct {
 	changing sync.Mutex
 	// given is the role from Legion. It is not on the disk: with the agent's programs, whoever claimed it
 	// starts again too, and must find it free.
-	given   claimed
+	given claimed
+	// missing is set when nobody had that role at the last look.
+	missing bool
 	mu      sync.Mutex
 	asked   asked
 	trouble error

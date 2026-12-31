@@ -235,7 +235,7 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 	given := own.given(listed.Roles)
 	role := l.given.role
 	if len(given) > 0 {
-		role = given[0]
+		role, l.missing = given[0], false
 	}
 	if role != "" && (len(given) == 0 || role != l.given.role) {
 		holder, err := l.holder(ctx, role)
@@ -244,6 +244,11 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 			return err
 		case holder.Holder == l.session:
 			l.given = claimed{role, holder.ClientInstanceID}
+		case len(given) == 0 && holder.Holder == "" && !l.missing:
+			// When the agent ends, its plugin gives the role back a moment before this program ends too. A claim
+			// in that moment would keep the plugin's next start waiting for the role.
+			l.missing = true
+			return errors.New("nobody has the role " + role + ", which Legion gave to this session")
 		case len(given) == 0:
 			// Under this program's own name, which each registration renews, the plugin's next start would not get
 			// it. Once no plugin claims the role at the start, this program makes that claim too, and under its own.
