@@ -2258,7 +2258,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 		t.Parallel()
 		var rig *testserver.KeyedRig
 		rig = testserver.NewWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
-			fenced := store.WithFenceStep(r.Context(), legion.TransactionStep(fenceTestProject, 0, nil, nil))
+			fenced := store.WithFenceStep(r.Context(), legion.TransactionStep(fenceTestProject, 0, nil, legion.StepHooks{}))
 			if err := write(fenced, nil); err != nil {
 				t.Errorf("the write's first transaction: %v", err)
 			}
