@@ -1185,7 +1185,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
-	{name: delivery.PullReplayLease, unitTest: "TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt"},
+	{name: "delivery-pull-replay", otherTest: pullTakeoverTest, fenced: true},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
@@ -1261,7 +1261,8 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 	const durable = bus.DispatchPullRequestDurable
 	const holdName = "delivery-intake-" + durable
 
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey,
+		Env: map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s"}}
 	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
 	c.waitHealthy(t)
 	reading := testwait.ReadingContext(t)
@@ -1269,11 +1270,24 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 		binding := readDurableBinding(reading, pair, js, durable)
 		return binding, binding.bound() && len(deliveryOutcomeFor(c, durable).bound) > 0
 	})
+	testwait.Until(t, "C to run the separate pull replay duty", func() (bool, bool) {
+		ran := rig.sqlBool(`select exists (select from duty_passes where lease = 'delivery-pull-replay')`)
+		return ran, ran
+	})
 
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
 	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, next_attempt_at)
+		values ('pull-replay-takeover', 'notifications.github.acme.deploy.pr.76543',
+			json_build_object('kind', 'pr', 'action', 'opened', 'number', '76543', 'repo', 'acme/deploy',
+				'head_repo', 'acme/deploy', 'head_sha', repeat('a', 40), 'head_ref', 'work',
+				'base_ref', 'main', 'pull_request_id', '76543', 'pull_repository_id', '7100')::text,
+			'pr', 'opened', now() + interval '1 hour')`); err != nil {
+		t.Fatalf("keep a pull request envelope while C is frozen: %v", err)
+	}
 	testwait.Until(t, "C's durable to count the pending pull event", func() (*natsgo.ConsumerInfo, bool) {
 		info := rig.consumer(durable)
 		return info, info.NumPending+uint64(info.NumAckPending) > 0
@@ -1299,6 +1313,12 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 	if !rig.sqlBool(pullTakeoverDone) {
 		t.Fatal("D acknowledged C's pending pull event without storing the pull request")
 	}
+	testwait.Until(t, "D to replay the saved pull head while leaving the reader's envelope", func() (bool, bool) {
+		stored := rig.sqlBool(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 76543 and pull_request_id = 76543)
+			and exists (select from delivery_owed_envelopes where delivery_guid = 'pull-replay-takeover' and attempts = 0 and next_attempt_at > now())
+			and not exists (select from duty_passes where lease = 'delivery-reconcile')`)
+		return stored, stored
+	})
 }
 
 const resumingSettleDelay = 500 * time.Millisecond

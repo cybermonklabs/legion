@@ -175,6 +175,49 @@ func TestBothPullIntakesCanReceiveTheSameDelivery(t *testing.T) {
 	}
 }
 
+func TestAReaderlessReplayLeavesRefreshedMergeAttributionAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = firstEventNumber
+	seedEventPullRequest("merged")(t, pool, number)
+	at := formerHeadsAt(10)
+	payload := withTestIDs(envelopePayload(t, pullRequestWebhook("",
+		"edited", number, eventHead(number), "main", "c"+eventHead(number)[1:],
+		at.Format(time.RFC3339), at.Format(time.RFC3339))), deliveryRepo, number)
+	reader := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
+	eventOnly := newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: pool, Attributor: NewAttributor()})
+	delivery := withDeliveryID(ctx, "edited-merged-pull")
+	if _, failures := reader.eventApply().pullRequest(delivery, nil, payload); len(failures) != 0 {
+		t.Fatalf("the reader applied the edit: %v", failures)
+	}
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: deliveryRepo, Number: number, Title: "the work", URL: "https://github.com/" + deliveryRepo + "/pull/" + strconv.Itoa(number),
+		Author: "octocat", CreatedAt: &at, MergedAt: &at, Attribution: ownHead(deliveryRepo, AttributionInputs{}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (bool, time.Time) {
+		t.Helper()
+		var stale bool
+		var updated time.Time
+		if err := pool.QueryRow(ctx, `select attribution_inputs_stale, updated_at from delivery_pull_requests where repo = $1 and number = $2`,
+			deliveryRepo, number).Scan(&stale, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return stale, updated
+	}
+	stale, refreshedAt := read()
+	if stale {
+		t.Fatal("the reader's refreshed attribution inputs are stale before replay")
+	}
+	if _, failures := eventOnly.eventApply().pullRequest(delivery, nil, payload); len(failures) != 0 {
+		t.Fatalf("the readerless intake replayed the edit: %v", failures)
+	}
+	if stale, updated := read(); stale || !updated.Equal(refreshedAt) {
+		t.Errorf("the readerless replay changed refreshed attribution: stale=%t, updated=%s, want fresh at %s", stale, updated, refreshedAt)
+	}
+}
+
 func TestPullEventStoresIDsWhenTheMergeCommitIsMissing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -48,6 +48,7 @@ type Reconcile struct {
 	github            *githubapp.Client
 	withoutApp        *githubapp.Client
 	replayPulls       bool
+	pullReplayAfter   owedPullPosition
 	events            *events.Broker
 	attributor        *Attributor
 	branches          *Branches
@@ -362,7 +363,7 @@ func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 		if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
 			r.logger().Error("dispatch delivery: expire owed pull request events", "error", err)
 		}
-		if _, err := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, false, nil); err != nil {
+		if err := r.replayOwedPullHeads(ctx, now); err != nil {
 			r.logger().Error("dispatch delivery: replay owed pull request heads", "error", err)
 		}
 		return

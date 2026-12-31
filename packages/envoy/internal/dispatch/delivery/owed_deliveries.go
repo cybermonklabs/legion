@@ -85,19 +85,61 @@ type owedAttempt struct {
 	err      error
 }
 
+type owedPullPosition struct {
+	since time.Time
+	guid  string
+}
+
+type owedPullHead struct {
+	GUID       string
+	Payload    []byte
+	ReceivedAt time.Time
+	OwedSince  time.Time
+}
+
+func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
+	defer cancel()
+	rows, err := r.pool.Query(ctx, `
+		select o.delivery_guid, o.payload, o.received_at, o.owed_since from delivery_owed_envelopes o
+		where o.kind = 'pr' and o.owed_since >= $1 and (o.owed_since, o.delivery_guid) > ($2, $3)
+		  and not exists (select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($4, $5))
+		order by o.owed_since, o.delivery_guid limit $6`,
+		now.Add(-BackfillWindow), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
+	if err != nil {
+		return err
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedPullHead])
+	if err != nil {
+		return err
+	}
+	for _, pull := range owed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delivery := owedDelivery{GUID: pull.GUID, Kind: "pr", Payload: pull.Payload, ReceivedAt: pull.ReceivedAt}
+		readCtx := withReceivedAt(withDeliveryID(ctx, pull.GUID), pull.ReceivedAt)
+		if _, _, err := r.replayOwedDelivery(readCtx, nil, delivery); err != nil {
+			r.logger().Warn("dispatch delivery: the saved pull request head is still owed", "delivery_guid", pull.GUID, "error", githubapp.ShownErr(err))
+		}
+		r.pullReplayAfter = owedPullPosition{since: pull.OwedSince, guid: pull.GUID}
+	}
+	if len(owed) < owedDeliveryBatch {
+		r.pullReplayAfter = owedPullPosition{}
+	}
+	return nil
+}
+
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {
 	waitingGUIDs := make([]string, 0, len(waiting))
 	for _, attempt := range waiting {
 		waitingGUIDs = append(waitingGUIDs, attempt.delivery.GUID)
 	}
-	headOnly := r.pullReplayOnly()
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes o
-		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4) and (not $6 or not exists (
-			select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($7, $8)
-		))) or delivery_guid = any($5)
+		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
+		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs, headOnly, effectPullRequestEvent, effectPullRequestHead)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -116,9 +158,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		cancel()
 		_, limited := githubapp.AsRateLimit(err)
 		switch {
-		case headOnly && err == nil:
-			// The head is applied. Leave the reader's remaining work and retry time alone.
-			continue
 		case settingsFollow && (merge || err != nil && !final):
 			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
 		case err == nil || final:

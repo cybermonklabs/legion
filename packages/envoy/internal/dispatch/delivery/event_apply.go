@@ -58,7 +58,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 	if err != nil {
 		return false, []error{fmt.Errorf("%w: the number of a pull request of %s: %w", errMalformedPayload, repo, err)}
 	}
-	if payload["action"] == "edited" && payload["merged"] == "true" {
+	if a.github != nil && payload["action"] == "edited" && payload["merged"] == "true" {
 		if err := ForgetAttributionInputs(ctx, a.pool, repo, number); err != nil {
 			return false, []error{err}
 		}
