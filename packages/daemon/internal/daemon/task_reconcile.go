@@ -2863,7 +2863,8 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 
 // Each reconcile of a settled issue asks for its close again, so the architect is told of a
 // cause once: the issue stays open until someone removes what Dispatch names. The outbox picks the
-// reader as for close_root's refusal, so a tree with no architect left tells the controller.
+// reader as for close_root's refusal: in a tree with no architect left, the notice goes to the
+// issue's own architect and never to the controller.
 func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue string, refusal *dispatch.Error) error {
 	cause := storetext.FarSideError(refusal.Error())
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
