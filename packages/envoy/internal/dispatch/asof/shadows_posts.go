@@ -173,6 +173,35 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 	) n on true`
 }
 
+// AnchorsAtCut selects, of each comment and ask whose id the SQL expression ids holds (text[]), the
+// id, the anchor it had at the cut and whether that anchor was orphaned then. A comment or an ask
+// made after the cut has the anchor it was made with, and one of whose anchor no event says
+// anything is left out. An event of the cut's own time is at the cut: a write's events carry the
+// time of its transaction, as the version that it stores does.
+func AnchorsAtCut(ids, cut string) string {
+	read := func(events func(id string) string) string {
+		own := events("u.id")
+		return `select u.id, coalesce(s.anchor, n.anchor),
+			coalesce(n.orphaned_before, (coalesce(s.anchor, n.anchor)->>'orphaned')::boolean, false)
+		from unnest(` + ids + `) as u(id)
+		left join lateral (
+			select r.payload->'anchor' as anchor from (` + own + `) r
+			where r.created_at <= ` + cut + `
+			order by r.id desc limit 1
+		) s on true
+		left join lateral (
+			select r.payload->'anchor' as anchor, (r.payload->>'orphaned_before')::boolean as orphaned_before
+			from (` + own + `) r
+			where r.created_at > ` + cut + `
+			order by r.id limit 1
+		) n on true
+		where coalesce(s.anchor, n.anchor) is not null`
+	}
+	return read(commentStateEvents) + `
+	union all
+	` + read(askEvents)
+}
+
 func clearRecordedAtTheCut(item string, events func(id string) string) string {
 	return `left join lateral (
 		select nullif(r.payload->>'cleared_block_id', '') as cleared from (` + events(item+".id") + `) r

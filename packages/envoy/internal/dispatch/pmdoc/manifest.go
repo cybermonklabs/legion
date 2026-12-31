@@ -955,6 +955,12 @@ func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, false)
 }
 
+// RefuseUncreatable is what a write that puts written into held's document is refused for
+// (refuseUncreatableFragment).
+func RefuseUncreatable(written, held *Node) error {
+	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
+}
+
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
 // is true, and refuseUncreatableFragment otherwise.
 func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
