@@ -508,6 +508,6 @@ func holdsWholeAddress(text, address string) bool {
 }
 
 func addressGoesOn(rest string) bool {
-	next, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, ".:?"))
+	next, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, ".,;:?"))
 	return unicode.IsLetter(next) || unicode.IsDigit(next) || strings.ContainsRune("/-_#&=%~+@", next)
 }
