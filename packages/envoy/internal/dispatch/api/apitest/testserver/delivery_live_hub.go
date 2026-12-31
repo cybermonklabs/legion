@@ -180,7 +180,7 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	rig.Stop = func() {
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's intake and worker) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
+		testwait.Returns(t, "the relay's goroutines to return once its lifetime ended", rig.Relay.Wait)
 		testwait.Returns(t, "the mover's own move of the delivery changes to return once its lifetime ended", (*api.ServerDeliveryChangesForTest(hubServed)).Close)
 	}
 	testcleanup.Add(t, rig.Stop)
