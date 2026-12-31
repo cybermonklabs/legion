@@ -150,7 +150,7 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 	if err != nil {
 		return 0, err
 	}
-	var notices []taskNoticeMessage
+	var notices []core.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
 		latest := a.LatestLaunch()
@@ -158,12 +158,12 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 			latest == nil || latest.Placement == nil {
 			continue
 		}
-		notices = append(notices, taskNoticeMessage{
-			session: architect, body: testerWaitNoticeBody(workflow, a, latest.Placement),
-			dedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
+		notices = append(notices, core.TaskNoticeMessage{
+			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
+			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
-	events, err := appendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
+	events, err := core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
 	if err != nil {
 		return 0, err
 	}

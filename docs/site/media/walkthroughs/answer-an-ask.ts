@@ -74,7 +74,6 @@ const blockedOnYou = (page: Page, count = "\\d+") =>
   page.getByRole("button", { name: new RegExp(`^Blocked on you: ${count} items?\\b`) });
 const specLink = (page: Page) =>
   alertRow(page).getByRole("link", { name: `${ISSUE_KEY} ${ISSUE_TITLE}` });
-const readingView = (page: Page) => page.getByTestId("inbox-reading-view");
 const answeredBlock = (page: Page) => page.locator('[data-dispatch-ask-block="retry-limit"]');
 
 async function blockedOnYouCount(page: Page): Promise<number> {
@@ -118,17 +117,21 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, question);
         await linger(page, 1.7);
         await question.click();
-        const card = readingView(page).locator('[data-dispatch-ask-block="retry-limit"]');
-        await expect(card).toBeVisible();
-        const scroller = readingView(page).getByTestId("inbox-pane-scroller");
-        await pointTo(page, scroller);
-        const [view, box] = await Promise.all([scroller.boundingBox(), card.boundingBox()]);
-        if (view === null || box === null) throw new Error("the question's card is not rendered");
-        if (box.y > view.y + 8) await scrollBy(page, box.y - view.y - 8);
-        await pointTo(page, card.getByRole("button", { exact: true, name: "Planner" }));
+        const card = page
+          .getByTestId("inbox-pane")
+          .locator("article[data-ask-card]")
+          .filter({ hasText: "How many times should a failed delivery be retried?" });
+        await expect(card.getByRole("radio", { name: /^Until it succeeds/ })).toBeInViewport({
+          ratio: 1,
+        });
+        const foot = card.locator("[data-held-foot]");
+        await pointTo(
+          page,
+          card.locator("[data-ask-byline]").getByText("Planner", { exact: true })
+        );
         cue("asker");
         await linger(page, 1.45);
-        const askBack = card.getByRole("button", { exact: true, name: "Ask back" });
+        const askBack = foot.getByRole("button", { exact: true, name: "Ask back" });
         await pointTo(page, askBack);
         cue("ask-back");
         await linger(page, 2.3);
@@ -136,19 +139,15 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, three);
         cue("pick");
         await three.check();
-        const answer = card.getByRole("button", { exact: true, name: "Answer" });
+        const answer = foot.getByRole("button", { exact: true, name: "Answer" });
         await expect(answer).toBeVisible();
-        const note = card.getByLabel("Your answer");
+        const note = foot.getByRole("textbox", { exact: true, name: "Your answer" });
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });
         await pointTo(page, answer);
         cue("answer");
         await answer.click();
-        await expect(answeredBlock(page)).toContainText("Answered by alice");
-        const back = page.getByRole("button", { name: "Back to the Inbox list" });
-        await pointTo(page, back);
-        await back.click();
         await expect(retryRow(page)).toHaveCount(0);
         await expect(blockedOnYou(page, String(countBefore - 1))).toBeVisible();
         await ring(page, blockedOnYou(page));

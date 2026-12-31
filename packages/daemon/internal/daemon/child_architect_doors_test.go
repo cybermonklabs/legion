@@ -138,7 +138,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
 		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
 	})
 	if err != nil {

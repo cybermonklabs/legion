@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -485,7 +486,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
-	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, err
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -965,10 +966,10 @@ var insertHeadForAttribution = `
 	on conflict (lower(repo), number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (store.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
-// while the pull request's head moves takes it before it reads the row, and a head write waits for
-// it, so either that writer's read and write come before the move or the move comes before its
-// read.
+// (advisorystore.PullRequestLinkRead), held to tx's end: a writer outside this package that must
+// not write while the pull request's head moves takes it before it reads the row, and a head write
+// waits for it, so either that writer's read and write come before the move or the move comes
+// before its read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
@@ -977,16 +978,17 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, store.PullRequestHeadLock, repo, number)
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
 }
 
-var pullRequestHeadWriteLocks = `
-	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
-		from (values ($1::text)) named(repo)
-	)
-	select pg_advisory_xact_lock(` + store.PullRequestHeadLockKey + `)
-	from repository_locked cross join (values ($2::bigint)) pr(number)`
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	locks.Queue(batch, advisorystore.LockRepositoryHeadWrites([]string{repo}))
+	locks.Queue(batch, advisorystore.LockPullRequestLinkRead(repo, number))
+	return locks.Send(ctx, tx, batch).Close()
+}
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
@@ -1886,8 +1888,9 @@ const PullRequestHeadBatch = 200
 // stores no read inputs (read_inputs_digest), as every row written before them does: its refresh
 // stores the inputs and, where the commits can decide its issue, the commit keys, so an event the
 // row's read stands for keeps it without a read (keptHeadRead) and the keys are filled off the
-// event path. A refusal stores an empty digest to end that offer. An open row with complete
-// attribution and missing provider IDs is retried after a delay, behind the existing offers.
+// event path. A read that got no answer stores an empty digest to end that offer. An open row with
+// complete attribution and missing provider IDs is then retried after a delay, behind the existing
+// offers; one that refused GitHub's answer is not (refusedAnswerDigest).
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
@@ -1984,8 +1987,15 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 	return heads, nil
 }
 
-var stampPullRequestHeadChecked = `
-	update pull_request_heads set checked_at = $3, read_inputs_digest = '',
+var stampPullRequestHeadChecked = stampPullRequestHeadCheckedAs("")
+
+// refusedAnswerDigest marks a row that refused GitHub's answer, apart from one GitHub did not answer
+// for, whose digest is empty: only the second is read again for its provider IDs.
+const refusedAnswerDigest = "refused-answer"
+
+func stampPullRequestHeadCheckedAs(digest string) string {
+	return `
+	update pull_request_heads set checked_at = $3, read_inputs_digest = '` + digest + `',
 		attribution_rule = coalesce($4::integer, case when checked_at is null then ` + strconv.Itoa(attributionRuleUnidentified) + ` else attribution_rule end),
 		base_sha = case when base_sha_unordered then null else base_sha end,
 		base_sha_unordered = false,
@@ -1993,6 +2003,7 @@ var stampPullRequestHeadChecked = `
 		base_sha_ref = case when base_sha_head is null then base_ref else base_sha_ref end,
 		base_sha_event_at = case when base_sha_head is null then event_at else base_sha_event_at end
 	where repo = $1 and number = $2 and unread_marks <= $5`
+}
 
 // MarkPullRequestHeadChecked stamps checked_at on a row the reconcile read but could not
 // complete — the repository unreadable, the pull request gone — so one unreadable pull request
@@ -2017,7 +2028,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 const lateCopyLimit = time.Hour
 
 func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullRequestHead, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
 		and coalesce(event_at < $3::timestamptz - $6::interval, true)`,
 		answer.Repo, answer.Number, now, AttributionRuleVersion, answer.unreadMarks, lateCopyLimit); err != nil {
 		return fmt.Errorf("settle the head of %s#%d, which refuses GitHub's answer: %w", answer.Repo, answer.Number, err)
@@ -2072,10 +2083,11 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // and no part of that write. It does take the Legion fence's step (store.WithFenceStep), so a
 // raise of the fence between a daemon's write and this one can lose the mark too.
 //
-// It takes the lock of each head write first (store.PullRequestHeadLock), each pull request in a
-// transaction of its own so that it never holds two. A head write judges the links and stamps the
-// row in one transaction, which hides a row it inserts and shows an unread one as unread: a mark
-// that did not wait for it would pass over either, and the row would stand read without the link.
+// It takes the lock of each head write first (advisorystore.PullRequestLinkRead), each pull
+// request in a transaction of its own so that it never holds two. A head write judges the links and
+// stamps the row in one transaction, which hides a row it inserts and shows an unread one as
+// unread: a mark that did not wait for it would pass over either, and the row would stand read
+// without the link.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	var failed error
