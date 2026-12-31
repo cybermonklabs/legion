@@ -492,6 +492,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/document-picture.e2e.ts",
+            "e2e/document-return.e2e.ts",
             "e2e/document-way-back.e2e.ts",
         ],
     },
@@ -704,9 +705,11 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 8,
+        "seconds": 70,
         "specs": [
             "e2e/push-replay.e2e.ts",
+            "e2e/typing-hold.e2e.ts",
+            "e2e/writing-box-height.e2e.ts",
         ],
     },
     {

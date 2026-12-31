@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -72,8 +74,10 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.Deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
+				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
 	case "session":
@@ -82,8 +86,10 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		}
 		successors, err := s.Deps.Envoy.Successors(ctx, *attemptSession)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery: %s", *attemptSession, err.Error())
+				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
 		}
 		if err == nil && successors.ReadPending {
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
