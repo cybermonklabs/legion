@@ -1025,13 +1025,13 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		return false, "", nil
 	}
 	if refusal == nil {
-		reason, detail := mergeCallNotSent, ""
+		log, reason, detail := l.b.log().Info, mergeCallNotSent, ""
 		if notSent != nil {
 			detail = notSent.Reason
 		} else {
-			reason, detail = mergeCallNotApplied, notApplied.Reason
+			log, reason, detail = l.b.log().Warn, mergeCallNotApplied, notApplied.Reason
 		}
-		l.b.log().Info("dispatch: merge bot: "+reason+"; the unit is called again after its wait",
+		log("dispatch: merge bot: "+reason+"; the unit is called again after its wait",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", detail)
 		return false, "", l.revokeAfter(ctx, id, reason, nil)
 	}
