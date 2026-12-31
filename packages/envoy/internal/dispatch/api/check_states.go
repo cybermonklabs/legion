@@ -1096,9 +1096,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
 		}
 		tx, began = next, time.Now()
-		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-			return err
-		}
 		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 			return err
 		}

@@ -403,6 +403,27 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				}
 			}
 		}
+		countAssignments := ""
+		args := []any{e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack)}
+		if changedFiles != nil || additions != nil || deletions != nil {
+			countAssignments = `
+				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
+				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
+				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				file_counts_read_at = stamp.written_at,`
+			args = append(args, changedFiles, additions, deletions)
+		} else if head != "" {
+			// If this event advances the head, discard the old head's counts in the same transaction.
+			if _, err := tx.Exec(ctx, `
+				update pull_request_window_facts
+				set changed_files = null, additions = null, deletions = null, file_counts_read_at = null
+				where repo = $1 and number = $2 and head_sha <> $3
+					and ($4::timestamptz is null or event_at is null or $4 >= event_at)`,
+				e.repo, number, head, eventAt); err != nil {
+				return false, err
+			}
+		}
 		tag, err := tx.Exec(ctx, `
 			with stamp as materialized (select clock_timestamp() as written_at)
 			update pull_request_window_facts f
@@ -413,18 +434,13 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				stack_base = case when $6 then $7 else f.stack_base end,
 				stack_number = case when $6 then $8 else f.stack_number end,
 				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
-				event_at = greatest(f.event_at, $10),
-				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
-				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
-				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				event_at = greatest(f.event_at, $10), `+countAssignments+`
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
 				`+unreadSetDropping("f.", "'{}'", "$11", "(case when $3 <> '' and $3 <> f.head_sha then $13::text[] else '{}'::text[] end)", "null")+`
 			from stamp
-			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
-			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
-			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack), changedFiles, additions, deletions)
+			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`, args...)
 		if err != nil {
 			return false, err
 		}
