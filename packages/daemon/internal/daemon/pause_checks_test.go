@@ -112,7 +112,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	work.give(X, claim.RoleImplementer)
 	xWorkflow := "/api/v2/issues/" + X + "/workflow"
 	r.board.startCountingReads()
-	work.notifyTaskChanged(X)
 	r.eventually("the daemon to read X's workflow on Dispatch's notification while the pause holds X", func() bool {
 		return r.board.pathReads(xWorkflow) > 0
 	})
