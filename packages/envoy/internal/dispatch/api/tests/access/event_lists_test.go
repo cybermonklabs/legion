@@ -66,6 +66,16 @@ func plantMessage(t *testing.T, f *testserver.SightFixture, author, target strin
 	return message
 }
 
+func plantDirectComment(t *testing.T, f *testserver.SightFixture, parties ...string) string {
+	t.Helper()
+	id := uuid.NewString()
+	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a comment", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		values ('comment', $1, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, $2::text[])
+	`, id, parties)
+	return id
+}
+
 type eventReader struct {
 	name    string
 	marks   string
@@ -187,7 +197,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		{name: "a conversation with a hidden agent", kind: "message.created", payload: map[string]any{"id": plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)}},
 		{name: "an event that reached no holder of a role", issue: f.Seen.Issue, kind: model.RoleUndeliveredEventType, payload: map[string]any{contracts.UndeliveredProjectsField: []string{f.Hidden.Key}}},
 		{name: "a conversation with a hidden agent that is kept as a comment", kind: "comment.created",
-			payload: map[string]any{"id": uuid.NewString(), "direct_session_id": f.HiddenSession}},
+			payload: map[string]any{"id": plantDirectComment(t, f, "person:alice", "session:"+f.HiddenSession)}},
 		{name: "another person's mark on a hidden agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": f.HiddenSession, "login": "alice"}},
 		{name: "the outsider's own mark on a hidden agent", kind: "user_agent_state.updated", maker: apitest.SightOutsider,
 			payload: map[string]any{"session_id": f.HiddenSession, "login": apitest.SightOutsider}},
@@ -201,7 +211,6 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		{name: "a result of the visible issue", issue: f.Seen.Issue, kind: "result.recorded", payload: map[string]any{second: f.Seen.Issue}},
 		{name: "a priority of the deployment", kind: "priority.updated"},
 		{name: "a person's mark on a visible agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": seen, "login": "alice"}},
-		{name: "a conversation with a visible agent that is kept as a comment", kind: "comment.created", payload: map[string]any{"id": uuid.NewString(), "direct_session_id": seen}},
 	}
 	planted := slices.Concat(hidden, visible)
 	for index := range planted {
@@ -549,9 +558,10 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	require(outsider, true)
 }
 
-// TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct messages between persons and agents of a hidden and a visible
-// project, and for each the event of its creation and that of a delivery. Every reader gets from the log the events of the messages
-// that the message's own route gives them, and no other. Controls: an outsider and an agent on the visible project may read some of the
+// TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct posts between persons and agents of a hidden and a visible
+// project, each kept as a message and as a comment, and for each the event of its creation and that of a delivery. Every reader gets
+// from the log the events of the posts whose message its own route gives them, and no other. Nobody gets the event of a post that has
+// no node, or whose node names nobody. Controls: an outsider and an agent on the visible project may read some of the
 // messages and not all, and a member on the hidden project's list and an agent of theirs on it may read all of them.
 func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
@@ -574,9 +584,16 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	for index := range conversations {
 		talk := &conversations[index]
 		talk.id = plantMessage(t, f, talk.author, talk.target)
+		comment, session := plantDirectComment(t, f, talk.author, talk.target), strings.TrimPrefix(talk.target, "session:")
 		planted = append(planted,
 			plantedEvent{kind: "message.created", payload: map[string]any{"id": talk.id, "target": talk.target, "body": "A note"}},
-			plantedEvent{kind: "message.delivery", payload: map[string]any{"message_id": talk.id, "target": talk.target}})
+			plantedEvent{kind: "message.delivery", payload: map[string]any{"message_id": talk.id, "target": talk.target}},
+			plantedEvent{kind: "comment.created", payload: map[string]any{"id": comment, "direct_session_id": session, "body": "A note"}},
+			plantedEvent{kind: "comment.delivery", payload: map[string]any{"comment_id": comment, "target": talk.target}})
+	}
+	nobodys := len(planted)
+	for _, comment := range []string{uuid.NewString(), plantDirectComment(t, f)} {
+		planted = append(planted, plantedEvent{kind: "comment.created", payload: map[string]any{"id": comment, "direct_session_id": seen, "body": "A note"}})
 	}
 	plantEvents(t, f, planted)
 	for index, reader := range []eventReader{
@@ -593,10 +610,15 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 			} else if response.Code != http.StatusNotFound {
 				t.Errorf("%s as %s answers %d: %s", path, reader.name, response.Code, response.Body)
 			}
-			for _, event := range planted[2*at : 2*at+2] {
+			for _, event := range planted[4*at : 4*at+4] {
 				if _, held := rows[event.id]; held != reads {
 					t.Errorf("the log gives %s the %s of the message of %s to %s: %t, and the message's route gives it: %t", reader.name, event.kind, talk.author, talk.target, held, reads)
 				}
+			}
+		}
+		for _, event := range planted[nobodys:] {
+			if _, held := rows[event.id]; held {
+				t.Errorf("the log gives %s a post that names nobody: %s", reader.name, rows[event.id])
 			}
 		}
 		if all := index >= 2; readable == 0 || (readable == len(conversations)) != all {

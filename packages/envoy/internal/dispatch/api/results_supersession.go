@@ -114,6 +114,9 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
+	if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
 	current, err := readSupersessionPair(ctx, tx, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err

@@ -127,6 +127,8 @@ func leftOutOfTheLog(kind string) string {
 		return "the reader does not see the issue that recorded the result"
 	case kind == model.RoleUndeliveredEventType, kind == "result.superseded":
 		return "only a reader of every project may read it"
+	case kind == model.UserAgentStateUpdatedEventType:
+		return "another person marked an agent that the reader does not see"
 	}
 	return ""
 }
