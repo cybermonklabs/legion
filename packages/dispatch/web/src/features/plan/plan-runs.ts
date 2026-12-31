@@ -12,7 +12,6 @@ export function planRuns(
   const cardRuns = new Map<string, StepTaskRows>();
   const otherTasks: StepTaskRows[] = [];
   const version = artifact?.versions?.at(-1)?.number;
-  const conversations = new Set(steps?.conversation_sessions ?? []);
   const withVersions = (task: ReadTask): StepTaskRows => {
     const planVersions = new Map<string, string>();
     for (const run of task.steps ?? []) {
@@ -23,7 +22,7 @@ export function planRuns(
         planVersions.set(run.id, `${otherPlan ? "Other plan" : "Plan"} v${document.version}`);
       }
     }
-    return { ...stepTaskRows(task, conversations), planVersions };
+    return { ...stepTaskRows(task), planVersions };
   };
 
   for (const task of steps?.tasks ?? []) {

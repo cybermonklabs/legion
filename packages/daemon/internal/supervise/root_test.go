@@ -131,7 +131,7 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-func TestALaunchAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
+func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
@@ -144,13 +144,10 @@ func TestALaunchAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t 
 	if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, still) {
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
-	if got := h.state(); IsGone(got) {
-		t.Fatalf("the root architect whose resumes ran past the launch failure limit is %s, want it not ended: an architect spends no launch budget", got)
-	}
-	h.wantNoFailure()
-	h.wantCalls("Resume", 3)
-
+	h.wantState(StateFailed)
 	h.advance(time.Hour)
+
+	h.must(RequestRetry{Claim: rootToken})
 
 	resumes := h.wantCalls("Resume", 4)
 	for i, resume := range resumes {

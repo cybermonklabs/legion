@@ -169,8 +169,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
-	if err != nil {
+	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	if err := input.Refusal(); err != nil {
@@ -198,7 +197,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	if _, err := (&apiissues.Server{Server: s.Server}).PrepareResultCarry(ctx, q, key, writer.Actor, check, &input); err != nil {
+	if _, err := (&apiissues.Server{Server: s.Server}).PrepareResultCarry(ctx, q, check, &input); err != nil {
 		return nil, err
 	}
 	if err := apiissues.RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {

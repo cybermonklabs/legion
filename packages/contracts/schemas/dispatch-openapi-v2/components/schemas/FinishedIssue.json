@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "attempts": {
-      "type": "integer"
-    },
     "closed_at": {
       "format": "date-time",
       "type": "string"
@@ -30,9 +27,6 @@
     "failed_steps": {
       "type": "integer"
     },
-    "failures": {
-      "type": "integer"
-    },
     "fixes": {
       "type": "integer"
     },
@@ -47,15 +41,6 @@
         {
           "type": "null"
         }
-      ]
-    },
-    "plans": {
-      "items": {
-        "$ref": "#/components/schemas/PlanRecord"
-      },
-      "type": [
-        "array",
-        "null"
       ]
     },
     "ratings": {
@@ -92,14 +77,11 @@
     "title",
     "closed_at",
     "plan",
-    "plans",
     "ratings",
     "started_at",
     "ended_at",
     "duration_seconds",
     "failed_steps",
-    "attempts",
-    "failures",
     "experiment",
     "variant",
     "set_model_steps",

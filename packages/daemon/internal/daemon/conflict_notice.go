@@ -64,7 +64,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 				if err != nil {
 					return err
 				}
-				if !supervise.IsGone(held.State) {
+				if held.State != supervise.StateFailed {
 					current = held.Generation
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())

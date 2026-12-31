@@ -1,4 +1,3 @@
-import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
@@ -27,8 +26,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { AgentName } from "../refs/AgentName";
-import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
@@ -191,26 +188,6 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-export function RunAgent({
-  agent,
-  conversationAvailable,
-  session,
-  inline = false,
-}: Pick<StepRow, "agent" | "conversationAvailable" | "session"> & { inline?: boolean }): ReactNode {
-  if (conversationAvailable && isSessionId(session) && session !== "." && session !== "..") {
-    return (
-      <ReferenceReadsHeld.Provider value={true}>
-        <AgentName inline={inline} sessionId={session} storedTitle={agent || undefined} />
-      </ReferenceReadsHeld.Provider>
-    );
-  }
-  return (
-    <span title={session || undefined}>
-      <Identifier value={agent || session} />
-    </span>
-  );
-}
-
 export function TaskSection({
   standalone = false,
   task: { needs, planned, planVersions, rows, runsInHistory, task },
@@ -311,7 +288,7 @@ function RunsTable({
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <RunAgent {...row} />
+                <Identifier value={row.agent} />
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />

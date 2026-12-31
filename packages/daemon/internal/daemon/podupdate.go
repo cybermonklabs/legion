@@ -2067,7 +2067,7 @@ func postedClaims(group []supervise.Claim, round string) []supervise.Claim {
 func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range postedClaims(group, round) {
-		if !supervise.IsGone(c.State) {
+		if c.State != supervise.StateFailed {
 			of = append(of, c)
 		}
 	}

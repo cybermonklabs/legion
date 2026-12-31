@@ -305,7 +305,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -422,7 +422,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 7)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -456,7 +456,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumers, err := intake.OpenConsumers(ctx, receiving, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 		HandoffIssue: func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
 			t.Errorf("the deleted stream notification reached the queue as %+v", hint)
@@ -713,7 +713,7 @@ func expectTaskQueueHint(t *testing.T, want ...intake.IssueHint) func(*intake.Co
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent, HandoffIssue: handoff,
 	}
 	for _, change := range tune {
@@ -763,7 +763,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool := st.Pool()
 	exec := func(sql string, args ...any) {
@@ -920,22 +920,6 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		t.Fatalf("local custody after stored stop: nested %q and sibling %q, want both attempts released (originals %q and %q)",
 			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
 	}
-	// Each stopped child's agents have ended (it had no launch), so its grant is open again while
-	// it stays stopped (R57), and nothing starts it (R36).
-	opened := func(issue, original, team string) {
-		t.Helper()
-		snapshot, slot := read(issue)
-		if slot.ClosedAt != nil || slot.Attempt != "" {
-			t.Fatalf("%s's grant is not open again after its agents ended: closed at %v, held attempt %q", issue, slot.ClosedAt, slot.Attempt)
-		}
-		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
-			return a.ID == original && a.TeamRun == team && !a.Current
-		}) {
-			t.Fatalf("%s's open grant lost its original attempt %s of team %s", issue, original, team)
-		}
-	}
-	opened(nested, oldNested, nestedTeam)
-	opened(sibling, oldSibling, siblingTeam)
 
 	receive(rootResume)
 	if err := queue.reconcile(ctx, rootStop); err != nil {
@@ -953,23 +937,23 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	}
 	receive(write(sibling, map[string]any{"status": "backlog"}, "issue.updated"))
 	source(sibling, root)
-	siblingTodo := write(sibling, map[string]any{"status": "todo"}, "issue.updated")
-	receive(siblingTodo)
+	receive(write(sibling, map[string]any{"status": "todo"}, "issue.updated"))
 	source(sibling, "")
 	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
-	_, reopened := read(sibling)
-	stop := stopTaskReleaseID(sibling, dispatch.WorkflowTaskSlot{Key: reopened.Key, TeamRun: siblingTeam, Attempt: oldSibling})
-	if reopened.ClosedAt != nil || reopened.ReleaseID != stop {
-		t.Fatalf("the separately resumed child's task is %+v, want the grant its stop closed, release %s, open again before its todo", reopened, stop)
+	reconcile(sibling)
+	_, closed := read(sibling)
+	if closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Attempt != oldSibling || closed.TeamRun != siblingTeam {
+		t.Fatalf("the separately resumed child did not retain its closed task grant: %+v", closed)
+	}
+	if _, err := client.OpenTaskRelease(ctx, sibling, closed.Key, dispatch.TaskReleaseOpen{
+		ReleaseID: closed.ReleaseID, TeamRun: closed.TeamRun, Ended: []dispatch.TaskLaunchEnd{},
+	}); err != nil {
+		t.Fatalf("authorize Open of the separately resumed child's exact grant: %v", err)
 	}
 	reconcile(sibling)
 	newSibling, newSiblingTeam = custody(sibling)
 	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
 		t.Fatalf("the sibling's own resume left %q/%q, want a new attempt under team %q", newSibling, newSiblingTeam, siblingTeam)
-	}
-	receive(siblingTodo)
-	if again, team := custody(sibling); again != newSibling || team != siblingTeam {
-		t.Fatalf("a second delivery of the sibling's todo left %q/%q, want its one new attempt %q", again, team, newSibling)
 	}
 	source(nested, ancestor)
 	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
@@ -1005,7 +989,6 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
 				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)

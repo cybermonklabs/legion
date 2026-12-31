@@ -70,7 +70,7 @@ func (r *clearRig) wantKeptThrough(spawns int) {
 	switch c := r.claim(); {
 	case c.Locator != nil:
 		r.dies()
-	case IsGone(c.State):
+	case c.State == StateFailed:
 		r.must(RequestRetry{Claim: r.token})
 	default:
 		r.must(RequestSpawn{Claim: r.token, Exempt: true})

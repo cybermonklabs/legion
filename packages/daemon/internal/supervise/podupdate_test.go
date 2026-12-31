@@ -781,7 +781,7 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 	}
 }
 
-func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
+func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
@@ -792,20 +792,20 @@ func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testin
 		h.relaunched()
 	}
 	h.observe(runtime.Gone)
-	h.wantState(StateExhausted)
+	h.wantState(StateFailed)
 	h.wantRound(testRound)
 	sent := len(h.prompts())
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
-	h.wantState(StateExhausted)
+	h.wantState(StateFailed)
 	h.wantPrompts(sent)
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil {
-		t.Errorf("exhausted claim after the round ended = %+v, want every update field cleared", c)
+		t.Errorf("failed claim after the round ended = %+v, want every update field cleared", c)
 	}
-	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateExhausted {
-		t.Errorf("stored claim = %+v, want the round cleared and the claim still exhausted", stored)
+	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateFailed {
+		t.Errorf("stored claim = %+v, want the round cleared and the claim still failed", stored)
 	}
 }
 

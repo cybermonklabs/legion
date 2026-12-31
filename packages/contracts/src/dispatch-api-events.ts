@@ -54,7 +54,6 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
-  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
   NodeChangedEventPayload,
@@ -390,10 +389,6 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
-    })
-  | (DispatchEventBase & {
-      readonly type: "issue.role_failed";
-      readonly payload: IssueRoleFailedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";

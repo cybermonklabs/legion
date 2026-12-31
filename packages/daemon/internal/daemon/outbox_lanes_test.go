@@ -181,9 +181,6 @@ func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -273,9 +270,6 @@ func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (j
 }
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
-}
-func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
@@ -586,31 +580,6 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	if _, sweeps := clock.armed(outboxLease); sweeps != 1 {
 		t.Fatalf("sweep timers armed = %d, want the one Run armed at boot and never fired", sweeps)
 	}
-}
-
-func TestTheDaemonsOutboxRunsARowItsClockStampedWhenThatClockRunsADayAhead(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	ahead := &leftClock{}
-	ahead.advance(24 * time.Hour)
-	client := &postingDispatch{}
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: ahead.Now}
-	runner := w.newOutbox(nil, nil, nil, nil, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		runner.Run(ctx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the outbox's Run to return", done)
-	})
-
-	commitRows(t, pool, wakingRecords(runner), "ahead", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due by the daemon's clock"}, ahead.Now()))
-	testwait.Eventually(t, "the row due by the daemon's clock, a day ahead of the wall clock, was posted", func() bool {
-		return client.postsTo("LEGION-208") == 1 && outboxRowsOf(t, pool, "LEGION-208") == 0
-	})
 }
 
 func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {

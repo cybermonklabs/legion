@@ -41,14 +41,12 @@ type PullRequestCloses interface {
 
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
 // database, the GitHub App client and the event broker the issue.deployed events go through
-// (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
-// or replay only the pull request heads it can store without one.
+// (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
+// architecture.Importer and Intake, unless ReadWithoutApp gives it the reader of the intake.
 type Reconcile struct {
 	pool              *store.Pool
 	github            *githubapp.Client
 	withoutApp        *githubapp.Client
-	replayPulls       bool
-	pullReplayAfter   owedPullPosition
 	events            *events.Broker
 	attributor        *Attributor
 	branches          *Branches
@@ -88,12 +86,6 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // from GitHub.
 func (r *Reconcile) ReadWithoutApp(reader *githubapp.Client) *Reconcile {
 	r.withoutApp = reader
-	return r
-}
-
-// ReplayPullRequestsWithoutReader runs the kept pull request pass for a worker with a pull request intake.
-func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
-	r.replayPulls = enabled
 	return r
 }
 
@@ -174,26 +166,19 @@ func (r *Reconcile) tickInterval() time.Duration {
 	return ReconcileInterval
 }
 
-// HasApp reports whether a GitHub App key is configured.
+// HasApp reports whether a GitHub App key is configured. Without one, a pass only does the work of
+// the kept events, and needs the reader of ReadWithoutApp for it.
 func (r *Reconcile) HasApp() bool {
 	return r != nil && r.github != nil
 }
 
 const deliveryReconcileLease = "delivery-reconcile"
 
-const PullReplayLease = "delivery-pull-replay"
-
-func (r *Reconcile) pullReplayOnly() bool {
-	return r.replayPulls && r.withoutApp == nil && !r.HasApp()
-}
-
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	idle := !r.HasApp() && r.withoutApp == nil && !r.replayPulls
+	idle := !r.HasApp() && r.withoutApp == nil
 	switch {
 	case idle:
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
-	case r.replayPulls && r.withoutApp == nil && !r.HasApp():
-		slog.Info("dispatch delivery: the reconcile replays kept pull request events without a GitHub reader")
 	case !r.HasApp():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
 	}
@@ -204,11 +189,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	name := deliveryReconcileLease
-	if r.pullReplayOnly() {
-		name = PullReplayLease
-	}
-	duty.ExclusiveFenced(ctx, nil, leases, name, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -349,25 +330,6 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
-	if r.withoutApp == nil {
-		if !r.replayPulls {
-			return
-		}
-		if _, err := duty.ExecFenced(ctx, r.pool, `
-			delete from applied_deliveries a
-			where a.effect = $1 and a.applied_at < $2 and not exists (
-				select from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
-			)`, effectPullRequestEvent, now.Add(-AppliedDeliveriesKept)); err != nil {
-			r.logger().Error("dispatch delivery: prune applied pull request events", "error", err)
-		}
-		if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
-			r.logger().Error("dispatch delivery: expire owed pull request events", "error", err)
-		}
-		if err := r.replayOwedPullHeads(ctx, now); err != nil {
-			r.logger().Error("dispatch delivery: replay owed pull request heads", "error", err)
-		}
-		return
-	}
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)

@@ -16,7 +16,6 @@ type Locator struct {
 	Runtime     string          `json:"runtime"`
 	Claim       claim.Token     `json:"claim"`
 	Incarnation string          `json:"incarnation"`
-	OutsideTask bool            `json:"outsideTask,omitempty"`
 	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
 }

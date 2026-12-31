@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -224,7 +223,6 @@ type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
-	TakeRepository         string                    `json:"take_repository,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -259,14 +257,11 @@ type WorkflowAttempt struct {
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
 	Launches          []WorkflowLaunch  `json:"launches"`
-	StartedAt         *time.Time        `json:"started_at,omitempty"`
 	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
-	TestedCommit      string            `json:"tested_commit,omitempty"`
-	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
@@ -288,7 +283,6 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
-	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
@@ -381,11 +375,10 @@ type WorkflowCIFailure struct {
 }
 
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals"`
-	Asks      []WorkflowAsk      `json:"asks"`
-	Waits     []WorkflowWait     `json:"waits"`
-	Notices   []WorkflowNotice   `json:"notices"`
+	Status  WorkflowStatus   `json:"status"`
+	Asks    []WorkflowAsk    `json:"asks"`
+	Waits   []WorkflowWait   `json:"waits"`
+	Notices []WorkflowNotice `json:"notices"`
 }
 
 type WorkflowStatus struct {
@@ -431,21 +424,6 @@ type WorkflowAskResolution struct {
 	Reason string    `json:"reason"`
 	Actor  Actor     `json:"actor"`
 	At     time.Time `json:"at"`
-}
-
-type WorkflowApproval struct {
-	ArtifactID    string                  `json:"artifact_id"`
-	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
-	Sequence      *int64                  `json:"sequence"`
-	Retired       bool                    `json:"retired"`
-	Gates         []WorkflowPublishedGate `json:"gates"`
-}
-
-type WorkflowPublishedGate struct {
-	Step        string     `json:"step"`
-	Holds       *bool      `json:"holds"`
-	PublishedAt *time.Time `json:"published_at"`
 }
 
 type WorkflowWait struct {
@@ -653,7 +631,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 		return TaskLaunchWord{}, err
 	}
 	var answer report.TaskLaunchEligibility
-	if err := json.Unmarshal(payload, &answer); err != nil {
+	if err := c.decode(payload, &answer); err != nil {
 		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
 	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil

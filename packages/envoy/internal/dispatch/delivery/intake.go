@@ -92,17 +92,6 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	return in
 }
 
-func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
-	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
-		projections: deps.Projections, outcomes: deps.Outcomes}
-	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, nil, nil)
-	}, in.deliver)
-	in.fencedHold = true
-	in.startAtFirstRetained = true
-	return in
-}
-
 func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
 	if recorded == 0 {
 		return in.recordTipCreateGap(ctx)
@@ -166,8 +155,7 @@ type PushImports interface {
 // settings (route). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
-// them. A Run whose ctx ends before that read returns at once, having bound and held nothing. As it
-// begins that wait it runs its tuning's awaitingSettings hook, when a test set one.
+// them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
 //
 // The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
@@ -199,9 +187,7 @@ type PushImports interface {
 // (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
 // client nor the pool under them.
 func (in *Intake) Run(ctx context.Context) {
-	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
-		(*hook)()
-	}
+	in.tuning.runBeforeSettingsWait()
 	select {
 	case <-in.settings.Read():
 	case <-ctx.Done():
@@ -241,10 +227,6 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			failed(partEnvelope, fmt.Errorf("%w: kind: %w", errMalformedPayload, err))
 			return false, failures
 		}
-	}
-	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
-		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
-		return false, failures
 	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
@@ -386,14 +368,6 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	}
 }
 
-func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	config := deliveryConsumerConfig(tuning)
-	config.Durable = bus.DispatchPullRequestDurable
-	config.FilterSubjects = nil
-	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
-	return config
-}
-
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
@@ -446,11 +420,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		var settings *DeliverySettings
-		if in.settings != nil {
-			settings = in.settings.Load()
-		}
-		handled, failures = in.route(ctx, settings, envelope)
+		handled, failures = in.route(ctx, in.settings.Load(), envelope)
 	}
 	if fencedOut(handling) {
 		return

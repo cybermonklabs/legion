@@ -465,10 +465,10 @@ func mostShortParagraphs(t *testing.T) int {
 	one, two := measure(1), measure(2)
 	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
 	most := min((pmdoc.MaxDocumentElements-(one.Elements-elements))/elements, (pmdoc.MaxDocumentBytes-(one.Bytes-bytes))/bytes)
-	if size := measure(most); size.TooLong() || size.TooHeavy() {
+	if size := measure(most); size.Bytes > pmdoc.MaxDocumentBytes || size.TooHeavy() {
 		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
 	}
-	if size := measure(most + 1); !size.TooLong() && !size.TooHeavy() {
+	if size := measure(most + 1); size.Bytes <= pmdoc.MaxDocumentBytes && !size.TooHeavy() {
 		t.Fatalf("%d short paragraphs measure %+v, within what one upload may send, so %d is not the most", most+1, size, most)
 	}
 	return most

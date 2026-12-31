@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"golang.org/x/sys/unix"
 )
 
 type roleCommands interface {
@@ -96,7 +98,7 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		generation: command.Generation,
 		binary:     agentSecretsOn(path),
 		roleKeyDir: shimwire.EnvValue(command.Env, agentSecretsKeyDirVariable),
-		keyDir:     roleKeyDirOf(m.cfg, m.role),
+		keyDir:     onRealRoot(cmp.Or(m.cfg.RolesDir, m.cfg.fixedRoot()), roleKeyDirOf(m.cfg, m.role)),
 		tokenFile:  podTokenFileOf(m.cfg),
 		providers:  command.Agent.ProviderEnvDir,
 		commands:   m,
@@ -337,20 +339,26 @@ func (l *AgentLogin) held(generation uint64) error {
 
 func writeAgentSecretsEnrollment(dir, id string) error {
 	written := filepath.Join(dir, agentSecretsEnrollmentFile)
-	temporary, err := os.CreateTemp(dir, agentSecretsEnrollmentFile+".*.tmp")
+	directory, err := rolefile.OpenDir(dir)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", written, err)
 	}
-	name := temporary.Name()
-	_, writeErr := temporary.WriteString(id + "\n")
-	closeErr := temporary.Close()
-	if err := errors.Join(writeErr, closeErr, os.Chmod(name, 0o600)); err != nil {
-		_ = os.Remove(name)
+	defer directory.Close()
+	dirfd := int(directory.Fd())
+	temporary, err := rolefile.CreateTemp(dirfd, dir, agentSecretsEnrollmentFile+".tmp.")
+	if err != nil {
 		return fmt.Errorf("write %s: %w", written, err)
 	}
-	if err := os.Rename(name, written); err != nil {
-		_ = os.Remove(name)
+	name := filepath.Base(temporary.Name())
+	_, writeErr := temporary.WriteString(id + "\n")
+	closeErr := temporary.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = rolefile.Unlinkat(dirfd, name, 0)
 		return fmt.Errorf("write %s: %w", written, err)
+	}
+	if err := unix.Renameat(dirfd, name, dirfd, agentSecretsEnrollmentFile); err != nil {
+		_ = rolefile.Unlinkat(dirfd, name, 0)
+		return fmt.Errorf("write %s: %w", written, &os.LinkError{Op: "rename", Old: temporary.Name(), New: written, Err: err})
 	}
 	return nil
 }

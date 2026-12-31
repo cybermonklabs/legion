@@ -279,7 +279,7 @@ func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 		}
 		return EndRelaunched
 	}
-	if IsGone(m.claim.State) {
+	if m.claim.State == StateFailed {
 		return EndFailed
 	}
 	return EndRelaunchPending
