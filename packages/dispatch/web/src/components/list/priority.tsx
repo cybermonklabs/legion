@@ -242,14 +242,15 @@ function DesignPriorityFace({
   priority: IssuePriority | null;
   urgentMark: PriorityUrgentMark;
 }): ReactNode {
+  const glyph = compact && priority !== null ? "ask-tight:hidden" : "";
   return (
     <span
       className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${priority === null ? pageMutedText : pageInkText}`}
     >
       {priority === 0 && urgentMark === "square" ? (
-        <UrgentSquare />
+        <UrgentSquare className={glyph} />
       ) : (
-        <PriorityBars priority={priority} />
+        <PriorityBars className={glyph} priority={priority} />
       )}
       {priority === null ? (
         <span className={compact ? "hidden" : undefined} {...page?.pageChrome}>
@@ -265,9 +266,9 @@ function DesignPriorityFace({
   );
 }
 
-export function UrgentSquare(): ReactNode {
+export function UrgentSquare({ className = "" }: { className?: string }): ReactNode {
   return (
-    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className={`size-4 shrink-0 ${className}`} viewBox="0 0 14 14">
       <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
       <path
         className={dsStrokePaper}
@@ -279,10 +280,16 @@ export function UrgentSquare(): ReactNode {
   );
 }
 
-export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
+export function PriorityBars({
+  className = "",
+  priority,
+}: {
+  className?: string;
+  priority: IssuePriority | null;
+}): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
-    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className={`size-4 shrink-0 ${className}`} viewBox="0 0 14 14">
       {[
         { height: 5, x: 1, y: 8 },
         { height: 8, x: 5.5, y: 5 },
