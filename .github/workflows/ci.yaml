@@ -1111,7 +1111,8 @@ jobs:
           if [[ -f "$GITHUB_WORKSPACE/$waiter" ]]; then
             waiter="$GITHUB_WORKSPACE/$waiter"
           fi
-          exec python3 -I "$waiter" wait
+          # -u: the step log shows each line as it is printed, not when the step ends.
+          exec python3 -I -u "$waiter" wait
 
   package-part:
     needs: prepare-packages

@@ -84,6 +84,10 @@ class PlanTest(InRepository):
         added = "packages/daemon/internal/store/migrations/20261231000000_x.up.sql"
         self.assertEqual((True, False), self.plan({added: "comment on table claims is 'x';\n"}))
 
+    def test_an_edited_migration_needs_the_checks_against_the_published_release(self):
+        edited = "alter table claims add column boot_relaunch_owed boolean not null default false check (boot_relaunch_owed);\n"
+        self.assertEqual((True, False), self.plan({MIGRATION: edited}))
+
     def test_a_changed_test_database_template_needs_the_template_replay(self):
         self.assertEqual((False, True), self.plan({TEMPLATE: "package testdb\n\n// changed\n"}))
 
@@ -555,6 +559,23 @@ class WaitAPITest(unittest.TestCase):
             now[0] += 80 * 60
 
         self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=sleep, clock=lambda: now[0]))
+
+    def test_a_reopened_pull_request_is_judged_by_its_newest_run(self):
+        title = f"Daemon rollback for #5 at {self.head}"
+        older = dict(run(), id=99, display_title=title)
+        newer = dict(run("failure", number=8), id=100, display_title=title)
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": [newer, older]}
+            if path.endswith("/runs/100"):
+                return newer
+            if path.endswith("/runs/99"):
+                return older
+            conclusion = "failure" if "/runs/100/" in path else "success"
+            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=call))
 
 
 def expressions():
