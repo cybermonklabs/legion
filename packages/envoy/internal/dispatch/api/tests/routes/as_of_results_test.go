@@ -452,7 +452,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
 	body := apitest.ResultBody("c", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
 	delete(body, "role")
-	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body)
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record the checker's result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}

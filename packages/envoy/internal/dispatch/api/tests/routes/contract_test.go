@@ -242,8 +242,8 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 		t.Fatalf("%s's machine logins = %+v, want none", apitest.ContractOther, logins)
 	}
 
-	revokePath := "/api/v1/machine-logins/" + credentialID + "/revoke"
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{"approver": apitest.ContractApprover}, apitest.ContractOther)
+	revokePath := "/api/v2/machine-logins/" + credentialID
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, revokePath, map[string]any{"approver": apitest.ContractApprover}, apitest.ContractOther)
 	if resp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "NOT_APPROVER" {
 		t.Fatalf("revoke as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, resp.Code, resp.Body.String())
 	}
@@ -251,11 +251,9 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 		t.Fatalf("values after the refused revoke = %d %v, want AUTO_TOKEN released", status, released)
 	}
 
-	resp = apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractApprover)
-	if resp.Code != http.StatusOK || apitest.DecodeBody[struct {
-		State string `json:"state"`
-	}](t, resp).State != "revoked" {
-		t.Fatalf("revoke as %s = %d %s, want 200 revoked", apitest.ContractApprover, resp.Code, resp.Body.String())
+	resp = apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, revokePath, map[string]any{}, apitest.ContractApprover)
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("revoke as %s = %d %s, want 204", apitest.ContractApprover, resp.Code, resp.Body.String())
 	}
 	if status, _ := rig.Values(t, session, *auto.GrantID); status != http.StatusUnauthorized {
 		t.Fatalf("values after the revoke = %d, want 401: the session ended", status)
@@ -292,10 +290,10 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 		t.Fatalf("enroll under the token login = %d %s, want 403 OPERATOR_MISMATCH from a launcher that authenticates", status, body)
 	}
 
-	revokePath := "/api/v1/machine-logins/" + credentialID + "/revoke"
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{"approver": apitest.ContractOther}, apitest.ContractApprover)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("revoke as %s = %d %s, want 200", apitest.ContractApprover, resp.Code, resp.Body.String())
+	revokePath := "/api/v2/machine-logins/" + credentialID
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, revokePath, map[string]any{"approver": apitest.ContractOther}, apitest.ContractApprover)
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("revoke as %s = %d %s, want 204", apitest.ContractApprover, resp.Code, resp.Body.String())
 	}
 	if status, body, _ := rig.EnrollWithLauncher(t, machineKey, credentialID, "box-after-"+t.Name()); status != http.StatusUnauthorized || !strings.Contains(string(body), "LAUNCHER_INVALID") {
 		t.Fatalf("enroll after the revoke = %d %s, want 401 LAUNCHER_INVALID", status, body)

@@ -383,7 +383,7 @@ func callerWrites() map[string]callerRequest {
 		})
 		add("DELETE "+prefix+"/projects/{key}/legion/daemon", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 			key := tour.ProjectOf(t, tour.Issue(t))
-			if put := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/legion/daemon", daemon, "alice"); put.Code != http.StatusOK {
+			if put := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+key+"/legion/daemon", daemon, "alice"); put.Code != http.StatusOK {
 				t.Fatalf("name %s's Legion daemon: status=%d body=%s", key, put.Code, apitest.CutBody(put.Body.String()))
 			}
 			return callerSend{target: prefix + "/projects/" + key + "/legion/daemon"}

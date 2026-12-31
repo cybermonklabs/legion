@@ -193,13 +193,16 @@ func TestEventLogAnswersAnEventThatCommitsLateOnceAndInOrder(t *testing.T) {
 func TestEventLogRefusesAnInvalidQuery(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
-	for _, query := range []string{"?after=-1", "?after=x", "?limit=0", "?limit=1001", "?limit=x"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/events/log"+query, nil, "alice")
+	for _, refused := range []struct{ query, code string }{
+		{"?after=-1", "POSITION_INVALID"}, {"?after=x", "POSITION_INVALID"},
+		{"?limit=0", "INVALID_LIMIT"}, {"?limit=1001", "INVALID_LIMIT"}, {"?limit=x", "INVALID_LIMIT"},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/events"+refused.query, nil, "alice")
 		if response.Code != http.StatusBadRequest {
-			t.Fatalf("GET /api/v1/events/log%s: status=%d body=%s; want 400", query, response.Code, response.Body.String())
+			t.Fatalf("GET /api/v2/events%s: status=%d body=%s; want 400", refused.query, response.Code, response.Body.String())
 		}
-		if code := apitest.DecodeBody[map[string]any](t, response)["code"]; code != "INVALID_QUERY" {
-			t.Fatalf("GET /api/v1/events/log%s: code=%v; want INVALID_QUERY", query, code)
+		if code := apitest.DecodeBody[map[string]any](t, response)["code"]; code != refused.code {
+			t.Fatalf("GET /api/v2/events%s: code=%v; want %s", refused.query, code, refused.code)
 		}
 	}
 }
@@ -208,11 +211,12 @@ func TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes(t *testing.T)
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	socket := apitest.DispatchRequest(t, handler, http.MethodGet, "/ws/live", nil, "")
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/events/log", nil, "")
-	if socket.Code != http.StatusUnauthorized || log.Code != socket.Code || log.Body.String() != socket.Body.String() {
+	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/events", nil, "")
+	if socket.Code != http.StatusUnauthorized || log.Code != socket.Code ||
+		apitest.DecodeBody[apitest.RefusalAnswer](t, log) != apitest.DecodeBody[apitest.RefusalAnswer](t, socket) {
 		t.Fatalf("anonymous event log: %d %s; the live socket answers %d %s", log.Code, log.Body.String(), socket.Code, socket.Body.String())
 	}
-	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/events/log", nil); response.Code != http.StatusOK {
+	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/events", nil); response.Code != http.StatusOK {
 		t.Fatalf("bearer event log: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
@@ -248,7 +252,7 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 		if reader.request == nil {
 			continue
 		}
-		request := testserver.WithAdmittedCaller(t, rig.Served, reader.request("/api/v1/events/log"))
+		request := testserver.WithAdmittedCaller(t, rig.Served, reader.request("/api/v2/events"))
 		reader.who = rig.Served.RequestReader(request)
 		reader.ctx = core.WithRequestViewer(request.Context(), reader.who)
 		if _, err := rig.Served.RequestViewer(reader.ctx); err != nil {
