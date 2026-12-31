@@ -34,7 +34,8 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
-const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
+const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts, " +
+	"or that lets go of its locks more than 100 times to wait for a lock another write holds (lock back-off), " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
