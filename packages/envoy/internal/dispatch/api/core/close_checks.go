@@ -428,8 +428,8 @@ func closeChecksRefusal(key string, results IssueCheckResults) error {
 		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
 	}
 	return Errorf(code,
-		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, remove from its Verification document each check that no longer applies, or, for work that ended without delivery, have its managing architect close it as ended with dispatch issue-update --issue %s --status done --ended --reason '<why>' --expected-sequence <last_seq>.",
-		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key, key)
+		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
 }
 
 func closeCheckReason(check displaymodel.CheckBlock) string {

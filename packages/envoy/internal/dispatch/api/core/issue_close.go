@@ -376,6 +376,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
+	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -458,6 +459,40 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			strings.Join(absent, ", ")))
 	}
 	return missing, reasons
+}
+
+func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {
+	if !workflow.Plan.TaskForm() {
+		return
+	}
+	for _, task := range workflow.Plan.Tasks {
+		if !workflow.SeparatelyMerges(task) {
+			continue
+		}
+		key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
+		check := workflow.Slot(key)
+		source := workflow.Slot(task.TaskKey())
+		if check == nil || check.Cancelled || source == nil || source.Cancelled {
+			continue
+		}
+		merge := workflow.TaskResultAttempt(source)
+		revision := workflow.TaskCloseMerge(source)
+		if merge == nil || revision == "" {
+			continue
+		}
+		attempt := workflow.TaskResultAttempt(check)
+		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
+			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
+		switch {
+		case checksMerge && attempt.PassStands:
+		case checksMerge && attempt.Report != nil && attempt.Decision == "fail":
+			failed.keys = append(failed.keys, key)
+			failed.named = append(failed.named, key+" (the production check of "+task.ID+"'s merge failed)")
+		default:
+			pending.keys = append(pending.keys, key)
+			pending.named = append(pending.named, key+" (no standing pass of the production check of "+task.ID+"'s delivered merge)")
+		}
+	}
 }
 
 const CloseProtectedMergeWait = " Dispatch is waiting for the protected merge."

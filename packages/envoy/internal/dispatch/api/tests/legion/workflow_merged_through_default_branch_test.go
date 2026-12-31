@@ -25,7 +25,7 @@ import (
 // proven protected delivery: the input is not delivered, no production duty is offered, and the
 // verified close is refused for the missing delivery. With a repository_default_branches row that
 // names main and the same GitHub facts, the input is delivered at the joiner's merge, and the
-// close goes through: the generated production check of that merge holds nothing.
+// close waits for the production check of that merge instead.
 func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testing.T) {
 	const joiner = apitest.SettlementPull + 100
 	const projectRole = "tester"
@@ -117,5 +117,9 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 	if !source.Delivered {
 		t.Fatalf("with the default branch row the merged-through input is not delivered: %+v", source)
 	}
-	testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+	production := workflowstore.GeneratedProductionTaskKey(delivered.Plan.Generation, source.TaskKey)
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, production)
+	if state := close.CloseState(t, close.Daemon); state.State != "open" || close.Events(t, "issue.closed") != 0 {
+		t.Fatalf("a delivery with no production check let the issue close: %+v", state)
+	}
 }

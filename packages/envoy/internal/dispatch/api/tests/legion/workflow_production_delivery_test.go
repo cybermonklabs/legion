@@ -24,8 +24,8 @@ import (
 // verified close. The check's one subject is the verified protected delivery of its input's pull
 // request (workflowstore.TaskWorkflow.ProductionMerge): the pull request's own protected merge, or
 // the merge of the pull request it merged through when that one delivers it. An intermediate merge
-// is refused at launch and at report, and the check holds no close while it has no report. An
-// input whose delivery is not yet proven holds the close with no check to run.
+// is refused at launch and at report, and an input whose delivery is not yet proven holds the close
+// with no check to run.
 func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 	const joiner = apitest.SettlementPull + 100
 	own, intermediate, joined := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
@@ -159,7 +159,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				if row := apitest.TaskAttemptIn(t, f.Workflow(t), check); row.Report != nil || row.PassStands {
 					t.Fatalf("a refused intermediate report left a result: %+v", row)
 				}
-				testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, slots[0].Key)
 				return
 			}
 			facts.Commit = tc.subject

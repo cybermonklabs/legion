@@ -878,10 +878,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 	}
 }
 
-// TestAGeneratedProductionCheckDoesNotHoldTheVerifiedCloseAtTheJoinersMerge: the generated
-// production check of a joined merge holds nothing. With its attempt failed at the joiner's merge,
-// the close has no blocker and goes through.
-func TestAGeneratedProductionCheckDoesNotHoldTheVerifiedCloseAtTheJoinersMerge(t *testing.T) {
+func TestAVerifiedCloseJudgesTheProductionCheckAtTheJoinersMerge(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLJP")
 	apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, nil, false)
@@ -897,11 +894,22 @@ func TestAGeneratedProductionCheckDoesNotHoldTheVerifiedCloseAtTheJoinersMerge(t
 	apitest.SeedExec(t, rig.Database, "the input's production check slot",
 		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.Issue, key)
 
+	rig.SeedProductionCheck(t, key, input, "pass", apitest.IntegrationCommit)
+	t.Run("pass at the input's recorded merge", func(t *testing.T) {
+		state := rig.CloseState(t, rig.Daemon)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{key}) {
+			t.Fatalf("an input-SHA pass left blockers %+v, want %s for %s", state.Blockers, apicode.CloseCheckPending.Name(), key)
+		}
+	})
 	rig.SeedProductionCheck(t, key, input, "fail", apitest.MergeCommit)
-	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
-		t.Fatalf("a failed production check at the joiner's merge left blockers %+v, want none: the generated check holds no close", state.Blockers)
-	}
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	t.Run("failure at the joiner's merge", func(t *testing.T) {
+		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, key)
+	})
+	rig.SeedProductionCheck(t, key, input, "pass", apitest.MergeCommit)
+	t.Run("pass at the joiner's merge", func(t *testing.T) {
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	})
 }
 
 func TestAVerifiedCloseDoesNotWaitForAnIneligibleJoiner(t *testing.T) {
@@ -1496,17 +1504,13 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 	}
 }
 
-// TestAVerifiedCloseWaitsForEachMergeAndItsChecksButNotItsProductionCheck: the generated
-// production check of a delivered merge holds nothing, also where it failed at that merge. Each
-// planned merge still holds the close until it delivers, and a check of the Verification document
-// with no standing pass still holds it with CLOSE_CHECK_PENDING.
-func TestAVerifiedCloseWaitsForEachMergeAndItsChecksButNotItsProductionCheck(t *testing.T) {
+func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	t.Parallel()
 	type productionRig struct {
 		testserver.CloseRig
 		work, extra, merge, extraMerge, other string
 	}
-	setup := func(t *testing.T, project string, passK1 bool) productionRig {
+	setup := func(t *testing.T, project string) productionRig {
 		t.Helper()
 		rig := productionRig{CloseRig: testserver.NewCloseRig(t, project), merge: uuid.NewString(), extraMerge: uuid.NewString(), other: uuid.NewString()}
 		rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
@@ -1517,10 +1521,8 @@ func TestAVerifiedCloseWaitsForEachMergeAndItsChecksButNotItsProductionCheck(t *
 		rig.SeedAttempt(t, "work", rig.merge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
 		rig.SeedAttempt(t, "extra", rig.extraMerge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":71}`, apitest.CloseRepo))
 		rig.ProtectedMerge(t, 70)
-		if passK1 {
-			rig.Record(t, "k1", "pass", apitest.HeadCommit)
-			rig.PassStands(t, "k1", model.PassStandsYes)
-		}
+		rig.Record(t, "k1", "pass", apitest.HeadCommit)
+		rig.PassStands(t, "k1", model.PassStandsYes)
 		workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
 		if err != nil || workflow.Plan == nil {
 			t.Fatalf("read the workflow of %s: %v", rig.Issue, err)
@@ -1549,23 +1551,30 @@ func TestAVerifiedCloseWaitsForEachMergeAndItsChecksButNotItsProductionCheck(t *
 			t.Fatalf("the close state has blockers %+v, want %+v", state.Blockers, want)
 		}
 	}
-	t.Run("a failed production check of a delivered merge holds nothing", func(t *testing.T) {
+	t.Run("the check of each delivered merge holds the close", func(t *testing.T) {
 		t.Parallel()
-		rig := setup(t, "VCLPC", true)
+		rig := setup(t, "VCLPC")
+		missingExtra := blocked{apicode.CloseDeliveryMissing, []string{"extra"}}
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
+		rig.SeedProductionCheck(t, rig.work, rig.other, "pass", apitest.MergeCommit)
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
+		rig.SeedProductionCheck(t, rig.work, rig.merge, "pass", apitest.HeadCommit)
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
 		rig.SeedProductionCheck(t, rig.work, rig.merge, "fail", apitest.MergeCommit)
-		wantBlocked(t, rig, blocked{apicode.CloseDeliveryMissing, []string{"extra"}})
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckFailed, []string{rig.work}})
+		rig.SeedProductionCheck(t, rig.work, rig.merge, "pass", apitest.MergeCommit)
+		wantBlocked(t, rig, missingExtra)
 		rig.ProtectedMerge(t, 71)
+		wantBlocked(t, rig, blocked{apicode.CloseCheckPending, []string{rig.extra}})
+		rig.SeedProductionCheck(t, rig.extra, rig.extraMerge, "pass", apitest.MergeCommit)
 		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
-	t.Run("a Verification check with no standing pass still holds the close", func(t *testing.T) {
+	t.Run("a cancelled production check holds nothing", func(t *testing.T) {
 		t.Parallel()
-		rig := setup(t, "VCLPD", false)
+		rig := setup(t, "VCLPD")
 		rig.ProtectedMerge(t, 71)
-		rig.SeedProductionCheck(t, rig.work, rig.merge, "pass", apitest.MergeCommit)
-		rig.SeedProductionCheck(t, rig.extra, rig.extraMerge, "pass", apitest.MergeCommit)
-		wantBlocked(t, rig, blocked{apicode.CloseCheckPending, []string{"k1"}})
-		rig.Record(t, "k1", "pass", apitest.HeadCommit)
-		rig.PassStands(t, "k1", model.PassStandsYes)
+		apitest.SeedExec(t, rig.Database, "cancel the production checks",
+			`update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = any($2)`, rig.Issue, []string{rig.work, rig.extra})
 		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 }
@@ -1637,44 +1646,51 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	}
 }
 
-// TestAVerifiedChildCloseWaitsForItsChecksAndNotItsProductionCheck: a child's generated production
-// check that failed at its merge holds nothing. A check of its Verification document with no
-// standing pass holds the close, which goes through once that check passes, and a replay of the
-// close returns the same record.
-func TestAVerifiedChildCloseWaitsForItsChecksAndNotItsProductionCheck(t *testing.T) {
+func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCloseRig(t, "R22P")
-	parent := rig.RouteTour.Issue(t)
-	apitest.WantStatus(t, "record the child's parent",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
-			map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
-	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
-	apitest.WantStatus(t, "register the merging task",
-		rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})}}), http.StatusOK)
-	mergeAttempt := uuid.NewString()
-	rig.SeedAttempt(t, "work", mergeAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
-	rig.ProtectedMerge(t, 70)
-	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
-	if err != nil || workflow.Plan == nil {
-		t.Fatalf("read the child's selected plan: %v", err)
-	}
-	check := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/work")
-	apitest.SeedExec(t, rig.Database, "retain the generated production check",
-		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.Issue, check)
-	rig.SeedProductionCheck(t, check, mergeAttempt, "fail", apitest.MergeCommit)
-	before := rig.Events(t, "issue.closed")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "k1")
-	if closed := rig.Events(t, "issue.closed"); closed != before {
-		t.Fatalf("the refused close emitted %d child closes, want %d", closed, before)
-	}
-	rig.Record(t, "k1", "pass", apitest.HeadCommit)
-	rig.PassStands(t, "k1", model.PassStandsYes)
-	request := uuid.NewString()
-	revision := rig.Revision(t)
-	closed := rig.Close(t, rig.Daemon, request, revision)
-	testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
-	replay := rig.Close(t, rig.Daemon, request, revision)
-	if !sameCloseRecord(closed, replay) || rig.Events(t, "issue.closed") != before+1 {
-		t.Fatalf("replaying the verified child close changed the record or emitted another close")
+	for _, tc := range []struct{ name, project string }{
+		{"pending report keeps the tester live", "R22P"},
+		{"pass and fail retain their check outcome", "R22F"},
+		{"repeated close preserves the recorded check", "R22R"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			parent := rig.RouteTour.Issue(t)
+			apitest.WantStatus(t, "record the production check's parent",
+				apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+					map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			apitest.WantStatus(t, "register the merging task",
+				rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})}}), http.StatusOK)
+			mergeAttempt := uuid.NewString()
+			rig.SeedAttempt(t, "work", mergeAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "k1", "pass", apitest.HeadCommit)
+			rig.PassStands(t, "k1", model.PassStandsYes)
+			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
+			if err != nil || workflow.Plan == nil {
+				t.Fatalf("read the child's selected plan: %v", err)
+			}
+			check := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/work")
+			apitest.SeedExec(t, rig.Database, "retain the required production check",
+				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.Issue, check)
+			before := rig.Events(t, "issue.closed")
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, check)
+			rig.SeedProductionCheck(t, check, mergeAttempt, "fail", apitest.MergeCommit)
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, check)
+			if closed := rig.Events(t, "issue.closed"); closed != before {
+				t.Fatalf("the pending or failed check emitted %d child closes, want %d", closed, before)
+			}
+			rig.SeedProductionCheck(t, check, mergeAttempt, "pass", apitest.MergeCommit)
+			request := uuid.NewString()
+			revision := rig.Revision(t)
+			closed := rig.Close(t, rig.Daemon, request, revision)
+			testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+			replay := rig.Close(t, rig.Daemon, request, revision)
+			if !sameCloseRecord(closed, replay) || rig.Events(t, "issue.closed") != before+1 {
+				t.Fatalf("replaying verified child close changed the record or emitted another close")
+			}
+		})
 	}
 }

@@ -668,7 +668,7 @@ Dispatch identifies obsolete pull requests for the architect to close.
 ## The close
 
 Dispatch verifies close when all planned work requiring delivery has reached its protected base, each current approved check passes, Dispatch shows each issue beneath it `done` at every depth (a child or grandchild in `icebox`, `triage` or `backlog` still holds the close, and a cancel is `done` with a reason), and there is no open defect or request.
-A production check holds this close only through the results it records for the checks of the Verification document; the production check's own task does not hold it.
+For a configured production check, each required merge needs its own result.
 A manual close or cancellation creates neither a delivery nor a pass.
 The retro can finish after the issue closes.
 
