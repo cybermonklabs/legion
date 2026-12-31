@@ -28,7 +28,7 @@ const (
 	maximumSignStoredBytes           = maximumOwnerConditionHeaderBytes + native.FanoutSignMaxBytes
 	maximumMailStoredBytes           = maximumConditionHeaderBytes + native.AnswerMaxBytes
 	maximumLossStoredBytes           = maximumConditionHeaderBytes + native.FanoutLossMaxBytes
-	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len(`"log_time":"9223372036854775807"`) + len(`"gap":true`)
+	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len("log_time") + len("gap_at")
 	signByWriteIDMaxBytes            = native.FanoutSignMaxBytes - len(`"publication_digest":""`) - 64 + len(`"write_id":""`) + 32
 )
 
@@ -133,10 +133,10 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 			return raw(key, header, body)()
 		}
 	}
-	row := native.FanoutRow{Copy: seq, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}
+	row := native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}
 	gapRow := row
-	gapRow.Gap, gapRow.LogTime = true, 0
-	mark := native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}
+	gapRow.LogTime, gapRow.GapAt = 0, ns
+	mark := native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}
 	place := native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}
 	mail := func() ([]byte, error) {
 		return native.EncodeAnswer(native.Answer{ID: strings.Repeat("f", 32), State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: native.JSONSequenceMax, Stores: strings.Repeat("f", 32)}})
