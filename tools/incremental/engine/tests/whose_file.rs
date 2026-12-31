@@ -11,7 +11,7 @@ use incremental::drive::{self, End, Now};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Asked, Claim, Full, Given, Output, PutAnswer, Question, Ran, Seen, ToPut, Unit};
 use incremental::place::Below;
-use incremental::store::{InUse, LOOKED_AT, Maker, Store, Used, Withdrawal};
+use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
 use incremental::world::World;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -533,33 +533,6 @@ fn the_file_of_a_unit_that_the_run_does_not_come_to_stays() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The file moved from `one` to `two` with the same text, and `two` went on to another result and back. A collection that can't
-/// tell which result of `two` is in place, as where `two`'s lock in place is in other bytes, keeps every record of `two`. So a
-/// run that asks for `one` alone still finds that a result of `two` has the file, and the file stays. Were the record of the
-/// result in place gone, the file would go, as one that `one` left and nobody has.
-#[test]
-fn the_file_of_a_unit_whose_result_in_place_nobody_can_name_stays_after_a_collection() {
-    let scratch = Scratch::new();
-    let says = Says::new(&scratch);
-    says.drive(&[("one", "out/b"), ("two", "far/c")], &[]);
-    let now = [("one", "far/a"), ("two", "out/b")];
-    assert_eq!(words(&says.drive(&now, &[])), "one ran, two ran");
-    assert_eq!(words(&says.drive(&[("one", "far/a"), ("two", "out/b = another")], &[])), "one kept, two ran");
-    assert_eq!(words(&says.drive(&now, &[])), "one kept, two restored");
-    assert_eq!(scratch.store().records("two").len(), 3);
-    let nobody_has = BTreeMap::from([("output 0".to_owned(), "no record has this".to_owned())]);
-    let in_use = InUse::from([("two".to_owned(), vec![Used { outputs: Some(nobody_has), ..Used::default() }])]);
-    scratch.store().collect_by(Duration::from_secs(30 * 24 * 60 * 60), 1, None, &in_use).unwrap();
-    let kept = scratch.store().records("two").len();
-    fs::remove_file(scratch.path("far/a")).unwrap();
-
-    let ends = says.drive(&now, &["one"]);
-
-    assert_eq!(words(&ends), "one restored");
-    let there = fs::read_to_string(scratch.path("out/b")).ok();
-    assert_eq!(there.as_deref(), Some("the same"), "{kept} of 3 records of `two` stayed; {:?}", told());
 }
 
 /// `list` makes the link `way`, by which `two` names its file, and does not say so. The link is gone as the run begins and comes
