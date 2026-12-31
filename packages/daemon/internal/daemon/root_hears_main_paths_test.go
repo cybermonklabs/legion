@@ -521,11 +521,15 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 
 		rig.handBack()
 		rig.runStarts()
+		const freshTask = "LEGION-451 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
+			"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks " +
+			"or necessary independent children, then request approval of its primary document and register that step of its design gate. " +
+			"Nothing else starts this tree, and no message is coming. Read the tree's questions, answers and approvals in Dispatch before continuing."
 		prompts := rig.prompts()
 		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
-				prompts, pending.ID)
+			!strings.Contains(prompts[0].Message, freshTask) || strings.Contains(prompts[0].Message, ref) {
+			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task %q alone, not the held task %s",
+				prompts, freshTask, pending.ID)
 		}
 		if now := rig.machine().Claim().Pending; now == nil || now.ID != prompts[0].DeliveryID || now.Generation != 2 {
 			t.Fatalf("after the re-admission the architect holds %#v, want generation 2's task %s in the held task's place",
