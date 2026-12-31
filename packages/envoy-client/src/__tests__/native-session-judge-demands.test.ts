@@ -23,7 +23,7 @@ test("an unanswered sign-in remains an active obligation rather than a missing s
       start: true,
       whole: false,
       new_session: false,
-      base: { log_id: "log-1", list_seq: 1n },
+      base: { log_id: "log-1", list_seq: 1n, write: list.write },
       add: [],
       remove: [],
       saved: [],

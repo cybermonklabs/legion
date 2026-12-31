@@ -127,14 +127,14 @@ test("a heartbeat query's target number remains in the state key", () => {
     ...left.state,
     follows: {
       ...left.state.follows,
-      otherList: { after: left.state.follows.calls, listSeq: 1n },
+      otherList: { after: left.state.follows.calls, listSeq: 1n, write: "write-1" },
     },
   };
   right.state = {
     ...right.state,
     follows: {
       ...right.state.follows,
-      otherList: { after: right.state.follows.calls, listSeq: 9n },
+      otherList: { after: right.state.follows.calls, listSeq: 9n, write: "write-9" },
     },
   };
   expect(left.key()).not.toBe(right.key());

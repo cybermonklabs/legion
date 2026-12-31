@@ -155,6 +155,13 @@ export const BROKEN_STEADY_CLIENTS: Readonly<Record<string, BrokenSteadyClient>>
     },
     fault: "claims go on without a pause that grows",
   },
+  "takes each answer for a step forward, also where none brings the role": {
+    breaks: keeps((after, _, now) =>
+      after.stillSince === undefined ? after : { ...after, stillSince: now }
+    ),
+    steady: { ...USUAL, answers: { claim: ["refused in its own name"], read: ["no lease"] } },
+    fault: "the host does not hear once, and only once, that the role stands still",
+  },
   "gives a message again each time that the host has answered": {
     breaks: handsOver(({ host }) => ({
       host: {

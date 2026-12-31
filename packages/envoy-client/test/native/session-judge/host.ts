@@ -1,4 +1,4 @@
-import type { SessionMailGap } from "@legion/contracts/envoy-native";
+import type { SessionGapId } from "@legion/contracts/envoy-native";
 import type { ListAt, SessionItem, SessionNews, TopicChange } from "./types";
 
 export interface Open {
@@ -20,6 +20,10 @@ export interface Host {
   /** @internal The delivery modes that it takes. */
   readonly modes: readonly string[];
   readonly gaps: ReadonlySet<string>;
+  /** @internal The mailboxes of which it has saved a gap. */
+  readonly gapStores: ReadonlySet<string>;
+  readonly projectRecord?: string;
+  readonly pathChangeSaved?: string;
   readonly topics: readonly string[];
   readonly at?: ListAt;
   readonly changes: readonly TopicChange[];
@@ -36,6 +40,7 @@ export const EMPTY_HOST: Host = {
   refused: new Set(),
   modes: ["steer"],
   gaps: new Set(),
+  gapStores: new Set(),
   topics: [],
   changes: [],
   wish: new Set(),
@@ -45,9 +50,7 @@ export const EMPTY_HOST: Host = {
   isGone: false,
 };
 
-export function gapName(gap: SessionMailGap): string {
-  return ["gap", gap.kind, gap.session, gap.mailbox_id, gap.last_lost, gap.since, gap.to].join("/");
-}
+export const gapName = ({ gap_id, session }: SessionGapId): string => `gap/${session}/${gap_id}`;
 
 export function nameOf(item: SessionItem): string {
   if (item.kind === "gap") return gapName(item.gap);
@@ -90,6 +93,10 @@ export function asks(
 export const removedBy = ({ takenOff }: Pick<SessionNews, "takenOff">): ReadonlySet<string> =>
   new Set(takenOff.flatMap(({ topic, reason }) => (reason === ELSEWHERE ? [] : [topic])));
 
+/** @internal Whether the write of this news ends the mark of the ask for the whole list. */
+export const endsMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
+  listAskIsOver === true || gap?.followsSlept === true;
+
 export const newestOf = (
   changes: readonly TopicChange[]
 ): ReadonlyMap<string, TopicChange["kind"]> =>
@@ -117,10 +124,18 @@ export function saves(host: Host, news: SessionNews, isAddedBack = false): Host 
     wish: wishAfter(host, news, changes, host.knowsNoList || !isAddedBack),
     topics,
     changes,
-    isAsked: (host.isAsked || news.listWasAsked === true) && news.listAskIsOver !== true,
+    isAsked: (host.isAsked || news.listWasAsked === true) && !endsMark(news),
     knowsNoList: host.knowsNoList && news.list === undefined,
     isGone: news.followsGone === true || (host.isGone && news.list === undefined),
     ...(news.list === undefined ? {} : { at: news.list.at }),
+    ...(news.gap === undefined
+      ? {}
+      : {
+          gaps: withOne(host.gaps, gapName(news.gap)),
+          gapStores: withOne(host.gapStores, news.gap.mailbox_id),
+        }),
+    ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+    ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
   };
 }
 
@@ -133,8 +148,11 @@ function wishAfter(
   const waits = newestOf(changes);
   if (news.followsGone)
     return new Set([...waits].flatMap(([topic, kind]) => (kind === "follow" ? [topic] : [])));
+  const isOfOtherStay = news.list !== undefined && host.at?.cameBy !== news.list.at.cameBy;
   let { wish } = host;
-  if (host.at === undefined && news.list !== undefined) {
+  if (host.at !== undefined && isOfOtherStay)
+    wish = new Set([...waits].flatMap(([topic, kind]) => (kind === "follow" ? [topic] : [])));
+  if (news.list !== undefined && (host.at === undefined || isOfOtherStay)) {
     for (const topic of news.list.topics) {
       const latest = host.changes.filter((word) => word.topic === topic).at(-1);
       if (latest?.kind !== "unfollow" || news.answered.includes(latest.id))

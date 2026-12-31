@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
+import { hexId } from "../../test/native/hex-id";
 import { Bench, copy, ID, NOW, page, read } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import { nameOf } from "../../test/native/session-judge/host";
@@ -8,6 +9,7 @@ import type { SessionItem } from "../../test/native/session-judge/types";
 const waits = "2: what stands before a put-off copy waits with it";
 const late = "2: what the host put off does not come again when its 5 seconds are over";
 const gap: SessionMailPageGap = {
+  gap_id: hexId("gap", 1),
   kind: "lost",
   session: SESSION,
   mailbox_id: "mailbox-1",

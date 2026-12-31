@@ -350,7 +350,7 @@ test("K15: the host asks again within the 5 seconds after a superseded, hears lo
 });
 
 for (const isRefused of [true, false]) {
-  test(`K14: a look names the holder after a lost without a name, and the host hears of it ${isRefused ? "once its new claim is refused" : "never where no wish is open"}`, async () => {
+  test(`K14: a look names the holder after a lost without a name, and the host hears of it ${isRefused ? "while its new claim waits" : "never where no wish is open"}`, async () => {
     const bench = await heldWithOpen("m1");
     bench.service.give("reviewer", OTHER_SESSION);
     bench.service.plan("read", ...Array(2).fill({ answer: "lost" }));
@@ -360,9 +360,11 @@ for (const isRefused of [true, false]) {
     if (isRefused) bench.program.mail.want(REVIEWER);
     await bench.run(50);
     expect(bench.asked("read").length).toBeGreaterThan(2);
-    expect(bench.hears()).toEqual([`${LOST}nobody known`]);
+    const named = isRefused ? [`${LOST}${OTHER_SESSION}`] : [];
+    expect(bench.hears()).toEqual([`${LOST}nobody known`, ...named]);
     await bench.run(2 * MINUTE);
-    expect(bench.hears()).toEqual(isRefused ? [`${LOST}${OTHER_SESSION}`] : []);
+    expect(bench.asked("claim")).toHaveLength(isRefused ? 1 : 0);
+    expect(bench.hears()).toEqual([]);
   });
 }
 

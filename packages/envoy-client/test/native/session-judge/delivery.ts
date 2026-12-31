@@ -1,3 +1,4 @@
+import { isToldByList } from "./answer-gaps";
 import { SESSION, sees } from "./context";
 import { type Facts, PUT_OFF_MS, type Taken } from "./facts";
 import { type Host, nameOf } from "./host";
@@ -48,6 +49,8 @@ export function deliveryFacts(
         },
       };
     if (facts.gaps.has(name)) faults.push("3: a gap that the host has saved is told again");
+    if (isToldByList(facts, name))
+      faults.push("3: a gap is given that the save of a list tells the host");
     return { facts: next, faults };
   }
   const hearing = facts.heard.get(name);
@@ -99,7 +102,10 @@ export function deliveryFacts(
     faults.push("2: the host gets a copy before an older one that it has not handled");
   if (
     hearing.behind.some(
-      (gap) => !facts.gaps.has(gap) && !host.open.some((open) => open.name === gap)
+      (gap) =>
+        !facts.gaps.has(gap) &&
+        !isToldByList(facts, gap) &&
+        !host.open.some((open) => open.name === gap)
     )
   )
     faults.push("2: the host gets a copy before the gap of its page");
@@ -108,7 +114,7 @@ export function deliveryFacts(
 
 /** @internal The messages absent after a restore until the host has saved its loss. */
 export function losses(facts: Facts, { level, host, copies, store }: Seen): readonly Copy[] {
-  if ([...host.gaps].some((gap) => gap.includes(`/${store}/`))) return [];
+  if (host.gapStores.has(store)) return [];
   const stands = new Set(copies.filter((copy) => copy.store === store).map(({ id }) => id));
   return copies.filter(
     ({ id, project }) =>

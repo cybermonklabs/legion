@@ -13,11 +13,18 @@ const HANDLED: Order = [...HELD, "handled"];
 const PASSED_ON: Order = [...HELD, "other takes", "push", "read served"];
 const ASKED: Order = ["ask", "time", "read served"];
 
+const OTHER_KNOWN: Order = ["other takes", "ask", "read served"];
+
+const TWO_WISHES: Order = ["want", "claim arrives", "want", "time"];
+
 const LATE_ANSWERS: readonly Order[] = [
   ["other takes", "want", "claim arrives", "time"],
   [...HELD, "want", "time", "claim newest arrives", "other takes"],
   [...PASSED_ON, "beat", "read arrives", "other takes", "want", "time"],
   [...PASSED_ON, "want", "ask", "time", "read arrives", "other takes"],
+  ["other takes", "ask", "read arrives", "other hands back", "want", "time"],
+  [...OTHER_KNOWN, "want", "time", "ask", "time", "read arrives", "other hands back"],
+  [...TWO_WISHES, "pages are slow", "other takes", "other hands back", "claim served"],
 ];
 const FORCE_THAT_WAITS: readonly Order[] = [
   ["want", "claim told to wait", "take blind", "read served"],

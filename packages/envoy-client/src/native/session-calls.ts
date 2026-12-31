@@ -41,9 +41,10 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
+import { canGo, endingBy, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
 
 const END_AGAIN_MS = 250;
+const LAST_ANSWER_MS = 1_000;
 
 function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
@@ -56,7 +57,7 @@ export function callList(turn: Turn): void {
   const end = turn.state.end;
   if (end !== undefined && (end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state)))
     return;
-  if (!can(turn, turn.state.lanes.list)) return;
+  const isDue = can(turn, turn.state.lanes.list);
   if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
@@ -75,6 +76,7 @@ export function callList(turn: Turn): void {
     turn.acts.push({ kind: "sign-in-again" });
     return;
   }
+  if (!isDue) return;
   const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
@@ -291,10 +293,22 @@ export function callRefusals(turn: Turn): void {
   update(turn, { refusals });
 }
 
+function hurry(turn: Turn, sendAt: number): void {
+  const lastTryAt = sendAt - LAST_ANSWER_MS;
+  if (turn.now + END_AGAIN_MS > lastTryAt) return;
+  const { attempts, lanes, refusals } = turn.state;
+  const isOut = ({ wait }: Pace): boolean => attempts.some(({ call }) => call === wait?.call);
+  const cut = (pace: Pace): Pace =>
+    isOut(pace) || pace.hold === "repair" ? pace : endingBy(pace, lastTryAt);
+  lane(turn, "receipt", cut(lanes.receipt));
+  update(turn, { refusals: paced(refusals, cut) });
+}
+
 export function callEnds(turn: Turn): void {
   let end = turn.state.end;
   if (end === undefined) return;
   if (!end.sent) {
+    hurry(turn, end.sendAt);
     if (turn.now >= end.sendAt) {
       callRefusals(turn);
       callReceipt(turn);

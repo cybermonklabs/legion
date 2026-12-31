@@ -1,4 +1,5 @@
 import { isOwnName, KEPT, SEEN, SESSION, sees } from "../session-judge/context";
+import { atOf, isAt } from "../session-judge/types";
 import type { Verb } from "../session-mail/types";
 import { hostAnswers, isInTime, says } from "./host-side";
 import { readsFanout, stores } from "./stored";
@@ -88,7 +89,7 @@ function listMissing(world: World): readonly string[] {
   }
   if (changes.length > 0) missing.push("5: a change of a topic never has an answer");
   if (isAsked) missing.push("follows: the ask for the list is never over");
-  if (list === undefined || at?.logId !== list.log_id || at.listSeq !== list.list_seq) {
+  if (list === undefined || !isAt(at, atOf(list))) {
     missing.push("5: the host has saved another list than the one in force");
   }
   return missing;

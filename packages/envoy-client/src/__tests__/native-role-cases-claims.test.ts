@@ -875,7 +875,8 @@ describe("claims", () => {
       await bench.run(1);
       bench.answer("m1", "handled");
       await bench.run(20 * MINUTE);
-      expect(bench.hears()).toEqual([`${LOST}nobody known`, "reviewer held"]);
+      const losses = isSeen ? [`${LOST}nobody known`] : [];
+      expect(bench.hears()).toEqual([...losses, "reviewer held"]);
       expect(bench.service.role("reviewer").hold?.session).toBe(SESSION);
       expect(bench.asked("release")).toEqual([]);
       const seen = ` seen ${other.epoch}`;

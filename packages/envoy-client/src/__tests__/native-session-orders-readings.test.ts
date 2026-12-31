@@ -45,8 +45,7 @@ const orders = [
   {
     name: "what the host put off comes only by a page once the reading begins anew",
     start: "a whole list beside all else",
-    order:
-      "list is answered → mail is answered → the host puts off the oldest → the host puts off the oldest → all is healed",
+    order: "list is answered → mail is answered → the host puts off the oldest → all is healed",
   },
   {
     name: "a page that ends where the last one did names the place in its own log",
@@ -130,7 +129,7 @@ const orders = [
     name: "a topic that has to wait waits on after a changed answer",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered, and its topics have to wait → a new connection takes the place of the old one → another program has stored a list → time passes → list is answered, and its first topic is refused → the connection breaks → time passes → all is healed",
+      "the host has saved → list is answered, and its topics have to wait → a new connection takes the place of the old one → another program has stored a list → time passes → list is answered, and its first topic is refused → the connection breaks → time passes → all is healed",
   },
   {
     name: "a moment with nothing but an unsaved answer may end the row of changed answers",

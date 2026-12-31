@@ -44,6 +44,7 @@ export class Bench {
   readonly record = new Map<string, HostWord>();
   readonly open = new Map<string, (word: HostWord) => void>();
   host: (what: string) => HostWord | "open" | "throws" = () => "handled";
+  whenTold: (word: string) => void = () => {};
   capabilities: readonly string[] = [];
   random = 0;
   program!: Program;
@@ -192,8 +193,11 @@ export class Bench {
         this.notices.push({ role, notice });
         let of = "";
         if (notice.kind === "lost") of = ` to ${notice.holder ?? "nobody known"}`;
+        if (notice.kind === "pending" && notice.holder !== undefined) of = ` with ${notice.holder}`;
         if (notice.kind === "newer") of = ` ${notice.format}`;
-        this.said.push(`${role.role} ${notice.kind}${of}`);
+        const word = `${role.role} ${notice.kind}${of}`;
+        this.said.push(word);
+        this.whenTold(word);
       },
       tellSession: (notice) => this.said.push(notice.kind),
     };
