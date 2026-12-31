@@ -241,8 +241,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 			}
 		}
 	})
-	return intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: pathsChild,
-		Parent: pathsRoot, Rank: "B", HandedOver: true, DaemonActor: true}
+	return handOverEvent(pathsChild, pathsRoot, 2)
 }
 
 func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hold *record.Hold) {
@@ -342,7 +341,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
-		handover.StatusChanged = true
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
 			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 			Counts: record.ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}})
@@ -361,7 +359,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		handover := orphanOfLingeringTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
-		handover.StatusChanged = true
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskStopped, StoppedReason: "The owner stopped it.",
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		hold = issue(t, pool, pathsChild).Hold
@@ -614,7 +611,6 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
-			handover.StatusChanged = true
 			old := seedTwoTasks(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 				record.PlanTask{State: record.TaskWaiting})
 			project, err := claim.ProjectToken(testProject)
@@ -663,7 +659,6 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
-		handover.StatusChanged = true
 		old := seedTwoTasks(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			record.PlanTask{State: record.TaskWaiting}, "a")
 
