@@ -697,15 +697,14 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatal(err)
 			}
 			type answer struct {
-				shown        bool
+				shown        []agentrun.Place
 				place        agentrun.Place
 				shows, found error
 			}
 			done := make(chan answer, 1)
 			go func() {
 				var got answer
-				places, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"})
-				got.shown, got.shows = len(places) > 0, err
+				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
 				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
 				done <- got
 			}()
@@ -716,13 +715,13 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatalf("with %s the conversation is still being read after 10s", at)
 			}
 			if want == "" {
-				if !got.shown || got.shows != nil || got.place.Row != "r1" || got.found != nil {
-					t.Errorf("with %s: shown %t (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
+				if len(got.shown) != 1 || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+					t.Errorf("with %s: shown %+v (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
 				}
 				return
 			}
-			if got.shown || got.place != (agentrun.Place{}) {
-				t.Errorf("with %s: shown %t, place %+v, want nothing of the file there", at, got.shown, got.place)
+			if len(got.shown) > 0 || got.place != (agentrun.Place{}) {
+				t.Errorf("with %s: shown %+v, place %+v, want nothing of the file there", at, got.shown, got.place)
 			}
 			for _, failed := range []error{got.shows, got.found} {
 				if failed == nil || failed.Error() != want {
