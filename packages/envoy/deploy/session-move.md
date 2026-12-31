@@ -11,6 +11,7 @@ The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in serv
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
+Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
 
 First run the command with `--check`.
 It writes nothing, and it prints everything that stands against the move or `could start`.
@@ -25,6 +26,10 @@ envoy-admin session move session-example --to native --check \
 A session that holds a role stays until the role service serves that role.
 Name such roles with `--served-roles`, with commas between them, or write `all` where the role service serves every role.
 The flag belongs to one run, so give it again when you run the same command again.
+
+A session that follows a controller's notice lane stays while the log holds messages on that lane.
+Each count holds only for the moment of its read, and nothing stops a daemon that goes on writing to the lane during the move.
+So first upgrade each daemon that writes to it, and then wait until its messages have expired.
 
 ## A move
 
@@ -42,6 +47,7 @@ Progress goes to stderr, and the result to stdout.
 4. A listener deletes the old consumer, and the command closes the record.
 
 The output lists the topics that the new path refuses.
+A name with other characters than those of an ordinary topic stands in quotes, and each character outside plain ASCII is written as an escape.
 The new side starts after the place that the output names.
 `place: unknown` means that no server record gave the place: the new side starts at the oldest kept message, and messages may be missing.
 
@@ -94,7 +100,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
 | `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
-| `holds_role` | Name the role with `--served-roles` once the role service serves it. |
+| `holds_role` | Name the role with `--served-roles` once the role service serves it. Where the line says that `--served-roles` cannot name a role, let the session stop following that topic. |
 | `controller_lane` | Upgrade the daemon that writes the lane, and wait until its messages have expired. |
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |

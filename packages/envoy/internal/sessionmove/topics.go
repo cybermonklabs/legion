@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -18,14 +19,43 @@ type Roles struct {
 
 // ReadRoles reads the roles that text names with commas between them, or all of them for "all".
 func ReadRoles(text string) (Roles, error) {
-	if text == "all" {
+	if text == everyRole {
 		return Roles{All: true}, nil
 	}
 	names := strings.Split(text, ",")
-	if slices.Contains(names, "") || slices.Contains(names, "all") {
+	if slices.Contains(names, "") || slices.Contains(names, everyRole) {
 		return Roles{}, errors.New("role names stand with commas between them, or the word all stands alone")
 	}
+	if at := slices.IndexFunc(names, isNoRole); at >= 0 {
+		return Roles{}, fmt.Errorf("%s is no name of a role: %s", quoted(names[at]), roleForm)
+	}
 	return Roles{Names: names}, nil
+}
+
+const (
+	everyRole = "all"
+	roleForm  = "a role's name has small letters, digits, _ and -"
+)
+
+func isNoRole(name string) bool { return name == everyRole || !contracts.ValidRoleClaimKey(name) }
+
+func (r Roles) held(roles []string) Reason {
+	var nameless []string
+	for _, role := range roles {
+		if isNoRole(role) {
+			nameless = append(nameless, quoted(role))
+		}
+	}
+	if len(nameless) > 0 {
+		return Reason{"holds_role", fmt.Sprintf("%s. --served-roles cannot name %s: %s, and the word all stands for every role. Let the session stop following such a topic",
+			shown(roles...), strings.Join(nameless, ", "), roleForm)}
+	}
+	who := "it"
+	if len(roles) > 1 {
+		who = "them"
+	}
+	return Reason{"holds_role", fmt.Sprintf("%s. If the role service serves %s, name %s with --served-roles %s",
+		shown(roles...), who, who, strings.Join(slices.Concat(r.Names, roles), ","))}
 }
 
 type topicList struct {
@@ -61,9 +91,9 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 			}
 			switch {
 			case lane.Err != nil:
-				lanes = append(lanes, fmt.Sprintf("nobody can tell how many messages the log holds on %s: %v", topic, lane.Err))
+				lanes = append(lanes, fmt.Sprintf("nobody can tell how many messages the log holds on %s: %v", shown(topic), lane.Err))
 			case lane.Held > 0:
-				lanes = append(lanes, fmt.Sprintf("the log holds %d messages on %s. Upgrade the daemon that writes them, and wait until they have expired", lane.Held, topic))
+				lanes = append(lanes, fmt.Sprintf("the log holds %d messages on %s. Upgrade the daemon that writes them, and wait until they have expired", lane.Held, shown(topic)))
 			}
 			list.left = append(list.left, topic)
 			continue
@@ -83,15 +113,10 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 		list.against = append(list.against, Reason{"list_too_large", fmt.Sprintf("its topics take %d bytes, the limit is %d", size, native.ListedTopicsMaxBytes)})
 	}
 	if len(onlyOld) > 0 {
-		list.against = append(list.against, Reason{"only_old_path", fmt.Sprintf("the new path does not bring %s yet", strings.Join(onlyOld, ", "))})
+		list.against = append(list.against, Reason{"only_old_path", fmt.Sprintf("the new path does not bring %s yet", shown(onlyOld...))})
 	}
 	if len(roles) > 0 {
-		who := "it"
-		if len(roles) > 1 {
-			who = "them"
-		}
-		list.against = append(list.against, Reason{"holds_role", fmt.Sprintf("%s. If the role service serves %s, name %s with --served-roles %s",
-			strings.Join(roles, ", "), who, who, strings.Join(slices.Concat(r.Names, roles), ","))})
+		list.against = append(list.against, r.held(roles))
 	}
 	for _, lane := range lanes {
 		list.against = append(list.against, Reason{"controller_lane", lane})

@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/sessionmove",
         "//packages/envoy/internal/store",

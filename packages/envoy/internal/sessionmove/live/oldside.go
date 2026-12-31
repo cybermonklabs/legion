@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/store"
@@ -75,7 +76,7 @@ func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, error)
 func readFault(what string, err error) error {
 	var form *json.SyntaxError
 	var kind *json.UnmarshalTypeError
-	if errors.As(err, &form) || errors.As(err, &kind) || errors.Is(err, consumernames.ErrMalformedRecord) || errors.Is(err, store.ErrInterestUnbound) {
+	if errors.As(err, &form) || errors.As(err, &kind) || errors.Is(err, consumernames.ErrMalformedRecord) || errors.Is(err, store.ErrInterestUnbound) || errors.Is(err, kvchunk.ErrDamaged) {
 		return damaged{what, err}
 	}
 	return fmt.Errorf("read %s: %w", what, err)

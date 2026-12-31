@@ -78,6 +78,24 @@ func TestAStoppedRunSaysWhereTheMoveStands(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct {
+		name string
+		stop func(w *world, stop func())
+		text string
+	}{
+		{"the sign-in says legacy, and the record native", func(w *world, stop func()) { w.before("read the record", stop) }, "The sign-in service says legacy. The record says native."},
+		{"the sign-in says nothing, and the record native", func(w *world, stop func()) {
+			w.Answers = func(*sessionmove.Request) error { return &sessionmove.Unanswered{Err: errDown} }
+			w.clock.asleep = stop
+		}, "The sign-in service has not named a side. The record says native."},
+	} {
+		w := newWorld(t)
+		w.saysNative()
+		ctx, stop := context.WithCancel(context.Background())
+		tc.stop(w, stop)
+		requireText(t, tc.name, w.run(ctx, sessionmove.Command{}).Text, "stopped: no move of ses_moved is open. Nothing was written.\n  "+tc.text+" Run the same command again.\n")
+	}
+
 	w := newWorld(t)
 	ctx, stop := context.WithCancel(context.Background())
 	w.on(w.asks(native.SideNative), func() {

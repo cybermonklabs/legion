@@ -347,6 +347,9 @@ func TestAStoredValueThatDoesNotDecodeIsNotQuoted(t *testing.T) {
 		"the topics": func(t *testing.T, s *livetest.Hub) {
 			s.Put(t, bus.InterestBucket, store.Interest{SessionID: livetest.Words, MachineID: "machine", UpdatedAt: 1})
 		},
+		"the topics, by the layout of their pieces": func(t *testing.T, s *livetest.Hub) {
+			s.Put(t, bus.InterestBucket, map[string]any{"chunked": map[string]string{"generation": livetest.Words}})
+		},
 	} {
 		s := livetest.Start(t, "")
 		s.Put(t, bus.InterestBucket, store.Interest{SessionID: moved, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic}})

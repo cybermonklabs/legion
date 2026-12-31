@@ -2,8 +2,11 @@ package sessionmove
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -27,7 +30,37 @@ type Reason struct {
 	Code, Text string
 }
 
-func (r Reason) line() string { return fmt.Sprintf("  %s: %s\n", r.Code, r.Text) }
+func (r Reason) line() string { return printable(fmt.Sprintf("  %s: %s", r.Code, r.Text)) + "\n" }
+
+func (r Reason) words() string { return printable(strings.TrimPrefix(r.Code+": "+r.Text, ": ")) }
+
+func printable(text string) string {
+	var out strings.Builder
+	for len(text) > 0 {
+		char, size := utf8.DecodeRuneInString(text)
+		if char >= ' ' && char <= '~' {
+			out.WriteByte(text[0])
+		} else {
+			out.WriteString(strings.Trim(quoted(text[:size]), `"`))
+		}
+		text = text[size:]
+	}
+	return out.String()
+}
+
+func quoted(name string) string { return strconv.QuoteToASCII(name) }
+
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_.:~*>-]+$`)
+
+func shown(names ...string) string {
+	texts := make([]string, len(names))
+	for i, name := range names {
+		if texts[i] = name; !plainName.MatchString(name) {
+			texts[i] = quoted(name)
+		}
+	}
+	return strings.Join(texts, ", ")
+}
 
 func lines(reasons []Reason) string {
 	var text strings.Builder
@@ -70,9 +103,6 @@ func sideWords(path string) string {
 }
 
 func refused(sessionID, path, record string, reasons ...Reason) Result {
-	if record == "says "+path || path == PathNone && record == "says legacy" {
-		record = ""
-	}
 	var who string
 	switch {
 	case path == "" || path == PathUnknown:
@@ -99,7 +129,23 @@ func NotReached(sessionID string, err error) Result {
 const (
 	unreadRecord = "cannot be read"
 	saysUnknown  = "does not say who serves it"
+	noRecord     = "is missing"
 )
+
+func (r *run) recordWords() string {
+	entry := r.stored
+	switch {
+	case r.storedErr != nil || entry.Damage != nil:
+		return unreadRecord
+	case entry.Record.State == native.TransferUnknown:
+		return saysUnknown
+	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil && r.path != string(native.SideNative)):
+		return noRecord
+	case entry.Revision == 0, string(entry.side()) == r.path, entry.side() == native.SideLegacy && r.path == PathNone:
+		return ""
+	}
+	return fmt.Sprintf("says %s", entry.side())
+}
 
 func notKnown(sessionID, path, record string, why *Reason, fault Reason) Result {
 	reasons := fault.line()
@@ -116,7 +162,7 @@ func handedOver(record native.Transfer, left []behind) Result {
 		text = fmt.Sprintf("handed over: native serves %s from the oldest kept message, change %d\n  place: unknown (%s), so messages may be missing\n", record.SessionID, change.Place, change.Start.Reason)
 	}
 	for _, topic := range left {
-		text += fmt.Sprintf("  left behind: %s (%s)\n", topic.topic, topic.code)
+		text += fmt.Sprintf("  left behind: %s (%s)\n", shown(topic.topic), topic.code)
 	}
 	return Result{ExitDone, text}
 }
@@ -179,8 +225,12 @@ func stillOpen(record native.Transfer, path string, person *Reason, now time.Tim
 	return Result{ExitOpen, fmt.Sprintf("%s  %s Nobody serves %s now. Run the same command again.\n", text, sideWords(path), record.SessionID)}
 }
 
-func stoppedBeforeTheMove(sessionID, path string) Result {
-	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s is open. Nothing was written.\n  %s Run the same command again.\n", sessionID, sideWords(path))}
+func stoppedBeforeTheMove(sessionID, path, record string) Result {
+	says := sideWords(path)
+	if record != "" {
+		says += fmt.Sprintf(" The record %s.", record)
+	}
+	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s is open. Nothing was written.\n  %s Run the same command again.\n", sessionID, says)}
 }
 
 func takenOver(record native.Transfer, path string) Result {
@@ -209,7 +259,7 @@ func placeWords(start native.TransferStart) string {
 func topicWords(list topicList) string {
 	text := fmt.Sprintf("%d taken along, %d refused", len(list.taken), len(list.left))
 	if len(list.left) > 0 {
-		text += ": " + strings.Join(list.left, ", ")
+		text += ": " + shown(list.left...)
 	}
 	return text
 }

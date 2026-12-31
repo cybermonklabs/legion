@@ -1,8 +1,10 @@
 package sessionmove
 
 import (
-	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -13,8 +15,14 @@ type Entry struct {
 	Record   native.Transfer
 	Damage   error
 
-	later, namesChange bool
+	later, namesChange, saysUnknown bool
 }
+
+var (
+	versionField = regexp.MustCompile(`(?i)"v"\s*:\s*"?(\d+)`)
+	changeField  = regexp.MustCompile(`(?i)"change"\s*:`)
+	unknownField = regexp.MustCompile(`(?i)"state"\s*:\s*"unknown"`)
+)
 
 var errOtherSession = errors.New("the record names another session")
 
@@ -28,15 +36,11 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	if e.Damage == nil {
 		return e
 	}
-	var fields struct {
-		V      json.Number     `json:"v"`
-		Change json.RawMessage `json:"change"`
-	}
-	if json.Unmarshal(raw, &fields) == nil {
-		version, err := fields.V.Int64()
-		e.later = err == nil && version > native.TransferVersion
-		e.namesChange = fields.Change != nil
-	}
+	e.later = slices.ContainsFunc(versionField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
+		version, err := strconv.ParseUint(string(found[1]), 10, 64)
+		return err != nil || version > native.TransferVersion
+	})
+	e.namesChange, e.saysUnknown = changeField.Match(raw), unknownField.Match(raw)
 	return e
 }
 
