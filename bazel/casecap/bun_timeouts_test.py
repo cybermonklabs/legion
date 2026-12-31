@@ -1,6 +1,7 @@
 """Small controls for the Bun syntax and comparison checks; no test bodies are run."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -490,6 +491,140 @@ class BunTimeoutTest(TestCase):
                     self.assertEqual(bool(problems), bool(expected), problems)
                     for diagnostic in expected:
                         self.assertIn(diagnostic, "\n".join(problems))
+
+    def test_a_newly_visible_row_keeps_the_budget_its_base_receipts_register(self):
+        """A case the base registered through a helper this scan cannot read, and the head registers
+        directly, is no rise up to the lowest budget at which the base receipts register that case."""
+        file, target = "pkg/store.test.ts", "//pkg:test"
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        )
+        imports = 'import { describe, test } from "bun:test";\nimport { storeTest } from "./store";\n'
+        hidden = imports + 'storeTest("reads", async () => {});\n'
+        nested = imports + 'describe("store", () => { storeTest("reads", async () => {}); });\n'
+
+        def visible(budget, title="reads"):
+            return imports + f'test("{title}", async () => {{}}, {budget});\n'
+
+        case = (target, file, "reads")
+        cases = (
+            ("(a) the base receipts register the same budget", hidden, visible(30000), {case: 30000}, None),
+            ("(a) the base receipts register a higher budget", hidden, visible(30000), {case: 45000}, None),
+            ("(b) the base receipts register a lower budget", hidden, visible(30000), {case: 20000}, (20000, 30000)),
+            ("(c) no base receipts", hidden, visible(30000), None, (5000, 30000)),
+            ("(c) base receipts without the case", hidden, visible(30000), {}, (5000, 30000)),
+            ("(c) the case only in the receipts of another target", hidden, visible(30000),
+             {("//pkg:other", file, "reads"): 30000}, (5000, 30000)),
+            ("(d) a rename that changes the title path", hidden, visible(30000, "reads twice"), {case: 30000},
+             (5000, 30000)),
+            ("a receipt below the target default leaves the default", hidden, visible(5000), {case: 1000}, None),
+            ("a case above the maximum at its base budget", hidden, visible(90000), {case: 90000}, None),
+            ("a row the base already showed", visible(8000), visible(30000), {case: 30000}, (8000, 30000)),
+            ("a describe in the title path", nested,
+             imports + 'describe("store", () => { test("reads", async () => {}, 30000); });\n',
+             {(target, file, "store", "reads"): 30000}, None),
+            ("a receipt without the describe", nested,
+             imports + 'describe("store", () => { test("reads", async () => {}, 30000); });\n',
+             {case: 30000}, (5000, 30000)),
+            ("a computed title", imports + "function wrap(reads: string) { storeTest(reads, async () => {}); }\n",
+             imports + "function wrap(reads: string) { test(reads, async () => {}, 30000); }\n",
+             {case: 30000}, (5000, 30000)),
+            ("a table row", hidden, imports + 'test.each([1])("reads", async () => {}, 30000);\n', {case: 30000},
+             (5000, 30000)),
+        )
+        for name, base, head, budgets, rise in cases:
+            with self.subTest(case=name):
+                parsed = parse_sources({"base": [file, base], "head": [file, head]}, compiler)
+                problems = list(parsed["head"]["problems"])
+                compare_sources(file, parsed["base"]["calls"], parsed["head"]["calls"], [(target, 5000, 5000)], {},
+                                problems, base_budgets=budgets)
+                if rise is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(f"timeout rose from {rise[0]} to {rise[1]} ms", problems[0])
+
+    def test_source_ratchet_reads_the_base_receipts_of_the_workflow_artifact(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+        source, target = "pkg/store.test.ts", "//pkg:test"
+        imports = 'import { test } from "bun:test";\nimport { storeTest } from "./store";\n'
+        recorder = {"bazel/bun/registration-mode.sh": "#!/usr/bin/env bash\n", "bazel/bun/registrations.ts": "export {};\n"}
+        graph = RuleGraph([json.dumps({"type": "RULE", "rule": {
+            "name": target, "ruleClass": "sh_test", "ruleInput": ["//pkg:store.test.ts"],
+            "attribute": [{"name": "args", "stringListValue": [
+                "$(rlocationpath @bun//:bun)", "members", "pkg", "--junit", "--",
+                "bun", "test", "--timeout=5000", "./store.test.ts",
+            ]}],
+        }})])
+        with (TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
+              TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as artifacts, contextlib.chdir(directory)):
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            for path, contents in (("bazel/casecap/bun_timeouts.py", ""), ("bazel/test-case-exceptions.tsv", ""),
+                                   ("pkg/BUILD.bazel", 'bun_test(name="test", srcs=["store.test.ts"])\n'),
+                                   ("pkg/store.ts", 'import { test } from "bun:test";\nexport function storeTest('
+                                                    "title: string, body: () => Promise<void>) "
+                                                    "{ test(title, body, 30000); }\n"),
+                                   (source, imports + 'storeTest("reads", async () => {});\n'), *recorder.items()):
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_text(contents)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", "bazel", "pkg"], check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base", "--no-gpg-sign"], check=True)
+            tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+            digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
+
+            def artifact(name, *, snapshot=tree, recorder_digest=digest, budget=30000):
+                root = Path(artifacts, name)
+                (root / "base").mkdir(parents=True)
+                row = {"entry": source, "kind": "row", "name": "reads", "suite": [], "occurrence": 1,
+                       "site": ["pkg/store.ts", 3, 72], "caller": [source, 3, 1], "operand": budget,
+                       "default": 5000, "timeout": budget, "preload": False}
+                blob = json.dumps({"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg",
+                                   "arguments": ["./store.test.ts"], "entries": [source], "scopes": [],
+                                   "rows": [row], "defaults": [{"entry": source, "worker": False, "setters": []}]})
+                relative = f"base/{hashlib.sha256(target.encode()).hexdigest()}.json"
+                (root / relative).write_text(blob)
+                (root / "manifest.json").write_text(json.dumps({"format": 2, "head": {}, "base": {
+                    "snapshot": snapshot, "side": "base", "invocation": "1", "discovery_invocation": "2",
+                    "recorder_digest": recorder_digest, "targets": {target: {
+                        "file": relative, "digest": hashlib.sha256(blob.encode()).hexdigest()}}}}))
+                return str(root)
+
+            Path(source).write_text(imports + 'test("reads", async () => {}, 30000);\n')
+            unread = "did not read the base receipts"
+            for name, receipts, rise, line in (
+                ("no artifact", None, 5000, None),
+                ("the base receipts", artifact("clean"), None, "the base receipts register 1 cases"),
+                ("a lower base budget", artifact("lower", budget=20000), 20000, "the base receipts register 1 cases"),
+                ("the receipts of another tree", artifact("tree", snapshot="0" * 40), 5000, unread),
+                ("another recorder", artifact("recorder", recorder_digest="0" * 64), 5000, unread),
+                ("a missing artifact", str(Path(artifacts, "missing")), 5000, unread),
+            ):
+                with self.subTest(change=name), mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                    os.environ.pop("LEGION_BUN_RECEIPTS", None)
+                    if receipts is not None:
+                        os.environ["LEGION_BUN_RECEIPTS"] = receipts
+                    problems, output = [], io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        check(graph, "HEAD", graph, problems)
+                    if rise is None:
+                        self.assertEqual(problems, [])
+                    else:
+                        self.assertEqual(len(problems), 1, problems)
+                        self.assertIn(f"timeout rose from {rise} to 30000 ms", problems[0])
+                    if line is None:
+                        self.assertNotIn("base receipts", output.getvalue())
+                    else:
+                        self.assertIn(f"Bun timeout ratchet: {line}", output.getvalue())
 
 
 if __name__ == "__main__":

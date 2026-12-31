@@ -9,7 +9,7 @@ from unittest import TestCase
 from uuid import uuid4
 
 from casecap.capture_bun_registrations_test import write_build_events
-from casecap.registrations import compare_target, read_bundle, source_positions
+from casecap.registrations import base_case_budgets, compare_target, read_bundle, source_positions
 
 
 TARGET = "//pkg:test"
@@ -205,6 +205,37 @@ class RegistrationBundleTest(TestCase):
             (root / "base.discovery.bep.json").unlink()
             with self.assertRaisesRegex(ValueError, "base Bun discovery: .*base.discovery.bep.json"):
                 read_bundle(*args, recorder_digest=recorder)
+
+    def test_base_case_budgets_reads_the_lowest_budget_per_case_of_the_bound_base_side(self):
+        recorder = hashlib.sha256(b"trusted recorder").hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            scope = [suite("store", 1, 10)]
+            hook = {**row(60000, line=34), "kind": "hook", "name": "beforeAll"}
+            capture = captured([row(30000, scope, name="reads"), row(8000, scope, line=31, name="reads"),
+                                row(45000, line=32, name="other"), row(0, line=33, name="unbounded"), hook])
+            manifest = {"format": 2, **{side: snapshot(root, side, capture, [ENTRY], recorder)
+                                      for side in ("base", "head")}}
+            binding = root / "manifest.json"
+            binding.write_text(json.dumps(manifest))
+            self.assertEqual(base_case_budgets(root, "base", recorder_digest=recorder), {
+                (TARGET, ENTRY, "store", "reads"): 8000, (TARGET, ENTRY, "other"): 45000,
+                (TARGET, ENTRY, "unbounded"): 2**32,
+            })
+            for name, tree, digest in (("another tree", "head", recorder),
+                                       ("another recorder", "base", hashlib.sha256(b"other").hexdigest())):
+                with self.subTest(refusal=name), self.assertRaises(ValueError):
+                    base_case_budgets(root, tree, recorder_digest=digest)
+            manifest["base"]["side"] = "head"
+            binding.write_text(json.dumps(manifest))
+            with self.subTest(refusal="a side that is not the base"), self.assertRaises(ValueError):
+                base_case_budgets(root, "base", recorder_digest=recorder)
+            manifest["base"]["side"] = "base"
+            binding.write_text(json.dumps(manifest))
+            recording = root / manifest["base"]["targets"][TARGET]["file"]
+            recording.write_text(json.dumps(captured([row(60000, scope, name="reads")])))
+            with self.subTest(refusal="a receipt whose digest differs"), self.assertRaises(ValueError):
+                base_case_budgets(root, "base", recorder_digest=recorder)
 
 
 class ActionBudgetTest(TestCase):

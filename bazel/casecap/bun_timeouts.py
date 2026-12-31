@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from bazel_patterns import manifest_of
 from casecap.graph import EXCEPTIONS, read_rows
+from casecap.registrations import base_case_budgets
 
 DEFAULT_MS = 5_000
 MAX_MS = 60_000
@@ -26,6 +27,7 @@ CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
 VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
+_RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
     ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv",
@@ -430,7 +432,10 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, moved=None):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, moved=None,
+                    base_budgets=None):
+    """Append to `problems` each timeout of `current` that rose from `prior`. `base_budgets` maps a
+    `casecap.registrations.case_key` to the lowest budget the base receipts register that case at."""
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
@@ -466,11 +471,18 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
                 allowed = (prior_mapping or {}).get(target, budgets.get(target))
                 if not old or allowed is None or value > allowed:
                     problems.append(f"{where}: hook timeout for {target} rose from {allowed} to {value} ms")
+        # A case the base registered through code this scan cannot read, and that this change
+        # registers at a new site under the same literal title path, keeps its base receipts' budget.
+        # A table's or a computed name is not a literal title path.
+        receipted = base_budgets is not None and call["kind"] == "row" and call.get("computed") is False
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
             previous = certified_table if certified_table is not None else before_map.get(key, after)
+            recorded = base_budgets.get((target, *call["id"])) if receipted and key not in before_map else None
+            if recorded is not None:
+                previous = max(previous, recorded)
             allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
-            legacy = old and old.get("resolved", old["literal"]) == value
+            legacy = (old and old.get("resolved", old["literal"]) == value) or recorded == value
             # A table's template is not a JUnit case ID. Its existing source site
             # may retain the prior native bound; JUnit enforces listed rows only.
             old_table = old and old["table"] and call["table"]
@@ -786,6 +798,30 @@ def head_texts(paths, preloaded=None, rejected=frozenset()):
     return read
 
 
+def recorder_digest(ref):
+    """The digest of the Bun registration recorder at `ref`, as the receipts it captures name it."""
+    members = [subprocess.check_output(["git", "show", f"{ref}:{name}"]) for name in _RECORDER_PATHS]
+    return hashlib.sha256(b"\0".join(members)).hexdigest()
+
+
+def base_receipt_budgets(base):
+    """The budgets of `casecap.registrations.base_case_budgets` from the workflow artifact that the
+    inventory step names, or None. Without them a newly visible row keeps its target default, so a
+    missing or unreadable artifact can only make this check stricter."""
+    root = os.environ.get("LEGION_BUN_RECEIPTS")
+    if not root:
+        return None
+    try:
+        tree = subprocess.check_output(["git", "rev-parse", "--verify", f"{base}^{{tree}}"], text=True).strip()
+        budgets = base_case_budgets(Path(root), tree, recorder_digest=recorder_digest(base))
+    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"Bun timeout ratchet: did not read the base receipts ({error}); "
+              "a newly visible row keeps its target default")
+        return None
+    print(f"Bun timeout ratchet: the base receipts register {len(budgets)} cases")
+    return budgets
+
+
 def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozenset()):
     try:
         has_trusted_base = bool(base)
@@ -915,6 +951,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 {path for path in deleted if old_tables.get(path) or path not in base_runners},
                 runners=(base_runners, head_runners),
             )
+        base_budgets = base_receipt_budgets(base) if has_trusted_base and checked else None
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
@@ -938,6 +975,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),
                 moved=moves.get(path),
+                base_budgets=base_budgets,
             )
         for path in changed & by_file.keys():
             prior = literal_rows(scanned.get(before_ids.get(path)))

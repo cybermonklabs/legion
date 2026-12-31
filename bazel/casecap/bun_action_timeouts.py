@@ -1,7 +1,6 @@
 """Check recorded Bun action budgets against the trusted comparison base."""
 
 import argparse
-import hashlib
 import html
 import json
 import os
@@ -15,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from bazel_patterns import RuleGraph, bazel_args, path_of
 from casecap.bun_timeouts import (
-    DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, runner_env,
+    DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, recorder_digest, runner_env,
     shaped_manifests, timeout_compiler, tracked_files, workspace_exports,
 )
 from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS
@@ -33,7 +32,6 @@ VALUE_FLAGS = frozenset((
     "--tsconfig-override",
 ))
 _RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
-_RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
 # The packages where an UNKNOWN fails the action check. Elsewhere it is a notice.
 UNKNOWN_FAILS_PACKAGES = "bazel/casecap/unknown-fails-packages.txt"
 _PACKAGE_PATH = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*")
@@ -254,11 +252,6 @@ def fixture_hook_grants(ids, scanned, *, legacy_families=()):
 
 def receipt_tree(ref):
     return subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{tree}}"], text=True).strip()
-
-
-def recorder_digest(ref):
-    members = [subprocess.check_output(["git", "show", f"{ref}:{name}"]) for name in _RECORDER_PATHS]
-    return hashlib.sha256(b"\0".join(members)).hexdigest()
 
 
 def action_sources(graph, target):

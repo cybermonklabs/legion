@@ -181,6 +181,19 @@ def workflow_identity():
         raise ValueError(f"UNKNOWN: {error}") from error
 
 
+def evidence_json(root, record, relative):
+    """Read the JSON evidence file `relative` below `root` that `record` names by path and digest."""
+    if not isinstance(record, dict):
+        raise ValueError("invalid evidence record")
+    path = root / relative
+    if record.get("file") != relative or path.resolve() != root.resolve() / relative:
+        raise ValueError("evidence file path differs")
+    blob = path.read_bytes()
+    if hashlib.sha256(blob).hexdigest() != record.get("digest"):
+        raise ValueError("evidence file digest differs")
+    return json_object(blob)
+
+
 def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_targets, *,
                 recorder_digest, allow_empty=False, workflow=None, _verify_discovery=None):
     """Validate both snapshots and return their action receipts keyed by label."""
@@ -198,17 +211,6 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
         raise ValueError("UNKNOWN: base-only Bun registration replay requires identical trees and targets")
 
     invocations = set()
-
-    def read_file(record, relative):
-        if not isinstance(record, dict):
-            raise ValueError("invalid evidence record")
-        path = root / relative
-        if record.get("file") != relative or path.resolve() != root.resolve() / relative:
-            raise ValueError("evidence file path differs")
-        blob = path.read_bytes()
-        if hashlib.sha256(blob).hexdigest() != record.get("digest"):
-            raise ValueError("evidence file digest differs")
-        return json_object(blob)
 
     def read_side(side, tree, expected):
         binding = manifest.get(side)
@@ -238,7 +240,7 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
         for label, record in sorted(targets.items()):
             token = hashlib.sha256(label.encode()).hexdigest()
             try:
-                receipt = read_file(record, f"{side}/{token}.json")
+                receipt = evidence_json(root, record, f"{side}/{token}.json")
                 if not valid_receipt(receipt, label) or receipt["format"] != 2:
                     raise ValueError("invalid registration receipt contents")
             except (OSError, ValueError) as error:
@@ -249,7 +251,7 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
                     side, tree, discovery_invocation
                 ):
                     raise ValueError("discovery names a different side, tree or invocation")
-                discovery = read_file(discovery_binding, f"{side}/{token}.discovery.json")
+                discovery = evidence_json(root, discovery_binding, f"{side}/{token}.discovery.json")
                 if not valid_discovery(discovery, label):
                     raise ValueError("invalid discovery contents")
                 if any(discovery[key] != receipt[key] for key in ("directory", "arguments")):
@@ -340,6 +342,33 @@ def source_positions(base_receipts, head_receipts):
 
 def case_key(target, row):
     return target, row["entry"], *(scope["title"] for scope in row["suite"]), row["name"]
+
+
+def base_case_budgets(root, before_tree, *, recorder_digest):
+    """Map each case the base receipts of the artifact at `root` register, as its `case_key`, to the
+    lowest budget among its registrations. Raise ValueError unless the base side is the trusted
+    recorder's capture of `before_tree`."""
+    manifest = json_object((root / "manifest.json").read_bytes())
+    if type(manifest.get("format")) is not int or manifest["format"] != 2 or manifest.keys() != {"format", "base", "head"}:
+        raise ValueError("incompatible Bun registration receipt protocol")
+    binding = manifest["base"]
+    if (not isinstance(binding, dict)
+            or binding.keys() != {"snapshot", "side", "invocation", "discovery_invocation", "recorder_digest", "targets"}
+            or binding["snapshot"] != before_tree or binding["side"] != "base"
+            or not isinstance(binding["targets"], dict)):
+        raise ValueError("the base receipts are not bound to the comparison base")
+    if binding["recorder_digest"] != recorder_digest:
+        raise ValueError("the base receipts do not identify the trusted recorder")
+    budgets = {}
+    for label, record in sorted(binding["targets"].items()):
+        receipt = evidence_json(root, record, f"base/{hashlib.sha256(label.encode()).hexdigest()}.json")
+        if not valid_receipt(receipt, label) or receipt["format"] != 2:
+            raise ValueError(f"invalid base registration receipt for {label}")
+        for row in receipt["rows"]:
+            if row["kind"] == "row":
+                key = case_key(label, row)
+                budgets[key] = min(budgets.get(key, 2**32), ceiling(row))
+    return budgets
 
 
 class BudgetCandidate(NamedTuple):
