@@ -109,7 +109,10 @@ phoneTest(
     const dialog = page.getByRole("dialog", { name: "Search" });
     const options = dialog.getByRole("option");
     const hits = 4;
-    await expect(dialog.getByTestId("search-degraded")).toBeVisible();
+    await expect(
+      dialog.getByTestId("search-degraded"),
+      "the palette's second answer has come"
+    ).toBeVisible();
     await expect(options).toHaveCount(hits);
     await expect(dialog.getByRole("option", { name: /^issue / })).toHaveCount(1);
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(
