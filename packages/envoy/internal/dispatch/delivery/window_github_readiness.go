@@ -469,7 +469,7 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			if s.at.IsZero() {
 				return strings.EqualFold(g.State, s.state)
 			}
-			return g.At.After(s.at) || g.At.Equal(s.at) && (!s.decides || strings.EqualFold(g.State, s.state))
+			return g.At.After(s.at) || g.At.Equal(s.at) && (strings.EqualFold(g.State, s.state) || !s.newestOfItsSecond(statuses))
 		}) {
 			return false
 		}
@@ -477,23 +477,45 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	return true
 }
 
-// windowRecordStatus is a commit status that a stored record of a head's checks holds: its
-// context, its state, the time GitHub created it (zero where the record holds none), and whether
-// its record decides a status of that second (see windowCheckRecords.read).
+// windowRecordStatus is a commit status that a stored record of a head's checks holds: GitHub's id
+// of it (zero where the record keeps none), its context, its state, the time GitHub created it
+// (zero where the record holds none), and whether its record decides a status of that second where
+// the ids cannot (see windowCheckRecords.read).
 type windowRecordStatus struct {
+	id             uint64
 	context, state string
 	at             time.Time
 	decides        bool
 }
 
+// newestOfItsSecond is whether s counts among statuses, the statuses of both records, as the
+// newest status of its context and second. GitHub orders such statuses by id, so where each of them
+// keeps its id, only the one with the highest id counts, whichever record holds it. Where one of
+// them has no id, only a status of the record that decides the second counts.
+func (s windowRecordStatus) newestOfItsSecond(statuses []windowRecordStatus) bool {
+	for _, other := range statuses {
+		if other.context != s.context || !other.at.Equal(s.at) {
+			continue
+		}
+		if other.id == 0 || s.id == 0 {
+			return s.decides
+		}
+		if other.id > s.id {
+			return false
+		}
+	}
+	return true
+}
+
 // read answers the runs and the statuses of both records. Each record keeps the time GitHub
 // created a status, so a status newer than the one a read of GitHub shows counts in either record:
-// a later read shows it or a newer one. A status of the same second counts only in the record that
-// decides it: the event view where records hold a current one (the readiness check reads the view
-// only while Dispatch's CI lane serves), else the legacy record. The event store orders statuses
-// of one second by GitHub's id; the legacy record can keep an older state of the same second, and
-// a view that is not current can miss a status, as the window's snapshot, which then reads no
-// checks from it, knows.
+// a later read shows it or a newer one. Statuses of one second are ordered by GitHub's id where both
+// records keep it (newestOfItsSecond). Where an id is missing (a record written before the records
+// kept it), a status of the same second counts only in the record that decides it: the event view
+// where records hold a current one (the readiness check reads the view only while Dispatch's CI
+// lane serves), else the legacy record. The event store orders statuses of one second by GitHub's
+// id; the legacy record can keep an older state of the same second, and a view that is not current
+// can miss a status, as the window's snapshot, which then reads no checks from it, knows.
 func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordStatus, error) {
 	var runs []cistore.CheckRunRef
 	var statuses []windowRecordStatus
@@ -506,7 +528,8 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 		runs = held.evidence()
 		for _, status := range held.Statuses {
 			at, _ := time.Parse(time.RFC3339, status.CreatedAt)
-			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: at, decides: !viewDecides})
+			id, _ := strconv.ParseUint(status.ID, 10, 64)
+			statuses = append(statuses, windowRecordStatus{id: id, context: status.Context, state: status.State, at: at, decides: !viewDecides})
 		}
 	}
 	if len(records.view) != 0 {
@@ -522,7 +545,7 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 			runs = append(runs, ref)
 		}
 		for _, status := range held.Statuses {
-			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt, decides: viewDecides})
+			statuses = append(statuses, windowRecordStatus{id: uint64(max(status.ID, 0)), context: status.Context, state: status.State, at: status.CreatedAt, decides: viewDecides})
 		}
 	}
 	return runs, statuses, nil

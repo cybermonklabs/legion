@@ -198,7 +198,7 @@ func SummaryOf(s State) Summary {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {
 			status := s.Statuses[name]
-			sum.Statuses[i] = StatusRef{Context: name, State: status.State, CreatedAt: status.CreatedAt}
+			sum.Statuses[i] = StatusRef{ID: status.ID, Context: name, State: status.State, CreatedAt: status.CreatedAt}
 		}
 	}
 	if s.EmittedCount > 0 {

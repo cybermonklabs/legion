@@ -105,7 +105,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	}
 	statuses := make([]WindowStatus, len(h.Statuses))
 	for i, status := range h.Statuses {
-		statuses[i] = WindowStatus{Context: status.Context, State: string(status.State), CreatedAt: status.CreatedAt}
+		statuses[i] = WindowStatus{ID: status.ID, Context: status.Context, State: string(status.State), CreatedAt: status.CreatedAt}
 	}
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
