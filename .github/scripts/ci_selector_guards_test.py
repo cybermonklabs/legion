@@ -240,11 +240,27 @@ class RequiredTest(RequiredFixture):
             'packages/daemon/sub/plant.tsx': 'check_biome_tree_daemon',
             'packages/dispatch/plant.css': 'check_biome_tree_dispatch_web',
             'scripts/plant.mjs': 'check_biome_tree_rest',
+            'config/unrelated.json': 'check_biome_tree_rest',
         }
+        preset = 'config/biome-base.json'
         configs = (
             'biome.json', 'packages/envoy/sub/biome.jsonc', '.gitignore',
             'packages/envoy/sub/.ignore', 'bun.lock', 'packages/dispatch/package.json',
+            preset, 'config/biome-nested.jsonc', 'config/biome-leaf.json',
+            'packages/dispatch/tsconfig.base.json',
         )
+        self.write('config/BUILD.bazel')
+        self.write('biome.json', '{"extends": ["./config/biome-base.json"]}\n')
+        self.write(preset, '{"javascript": {"formatter": {"semicolons": "always"}}}\n')
+        self.write('packages/envoy/sub/biome.jsonc', '''
+            {
+                // Resolve the preset relative to this configuration.
+                "root": false,
+                "extends": ["../../../config/biome-nested.jsonc",],
+            }
+        ''')
+        self.write('config/biome-nested.jsonc', '{"extends": ["./biome-leaf.json"]}\n')
+        self.write('config/biome-leaf.json', '{"formatter": {"enabled": true}}\n')
         self.write('packages/dispatch/BUILD.bazel')
         self.write('packages/envoy/internal/dispatch/BUILD.bazel')
         labels = {f'//scripts:{name}' for name in cases.values()}
@@ -255,7 +271,10 @@ class RequiredTest(RequiredFixture):
         heads = {}
         for path in (*cases, *configs, 'scripts/plant.md'):
             self.git('checkout', '-q', '--detach', self.base)
-            self.write(path, 'changed')
+            content = '{}\n' if path.endswith(('.json', '.jsonc')) else 'changed'
+            if path == preset:
+                content = '{"javascript": {"formatter": {"semicolons": "asNeeded"}}}\n'
+            self.write(path, content)
             heads[path] = self.commit()
         workspace = self.comparison('')
         for path, head in heads.items():

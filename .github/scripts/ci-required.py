@@ -4,6 +4,7 @@
 import ast
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -116,8 +117,8 @@ BIOME_TREE_PARTS = (
 )
 BIOME_TREE_PREFIX = '//scripts:check_biome_tree_'
 BIOME_TREE_LABELS = {BIOME_TREE_PREFIX + part for part, _ in BIOME_TREE_PARTS}
-BIOME_TREE_CONFIGS = {'biome.json', 'biome.jsonc', '.gitignore', '.ignore', '.editorconfig',
-                      'bun.lock', 'package.json'}
+BIOME_CONFIG_NAMES = {'biome.json', 'biome.jsonc'}
+BIOME_TREE_CONFIGS = BIOME_CONFIG_NAMES | {'.gitignore', '.ignore', '.editorconfig', 'bun.lock', 'package.json'}
 BIOME_TREE_RULES = {'bazel/sh/biome_tree.bzl', 'bazel/sh/private_names.bzl',
                     'bazel/bun/BUILD.bazel', 'scripts/BUILD.bazel', 'scripts/check-biome-tree.sh'}
 BIOME_TREE_SUFFIXES = ('.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.cts', '.mts', '.json',
@@ -331,15 +332,52 @@ def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
 
 
-def biome_tree_targets(changed_paths):
+def biome_preset_changed(head, paths, changed_paths):
+    configs = {path for path in paths if PurePosixPath(path).name in BIOME_CONFIG_NAMES}
+    visited = set()
+    # Preserve quoted strings when removing JSONC comments and trailing commas.
+    string = r'"(?:\\.|[^"\\])*"'
+    comments = re.compile(rf'({string})|//[^\r\n]*|/\*[\s\S]*?\*/')
+    trailing_commas = re.compile(rf'({string})|,\s*(?=[}}\]])')
+    while configs:
+        path = configs.pop()
+        if path in changed_paths:
+            return True
+        if path in visited or path not in paths:
+            continue
+        visited.add(path)
+        if paths[path] not in {'100644', '100755'}:
+            return True
+        text = git('show', f'{head}:{path}')
+        try:
+            config = json.loads(trailing_commas.sub(lambda match: match[1] or '',
+                                                    comments.sub(lambda match: match[1] or ' ', text)))
+        except json.JSONDecodeError:
+            return True
+        if not isinstance(config, dict):
+            return True
+        extends = config.get('extends', [])
+        if extends == '//':
+            continue  # The root configuration is already in the starting set.
+        if not isinstance(extends, list) or not all(isinstance(item, str) for item in extends):
+            return True
+        configs.update(posixpath.normpath(posixpath.join(posixpath.dirname(path), item)) for item in extends)
+    return False
+
+
+def biome_tree_targets(changed_paths, head, paths):
     selected = set()
     for path in changed_paths:
-        if path in BIOME_TREE_RULES or PurePosixPath(path).name in BIOME_TREE_CONFIGS:
+        name = PurePosixPath(path).name
+        if (path in BIOME_TREE_RULES or name in BIOME_TREE_CONFIGS or
+                name.startswith('tsconfig') and name.endswith('.json')):
             return BIOME_TREE_LABELS
         if path.endswith(BIOME_TREE_SUFFIXES):
             part = next(name for name, roots in BIOME_TREE_PARTS
                         if any(not root or within(path, root) for root in roots))
             selected.add(BIOME_TREE_PREFIX + part)
+    if changed_paths and selected != BIOME_TREE_LABELS and biome_preset_changed(head, paths, changed_paths):
+        return BIOME_TREE_LABELS
     return selected
 
 
@@ -604,7 +642,7 @@ def select(base, head, mode='required'):
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
-        extra_tests.update(biome_tree_targets(changed_paths))
+        extra_tests.update(biome_tree_targets(changed_paths, head, paths))
         if notes_changed:
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
