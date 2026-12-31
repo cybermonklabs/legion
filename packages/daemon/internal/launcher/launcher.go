@@ -1616,7 +1616,9 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 			w.emit(rest[:cut], true)
 			start, scanned = start+cut, len(rest)-cut
 		default:
-			w.partial = w.partial[:copy(w.partial, rest)]
+			if start > 0 {
+				w.partial = w.partial[:copy(w.partial, rest)]
+			}
 			return len(p), nil
 		}
 	}

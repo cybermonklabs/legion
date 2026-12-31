@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -22,6 +23,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+type openAPIDocuments map[core.ApiVersionForTest]map[string]any
+
+func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
+	t.Helper()
+	documents := openAPIDocuments{}
+	for _, version := range testserver.OpenAPIVersions {
+		node, _ := testserver.ReadOpenAPITreeOf(t, version)
+		documents[version], _ = node.(map[string]any)
+	}
+	return documents
+}
+
+func (d openAPIDocuments) of(t *testing.T, pattern string) map[string]any {
+	t.Helper()
+	for version, document := range d {
+		if strings.HasPrefix(pattern, fmt.Sprintf("/api/v%d/", version)) {
+			return document
+		}
+	}
+	t.Fatalf("no OpenAPI document is of the version of %s", pattern)
+	return nil
+}
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
 // it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
@@ -77,8 +101,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		"body": commentBody, "reply_to": commentID,
 	})
 
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
+	documents := readOpenAPIDocuments(t)
 	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
 		{"the issue's comment list", "/api/v1/issues/{key}/comments",
 			"/api/v1/issues/" + issue.Key + "/comments", "0.body", "0.body_tree"},
@@ -112,7 +135,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		{"a backlink's excerpt", "/api/v1/references",
 			"/api/v1/references?to=dispatch://" + issue.Key + "/comment/" + commentID + "&kind=replies_to",
 			"edges.0.excerpt.text", "edges.0.excerpt.text_tree"},
-		{"a decision's text", "/api/v1/issues/{key}/decisions", "", "", "decisions.0.text_tree"},
+		{"a decision's text", "/api/v2/issues/{key}/decisions", "", "", "items.0.text_tree"},
 		{"an answered ask's entry in the Decisions read", "/api/v1/issues/{key}/decisions",
 			"/api/v1/issues/" + issue.Key + "/decisions", "entries.0.answer", "entries.0.answer_tree"},
 	} {
@@ -120,7 +143,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			if test.target != "" {
 				apitest.RequireDisplayTree(t, handler, test.target, test.textPath, test.treePath)
 			}
-			apitest.RequireTreeInAnswerSchema(t, document, test.pattern, test.treePath)
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, test.pattern), test.pattern, test.treePath)
 		})
 	}
 
@@ -312,8 +335,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	trees := func(text string) json.RawMessage {
 		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 	}
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
+	documents := readOpenAPIDocuments(t)
 	byID := map[string]json.RawMessage{
 		"/summary": trees(summary), "/notes": trees(notes), "/proof/0": trees(first), "/proof/2": trees(third),
 	}
@@ -325,12 +347,12 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 		trees                 string
 		want                  map[string]json.RawMessage
 	}{
-		{"a handoff by id", "/api/v1/handoffs/{id}", "/api/v1/handoffs/" + written.ID, "field_trees", byID},
+		{"a handoff by id", "/api/v2/handoffs/{id}", "/api/v2/handoffs/" + written.ID, "field_trees", byID},
 		{"a phase's latest handoff", "/api/v1/issues/{key}/handoffs/{phase}/latest",
 			"/api/v1/issues/" + issue.Key + "/handoffs/implement/latest", "field_trees", byID},
-		{"a field named like a proof entry, and one whose name holds a slash and a tilde", "/api/v1/handoffs/{id}",
-			"/api/v1/handoffs/" + pointed.ID, "field_trees", pointedTrees},
-		{"a body that is no JSON object", "/api/v1/handoffs/{id}", "/api/v1/handoffs/" + legacyID, "field_trees", legacyTrees},
+		{"a field named like a proof entry, and one whose name holds a slash and a tilde", "/api/v2/handoffs/{id}",
+			"/api/v2/handoffs/" + pointed.ID, "field_trees", pointedTrees},
+		{"a body that is no JSON object", "/api/v2/handoffs/{id}", "/api/v2/handoffs/" + legacyID, "field_trees", legacyTrees},
 		{"the bodies of an issue's handoffs", "/api/v1/issues/{key}/handoffs/bodies", bodies, "bodies.0.field_trees", byID},
 		{"the bodies of an issue's handoffs, a field named like a proof entry", "/api/v1/issues/{key}/handoffs/bodies",
 			bodies, "bodies.1.field_trees", pointedTrees},
@@ -356,7 +378,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 			if !reflect.DeepEqual(got, read.want) {
 				t.Errorf("GET %s %s =\n\t%s\nwant the tree of each string the card draws\n\t%s", read.target, read.trees, got, read.want)
 			}
-			apitest.RequireTreeInAnswerSchema(t, document, read.pattern, read.trees+".summary")
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, read.pattern), read.pattern, read.trees+".summary")
 		})
 	}
 }

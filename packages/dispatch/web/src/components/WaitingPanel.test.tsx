@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Column } from "@tanstack/react-table";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap } from "../features/shell/keymap";
+import { ColumnFilter } from "./ColumnFilter";
 import { ContextRing } from "./ContextRing";
 import { type ListClosing, MultiSelect } from "./MultiSelect";
 import { PanelCard } from "./PanelCard";
@@ -287,12 +290,14 @@ function Picker({
   fromRow = false,
   ownerFocuses = false,
   picks = [],
+  restoreFocusTo,
 }: {
   closings: ListClosing[];
   focusOnOpen?: boolean;
   fromRow?: boolean;
   ownerFocuses?: boolean;
   picks?: string[];
+  restoreFocusTo?: () => HTMLElement;
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null);
@@ -330,6 +335,7 @@ function Picker({
         onPick={(person) => picks.push(person)}
         open={open}
         options={["alice", "bob", "bobby"]}
+        restoreFocusTo={restoreFocusTo}
         searchLabel="Search people"
         triggerAriaLabel="Assignee"
       />
@@ -645,6 +651,36 @@ for (const [how, leave] of Object.entries({
   });
 }
 
+for (const [how, leave] of Object.entries({
+  escape: (user: UserEvent) => user.keyboard("{Escape}"),
+  press: (user: UserEvent) =>
+    user.click(screen.getByRole("button", { name: "Keeps the focus where it is" })),
+  tab: (user: UserEvent) => user.tab(),
+})) {
+  test(`a list that waits for its code and that ${how} closes gives the focus back to what its page names`, async () => {
+    const user = userEvent.setup();
+    const closings: ListClosing[] = [];
+    const named = () => screen.getByRole("button", { name: "Row" });
+    let asked = 0;
+    const restoreFocusTo = () => {
+      asked += 1;
+      return named();
+    };
+    render(<Picker closings={closings} restoreFocusTo={restoreFocusTo} />, {
+      wrapper: MemoryRouter,
+    });
+    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    expect(searchPeople()).toHaveFocus();
+    await leave(user);
+    expect(closings.map(String)).toEqual([how]);
+    expect(named()).toHaveFocus();
+    await arrives();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(named()).toHaveFocus();
+    expect(asked).toBe(1);
+  });
+}
+
 function Card({ height = 20, top = 40 }: { height?: number; top?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [anchor] = useState(() => {
@@ -863,4 +899,71 @@ test("the words of a failed load take the focus from the context ring, so the ke
   } finally {
     quiet.mockRestore();
   }
+});
+
+function TitleFilter({ filtered }: { filtered: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState<string>();
+  const column = {
+    columnDef: { header: "Title", meta: { text: true } },
+    getFilterValue: () => value,
+    setFilterValue: (next: string | undefined) => {
+      filtered.push(next ?? "");
+      setValue(next);
+    },
+  } as unknown as Column<unknown, unknown>;
+  return (
+    <ColumnFilter
+      column={column}
+      counts={new Map()}
+      noun={DEPLOY_NOUN}
+      onOpenChange={setOpen}
+      open={open}
+      unloaded={[]}
+    />
+  );
+}
+
+async function openTitleFilter() {
+  const filtered: string[] = [];
+  render(<TitleFilter filtered={filtered} />, { wrapper: MemoryRouter });
+  const user = userEvent.setup();
+  const trigger = screen.getByRole("button", { name: "Filter Title" });
+  await user.click(trigger);
+  return { filtered, trigger, user };
+}
+
+const titleBox = () => screen.getByRole("textbox", { name: "Filter Title" });
+
+test("the text box of a column filter takes words before the code has come, and keeps them as it comes", async () => {
+  const { filtered, user } = await openTitleFilter();
+  await user.keyboard("in p");
+  expect(filtered).toEqual(["i", "in", "in ", "in p"]);
+  expect(titleBox()).toHaveFocus();
+  await arrives();
+  expect(screen.getByRole("dialog")).toContainElement(titleBox());
+  expect(titleBox()).toHaveFocus();
+  await user.keyboard("r");
+  expect(titleBox()).toHaveValue("in pr");
+});
+
+test("the text box of a column filter goes on filtering when the code fails, and Tab goes back to its button", async () => {
+  const { filtered, trigger, user } = await openTitleFilter();
+  await user.keyboard("a");
+  await act(async () => {
+    fail(new Error("Not found"));
+    await code.catch(() => undefined);
+  });
+  await user.keyboard("b");
+  expect(filtered).toEqual(["a", "ab"]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.tab();
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole("textbox")).toBeNull();
+
+  holdCode();
+  await user.click(trigger);
+  await arrives();
+  expect(screen.getByRole("dialog")).toContainElement(titleBox());
+  expect(load).toHaveBeenCalledTimes(2);
 });
