@@ -11,7 +11,7 @@ const retryWindowMs = 30 * 60_000;
 
 type ReadConfig = Pick<ProxyConfig, "path" | "owner">;
 type ReadRequest = RequestBinding & { revision_arrived?: string };
-type ReadOutcome = { answered_at: string } | { first_failure_at: string; last_failure_at: string };
+type ReadFailure = { first_failure_at: string; last_failure_at: string };
 
 export class PersistentJudgeReadFailure extends Error {
   constructor(
@@ -49,7 +49,7 @@ function failurePath(config: ReadConfig, work: ReadRequest, read: string): strin
   return join(state, "legion", "owner-proxy", "judge-reads", `${digest}.json`);
 }
 
-async function previousOutcome(path: string): Promise<ReadOutcome | undefined> {
+async function firstSavedFailure(path: string): Promise<string | undefined> {
   const file = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -62,12 +62,11 @@ async function previousOutcome(path: string): Promise<ReadOutcome | undefined> {
     if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || stat.mode & 0o077)
       throw new Error(`Unsafe owner proxy judge read history: ${path}`);
     const value = JSON.parse(await file.readFile("utf8"));
-    if (Number.isFinite(Date.parse(value?.answered_at))) return { answered_at: value.answered_at };
     if (
       Number.isFinite(Date.parse(value?.first_failure_at)) &&
       Number.isFinite(Date.parse(value?.last_failure_at))
     ) {
-      return { first_failure_at: value.first_failure_at, last_failure_at: value.last_failure_at };
+      return value.first_failure_at;
     }
     return undefined;
   } catch (error) {
@@ -78,7 +77,16 @@ async function previousOutcome(path: string): Promise<ReadOutcome | undefined> {
   }
 }
 
-async function saveOutcome(path: string, read: string, outcome: ReadOutcome): Promise<void> {
+async function syncReadDirectory(path: string): Promise<void> {
+  const directory = await open(dirname(path), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
+async function saveFailure(path: string, read: string, outcome: ReadFailure): Promise<void> {
   const temporary = `${path}.${randomUUID()}.new`;
   const file = await open(temporary, "wx", 0o600);
   try {
@@ -86,19 +94,14 @@ async function saveOutcome(path: string, read: string, outcome: ReadOutcome): Pr
     await file.sync();
     await file.close();
     await rename(temporary, path);
-    const directory = await open(dirname(path), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
+    await syncReadDirectory(path);
   } finally {
     await file.close();
     await rm(temporary, { force: true });
   }
 }
 
-async function recordRead(path: string, read: string, at: string, answered: boolean) {
+async function withReadHistory<T>(path: string, run: () => Promise<T>): Promise<T> {
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
@@ -119,18 +122,7 @@ async function recordRead(path: string, read: string, at: string, answered: bool
       stderr: "ignore",
     }).exited;
     if (acquired !== 0) throw new Error(`Cannot lock owner proxy judge read history: ${path}`);
-    const previous = await previousOutcome(path);
-    if (answered) {
-      if (previous && "first_failure_at" in previous && previous.last_failure_at <= at)
-        await saveOutcome(path, read, { answered_at: at });
-      return;
-    }
-    if (previous && "answered_at" in previous && previous.answered_at > at) return;
-    const failed = previous && "first_failure_at" in previous ? previous : undefined;
-    const first = failed && failed.first_failure_at < at ? failed.first_failure_at : at;
-    const last = failed && failed.last_failure_at > at ? failed.last_failure_at : at;
-    await saveOutcome(path, read, { first_failure_at: first, last_failure_at: last });
-    return first;
+    return await run();
   } finally {
     await lock.close();
   }
@@ -145,17 +137,26 @@ export async function withJudgeRead<T>(
   isReadFailure: (error: unknown) => boolean = () => true
 ): Promise<T> {
   const path = failurePath(config, work, read);
-  let value: T;
-  try {
-    value = await run();
-  } catch (error) {
-    if (!isReadFailure(error)) throw error;
-    const lastFailureAt = now().toISOString();
-    const firstFailureAt = await recordRead(path, read, lastFailureAt, false);
-    if (firstFailureAt && Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs)
-      throw new PersistentJudgeReadFailure(read, firstFailureAt, lastFailureAt);
-    throw error;
-  }
-  if (existsSync(path)) await recordRead(path, read, now().toISOString(), true);
-  return value;
+  return withReadHistory(path, async () => {
+    let value: T;
+    try {
+      value = await run();
+    } catch (error) {
+      if (!isReadFailure(error)) throw error;
+      const lastFailureAt = now().toISOString();
+      const firstFailureAt = (await firstSavedFailure(path)) ?? lastFailureAt;
+      await saveFailure(path, read, {
+        first_failure_at: firstFailureAt,
+        last_failure_at: lastFailureAt,
+      });
+      if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs)
+        throw new PersistentJudgeReadFailure(read, firstFailureAt, lastFailureAt);
+      throw error;
+    }
+    if (existsSync(path)) {
+      await rm(path);
+      await syncReadDirectory(path);
+    }
+    return value;
+  });
 }

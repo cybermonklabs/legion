@@ -12,9 +12,9 @@ const driver = `
 import { PersistentJudgeReadFailure, withJudgeRead } from ${JSON.stringify(modulePath)};
 const [path, outcomes] = Bun.argv.slice(1);
 const localLimit = new Error("Synthetic aggregate deadline");
-for (const { minute, read, sequence, fail, local } of JSON.parse(outcomes)) {
+async function runAttempt({ minute, read, sequence, fail, local }, entered = () => {}) {
   const now = new Date(Date.UTC(2026, 0, 2, 0, minute));
-  const result = await withJudgeRead(
+  return withJudgeRead(
     { path, owner: { email: "fixture@example.test", github: "fixture" } },
     {
       kind: "approvals", item: "dispatch://FIXTURE-1/ask/item", project: "FIXTURE",
@@ -23,6 +23,7 @@ for (const { minute, read, sequence, fail, local } of JSON.parse(outcomes)) {
     },
     read,
     async () => {
+      entered();
       if (local) throw localLimit;
       if (fail) throw new Error("Synthetic read failure");
       return [];
@@ -35,7 +36,18 @@ for (const { minute, read, sequence, fail, local } of JSON.parse(outcomes)) {
       ? { outcome: "persistent", read: error.read, first: error.firstFailureAt, last: error.lastFailureAt }
       : { outcome: "failed", message: error.message }
   );
-  console.log(JSON.stringify(result));
+}
+for (const step of JSON.parse(outcomes)) {
+  if (Array.isArray(step)) {
+    const started = Promise.withResolvers();
+    const first = runAttempt(step[0], started.resolve);
+    await started.promise;
+    for (const result of await Promise.all([first, runAttempt(step[1])])) {
+      console.log(JSON.stringify(result));
+    }
+  } else {
+    console.log(JSON.stringify(await runAttempt(step)));
+  }
 }
 `;
 
@@ -52,7 +64,7 @@ test("measures persistent failed reads across processes and clears only the answ
     sequence,
     fail,
   });
-  async function run(...attempts: Attempt[]) {
+  async function run(...attempts: (Attempt | Attempt[])[]) {
     const child = Bun.spawn(
       [
         process.execPath,
@@ -102,6 +114,13 @@ test("measures persistent failed reads across processes and clears only the answ
       { outcome: "failed", message: "Synthetic aggregate deadline" },
       failed,
     ]);
+    const overlapping = "/api/v1/asks/overlap";
+    expect(
+      await run(
+        [attempt(1, overlapping), attempt(2, overlapping, 2, false)],
+        attempt(31, overlapping)
+      )
+    ).toEqual([failed, { outcome: "answered", value: [] }, failed]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
