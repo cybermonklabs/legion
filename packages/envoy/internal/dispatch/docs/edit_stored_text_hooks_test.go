@@ -64,9 +64,15 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 			if got := readBacks.Load(); got > replaces+1 {
 				t.Errorf("%d replaces read the block back %d times, want at most %d", replaces, got, replaces+1)
 			}
-			stored := documentText(t, service, artifactID)
-			if len(rendered) != 1 || rendersOf(rendered, stored) != 1 {
-				t.Errorf("rendered %d documents, %d the stored text, want only that one", len(rendered), rendersOf(rendered, stored))
+			if len(rendered) != 0 {
+				t.Errorf("the edit rendered %d whole documents, want none beside the open document's rendering:\n%s", len(rendered), renderedList(rendered))
+			}
+			whole, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+			if err != nil {
+				t.Fatalf("render the stored document: %v", err)
+			}
+			if stored := documentText(t, service, artifactID); stored != whole {
+				t.Errorf("the document's text is %q, want the whole render %q", stored, whole)
 			}
 		})
 	}

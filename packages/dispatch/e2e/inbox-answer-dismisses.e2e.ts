@@ -389,13 +389,17 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
+  const opensWithHead = await scroller.evaluate((stop) => {
+    const card = stop.closest("article[data-ask-card], article[data-inbox-thread-card]");
+    const head = stop.querySelector("[data-ask-card-head]");
+    const first = stop.querySelector("[data-inbox-pane-content]")?.firstElementChild;
     return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      card?.closest('[data-testid="inbox-pane"]') != null &&
+      head != null &&
+      first?.contains(head) === true
     );
   });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
+  expect(opensWithHead, "the focused pane scroller opens with its card's head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);
@@ -525,6 +529,92 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
     await expect(replySend).toBeFocused();
     await expect(pane).toContainText(pager);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("an answer's Send keeps the focus in the column's foot while the Inbox is read again, and the next question's stop is the only one to have it after", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const first = await seedAskWithReaderThread(issue.key, "Ship the canary today?");
+  const second = await seedAskWithReaderThread(issue.key, "Widen the canary tomorrow?");
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice, "/", FOCUS_WIDTH);
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
+    await page.mouse.move(0, 0);
+    await selectWithKeys(page, first);
+    const pane = inboxPane(page);
+    await pane.getByRole("radio", { name: "Ship" }).check();
+    const send = pane.getByRole("button", { exact: true, name: "Answer" });
+    await expect(send).toBeEnabled();
+
+    const answerPath = `/api/v1/asks/${first}/answer`;
+    const answer = await holdCommittedPost(page, answerPath);
+    const answeredRead = page.waitForResponse(
+      async (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${first}` &&
+        response.ok() &&
+        ((await response.json()) as { ask: { state: string } }).ask.state === "answered"
+    );
+    await send.focus();
+    await send.evaluate((button) => {
+      const reached: string[] = [];
+      Reflect.set(window, "pressedSend", button);
+      Reflect.set(window, "focusReached", reached);
+      document.addEventListener("focusin", ({ target }) => {
+        const node = target as HTMLElement;
+        const card = node.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+        reached.push(`${node.getAttribute("aria-label") ?? node.textContent} of ${card}`);
+      });
+    });
+    await page.keyboard.press("Enter");
+    expect(await answer.committed).toBe(true);
+    await answeredRead;
+
+    const readBack = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    await page.route(inboxRead, async (route) => {
+      asked.resolve();
+      await readBack.promise;
+      await route.continue();
+    });
+    const landed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === answerPath
+    );
+    answer.release();
+    await landed;
+    await asked.promise;
+    await frameAndTask(page);
+    await frameAndTask(page);
+    expect(
+      await page.evaluate(() => {
+        const button = Reflect.get(window, "pressedSend") as HTMLElement;
+        return {
+          drawn: button.isConnected,
+          focused: document.activeElement === button,
+          inFoot: button.closest("[data-held-foot]") !== null,
+          reached: Reflect.get(window, "focusReached"),
+        };
+      }),
+      `the pressed Send while the Inbox is read again; the focus is on ${await describeFocus(page)}`
+    ).toEqual({ drawn: true, focused: true, inFoot: true, reached: [] });
+
+    readBack.resolve();
+    await expect(row(page, first)).toHaveCount(0);
+    await expect(row(page, second)).toHaveAttribute("data-inbox-selected", "true");
+    await expect(paneScroller(page)).toBeFocused();
+    await frameAndTask(page);
+    expect(await page.evaluate(() => Reflect.get(window, "focusReached"))).toEqual([
+      `Question body of ${second}`,
+    ]);
   } finally {
     await alice.close();
   }

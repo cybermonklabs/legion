@@ -2,14 +2,12 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
   type HandoffPhase,
-  type MainHolds,
-  mainHolds,
   ROUNDS,
   type RoundIds,
   roundSummary,
   type WaitingItem,
 } from "./dashboard-seed";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator } from "./test";
 import { type ApiRequest, type ApiRequests, expectNothingLater } from "./traffic";
 
 export const STEPS = [
@@ -70,17 +68,6 @@ export const TILES = {
   passed: "Checks passed",
   questions: "Questions waiting on others",
 } as const;
-
-export function mainOfThisRun(): () => MainHolds {
-  let holds: MainHolds | undefined;
-  test.beforeAll(async () => {
-    holds = await mainHolds();
-  });
-  return () => {
-    if (holds === undefined) throw new Error("the file's beforeAll read no main");
-    return holds;
-  };
-}
 
 export function literal(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -149,8 +136,6 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === `artifact=${seed.decisionsDocumentId}&limit=200&offset=0`;
     case "/api/v2/reference-targets":
       return true;
-    case `${issue}/tree`:
-      return seed.holds.treeRead;
   }
   const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");

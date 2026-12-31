@@ -4685,7 +4685,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
-test("Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
+test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4732,6 +4732,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     };
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Tab");
     const afterTab = await focusAt();
     expect(
@@ -4747,6 +4748,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Shift+Tab");
     await expect(row, "Shift+Tab from the row's editor did not go to the row").toBeFocused();
     await expect(editable, "Shift+Tab from the row's editor did not end the editing").toHaveCount(
@@ -4763,7 +4765,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 });
 
 // SLOW(>=2s): the whole issue seeded with two more anchored comments and loaded, then the row's
-test("Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
+test("Control+M and Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4804,6 +4806,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
           message: "the row's editor draws no references button for each statement commented on",
         })
         .toBeGreaterThanOrEqual(3);
+      await page.keyboard.press("Control+m");
       await page.keyboard.press("Tab");
       const reached = await page.evaluate((block) => {
         const active = document.activeElement;
