@@ -100,7 +100,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
   It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
   Its live region stands in the document empty before that, because a screen reader reads out only what changes in a region that it already knows.
-  Where the whole document has left the page, as with a row whose block somebody else deletes, its line stands at the head of the page (`features/doc/lost-document-line.ts`).
+  Where the whole document has left the page, as with a row whose block somebody else deletes, its line stands at the head of the page (`features/doc/lost-document-line.ts`), in a region that leaves the page with the last document and the hold.
   A page can keep a second copy of the document hidden, as the Plan panel does behind another tab, so the line asks for a copy that can be seen, and the cursor's place is read from the copy that had the cursor.
   The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and a document whose edit the server refused takes none until it is built again.
   It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.

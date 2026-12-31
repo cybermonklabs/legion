@@ -52,19 +52,19 @@ let lastPlace: HTMLElement | undefined;
 let pressing = false;
 const pages = new WeakMap<Element, Page>();
 
-function show(next: HeldKeys | undefined): void {
-  if (heldKeys === next) return;
+function tell(next: HeldKeys | undefined): void {
   heldKeys = next;
   for (const listener of [...listeners]) listener();
 }
 
 function setTyping(next: Typing | undefined): void {
+  const holdEnds = typing !== undefined && isLost(typing);
   typing = next;
-  show(undefined);
+  if (holdEnds) tell(undefined);
 }
 
 function showHeldKeys({ cursor, document, question }: Typing): void {
-  if (heldKeys === undefined) show({ at: cursor?.at, document, question });
+  if (heldKeys === undefined) tell({ at: cursor?.at, document, question });
 }
 
 function pageNow(): Page {
@@ -120,7 +120,8 @@ function leftByThePerson(at: Typing): boolean {
   );
 }
 
-function held(): boolean {
+/** Whether the next key is held, since the text that had the cursor takes none. */
+export function held(): boolean {
   if (typing === undefined || holdsCursor(typing)) return false;
   if (leftByThePerson(typing)) {
     setTyping(undefined);

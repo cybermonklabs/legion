@@ -828,6 +828,27 @@ test("the first held key shows the line, a shortcut of the browser does not, and
   }
 });
 
+test("the end of a hold in which no key was held is told too, and that of typing is not", () => {
+  let told = 0;
+  const unhear = onHeldKeys(() => {
+    told += 1;
+  });
+  try {
+    const root = editor();
+    root.focus();
+    press("b");
+    pointAt(field("button"));
+    expect(told, "typing that ends").toBe(0);
+    const next = editor();
+    next.focus();
+    lose(next);
+    pointAt(field("button"));
+    expect(told).toBe(1);
+  } finally {
+    unhear();
+  }
+});
+
 test("an answer box that went before its document did leaves no place for the line", () => {
   const root = editor();
   const box = field("textarea", root);
@@ -837,7 +858,7 @@ test("an answer box that went before its document did leaves no place for the li
   leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
   lose(root);
   press("a");
-  expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1" });
+  expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1", question: undefined });
 });
 
 test("a press on the line's own button ends nothing, so that the line is there when the click comes", () => {

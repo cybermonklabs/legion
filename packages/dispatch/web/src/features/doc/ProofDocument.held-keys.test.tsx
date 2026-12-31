@@ -109,6 +109,10 @@ async function hiddenCopy() {
   return copy;
 }
 
+function regionsOfThePage(): Element[] {
+  return [...document.body.querySelectorAll(":scope > [aria-live]")];
+}
+
 function line(): HTMLElement {
   const document = screen.getByRole("region", { name: "Document editor" });
   const found = document.querySelector<HTMLElement>(':scope > [aria-live="polite"]');
@@ -187,8 +191,7 @@ test("a hold whose document leaves the page whole keeps its line, at the head of
     press("m", { ctrlKey: true });
     press("Tab");
     expect(screen.queryByRole("status")).toBeNull();
-    expect(lost.textContent, "the region stays, empty, for the next hold").toBe("");
-    expect(lost.isConnected).toBe(true);
+    expect(regionsOfThePage(), "the region goes with the hold").toEqual([]);
   }
 });
 
@@ -269,6 +272,21 @@ test("while the server's answer to a refused edit is out the line says that the 
   await act(async () => fake.callbacks[1]?.onSynced());
   await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
   expect(line().textContent).toBe(THERE);
+});
+
+test("the region at the head of the page stands while a document does or a hold goes on, and leaves nothing behind", async () => {
+  const read = await drawnDocument();
+  expect(regionsOfThePage()).toHaveLength(1);
+  read.view.unmount();
+  expect(regionsOfThePage(), "after a document in which nobody typed").toEqual([]);
+
+  const typed = await documentWithCursor();
+  typed.view.unmount();
+  expect(regionsOfThePage(), "before the first held key").toHaveLength(1);
+  act(() => {
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  });
+  expect(regionsOfThePage(), "after a hold in which no key was held").toEqual([]);
 });
 
 test("a document that stands again takes the line back from the head of the page", async () => {
