@@ -5,6 +5,7 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +174,17 @@ func requireDeliveryCounts(t *testing.T, database *store.Store, what, issue stri
 	}
 }
 
+func requireDeliveryAdmission(t *testing.T, handler http.Handler, what, issue string, eligible bool, blockers []string) {
+	t.Helper()
+	testserver.RequireListedEligibility(t, handler, what, issue, eligible, blockers)
+	request := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, "alice")
+	snapshot := apitest.DecodeBody[apitest.Rule7Snapshot](t, apitest.WantStatus(t, what, request, http.StatusOK))
+	if snapshot.Admission == nil || snapshot.Admission.Eligible != eligible || !slices.Equal(snapshot.Admission.BlockedBy, blockers) {
+		t.Fatalf("%s: workflow admission of %s = %+v, want the issue list's eligible=%t and blockers=%v",
+			what, issue, snapshot.Admission, eligible, blockers)
+	}
+}
+
 func createBlockerAndWaiter(t *testing.T, handler http.Handler) (string, string) {
 	t.Helper()
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 2)
@@ -218,7 +230,7 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 
 	requireEligibility := func(what string, eligible bool, unmet []string) {
 		t.Helper()
-		testserver.RequireListedEligibility(t, rig.Handler, what, dependent, eligible, unmet)
+		requireDeliveryAdmission(t, rig.Handler, what, dependent, eligible, unmet)
 	}
 	requireDeliveryCounts(t, rig.Database, "with both planned merges on main and an intermediate merge beside them", blocker, 2, 2, 0)
 	requireEligibility("with both planned merges on main and "+blocker+" still open", true, []string{})
@@ -244,7 +256,7 @@ func TestAnIntermediateMergeSuppliesNoDelivery(t *testing.T) {
 	dependent := newDeliveryWaiter(t, rig, blocker)
 
 	requireDeliveryCounts(t, rig.Database, "with its one planned merge on an intermediate base", blocker, 1, 0, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" merged into an intermediate base", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" merged into an intermediate base", dependent, false, []string{blocker})
 }
 
 // A child cancelled without delivery supplies none: its planned merge never landed, so its blocker
@@ -257,15 +269,15 @@ func TestACancelledChildSuppliesNoDelivery(t *testing.T) {
 	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 81)
 	storeDeliveryHead(t, rig, blocker, 81, "main", "open")
 	dependent := newDeliveryWaiter(t, rig, blocker)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the child's pull request still open", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with the child's pull request still open", dependent, false, []string{blocker})
 
 	setDeliveryHeadState(t, rig.Database, 81, "main", "closed")
 	apitest.SeedExec(t, rig.Database, "cancel "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
 	requireDeliveryCounts(t, rig.Database, "with the cancelled child's pull request closed unmerged", blocker, 1, 0, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" cancelled and its pull request closed unmerged", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" cancelled and its pull request closed unmerged", dependent, false, []string{blocker})
 
 	apitest.SeedExec(t, rig.Database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" done", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" done", dependent, true, []string{})
 }
 
 // A delegated result waits for the actual child close: where the blocker is the dependent's own
@@ -292,7 +304,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
 	dependent := newDeliveryWaiter(t, rig, blocker)
 	other := newDeliveryWaiter(t, rig, blocker)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
 
 	refusedParent := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"parent": dependent}, "alice")
 	if code, text := testserver.RefusalOf(t, refusedParent); refusedParent.Code != http.StatusConflict || code != "ISSUE_CYCLE" {
@@ -301,11 +313,11 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	}
 	apitest.SeedExec(t, rig.Database, "delegate "+blocker+" to "+dependent, `update issues set parent_key = $2 where key = $1`, blocker, dependent)
 	requireDeliveryCounts(t, rig.Database, "with both planned merges on the protected base", blocker, 2, 2, 0)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, other, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+" delegated to "+dependent, other, true, []string{})
 
 	apitest.SeedExec(t, rig.Database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the delegated child done", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with the delegated child done", dependent, true, []string{})
 }
 
 // R22: a manual close creates neither delivery nor a pass, and R40 ends a wait on an issue that
@@ -321,13 +333,13 @@ func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	blocker, dependent := createBlockerAndWaiter(t, handler)
 	setBlockerLinks(t, handler, dependent, blocker)
 	writeMergeWindowRepository(t, database, "main")
-	testserver.RequireListedEligibility(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
 
 	closeTestIssue(t, handler, blocker)
 	integrations, qualified, owed := protectedDeliveryCounts(t, database, blocker)
 	t.Logf("with no pull request and a close that checked nothing: %s reads integrations=%d qualified=%d owed=%d",
 		blocker, integrations, qualified, owed)
-	testserver.RequireListedEligibility(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
 }
 
 // R40 ends a wait on an issue that merges nothing at its verified close, and the close that counts
@@ -343,17 +355,17 @@ func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
 
 	closeTestIssue(t, handler, blocker)
 	recordCloseDisposition(t, database, blocker, "verified")
-	testserver.RequireListedEligibility(t, handler, "with the close of "+blocker+" recorded verified", dependent, true, []string{})
+	requireDeliveryAdmission(t, handler, "with the close of "+blocker+" recorded verified", dependent, true, []string{})
 
 	reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker,
 		map[string]any{"status": "in_progress"}, "alice")
 	if reopened.Code != http.StatusOK {
 		t.Fatalf("reopen %s after its verified close: status=%d body=%s", blocker, reopened.Code, reopened.Body.String())
 	}
-	testserver.RequireListedEligibility(t, handler, "with "+blocker+" reopened after its verified close", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with "+blocker+" reopened after its verified close", dependent, false, []string{blocker})
 
 	closeTestIssue(t, handler, blocker)
-	testserver.RequireListedEligibility(t, handler, "with the second close of "+blocker+" recorded ordinary", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with the second close of "+blocker+" recorded ordinary", dependent, false, []string{blocker})
 }
 
 // R22: cancellation creates neither delivery nor a pass, so a blocker whose close Dispatch
@@ -368,7 +380,7 @@ func TestACloseRecordedCancelledMeetsNoWaiter(t *testing.T) {
 
 	closeTestIssue(t, handler, blocker)
 	recordCloseDisposition(t, database, blocker, "cancelled")
-	testserver.RequireListedEligibility(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
 }
 
 // R40 ends a whole-issue wait only after **all** planned merges reach their protected bases. A
@@ -389,7 +401,7 @@ func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
 	dependent := newDeliveryWaiter(t, rig, blocker)
 
 	requireDeliveryCounts(t, rig.Database, "with one planned merge landed and the other still to open its pull request", blocker, 2, 1, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
 }
 
 // R40, AdmissionFlow's case, and the open-issue release on the combined tree: once the plan's
@@ -430,13 +442,13 @@ func TestAPlanThatStopsMergingATaskReleasesItsWaiterOnTheMergeItKeeps(t *testing
 
 	storeDeliveryHead(t, rig, blocker, 2, "main", "open")
 	storeDeliveryHead(t, rig, blocker, 3, "integration", "merged")
-	testserver.RequireListedEligibility(t, rig.Handler, "with the plan's one planned merge not yet landed", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with the plan's one planned merge not yet landed", dependent, false, []string{blocker})
 	before := apitest.EventHead(t, rig.Database)
 	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
 	requireEligibilityNotice(t, rig, dependent, before)
 
 	requireDeliveryCounts(t, rig.Database, "with generation 2's one planned merge on main", blocker, 1, 1, 0)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the plan's one planned merge on main and "+blocker+" still open", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with the plan's one planned merge on main and "+blocker+" still open", dependent, true, []string{})
 	var finalized int64
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
 		select id from events where issue_key = $1 and type = 'pull_request.finalized'
@@ -468,7 +480,7 @@ func TestAMergeNoPlannedTaskOwnsDoesNotStandInForAPlannedOne(t *testing.T) {
 	dependent := newDeliveryWaiter(t, rig, blocker)
 
 	requireDeliveryCounts(t, rig.Database, "with the first planned merge and a merge of a task that does not merge on main", blocker, 2, 1, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the second planned merge not yet open", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with the second planned merge not yet open", dependent, false, []string{blocker})
 }
 
 // R51: a pull request attributed to the issue and bound to no task has unresolved ownership. While
@@ -484,7 +496,7 @@ func TestAnOpenPullRequestBoundToNoTaskHoldsADeliveredPlan(t *testing.T) {
 	dependent := newDeliveryWaiter(t, rig, blocker)
 
 	requireDeliveryCounts(t, rig.Database, "with the planned merge on main and an unbound pull request open", blocker, 1, 1, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with an unbound pull request of "+blocker+" open", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with an unbound pull request of "+blocker+" open", dependent, false, []string{blocker})
 }
 
 // R51: a merged pull request attributed to the issue and bound to no task fills no planned merge,
@@ -499,7 +511,7 @@ func TestAMergeBoundToNoTaskFillsNoPlannedMerge(t *testing.T) {
 	dependent := newDeliveryWaiter(t, rig, blocker)
 
 	requireDeliveryCounts(t, rig.Database, "with an unbound merge on main and the planned merge not landed", blocker, 1, 0, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with only an unbound merge of "+blocker+" on main", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with only an unbound merge of "+blocker+" on main", dependent, false, []string{blocker})
 }
 
 // A pull request bound to another issue's task is proved unrelated to this one, so it does not
@@ -522,7 +534,7 @@ func TestAPullRequestBoundToAnotherIssueDoesNotHoldADeliveredPlan(t *testing.T) 
 		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ($1, 4, $2, 'default/elsewhere')`,
 		apitest.ProtectedDeliveryRepo, other)
 	requireDeliveryCounts(t, rig.Database, "with #4 bound to "+other, blocker, 1, 1, 0)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s planned merge on main and #4 proved "+other+"'s", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+"'s planned merge on main and #4 proved "+other+"'s", dependent, true, []string{})
 }
 
 // Before the cutover a close carries no disposition, and done meets its waiter as it always did:
@@ -536,11 +548,11 @@ func TestALegacyCloseWithNoMarkStillMeetsItsWaiter(t *testing.T) {
 	closeTestIssue(t, handler, blocker)
 	testserver.RequireListedEligibility(t, handler, "before cutover, done is enough", dependent, true, []string{})
 	apitest.EnablePlannedBlockerDelivery(t, database)
-	testserver.RequireListedEligibility(t, handler, "with "+blocker+"'s close recorded ordinary", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, handler, "with "+blocker+"'s close recorded ordinary", dependent, false, []string{blocker})
 
 	apitest.SeedExec(t, database, "the close of "+blocker+" as a release before the mark wrote it", `
 		update events set payload = payload - 'close' where issue_key = $1 and type = 'issue.closed'`, blocker)
-	testserver.RequireListedEligibility(t, handler, "with "+blocker+" done by a close that carries no mark", dependent, true, []string{})
+	requireDeliveryAdmission(t, handler, "with "+blocker+" done by a close that carries no mark", dependent, true, []string{})
 }
 
 // countPlanTaskSlotsUnstamped answers how many live slots of the issue's plan tasks carry merges
@@ -574,12 +586,12 @@ func TestAnUnstampedPlanTaskHoldsItsWaiterUntilThePlanIsWrittenAgain(t *testing.
 	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
 	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
 	dependent := newDeliveryWaiter(t, rig, blocker)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the planned merge on main and every slot stamped", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with the planned merge on main and every slot stamped", dependent, true, []string{})
 
 	apitest.SeedExec(t, rig.Database, "unstamp the notes slot as the draft migration left it", `
 		update workflow_task_slots set merges = null where issue_key = $1 and task_id = 'notes'`, blocker)
 	requireDeliveryCounts(t, rig.Database, "with the notes slot unstamped", blocker, 1, 1, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the notes slot unstamped", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with the notes slot unstamped", dependent, false, []string{blocker})
 
 	before := apitest.EventHead(t, rig.Database)
 	apitest.WantStatus(t, "write the plan again", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
@@ -588,7 +600,7 @@ func TestAnUnstampedPlanTaskHoldsItsWaiterUntilThePlanIsWrittenAgain(t *testing.
 	requireEligibilityNotice(t, rig, dependent, before)
 	requireSlotMerges(t, rig.Database, blocker, map[string]bool{"first": true, "notes": false})
 	requireDeliveryCounts(t, rig.Database, "with the plan written again", blocker, 1, 1, 0)
-	testserver.RequireListedEligibility(t, rig.Handler, "with the notes slot stamped by the plan write", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with the notes slot stamped by the plan write", dependent, true, []string{})
 }
 
 func requireEligibilityNotice(t *testing.T, rig testserver.TaskWorkflowRig, dependent string, after int64) {
@@ -626,7 +638,7 @@ func TestAnUnstampedGeneratedSlotHoldsNothing(t *testing.T) {
 		t.Fatalf("%s has no generated slot to unstamp, so the case proves nothing", blocker)
 	}
 	requireDeliveryCounts(t, rig.Database, fmt.Sprintf("with %d generated slots unstamped", generated), blocker, 1, 1, 0)
-	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s generated slots unstamped", dependent, true, []string{})
+	requireDeliveryAdmission(t, rig.Handler, "with "+blocker+"'s generated slots unstamped", dependent, true, []string{})
 }
 
 // Production never holds an unstamped plan-task slot: every plan write stamps each slot of the
@@ -687,5 +699,5 @@ func TestAFinalizationOwnedElsewhereDoesNotDeliverAPlannedMerge(t *testing.T) {
 		update pull_request_heads set merge_commit_sha = $2 where repo = $1 and number = 1`,
 		apitest.ProtectedDeliveryRepo, strings.Repeat("e", 40))
 	requireDeliveryCounts(t, rig.Database, "with #1's merge commit not the one finalized", blocker, 1, 0, 1)
-	testserver.RequireListedEligibility(t, rig.Handler, "with #1's merge commit not the one finalized", dependent, false, []string{blocker})
+	requireDeliveryAdmission(t, rig.Handler, "with #1's merge commit not the one finalized", dependent, false, []string{blocker})
 }
