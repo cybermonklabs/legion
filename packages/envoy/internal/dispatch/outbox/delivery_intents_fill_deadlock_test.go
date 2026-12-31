@@ -28,24 +28,24 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	const session = "s-fill-deadlock"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	message := unfilledRelayReply(t, ctx, rig, session)
-	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
-	if intent.PostKind != model.IntentPostMessage || intent.Attempt != 1 || intent.DedupeID != message+":steer" {
-		t.Fatalf("the committed message intent is %+v, want attempt 1 under the message's steer key", intent)
+	comment := unfilledRelayMention(t, ctx, rig, session)
+	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	if intent.PostKind != model.IntentPostComment || intent.Attempt != 1 || intent.DedupeID != comment+":session:"+session+":steer" {
+		t.Fatalf("the committed intent is %+v, want attempt 1 under the mention's steer key", intent)
 	}
 	if intent.ClaimedAt == nil || intent.FirstTriedAt != nil {
 		t.Fatalf("the new intent lacks its committed claim or already has a first send: %+v", intent)
 	}
 	var attemptBefore string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select to_jsonb(d)::text from message_deliveries d where message_id = $1 and attempt = 1
-	`, message).Scan(&attemptBefore); err != nil {
+		select to_jsonb(d)::text from comment_deliveries d where comment_id = $1 and attempt = 1
+	`, comment).Scan(&attemptBefore); err != nil {
 		t.Fatal(err)
 	}
 
 	claimGate := holdRelayRecoveryGate(t, ctx, rig.database, 1)
 	deleteGate := holdRelayRecoveryGate(t, ctx, rig.database, 2)
-	installRelayRecoveryGates(t, ctx, rig.database, message)
+	installRelayRecoveryGates(t, ctx, rig.database, comment)
 
 	type relayAnswer struct {
 		outcome model.IntentOutcome
@@ -85,7 +85,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	}()
 
 	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", claimGate.Conn().PgConn().PID(), nil)
-	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/messages/"+message, nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/comments/"+comment, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	deleteStarted = true
 	go func() {
@@ -107,7 +107,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 			t.Fatalf("the worker's deadlock does not name backend %d: %+v", pid, deadlock)
 		}
 	}
-	if !strings.Contains(deadlock.Where, "message_deliveries_row_security_stamp") {
+	if !strings.Contains(deadlock.Where, "comment_deliveries_row_security_stamp") {
 		t.Fatalf("the worker's deadlock came from %q, want its attempt's real row-security stamp", deadlock.Where)
 	}
 	t.Logf("actual relay worker backend %d lost SQLSTATE %s to delete backend %d: %s; %s", workerPID, deadlock.Code, deletePID, deadlock.Detail, deadlock.Where)
@@ -115,8 +115,8 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", deleteGate.Conn().PgConn().PID(), deleteDone)
 	var attemptAfter string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select to_jsonb(d)::text from message_deliveries d where message_id = $1 and attempt = 1
-	`, message).Scan(&attemptAfter); err != nil {
+		select to_jsonb(d)::text from comment_deliveries d where comment_id = $1 and attempt = 1
+	`, comment).Scan(&attemptAfter); err != nil {
 		t.Fatal(err)
 	}
 	if attemptAfter != attemptBefore {
@@ -125,9 +125,9 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	var unchanged bool
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select d.state = 'pending' and d.claimed_at is not distinct from $2::timestamptz and d.first_tried_at is null
-			and m.body = 'a reply that must not be sent' and m.deleted_at is null
-			and not exists (select from events e where e.type = 'message.delivery' and e.payload->>'message_id' = m.id::text)
-		from delivery_intents d join messages m on m.id = d.post_id where d.id = $1
+			and c.body = 'a mention that must not be sent' and c.deleted_at is null
+			and not exists (select from events e where e.type = 'comment.delivery' and e.payload->>'comment_id' = c.id::text)
+		from delivery_intents d join comments c on c.id = d.post_id where d.id = $1
 	`, intent.ID, intent.ClaimedAt).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatalf("the aborted claim or uncommitted delete exposed a partial write: unchanged=%t err=%v", unchanged, err)
 	}
@@ -138,9 +138,9 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("the delete returned %d: %s, want one successful request", deleted.Code, deleted.Body.String())
 	}
-	var response model.Message
-	if err := json.Unmarshal(deleted.Body.Bytes(), &response); err != nil || response.ID != message || response.Body != "" || response.DeletedAt == nil {
-		t.Fatalf("the delete response is not the deleted message: %s (%v)", deleted.Body.String(), err)
+	var response model.Comment
+	if err := json.Unmarshal(deleted.Body.Bytes(), &response); err != nil || response.ID != comment || response.Body != "" || response.DeletedAt == nil {
+		t.Fatalf("the delete response is not the deleted comment: %s (%v)", deleted.Body.String(), err)
 	}
 
 	var settled model.DeliveryIntent
@@ -155,25 +155,25 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	if settled.ID != intent.ID || settled.State != model.IntentFailed || settled.SettledAt == nil || settled.LastError == nil || *settled.LastError != contracts.DeletedPostDeliveryError || settled.FirstTriedAt != nil {
 		t.Fatalf("the recovered intent is %+v, want the same intent failed for deletion without a send", settled)
 	}
-	attempt := messageAttempt(t, rig.database, message, 1)
+	attempt := commentAttempt(t, rig.database, comment, "session:"+session, 1)
 	if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != contracts.DeletedPostDeliveryError || attempt.duplicate {
 		t.Fatalf("the attempt is %+v, want failed for deletion and not duplicate", attempt)
 	}
 	var gone bool
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select body = '' and deleted_at is not null from messages where id = $1
-	`, message).Scan(&gone); err != nil || !gone {
-		t.Fatalf("the stored message is not deleted: gone=%t err=%v", gone, err)
+		select body = '' and deleted_at is not null from comments where id = $1
+	`, comment).Scan(&gone); err != nil || !gone {
+		t.Fatalf("the stored comment is not deleted: gone=%t err=%v", gone, err)
 	}
 	var receipts, failures, deletions, attempts, intents int
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (where payload->>'state' = 'failed'
 			and payload->>'error' = $2 and payload->>'attempt' = '1'),
-			(select count(*) from events where type = 'message.deleted' and payload->>'id' = $1),
-			(select count(*) from message_deliveries where message_id = $1::uuid),
+			(select count(*) from events where type = 'comment.deleted' and payload->>'id' = $1),
+			(select count(*) from comment_deliveries where comment_id = $1::uuid),
 			(select count(*) from delivery_intents where post_id = $1::uuid)
-		from events where type = 'message.delivery' and payload->>'message_id' = $1
-	`, message, contracts.DeletedPostDeliveryError).Scan(&receipts, &failures, &deletions, &attempts, &intents); err != nil {
+		from events where type = 'comment.delivery' and payload->>'comment_id' = $1
+	`, comment, contracts.DeletedPostDeliveryError).Scan(&receipts, &failures, &deletions, &attempts, &intents); err != nil {
 		t.Fatal(err)
 	}
 	if receipts != 1 || failures != 1 || deletions != 1 || attempts != 1 || intents != 1 {
@@ -182,58 +182,56 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	stopWorker()
 	testwait.Receive(t, "the recovered outbox to stop", workerDone)
 	if sends := listener.allSends(); len(sends) != 0 {
-		t.Fatalf("the listener received %v, want no Send for the deleted reply", sends)
+		t.Fatalf("the listener received %v, want no Send for the deleted comment", sends)
 	}
 	if sends := sendsOnLane(listener.lanes.of(session)); len(sends) != 0 {
-		t.Fatalf("the session received %v, want no delivered reply", sends)
+		t.Fatalf("the session received %v, want no delivered mention", sends)
 	}
 }
 
-func unfilledRelayReply(t *testing.T, ctx context.Context, rig *relayRig, session string) string {
+func unfilledRelayMention(t *testing.T, ctx context.Context, rig *relayRig, session string) string {
 	t.Helper()
-	path := "/api/v1/issues/" + relayIssue + "/messages"
-	root := createdID(t, "the question", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{"body": "an old question"}))
+	comment := createdID(t, "the mention", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", map[string]any{
+		"body": "a mention that must not be sent", "mentions": []map[string]any{{"target": "session:" + session, "delivery": "steer"}},
+	}))
 	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		columns := append(store.RowSecurityClasses.KeyColumns("messages"), "copied_project_keys", "copied_owner_required", "copied_parties")
-		clear := make([]string, len(columns))
-		for i, column := range columns {
-			clear[i] = pgx.Identifier{column}.Sanitize() + " = null"
+		for table, row := range map[string]struct {
+			id     string
+			copied []string
+		}{
+			"comments":           {id: "id"},
+			"comment_deliveries": {id: "comment_id", copied: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
+		} {
+			columns := append(store.RowSecurityClasses.KeyColumns(table), row.copied...)
+			clear := make([]string, len(columns))
+			for i, column := range columns {
+				clear[i] = pgx.Identifier{column}.Sanitize() + " = null"
+			}
+			if _, err := tx.Exec(ctx, "update "+table+" set "+strings.Join(clear, ", ")+" where "+row.id+" = $1", comment); err != nil {
+				return err
+			}
 		}
-		_, err := tx.Exec(ctx, "update messages set "+strings.Join(clear, ", ")+" where id = $1", root)
-		return err
+		return nil
 	}); err != nil {
-		t.Fatalf("restore the question's pre-fill protection state: %v", err)
+		t.Fatalf("take the keys of the comment and its attempt, as a build before the keys wrote them: %v", err)
 	}
-	reply := createdID(t, "the addressed reply", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{
-		"body": "a reply that must not be sent", "target": "session:" + session, "delivery": "steer",
-		"in_reply_to": root, "in_reply_to_block": "b1", "quote": "an old question",
-	}))
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update messages set body = 'an old question, edited', edited_at = now() where id = $1
-	`, root); err != nil {
-		t.Fatalf("give the old question its first keys: %v", err)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) values ('messages', now())`); err != nil {
-		t.Fatalf("begin the messages fill: %v", err)
+	if _, err := rig.database.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) values ('comments', now())`); err != nil {
+		t.Fatalf("begin the comments fill: %v", err)
 	}
 	var ready bool
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select parent.project_key = 'TT' and parent.target_project_keys is not null
-			and child.project_key = 'TT' and child.target_project_keys is null
-			and d.target_project_keys is null and d.state = 'pending' and d.claimed_at is not null
-			and child.replies_to_quote = 'an old question'
-			and exists (select from key_fills where table_name = 'messages' and started_at is not null)
-			and not exists (select from key_fills where table_name = 'message_blocks' and started_at is not null)
-		from messages parent join messages child on child.in_reply_to = parent.id
-		join message_deliveries d on d.message_id = child.id and d.attempt = 1
-		where parent.id = $1 and child.id = $2
-	`, root, reply).Scan(&ready); err != nil || !ready {
-		t.Fatalf("the fixture is not a quoted reply awaiting its first second-project keys during messages fill: ready=%t err=%v", ready, err)
+		select c.project_key is null
+			and d.project_key is null and d.target_project_keys is null and d.state = 'pending' and d.claimed_at is not null
+			and not exists (select from key_fills where table_name = 'comment_deliveries' and started_at is not null)
+		from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
+		where c.id = $1
+	`, comment).Scan(&ready); err != nil || !ready {
+		t.Fatalf("the fixture is not a mention awaiting its first keys during the comments fill: ready=%t err=%v", ready, err)
 	}
-	return reply
+	return comment
 }
 
 func holdRelayRecoveryGate(t *testing.T, ctx context.Context, database *store.Store, gate int) pgx.Tx {
@@ -249,7 +247,7 @@ func holdRelayRecoveryGate(t *testing.T, ctx context.Context, database *store.St
 	return tx
 }
 
-func installRelayRecoveryGates(t *testing.T, ctx context.Context, database *store.Store, message string) {
+func installRelayRecoveryGates(t *testing.T, ctx context.Context, database *store.Store, comment string) {
 	t.Helper()
 	// The sequence survives a rollback, so only the first real claim waits at the gate.
 	// Different detector timeouts choose the relay victim without a scheduler-timing assumption.
@@ -263,24 +261,24 @@ func installRelayRecoveryGates(t *testing.T, ctx context.Context, database *stor
 			end if;
 			return new;
 		end $$`,
-		fmt.Sprintf(`create trigger aa_relay_recovery_claim before update of claimed_at on message_deliveries
-			for each row when (new.message_id = '%s'::uuid and old.state = 'pending' and new.state = 'pending')
-			execute function relay_recovery_claim_gate()`, message),
+		fmt.Sprintf(`create trigger aa_relay_recovery_claim before update of claimed_at on comment_deliveries
+			for each row when (new.comment_id = '%s'::uuid and old.state = 'pending' and new.state = 'pending')
+			execute function relay_recovery_claim_gate()`, comment),
 		`create function relay_recovery_delete_detector() returns trigger language plpgsql as $$ begin
 			perform set_config('application_name', 'relay-recovery-delete', true);
 			perform set_config('deadlock_timeout', '1h', true);
 			return new;
 		end $$`,
-		fmt.Sprintf(`create trigger aa_relay_recovery_delete before update of deleted_at on messages
+		fmt.Sprintf(`create trigger aa_relay_recovery_delete before update of deleted_at on comments
 			for each row when (new.id = '%s'::uuid and old.deleted_at is null and new.deleted_at is not null)
-			execute function relay_recovery_delete_detector()`, message),
+			execute function relay_recovery_delete_detector()`, comment),
 		`create function relay_recovery_delete_gate() returns trigger language plpgsql as $$ begin
 			perform pg_advisory_xact_lock(1160019, 2);
 			return new;
 		end $$`,
-		fmt.Sprintf(`create trigger aa_relay_recovery_settle before update of state on message_deliveries
-			for each row when (new.message_id = '%s'::uuid and old.state = 'pending' and new.state = 'failed')
-			execute function relay_recovery_delete_gate()`, message),
+		fmt.Sprintf(`create trigger aa_relay_recovery_settle before update of state on comment_deliveries
+			for each row when (new.comment_id = '%s'::uuid and old.state = 'pending' and new.state = 'failed')
+			execute function relay_recovery_delete_gate()`, comment),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("install the private database's recovery barriers: %v", err)

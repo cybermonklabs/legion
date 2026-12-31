@@ -66,7 +66,7 @@ func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 	write := func(body string) {
 		t.Helper()
 		apitest.SeedExec(t, rig.Database, "the message "+body, `insert into messages (author, body, target)
-			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'person:alice')`, early.Session, body)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'session:ses_asked')`, early.Session, body)
 	}
 	want := func(body, project string) {
 		t.Helper()
