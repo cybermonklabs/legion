@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -19,7 +20,7 @@ import (
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: api.ReferencesClosureBoundForTest}})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	apitest.CreateReferenceAPIProject(t, handler, "OPS")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
@@ -53,11 +54,11 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	wantNames[[2]string{"artifact", citing.ID}] = "cites.md"
 
 	target := "/api/v2/issues/" + issue.Key + "/references"
-	read := func(t *testing.T, query string, trees bool) (core.PageForTest[api.ReferenceRowV2ForTest], string) {
+	read := func(t *testing.T, query string, trees bool) (core.PageForTest[issues.ReferenceRowV2ForTest], string) {
 		t.Helper()
 		response := testserver.ListRead(t, handler, target+query, apitest.ListReadOptions{Trees: trees})
 		tag := apitest.ListETagOf(t, response, "GET "+target+query)
-		answer := apitest.DecodeBody[core.PageForTest[api.ReferenceRowV2ForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[issues.ReferenceRowV2ForTest]](t, response)
 		raw := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response)
 		for index, row := range answer.Items {
 			node := [2]string{row.Node.Kind, row.Node.ID}

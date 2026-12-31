@@ -1432,7 +1432,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (ArtifactVersionText, error) {
 			answer := ArtifactVersionText{Markdown: stored.Text, Version: version}
 			if options.Blocks {
-				rendered, listed, err := docs.VersionBlocks(*stored)
+				rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
 				if err == nil && options.TaskIdentities {
 					err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
 				}
@@ -1452,6 +1452,13 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			reader := s.readVersionDisplayTrees(ctx, texttrees.Wanted(r))
 			reader.Text(&answer.MarkdownTree, answer.Markdown)
 			reader.Resolve()
+			if answer.MarkdownTree != nil {
+				stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
+				if err != nil {
+					return ArtifactVersionText{}, err
+				}
+				answer.MarkdownTree = stamped
+			}
 			return answer, nil
 		})
 		if err != nil {

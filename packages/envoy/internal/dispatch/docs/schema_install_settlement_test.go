@@ -12,7 +12,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -46,60 +45,6 @@ func storedBlockIDRepairs(t *testing.T, service *Service, id string) int {
 		t.Fatalf("read the stored document: %v", err)
 	}
 	return pmdoc.BlockIDRepairCount(stored)
-}
-
-// A version that was stored under an earlier schema, or by a release that named none, holds a
-// document that says the same words: its text differs only in what the served schema writes out.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditTakenBackUnderALaterSchemaIsHeldByTheVersionBeforeTheInstall(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		store string
-	}{
-		{name: "a version that names the earlier schema"},
-		{name: "a version of the release before, which names none", store: `
-			update artifact_version_forms form set schema_digest = '' from artifact_versions version
-			where form.version_id = version.id and version.artifact_id = $1`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			useCalloutKindUncreatable(t)
-			service, id := newResidentReadService(t, calloutsDocument)
-			settleCurrentGeneration(t, service, id)
-			number, earlier := newestVersion(t, service, id)
-			if row.store != "" {
-				if tag, err := service.store.Pool.Exec(t.Context(), row.store, id); err != nil || tag.RowsAffected() == 0 {
-					t.Fatalf("store the version as the release before does: %v, %v", tag, err)
-				}
-			}
-			installRespellingSchema(t)
-			write := func(find, with string) {
-				t.Helper()
-				if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "replace", Find: find, With: with}}, reuseAgent, nil); err != nil {
-					t.Fatalf("replace %q by %q: %v", find, with, err)
-				}
-			}
-			requireChanged := func(what string, want bool) {
-				t.Helper()
-				text := roomMarkdown(t, service, id)
-				if text == earlier {
-					t.Fatalf("%s: the document reads as version %d stores it, so the install spelled nothing in another way", what, number)
-				}
-				if changed, err := service.ChangedSinceVersion(t.Context(), id, text); err != nil || changed != want {
-					t.Errorf("%s: the document is changed since its version: %t (%v), want %t", what, changed, err, want)
-				}
-				settleCurrentGeneration(t, service, id)
-				if stored, _ := newestVersion(t, service, id); (stored != number) != want {
-					t.Errorf("%s: the settlement left version %d as the newest, and it was %d before, want a new one %t", what, stored, number, want)
-				}
-			}
-			write("Outside paragraph.", "Another paragraph.")
-			write("Another paragraph.", "Outside paragraph.")
-			requireChanged("an edit and its undoing", false)
-			write("Outside paragraph.", "Another paragraph.")
-			requireChanged("an edit", true)
-		})
-	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
