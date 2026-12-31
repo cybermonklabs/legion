@@ -25,19 +25,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 	},
 	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-		logged := &logtest.Recorder{}
-		logtest.SetDefault(t, logged)
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243"}); boot.VerdictAppID != "" {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID alone: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		warned := 0
-		for _, record := range logged.Records() {
-			if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
-				warned++
+		for _, value := range []string{"5341243", "+5"} {
+			logged := &logtest.Recorder{}
+			logtest.SetDefault(t, logged)
+			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != "" {
+				t.Errorf("DISPATCH_REVIEWER_APP_ID=%s alone: VerdictAppID = %q, want empty", value, boot.VerdictAppID)
 			}
-		}
-		if warned != 1 {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
+			warned := 0
+			for _, record := range logged.Records() {
+				if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
+					warned++
+				}
+			}
+			if warned != 1 {
+				t.Errorf("DISPATCH_REVIEWER_APP_ID=%s: %d warnings that it is no longer read in %v, want one", value, warned, logged.Records())
+			}
 		}
 	},
 })

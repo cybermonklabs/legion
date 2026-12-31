@@ -538,7 +538,8 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	})
 
 	if !within(10*time.Second, func() bool { return recordedIssue(t, w, served.Key) != nil }) {
-		position, _ := w.consumers.DispatchPosition(ctx, admission.Target())
+		_, barrier := admission.HoldBarrier()
+		position, _ := w.consumers.DispatchPosition(ctx, barrier)
 		t.Fatalf("%s on served acme/widgets not admitted while zeta/tools' read fails: admission held %t, consumer at %+v", served.Key, admission.Held(), position)
 	}
 	if got := recordedIssue(t, w, failing.Key); got != nil {
@@ -1536,7 +1537,7 @@ func (s noticeFailingStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.O
 
 const heldTree, heldParent, heldChild = "LEGION-1900", "LEGION-1901", "LEGION-1902"
 
-func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func(*workflowRuntime), reader ...positionReader) *heldRecovery {
+func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func(*workflowRuntime), reader ...*failingPositionReader) *heldRecovery {
 	t.Helper()
 	h := &heldRecovery{installs: &installations{}}
 	h.installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
@@ -1553,6 +1554,7 @@ func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func
 	leftForRecovery(t, h.w, issue(heldChild, "zeta/tools", "todo", false, heldParent, 1), heldTree, heldParent)
 	var poll positionReader = h.w.consumers
 	if len(reader) != 0 {
+		reader[0].position.Source = dispatchSourceOf(t, h.w.consumers)
 		poll = reader[0]
 	}
 	run, cancel := context.WithCancel(context.Background())

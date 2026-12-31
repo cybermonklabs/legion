@@ -55,6 +55,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		go func() {
 			defer releasing.Done()
 			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
+			l.generation = l.m.Published().Generation
 		}()
 	}
 	releasing.Wait()
@@ -74,27 +75,34 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
 		if l.release == releaseRefused {
-			refused[l.token] = l.place
 			continue
 		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
 			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
-				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				retry := s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				if retry && !l.death && l.m.Published().BootRelaunchOwed {
+					l.release, l.place = releaseRefused, nil
+				}
 			}
 		}()
 	}
 	launching.Wait()
+	refused := map[claim.Token]*wakepace.Place{}
+	for _, l := range launches {
+		if l.release == releaseRefused {
+			refused[l.token] = l.place
+		}
+	}
 	return refused
 }
 
@@ -199,8 +207,19 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
-	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
-		return true, err
+	for _, launch := range launches {
+		if !taskLaunchUnstartedAt(c, launch) {
+			continue
+		}
+		cleared := st.ClearUnstartedTaskProcess(ctx, launch, c.Generation)
+		if errors.Is(cleared, store.ErrTaskCustodyChanged) {
+			s.supervisor.log.Info("supervise: the unstarted task launch moved on before the boot cleared its binding, so it is left as it stands",
+				"claim", c.Token, "generation", c.Generation, "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch)
+			continue
+		}
+		if cleared != nil {
+			return true, cleared
+		}
 	}
 	_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
 	return true, err
@@ -209,6 +228,11 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) bool {
 	return launch.BindingID == c.NativeTaskStartBinding && launch.Claim == c.Token && launch.Issue == c.Issue &&
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
+}
+
+func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	return c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
+		launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
 // A start held after its first preparation leaves a launch bound to a generation that has no

@@ -50,7 +50,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			rig := newRelayRig(t, listener)
 			earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."}},
 			})
 			comment := rig.mention(t, "Whoever takes the review first, a word.", nil, "role:"+role)
 			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]

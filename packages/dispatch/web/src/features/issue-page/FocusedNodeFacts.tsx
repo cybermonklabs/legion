@@ -16,12 +16,14 @@ import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
@@ -303,10 +305,13 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const [reading, setReading] = useState<readonly string[]>([]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
+    comments: comments.data,
+    onError: () => void rereadComments(),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void rereadComments().finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -336,14 +341,15 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
+  const actionFailure = actions.actionFailures.get(item.id);
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
-  const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
+  const undecided = comment?.suggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -388,6 +394,7 @@ function ItemControls({
   ];
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
+  const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
   const held = useRef<PressWatch | null>(null);
   const hear = (event: SyntheticEvent) => held.current?.hear(event.nativeEvent);
   useEffect(() => () => held.current?.stop(), []);
@@ -404,7 +411,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className="mt-2 flex min-w-0 flex-col gap-1"
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;
@@ -413,7 +420,7 @@ function ItemControls({
       }}
       onKeyDown={hear}
     >
-      <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
+      <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
         <PageButton
           aria-pressed={pinned}
           onClick={() =>
@@ -426,7 +433,7 @@ function ItemControls({
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </PageButton>
-        {!isClosed && head && comment !== undefined ? (
+        {!isClosed && head && comment !== undefined && !decisionUnread ? (
           <PageButton
             onClick={(event) => {
               armHeldClick(event);
@@ -438,7 +445,7 @@ function ItemControls({
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
           </PageButton>
         ) : null}
-        {!isClosed && head && undecided && !orphaned ? (
+        {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
           <>
             {anchored ? (
               <PageButton
@@ -480,12 +487,15 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul
+          className={`flex flex-col gap-1 text-xs ${pressClearance} ${pageMutedText}`}
+          data-deliveries=""
+        >
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
+                className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
                 key={delivery.key}
                 {...authorText}
               >
@@ -524,7 +534,7 @@ function ItemControls({
         </ul>
       )}
       {actionFailure === undefined ? null : (
-        <div {...authorText}>
+        <div {...authorText} ref={failureLeft}>
           <DetailsErrorLine
             message={actionFailure.message}
             onRetry={actionFailure.retryable ? actions.retryItem : undefined}

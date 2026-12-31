@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
@@ -382,7 +383,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 			t.Fatalf("build every partition's graph: %v", err)
 		}
 		var partition string
@@ -391,8 +392,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			where h.inhparent = 'public.meaning_vectors'::regclass order by c.relname limit 1`).Scan(&partition); err != nil {
 			t.Fatalf("find a project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, "drop index "+partition+"_hnsw"); err != nil {
-			t.Fatalf("drop the graph of %s: %v", partition, err)
+		graph := store.MeaningGraphName(partition, "issue")
+		if _, err := database.Pool.Exec(ctx, "drop index "+graph); err != nil {
+			t.Fatalf("drop the issue graph of %s: %v", partition, err)
 		}
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -412,9 +414,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
 		}
-		built, err := database.BuildMeaningVectorIndexes(ctx)
-		if err != nil || len(built) != 1 || built[0] != partition+"_hnsw" {
-			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s_hnsw", built, err, partition)
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil || len(built) != 1 || built[0] != graph {
+			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s", built, err, graph)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-meaning-vector-graph"); err != nil {
@@ -520,7 +522,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		done := make(chan struct{})
 		wake := make(chan struct{}, 1)
 		deps := legionfacts.Deps{
-			Pool: database.Pool, Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
+			Pool: database.Pool, Changes: delivery.NewChangeMover(running, database.Pool), Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
 			Leases: storetest.Leases(t, database.Pool), Deliveries: wake,
 		}
 		go func() {

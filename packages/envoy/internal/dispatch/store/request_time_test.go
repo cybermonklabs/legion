@@ -31,7 +31,7 @@ func captureRequestLines(t *testing.T) *logtest.Buffer {
 }
 
 func serveLogged(handle http.HandlerFunc) {
-	accesslog.Handler("/r", handle, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	accesslog.HandlerOn("/r", handle, nil, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 }
 
 func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {

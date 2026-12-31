@@ -232,7 +232,7 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+			indexed, err := s.reindexOwed(ctx, source)
 			switch {
 			case ctx.Err() != nil:
 				return tick, elapsed(), ctx.Err()
@@ -362,7 +362,7 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		}
 		return formsDocumentGone, nil
 	}
-	if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
+	if owes, err := s.oweListedDocumentIndex(ctx, source); err != nil || !owes {
 		return formsDocumentUnindexed, err
 	}
 	cold := s.srv.GetDoc(document.id) == nil
@@ -379,6 +379,22 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		return formsDocumentIndexed, nil
 	}
 	return formsDocumentUnindexed, nil
+}
+
+func (s *Service) oweListedDocumentIndex(ctx context.Context, source refs.Owed) (bool, error) {
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+		return false, err
+	}
+	owes, err := refs.StillOwed(ctx, tx, source)
+	if err != nil || !owes {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 var latestDocumentVersionRead = `

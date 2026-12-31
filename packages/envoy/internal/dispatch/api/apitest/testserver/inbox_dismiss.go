@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +18,7 @@ func SeenRepliesOf(t *testing.T, database *store.Store, login string, rows []str
 	ctx := context.Background()
 	threads := []string{}
 	for _, row := range rows {
-		if thread, isReply := strings.CutPrefix(row, api.InboxDismissReplyPrefixForTest); isReply {
+		if thread, isReply := strings.CutPrefix(row, inbox.InboxDismissReplyPrefixForTest); isReply {
 			threads = append(threads, thread)
 		}
 	}
@@ -35,7 +35,7 @@ func SeenRepliesOf(t *testing.T, database *store.Store, login string, rows []str
 			if err := read.Scan(&thread, &version); err != nil {
 				t.Fatalf("scan a thread's version: %v", err)
 			}
-			versions[api.InboxDismissReplyPrefixForTest+thread] = version
+			versions[inbox.InboxDismissReplyPrefixForTest+thread] = version
 		}
 		if err := read.Err(); err != nil {
 			t.Fatalf("read the versions of %v: %v", threads, err)
@@ -43,7 +43,7 @@ func SeenRepliesOf(t *testing.T, database *store.Store, login string, rows []str
 	}
 	seen := map[string]any{}
 	for _, row := range rows {
-		if root, isAgent := strings.CutPrefix(row, api.InboxDismissAgentPrefixForTest); isAgent {
+		if root, isAgent := strings.CutPrefix(row, inbox.InboxDismissAgentPrefixForTest); isAgent {
 			var newest string
 			unread := []string{}
 			if err := database.Pool.QueryRow(ctx, apitest.SeenAgentDrawn, login, login, root).

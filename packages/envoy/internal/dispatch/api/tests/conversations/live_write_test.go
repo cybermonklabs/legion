@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -131,7 +132,9 @@ func TestCommentQueuedBehindAHeldEditAnchorsOnlyCommittedText(t *testing.T) {
 			"body": "on the edit", "anchor": map[string]any{"artifact": "spec", "quote": "after"}, "actor": apitest.SessionActor(),
 		})
 	}()
-	f.waitForLockWaiter(t)
+	if response, early := storetest.AwaitWriterInMemory(t, f.database, "the comment behind the held edit", comments); early {
+		t.Fatalf("the comment answered while the edit was held: status=%d body=%s", response.Code, response.Body.String())
+	}
 	apitest.CloseTestGate(f.failure.release)
 	f.expectFailedResponse(t, responses)
 	comment := apitest.AwaitResponse(t, comments)
@@ -619,9 +622,9 @@ func (d *postApplyFailureDocs) ApplyOps(ctx context.Context, artifactID string, 
 	return applied, errors.New("forced post-apply failure")
 }
 
-func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) error {
+func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
 	d.waitBeforeApply()
-	if err := d.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor); err != nil {
+	if err := d.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor); err != nil {
 		return err
 	}
 	close(d.applied)

@@ -42,7 +42,7 @@ An issue list's line names only the query parameters that the lists take (`query
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
-After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
+The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves writes one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
@@ -79,6 +79,20 @@ Callers enqueue stop diagnostics; a single reporter goroutine writes them to the
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
 Neither the drain nor the possible metrics response waits for those pipe writes.
+
+## Upload alignment
+
+Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
+
+```text
+msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```
+
+`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
+It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
+A markless open anchor counts when its stored block id identifies one such live block.
+An upload under both bounds logs zero, even when it deletes anchored text.
+An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
 
 ## Handler error lines
 

@@ -31,14 +31,14 @@ func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
 func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
-	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
-	requireLines(t, answer, snippetCommit, 10, 12)
+	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
+	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 	apitest.SeedExec(t, rig.database, "aged visibility", `update github_repository_visibility set validated_at = now() - interval '23 hours'`)
 	for _, version := range []string{"v1", "v2"} {
-		target := strings.Replace(snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), "v2", version, 1)
+		target := strings.Replace(apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), "v2", version, 1)
 		response := apitest.DispatchRequest(t, rig.handlers[1], http.MethodGet, target, nil, "alice")
-		answer, _ := snippetAnswer(t, response)
-		requireLines(t, answer, snippetCommit, 10, 12)
+		answer, _ := testserver.SnippetAnswer(t, response)
+		requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 		if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("X-Dispatch-Snippet-Repository-ID") != "3130" {
 			t.Fatalf("%s headers: %v", version, response.Header())
 		}

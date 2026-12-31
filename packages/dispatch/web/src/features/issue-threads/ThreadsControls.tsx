@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from "react";
 
-import { textGlyph } from "../../components/bar-look";
 import type { DisplayMenuProps } from "../../components/DisplayMenu";
 import type { FilterChip } from "../../components/filter-chips";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -58,7 +57,7 @@ function fieldCounts(
   return counts;
 }
 
-const NEW_THREAD_GLYPH = textGlyph("✎");
+const NEW_THREAD_GLYPH = "pencil";
 
 export function ThreadsControls({
   closedOf,

@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -219,17 +218,26 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
+	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SCOPE":             {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SESSIONS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":        {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
+	"DISPATCH_CREATE_HELD_PLAN_FIELDS":           {"invalid-secret", nil},
 	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
@@ -241,7 +249,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
-	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
@@ -307,26 +314,6 @@ func TestConfigCheckRefusesABlankInheritedDescriptor(t *testing.T) {
 		if out != "" || errOut != "DISPATCH_LISTEN_FD: invalid\n" {
 			t.Errorf("DISPATCH_LISTEN_FD=%q: stdout = %q, stderr = %q; want only the invalid descriptor problem", value, out, errOut)
 		}
-	}
-}
-
-func TestSettingProblemsFileKeepsUnexpectedErrors(t *testing.T) {
-	t.Parallel()
-	unexpected := errors.New("unexpected configuration read failure")
-	var problems settingProblems
-	problems.file(unexpected)
-	if first := problems.first(); !errors.Is(first, unexpected) {
-		t.Errorf("first() = %v; want the unexpected error %v", first, unexpected)
-	}
-	var out, errOut bytes.Buffer
-	if printConfigCheck(problems.found, &out, &errOut) {
-		t.Error("config check reported success after an unexpected file-setting error")
-	}
-	if out.Len() != 0 || errOut.Len() == 0 {
-		t.Errorf("stdout = %q, stderr = %q; want an emitted problem and no success line", &out, &errOut)
-	}
-	if strings.Contains(errOut.String(), unexpected.Error()) {
-		t.Error("config check printed the unexpected error's details")
 	}
 }
 
@@ -1139,6 +1126,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
+		{"more meaning slots than the default shared pool serves", map[string]string{"DISPATCH_MEANING_SLOTS": "1000"}, []string{"DISPATCH_MEANING_SLOTS"}},
+		{"more meaning slots than the shared pool's size serves", map[string]string{"DISPATCH_MEANING_SLOTS": "4", "DISPATCH_POOL_SIZE_SHARED": "19"}, []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1244,29 +1233,9 @@ func TestConfigCheckAndMigrateReadTheSeedFileOnce(t *testing.T) {
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			fifo := filepath.Join(t.TempDir(), "seed.fifo")
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatalf("mkfifo: %v", err)
-			}
-			written := make(chan error, 1)
-			go func() {
-				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-				if err != nil {
-					written <- err
-					return
-				}
-				_, err = f.WriteString(seed + "\n")
-				written <- errors.Join(err, f.Close())
-			}()
-			t.Cleanup(func() {
-				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-					_ = r.Close()
-				}
-			})
+			fifo, written := fifoWrittenOnce(t, seed+"\n")
 			code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": "", "NATS_NKEY_SEED_FILE": fifo}, args...)
-			if err := testwait.Receive(t, "the FIFO's one write", written); err != nil {
-				t.Fatalf("write the seed to the FIFO: %v", err)
-			}
+			written()
 			if want := "DATABASE_URL: required\n"; code != 1 || out != "" || errOut != want {
 				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
 			}

@@ -64,9 +64,9 @@ type formServer struct {
 func startFormServer(t *testing.T) *formServer {
 	t.Helper()
 	grants := [3]natsgrant.Permissions{
-		byDispatch: natsgrant.Dispatch("forms-dispatch"),
-		byWebhook:  natsgrant.WebhookListener("forms-webhook"),
-		byListener: natsgrant.Listener("forms-listener"),
+		byDispatch: natsgrant.Dispatch("forms-dispatch", storeWords),
+		byWebhook:  natsgrant.WebhookListener("forms-webhook", storeWords),
+		byListener: natsgrant.Listener("forms-listener", storeWords),
 	}
 	var seeds [3]string
 	var users []testnats.GrantedUser
@@ -497,10 +497,12 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 		want := map[string]int{}
 		for _, c := range copies {
-			want[formsA+"/"+c.eventID] = 1
+			if c.eventID != "forms-dispatch-forward" {
+				want[formsA+"/"+c.eventID] = 1
+			}
 		}
 		if !reflect.DeepEqual(handed, want) {
-			t.Errorf("A's daemon was handed %v, want each copy once: %v", handed, want)
+			t.Errorf("A's daemon was handed %v, want each copy once but the event that A held a role for, which waits for A: %v", handed, want)
 		}
 	})
 

@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
 @@ -495,9 +495,6 @@
- func loginEnd(issued, received, expires time.Time) (time.Time, bool) {
+ func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
  	left := min(userLife, expires.Sub(received))
  	if issued.IsZero() {
 -		if left <= unnamedTimeReserve {
@@ -12,4 +12,4 @@
 -		}
  		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
  	}
- 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {

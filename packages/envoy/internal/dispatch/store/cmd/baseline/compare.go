@@ -123,6 +123,7 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 		}},
 		{"sequences", func() ([]finding, error) { return of("sequences"), nil }},
 		{"settings", func() ([]finding, error) { return of("settings"), nil }},
+		{"version rights", func() ([]finding, error) { return of("version rights"), nil }},
 	}
 }
 
@@ -142,7 +143,7 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 		step{"schema", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1, "B", b) }},
 	)
 	steps = append(steps, catalogChecks(
-		func() ([]finding, error) { return compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder) },
+		func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1, "B", b, inOIDOrder) },
 		func() ([]finding, error) { return compareIndexUse(ctx, "B", b, "A1", a1) },
 	)...)
 	steps = append(steps, step{"versions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1, b, baseline) }})
@@ -182,7 +183,9 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 		step{"schema", func() ([]finding, error) { return compareSchemas(ctx, log, "the fresh database", fresh1, "C", c) }},
 	)
 	steps = append(steps, catalogChecks(
-		func() ([]finding, error) { return compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet) },
+		func() ([]finding, error) {
+			return compareCatalogs(ctx, log, "the fresh database", fresh1, "C", c, asASet)
+		},
 		func() ([]finding, error) { return compareIndexUse(ctx, "the fresh database", fresh1, "C", c) },
 	)...)
 	steps = append(steps, step{"pending", func() ([]finding, error) {

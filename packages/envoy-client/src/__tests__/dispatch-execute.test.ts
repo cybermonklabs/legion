@@ -5681,9 +5681,11 @@ describe("executeDispatchTool", () => {
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
-        serve(requests, () => response({ ...summary(handoffId, 2), body }))
+        serve(requests, () =>
+          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+        )
       );
-      expect(requests).toEqual(["GET /api/v1/issues/DSP-1/handoffs/implement/latest"]);
+      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -5742,9 +5744,7 @@ describe("executeDispatchTool", () => {
         run(
           "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () =>
-            response({ code: "HANDOFF_NOT_FOUND", error: "issue DSP-1 has no plan handoff" }, 404)
-          )
+          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });
@@ -21282,6 +21282,19 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
+    const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+    const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const changedNode = (act: string, kind: string, address: string) => ({
+      address,
+      kind,
+      text: "Writes keep their order.",
+      text_cut: false,
+      under: "dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+      state_before: "proposed",
+      state_after: act === "rejected" ? "gone" : "settled",
+      act,
+      author: { kind: "session", id: "s1" },
+    });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -21379,6 +21392,25 @@ describe("executeDispatchTool", () => {
             created_at: "2026-09-09T00:11:00Z",
             payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
           },
+          {
+            seq: 12,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:12:00Z",
+            payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
+          },
+          {
+            seq: 13,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:13:00Z",
+            payload: {
+              nodes: [
+                changedNode("rejected", "check", checkNode),
+                changedNode("edited", "requirement", requirementNode),
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21409,6 +21441,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
@@ -21689,6 +21723,66 @@ describe("executeDispatchTool", () => {
         `- #3 comment.created dispatch://DSP-42/comment/${commentId} · user alice · 2026-09-09T00:03:00Z · Fix this.`,
         `- #5 message.created dispatch://DSP-42/message/${editedMessageId} · user alice · 2026-09-09T00:05:00Z · Ship it on Monday. · edited 2026-09-10T00:00:00Z`,
         `- #4 ask.opened dispatch://DSP-42/ask/${askId} · session s1 · 2026-09-09T00:04:00Z · Which store?`,
+      ].join("\n")
+    );
+  });
+
+  test("names the node of the conversation tree an ask or a comment was written under on the log", async () => {
+    const commentId = "0f050a24-7f30-47f7-953c-8dd0597615c8";
+    const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "open",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          {
+            seq: 2,
+            type: "ask.opened",
+            issue_key: "DSP-42",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:02:00Z",
+            payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
+          },
+          {
+            seq: 3,
+            type: "comment.created",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-09-09T00:03:00Z",
+            payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
+          },
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      [
+        "Key: DSP-42",
+        "Events:",
+        `- #2 ask.opened dispatch://DSP-42/ask/${askId} under dispatch://DSP-42 · session s1 · 2026-09-09T00:02:00Z · Which store?`,
+        `- #3 comment.created dispatch://DSP-42/comment/${commentId} under dispatch://DSP-42 · user alice · 2026-09-09T00:03:00Z · Postgres.`,
       ].join("\n")
     );
   });
@@ -23791,6 +23885,148 @@ for (const [name, args, issueStands, named] of [
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(named);
+  });
+}
+
+const missingId = "11111111-2222-4333-8444-555555555555";
+
+const refusedReads =
+  (codes: { readonly item: string; readonly issue?: string }) =>
+  async (url: RequestInfo | URL): Promise<Response> => {
+    const { pathname } = new URL(String(url));
+    const path = pathname.replace(/^\/api\/v\d+\//, "");
+    const refused = (code: string): Response =>
+      response(
+        { code, error: code === "NO_ROUTE" ? `no route for GET ${pathname}` : "refused" },
+        404
+      );
+    if (path === "projects/CORE/artifacts/runbook") {
+      return response({ id: "artifact-1", name: "Runbook", slug: "runbook" });
+    }
+    const ofIssue = /^issues\/[^/]+(\/asks)?$/.exec(path);
+    if (ofIssue === null) return refused(codes.item);
+    if (codes.issue !== undefined) return refused(codes.issue);
+    return response(
+      ofIssue[1] === undefined
+        ? { issue: { key: "CORE-1", title: "An issue", status: "todo" } }
+        : []
+    );
+  };
+
+const sentenceOf = (error: unknown): string => messageFor(error).replace(/^[A-Z_]+: /, "");
+
+for (const [kind, code] of [
+  ["ask", "ASK_NOT_FOUND"],
+  ["comment", "COMMENT_NOT_FOUND"],
+  ["message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `dispatch_read says that the issue holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        refusedReads({ item })
+      );
+
+      expect(sentenceOf(error)).toBe(`refused; CORE-1 holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    ["NOT_FOUND", "NOT_FOUND"],
+    [code, "ISSUE_NOT_FOUND"],
+  ])(`dispatch_read names the missing issue of the ${kind} on %s and %s`, async (item, issue) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://NOPE-9/${kind}/${missingId}` },
+      refusedReads({ item, issue })
+    );
+
+    expect(sentenceOf(error)).toBe("refused; this Dispatch holds no issue NOPE-9");
+  });
+
+  test.each(
+    ["PROJECT_NOT_FOUND", "ASK_NOT_FOUND", "COMMENT_NOT_FOUND", "MESSAGE_NOT_FOUND"].filter(
+      (other) => other !== code
+    )
+  )(`dispatch_read of the ${kind} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item })
+    );
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
+  });
+
+  test.each(["PROJECT_NOT_FOUND", code])(
+    `dispatch_read of the ${kind} does not call its issue missing on %s`,
+    async (issue) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        async (url) =>
+          refusedReads(
+            new URL(String(url)).pathname.endsWith("/asks") ? { item: code } : { item: code, issue }
+          )(url)
+      );
+
+      expect(messageFor(error)).toContain(
+        "the read of CORE-1 failed, so this does not say whether CORE-1 exists"
+      );
+      expect(messageFor(error)).not.toContain("holds no issue");
+    }
+  );
+
+  test(`dispatch_read does not take NO_ROUTE for a missing ${kind}`, async () => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item: "NO_ROUTE" })
+    );
+
+    expect(messageFor(error)).toContain("a new release of Dispatch is in progress");
+    expect(messageFor(error)).not.toContain("holds no");
+  });
+}
+
+test("dispatch_read of a comment on a project document keeps the server's own words on ISSUE_NOT_FOUND", async () => {
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: `dispatch://CORE/artifact/runbook/comment/${missingId}` },
+    refusedReads({ item: "ISSUE_NOT_FOUND" })
+  );
+
+  expect(error).toMatchObject({ code: "ISSUE_NOT_FOUND" });
+  expect(sentenceOf(error)).toBe("refused");
+});
+
+for (const [tool, args, kind, code] of [
+  ["dispatch_read", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_edit_comment", { comment: missingId, body: "x" }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_resolve_comment", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_delete_message", { message: missingId }, "message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `${tool} says that Dispatch holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+      expect(sentenceOf(error)).toBe(`refused; this Dispatch holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    "PROJECT_NOT_FOUND",
+    "ISSUE_NOT_FOUND",
+    kind === "comment" ? "MESSAGE_NOT_FOUND" : "COMMENT_NOT_FOUND",
+  ])(`${tool} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
   });
 }
 

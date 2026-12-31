@@ -84,11 +84,14 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				continue
 			}
 			readings++
+			// Each answer is decoded once and read at every path: a decode per path cost the
+			// walk about a tenth of its CPU (INFRA-9347).
+			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
 			if name == apitest.WorkflowStoredTextRead {
 				requireWorkflowTreeVariant(t, bare, carried, paths)
 			}
 			for _, path := range paths {
-				texts := readStoredTexts(t, carried, path)
+				texts := readStoredTexts(t, carriedAnswer, path)
 				if len(texts) > 0 {
 					held[path.At()] = true
 				}
@@ -96,7 +99,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				for _, text := range texts {
 					text.Check(t, name+" ("+variant.Name+")", path)
 				}
-				for _, bareText := range readStoredTexts(t, bare, path) {
+				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
 					if bareText.Tree != nil || len(bareText.Trees) != 0 {
 						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
 							name, variant.Name, path.TreeMember(), path.At(), bareText.Tree, bareText.Trees)
@@ -195,12 +198,19 @@ func isPiece(path apitest.StoredTextPath, holder map[string]any) bool {
 	return held && rule.Field == path.Entry.Field && rule.Of(holder)
 }
 
-func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+// decodedAnswer decodes an answer's body once, for readStoredTexts to read at each path. Nothing
+// that reads it writes to it.
+func decodedAnswer(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", apitest.CutBody(response.Body.String()), err)
 	}
+	return answer
+}
+
+func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+	t.Helper()
 	var places []apitest.StoredTextPlace
 	tree := func(holder map[string]any, member string) json.RawMessage {
 		raw, held := holder[member]

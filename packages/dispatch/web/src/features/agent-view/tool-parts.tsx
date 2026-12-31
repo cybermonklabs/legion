@@ -6,7 +6,7 @@ import type {
   AgentStreamToolKind,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { createContext, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import { createContext, memo, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -20,13 +20,14 @@ import {
 import { MODE_LABELS } from "../conversation/delivery";
 import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { spanWords } from "./activity";
-import { PlanLine } from "./activity-rows";
+import { PlanLine, SubagentLines } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
 import { CodeDiff } from "./assistant-ui/code-diff";
 import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
 import { askQuestionOf } from "./native-question";
+import { type CallSubagents, RememberedSubagents } from "./subagent-memory";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
@@ -350,6 +351,34 @@ function PlanPart({ part, tool }: SlotProps): ReactNode {
   );
 }
 
+const CallLines = memo(function CallLines({
+  call: { children, named },
+  part,
+  tool,
+}: SlotProps & { call: CallSubagents }): ReactNode {
+  const text = outputOf(part);
+  const subagents = useMemo(
+    () => Array.from(children.values(), (held) => held.subagent),
+    [children]
+  );
+  return (
+    <SubagentLines
+      omitted={Math.max(0, named - subagents.length)}
+      status={tool.status}
+      subagents={subagents}
+      toolCallId={part.toolCallId}
+      toolName={part.toolName}
+    >
+      {text === "" ? undefined : <PlainOutput text={text} />}
+    </SubagentLines>
+  );
+});
+
+function SubagentPart(props: SlotProps): ReactNode {
+  const call = useContext(RememberedSubagents)?.get(props.part.toolCallId);
+  return call === undefined ? <PlainPart {...props} /> : <CallLines call={call} {...props} />;
+}
+
 const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => ReactNode>> = {
   edit: EditPart,
   execute: ExecutePart,
@@ -359,6 +388,7 @@ const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => Reac
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
+  subagent: SubagentPart,
 };
 
 export const ThreadTakesReplies = createContext(true);

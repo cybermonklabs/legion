@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { tapListbox } from "./listbox-taps";
-import { measureTargets, openControls, pointers } from "./rows";
+import { measureOwnLookTargets, measureTargets, openControls, pointers } from "./rows";
 
 test.skip(
   ({ browserName }) => browserName !== "chromium",
@@ -15,7 +15,9 @@ test.use({
 });
 
 test.describe("native touch input with a mouse", () => {
-  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({
+    page,
+  }) => {
     await tapListbox(page, 1024, true);
   });
 });
@@ -26,6 +28,7 @@ test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ pag
   expect(media.fine, "UNKNOWN: (pointer: fine) does not match").toBe(true);
   expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
   await measureTargets(page);
+  await measureOwnLookTargets(page);
 });
 
 test("fine pointer with touch keeps narrow reading actions' 44 px targets separate", async ({
@@ -41,7 +44,7 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   const head = card.locator("[data-card-head-line]");
   await expect(head).toHaveCSS("height", "36px");
   const actions = head.locator('[data-place="actions"]').getByRole("button");
-  await expect(actions).toHaveCount(4);
+  await expect(actions).toHaveCount(3);
   const targets = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {
       const face = button.getBoundingClientRect();

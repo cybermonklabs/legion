@@ -1137,18 +1137,15 @@ func formatSpecifierStandsAlone(template string, index int) bool {
 	return before && after
 }
 
-func functionName(raw json.RawMessage) (string, bool) {
-	parts, ok := rawList(raw)
-	if !ok || len(parts) == 0 {
-		return "", false
-	}
+func functionName(raw json.RawMessage) string {
+	parts, _ := rawList(raw)
 	name := ""
 	for _, part := range parts {
 		if name = rawStringValue(part); name == "" {
-			return "", false
+			return ""
 		}
 	}
-	return strings.ToLower(name), true
+	return strings.ToLower(name)
 }
 
 // functionIs reports whether a function name's parts are exactly want. The parser has already

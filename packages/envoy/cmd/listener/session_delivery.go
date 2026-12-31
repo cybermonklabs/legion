@@ -179,7 +179,7 @@ type sessionDelivery struct {
 // session it admitted none of. A registration and a role-claim refresh each record the admission
 // of their own token so the relay they start here has it before the session's next registration.
 // It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one). The caller
+// (privateCheckedWithholds), and nothing for a nil delivery (a listener built without one). The caller
 // calls stored once r has written the session's entry or never will.
 func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) (stored func()) {
 	if d != nil {
@@ -1444,13 +1444,13 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 }
 
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent, false); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, storedTopics, sent, false); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, refusal bool) error {
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, read topicsReader, sent bus.Sent, refusal bool) error {
 	var entry session.SessionEntry
 	if !refusal {
 		var err error
@@ -1459,15 +1459,15 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 			return nil
 		}
 	}
-	topics, _, err := storedTopics(ctx, d.registry, sessionID)
+	topics, _, err := read(ctx, d.registry, sessionID)
 	if errors.Is(err, errInterestRowMissing) {
-		var read rebuildRead
+		var judged rebuildRead
 		var cause, delivery string
-		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		topics, _, judged, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		switch {
-		case read == rebuildSessionGone:
+		case judged == rebuildSessionGone:
 			return nil
-		case read == rebuildHeld:
+		case judged == rebuildHeld:
 			err = &interestRowHeldError{cause: cause, delivery: delivery}
 		}
 	}

@@ -1,13 +1,19 @@
 package intake
 
 import (
+	"encoding/json"
+	"fmt"
 	"go/ast"
+	"go/build"
+	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -54,8 +60,17 @@ func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string 
 	return factTypeNames(t, pkg)
 }
 
+const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
+
+// loadFactTypes type-checks this package's sources in dir, with each file of overlay read from
+// overlay, and returns the fact types they declare. Under Bazel the imports' types come from the
+// compiler's export data (INTAKE_SOURCE_EXPORTS, a go_export_data manifest); under go test,
+// go/packages type-checks the imports from source.
 func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string {
 	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		return factTypeNames(t, checkWithExportData(t, srcdir, dir, overlay))
+	}
 	cfg := &packages.Config{
 		Dir: dir, Overlay: overlay,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
@@ -69,6 +84,77 @@ func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string
 		t.Fatalf("UNKNOWN: cannot load intake types: %d packages", len(loaded))
 	}
 	return factTypeNames(t, loaded[0].Types)
+}
+
+// intakeSourceDir is the directory of this package's sources: under Bazel the runfiles that
+// :go_files declares, under go test the package's own directory.
+func intakeSourceDir(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile("packages/daemon/internal/intake")
+	}
+	return testcheckout.Dir(t)
+}
+
+// checkWithExportData type-checks the Go files that the build constraints select in dir, function
+// bodies included, against the export data that Bazel compiled for the package's imports.
+func checkWithExportData(t *testing.T, srcdir, dir string, overlay map[string][]byte) *types.Package {
+	t.Helper()
+	manifest := os.Getenv("INTAKE_SOURCE_EXPORTS")
+	if manifest == "" {
+		t.Fatal("UNKNOWN: Bazel declared no intake export data")
+	}
+	encoded, err := os.ReadFile(filepath.Join(srcdir, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exports struct {
+		Packages map[string]string `json:"packages"`
+		Stdlib   string            `json:"stdlib"`
+	}
+	if err := json.Unmarshal(encoded, &exports); err != nil {
+		t.Fatal(err)
+	}
+	match, err := build.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(match.CgoFiles) != 0 {
+		t.Fatalf("UNKNOWN: %v use cgo, which this walk does not type-check", match.CgoFiles)
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range match.GoFiles {
+		path := filepath.Join(dir, name)
+		var source any
+		if planted, ok := overlay[path]; ok {
+			source = planted
+		}
+		file, err := parser.ParseFile(fset, path, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	lookup := func(path string) (io.ReadCloser, error) {
+		if file, ok := exports.Packages[path]; ok {
+			return os.Open(filepath.Join(srcdir, file))
+		}
+		archives, err := filepath.Glob(filepath.Join(srcdir, exports.Stdlib, runtime.GOOS+"_"+runtime.GOARCH+"*", path+".a"))
+		if err != nil {
+			return nil, err
+		}
+		if len(archives) != 1 {
+			return nil, fmt.Errorf("found %d compiled archives for %s, want exactly one", len(archives), path)
+		}
+		return os.Open(archives[0])
+	}
+	config := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup)}
+	pkg, err := config.Check(intakePackagePath, fset, files, nil)
+	if err != nil {
+		t.Fatalf("UNKNOWN: cannot type-check the intake sources: %v", err)
+	}
+	return pkg
 }
 
 func vocabularyNames() []string {
@@ -86,7 +172,7 @@ func vocabularyNames() []string {
 
 func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
-	dir := testcheckout.Dir(t)
+	dir := intakeSourceDir(t)
 	declared := loadFactTypes(t, dir, nil)
 	if len(declared) == 0 {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
@@ -157,7 +243,7 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	slices.Sort(retried)
 	wantRetry := []string{
 		"BackwardMove", "CheckReport", "CheckWakeRescheduled", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
-		"PendingBasisRead", "RetroReport", "SignOff", "TaskStopped",
+		"PendingBasisRead", "RetroReport", "SignOff", "StopReached", "TaskStopped",
 	}
 	if !slices.Equal(retried, wantRetry) {
 		t.Errorf("types that retry when unspent = %v, want %v", retried, wantRetry)
