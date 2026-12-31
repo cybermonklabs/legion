@@ -3,7 +3,7 @@
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    revoke select (xmin, ctid) on public.events from dispatch_reader;
+    null;
   end if;
 end
 $$;
