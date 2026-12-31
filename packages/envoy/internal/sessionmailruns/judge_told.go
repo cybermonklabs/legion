@@ -100,6 +100,9 @@ func (w *world) mayStand(since time.Time) bool {
 			return true
 		}
 	}
+	if slices.ContainsFunc(w.items, func(i *held) bool { return i.open && may(i.givenAt) }) {
+		return true
+	}
 	return may(w.signSince) || slices.ContainsFunc(slices.Collect(maps.Values(w.mayOffSince)), may)
 }
 
@@ -115,7 +118,8 @@ func (w *world) owesWords() []debt {
 	if !w.silent && !since.IsZero() && (w.up || !since.Equal(latest(w.blockedSince, w.movesFrom))) {
 		out = append(out, debt{key: "silent " + since.String(), statement: "standstill", text: "the host does not hear that the mail stands still: " + why, from: since.Add(silentAfter), within: max(toldWithin-w.stoodSince(since.Add(silentAfter)), atOnce)})
 	}
-	if w.silent && since.IsZero() && w.signSince.IsZero() && len(w.mayOffSince) == 0 {
+	isLong := func(i *held) bool { return i.open && time.Since(i.givenAt) >= silentAfter-sinceSlack }
+	if w.silent && since.IsZero() && w.signSince.IsZero() && len(w.mayOffSince) == 0 && !slices.ContainsFunc(w.items, isLong) {
 		out = append(out, debt{key: "moves", statement: "standstill", text: "the host does not hear that the mail moves again", within: atOnce})
 	}
 	for topic, at := range w.wishSince {
@@ -176,7 +180,7 @@ func (w *world) judgeTold(t Told) {
 		}
 		w.mayHearHandled = ""
 	case ToldMailSilent:
-		since, _ := w.standsSince()
+		since, why := w.standsSince()
 		switch {
 		case now.Sub(t.Since) < silentAfter-clockGrain:
 			w.fail("standstill", "the host hears that the mail stands still since %s, and that is no two minutes ago", t.Since.Sub(w.begin))
@@ -185,6 +189,8 @@ func (w *world) judgeTold(t Told) {
 		case w.mayStand(t.Since) && (since.IsZero() || t.Since.Sub(since).Abs() > sinceSlack):
 		case since.IsZero() || now.Sub(since) < silentAfter-sinceSlack:
 			w.fail("standstill", "the host hears that the mail stands still, and it has moved")
+		case t.Since.Sub(since).Abs() > sinceSlack:
+			w.fail("standstill", "the host hears that the mail stands still since %s, and it does since %s: %s", t.Since.Sub(w.begin), since.Sub(w.begin), why)
 		}
 		w.silent, w.silentAt = true, now
 	case ToldMailAnswers:
@@ -244,16 +250,21 @@ func (w *world) judgeAsked(s Status, says Said) {
 	}
 }
 
-// hearsUnfit owes the host a word on the answer to the newest try. That of an earlier one may be told, and need not.
-func (w *world) hearsUnfit(c call, latest bool) {
+// hearsUnfit owes the host a word on the answer to the newest try. That of an earlier one ends its own try alone (rule 13), and may
+// be told or not. Where no newer one has gone, the library may go on with its pauses or wait for the regular heartbeat (rule 11).
+func (w *world) hearsUnfit(c call, isOpen bool) {
+	isTold := slices.Contains(calls5[1:], c.verb)
 	p := w.paceOf(w.keyOf(c))
+	if !isOpen {
+		w.unfitEarlier[c.verb] = w.unfitEarlier[c.verb] || isTold
+		if p.open == nil && p.last == c.requestID {
+			p.until = latest(p.until, w.regular.Add(regularSlack))
+		}
+		return
+	}
 	p.open, p.unfit, p.mayGoAnew, p.free, p.goes = nil, true, false, false, 0
-	switch {
-	case !slices.Contains(calls5[1:], c.verb):
-	case latest:
+	if isTold {
 		w.unfit[c.verb] = true
-	default:
-		w.unfitEarlier[c.verb] = true
 	}
 }
 

@@ -1,6 +1,7 @@
 package sessionmailruns
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"sync"
@@ -154,15 +155,20 @@ func (w *world) locked(d time.Duration, f func()) {
 type at struct {
 	call          string
 	due           string
+	at            time.Duration
 	deaf, waitsNo bool
 	written       bool
+	// unlike says that the item is a gap or cannot be read, so "never" counts as "not now".
+	unlike bool
 	// named says that the call names a mailbox, and reaches that it names a number with reach.
 	named, reaches bool
+	// idle are the faults that change nothing here: the answer is the same with them.
+	idle []string
 }
 
 func (a *at) can(fault string) bool {
 	switch {
-	case a.deaf:
+	case a.deaf, slices.Contains(a.idle, fault):
 		return false
 	case fault == "page_below_reach":
 		return a.reaches
@@ -174,6 +180,8 @@ func (a *at) can(fault string) bool {
 		return true
 	case fault == "host_waits":
 		return !a.waitsNo
+	case fault == "host_never":
+		return a.written && a.unlike
 	case fault == "host_not_now", fault == "crash_before_save", fault == "crash_after_save":
 		return a.written
 	}
@@ -182,7 +190,7 @@ func (a *at) can(fault string) bool {
 
 func (w *world) fault(kind string) *at {
 	w.count[kind]++
-	a := &at{call: fmt.Sprintf("%s %d", kind, w.count[kind])}
+	a := &at{call: fmt.Sprintf("%s %d", kind, w.count[kind]), at: time.Since(w.begin)}
 	w.went = append(w.went, a)
 	for _, f := range w.run.Faults {
 		if f.Call == a.call {
@@ -192,9 +200,51 @@ func (w *world) fault(kind string) *at {
 	return a
 }
 
+// changesAnAnswer are the faults that turn an answer into another one. Such a fault is reached once the two differ.
+var changesAnAnswer = []string{"mail_part_unreadable", "page_says_more", "page_says_more_of_another", "page_without_own", "page_below_reach", "page_of_other_mailbox", "two_answers", "two_answers_other_first"}
+
+// changed is what the fault makes of an answer. It is reached if that is another one.
+func (w *world) changed(c call, fault string, raw []byte) []byte {
+	out := w.with(c, fault, raw)
+	w.missed = w.missed && bytes.Equal(out, raw)
+	return out
+}
+
+// with is the answer raw to c with the fault.
+func (w *world) with(c call, fault string, raw []byte) []byte {
+	switch fault {
+	case "mail_part_unreadable":
+		return badMailPart(raw)
+	case "page_below_reach":
+		return w.pageBelowReach(c, raw)
+	case "page_of_other_mailbox":
+		return w.pageOfOther(raw)
+	case "two_answers", "two_answers_other_first":
+		return w.other(c, raw)
+	}
+	if w.isGone(c) {
+		return raw
+	}
+	return w.badPage(c, fault)
+}
+
+// isGone says that a read names a mailbox which is gone: it has no page.
+func (w *world) isGone(c call) bool {
+	return c.mail.MailboxID != "" && c.mail.MailboxID != w.stores.box.id
+}
+
+// learns notes which faults would leave the answer raw to c as it is.
+func (w *world) learns(a *at, c call, raw []byte) {
+	for _, fault := range changesAnAnswer {
+		if slices.Contains(faultCalls[fault], c.verb) && bytes.Equal(w.with(c, fault, raw), raw) {
+			a.idle = append(a.idle, fault)
+		}
+	}
+}
+
 func (w *world) takes(a *at) {
 	if a.due != "" {
-		w.missed = false
+		w.missed = w.missed && slices.Contains(changesAnAnswer, a.due)
 		w.say("     fault: %s", a.due)
 		w.faultAt(time.Now())
 	}
@@ -285,6 +335,7 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	w.takes(f)
 	first := true
 	reply := func(raw []byte, after time.Duration) {
+		raw = w.withBadFields(c, raw)
 		w.later(after, func() {
 			w.mu.Lock()
 			if !stands() {
@@ -316,7 +367,11 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		})
 	}
 	serve := func(after time.Duration, then func(raw []byte)) {
-		w.locked(after, func() { then(w.serve(c)) })
+		w.locked(after, func() {
+			raw := w.serve(c)
+			w.learns(f, c, raw)
+			then(raw)
+		})
 	}
 	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, rest) }
 	late, twice := w.data.World.Late.d(), w.data.World.TwiceAfter.d()
@@ -339,14 +394,17 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		serve(served, func(raw []byte) { reply(raw, 3*time.Second) })
 	case "answer_unavailable_short":
 		reply(w.unavailable(c, 10*time.Millisecond), served+rest)
-	case "mail_part_unreadable":
-		reply(w.badMailPart(c), served+rest)
 	case "page_says_more", "page_says_more_of_another", "page_without_own":
-		reply(w.badPage(c, f.due), served+rest)
-	case "page_below_reach":
-		serve(served, func(raw []byte) { reply(w.pageBelowReach(c, raw), rest) })
-	case "page_of_other_mailbox":
-		serve(served, func(raw []byte) { reply(w.pageOfOther(raw), rest) })
+		w.locked(served, func() {
+			if w.isGone(c) {
+				answered(w.serve(c))
+				return
+			}
+			w.missed = false
+			answered(w.badPage(c, f.due))
+		})
+	case "mail_part_unreadable", "page_below_reach", "page_of_other_mailbox":
+		serve(served, func(raw []byte) { reply(w.changed(c, f.due, raw), rest) })
 	case "other_mailbox_unasked":
 		reply(w.namesMailbox(c, w.stores.box.id), served+rest)
 	case "other_mailbox_of_its_own":
@@ -354,9 +412,9 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	case "answer_malformed":
 		reply(malformed(c), served+rest)
 	case "two_answers":
-		serve(served, func(raw []byte) { reply(raw, rest); reply(w.other(c, raw), rest+twice) })
+		serve(served, func(raw []byte) { reply(raw, rest); reply(w.changed(c, f.due, raw), rest+twice) })
 	case "two_answers_other_first":
-		serve(served, func(raw []byte) { reply(w.other(c, raw), rest); reply(raw, rest+twice) })
+		serve(served, func(raw []byte) { reply(w.changed(c, f.due, raw), rest); reply(raw, rest+twice) })
 	case "connection_breaks":
 		serve(served, nothing)
 		w.later(rest, func() { w.breakConnection() })
@@ -372,12 +430,16 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 }
 
 func (w *world) sendLive(c *stored, old bool) {
-	if w.stores.list == nil && c.message.topic != "" || c.listSeq == 0 {
+	if w.stores.list == nil && c.message.topic != "" || c.listSeq == 0 || c.message.kind == kindWrongField {
 		return
 	}
 	m, o, conn := c.message, w.out, w.conn
 	rights := w.connRights
 	if !w.liveWorks || !w.up || o == nil || !w.stores.sees(rights, m.project) {
+		return
+	}
+	if c.rights != rights {
+		w.say("%s waits in the mailbox: it was stored under the rights %q, and the live subject ends in %q", m.name, c.rights, rights)
 		return
 	}
 	copied := *c

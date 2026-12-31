@@ -22,7 +22,7 @@ const (
 )
 
 // ownWay is what the library does where the list of cases allows more than one way.
-var ownWay = runs.Form{Tries: runs.FirstPageEndsTheRead, HearsLate: true}
+var ownWay = runs.Form{Tries: runs.FirstPageEndsTheRead, HearsLate: true, ReturnsByAPage: true}
 
 var (
 	share = flag.Int("share", 97, "play one of so many faults at the calls of the scripts, and with 1 each of them")

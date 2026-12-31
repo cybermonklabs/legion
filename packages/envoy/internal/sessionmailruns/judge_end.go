@@ -34,7 +34,6 @@ const (
 	endAgainLeast = 250 * time.Millisecond
 	endAgainShort = time.Second / 3
 	endAgainMost  = time.Second
-	endsShare     = 5 * time.Second
 )
 
 // goes notes a try. The time between two of them counts on one connection alone (rule 14).
@@ -53,9 +52,6 @@ func (e *endTries) again(key, statement, text string, up, over time.Time) []debt
 	from, within := e.last.Add(e.latest), 10*time.Millisecond
 	if from.Before(up) {
 		from, within = up, atOnce
-	}
-	if latest := e.first.Add(endsShare); latest.Before(over) {
-		over = latest
 	}
 	if e.first.IsZero() || !from.Before(over) {
 		return nil
@@ -154,7 +150,7 @@ func (w *world) waitsAtStop() string {
 			return "the host still has " + x.name
 		}
 	}
-	if p := w.paceOf(native.SessionCallVerbReceipt); p.unfit || w.otherHolds(native.SessionCallVerbReceipt) {
+	if w.paceOf(native.SessionCallVerbReceipt).unfit || w.receiptComesTooLate() || w.otherHolds(native.SessionCallVerbReceipt) {
 		return ""
 	}
 	if w.newestUnsaid() {
@@ -288,9 +284,16 @@ func (w *world) notOwn(topics []string) []string {
 	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return w.data.how(topic).Own })
 }
 
-// mayHoldTheEnd says that the first place of this program still has no answer. The end may wait for it, and need not.
+// receiptComesTooLate says that the next try of a receipt can fall into the presence's own share: an end need not wait for it (rule 14).
+func (w *world) receiptComesTooLate() bool {
+	p := w.paceOf(native.SessionCallVerbReceipt)
+	return p.open == nil && p.tries > 0 && p.until.After(w.endAt.Add(w.endWithin-time.Second))
+}
+
+// mayHoldTheEnd says that a receipt is out, or that the first place of this program still has no answer. The end may wait for it, and
+// need not.
 func (w *world) mayHoldTheEnd() bool {
-	if w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
+	if w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
 		return true
 	}
 	for _, r := range w.refusals {

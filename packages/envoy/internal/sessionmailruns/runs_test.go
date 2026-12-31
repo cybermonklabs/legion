@@ -58,7 +58,7 @@ var way = flag.String("way", "", "play this other right client, by its name in t
 
 var every = flag.Bool("every", false, "play each fault at each call, and not a share of them")
 
-const share = 97
+const share = 127
 
 func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 	all := shared(t)
@@ -91,8 +91,16 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 		takesEachPageOfARead:           crossing,
 		hearsLateAnswers:               {"two pages of one read cross", "one after the other", "the service is slow for a minute"},
 		waitsForThePage:                {"the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox"},
+		returnsByAPage:                 {"the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox"},
 		keepsItsListWhenRightsComeBack: {"the rights come back within a second", "the rights come back by way of a third set"},
 		dropsAPassedRefusal:            {"a refusal finds the copy gone", "the mailbox comes back while a refusal has no answer", "a refused message has the number of another one", "a refused message comes back under a number of its own"},
+		forgetsDroppedNumbers:          {"a full row over a new connection", "a full row is put off behind a first page"},
+		asksForTheListAtOnce:           {"the mail says that there is no list"},
+		tellsOfALongCall:               {"a full row"},
+		givesAGapFirst:                 {"a gap comes back while a read is owed", "a late copy leads back to the old mailbox"},
+		knowsWhatThePageNamed:          {"the program starts again with mail at its host"},
+		countsRegularOverConnections:   {"put off", "a list with other rights"},
+		waitsForTheLongerOfTwo:         {"a remembered topic has to wait for a minute, and then for five seconds"},
 		settlesARefusalOnce:            {"a second copy comes while its refusal is out", "the mailbox comes back while a refusal has no answer"},
 	} {
 		all := *shared(t)

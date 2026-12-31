@@ -184,14 +184,76 @@ func malformed(c call) []byte {
 	return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: c.requestID, Refusal: &refusal{Code: native.SessionCallRefusalBadRequest}}))
 }
 
-func (w *world) badMailPart(c call) []byte {
-	return fmt.Appendf(nil, `{"request_id":%q,"result":{"presence":%q},"mail":{"state":"known","mailbox_id":7}}`, c.requestID, native.HeartbeatPresenceStands)
+// badMailPart gives the mail part of a heartbeat's answer a text where a number belongs. An answer without that part stays as it is.
+func badMailPart(raw []byte) []byte {
+	a := must(native.DecodeHeartbeatAnswer(raw))
+	if a.Mail == nil {
+		return raw
+	}
+	out := within(raw, func(mail fields) {
+		if a.Mail.State == native.HeartbeatMailStateKnown {
+			mail["newest"] = json.RawMessage(fmt.Sprintf(`{%q:"%d"}`, sessionID, a.Mail.Newest[sessionID]))
+		} else {
+			mail["retry_after_ms"] = json.RawMessage(fmt.Sprintf(`"%d"`, a.Mail.RetryAfterMs))
+		}
+	}, "result", "mail")
+	if must(native.DecodeHeartbeatAnswer(out)).MailFault == "" {
+		panic("the mail part can be read: " + string(out))
+	}
+	return out
+}
+
+type fields map[string]json.RawMessage
+
+// within changes the object that raw has under these names, one inside the other.
+func within(raw []byte, change func(fields), names ...string) []byte {
+	var object fields
+	if err := json.Unmarshal(raw, &object); err != nil {
+		panic(err)
+	}
+	if len(names) == 0 {
+		change(object)
+	} else {
+		object[names[0]] = within(object[names[0]], change, names[1:]...)
+	}
+	return must(json.Marshal(object))
+}
+
+// withBadFields gives the copies of a page that are of such a kind a field of the wrong type, or one that nobody knows.
+func (w *world) withBadFields(c call, raw []byte) []byte {
+	if c.verb != native.SessionCallVerbMail {
+		return raw
+	}
+	page := readAnswer(c, raw).page
+	bad := func(id string) string {
+		if m := w.byID(id); m != nil {
+			return m.kind
+		}
+		return ""
+	}
+	if page == nil || !slices.ContainsFunc(page.Copies, func(x native.SessionMailCopy) bool {
+		return bad(x.MessageID) == kindWrongField || bad(x.MessageID) == kindLaterField
+	}) {
+		return raw
+	}
+	return within(raw, func(result fields) {
+		var copies []json.RawMessage
+		if err := json.Unmarshal(result["copies"], &copies); err != nil {
+			panic(err)
+		}
+		for i, x := range page.Copies {
+			switch bad(x.MessageID) {
+			case kindWrongField:
+				copies[i] = within(copies[i], func(f fields) { f["first_at"] = json.RawMessage(`"noon"`) })
+			case kindLaterField:
+				copies[i] = within(copies[i], func(f fields) { f["a_later_field"] = json.RawMessage(`{"of":[1]}`) })
+			}
+		}
+		result["copies"] = must(json.Marshal(copies))
+	}, "result")
 }
 
 func (w *world) badPage(c call, fault string) []byte {
-	if c.mail.MailboxID != "" && c.mail.MailboxID != w.stores.box.id {
-		return w.serve(c)
-	}
 	through, more := "{}", fault != "page_without_own"
 	if more {
 		w.stores.noteLosses()
@@ -215,6 +277,9 @@ func (w *world) pageBelowReach(c call, raw []byte) []byte {
 		return raw
 	}
 	p, last := a.Result, max(c.mail.Reach-1, c.mail.After[sessionID], w.stores.record.place.Seq, w.stores.first.Seq)
+	if last >= c.mail.Reach {
+		return raw
+	}
 	if p.Through[sessionID].Seq > last {
 		p.Copies = slices.DeleteFunc(p.Copies, func(copied native.SessionMailCopy) bool { return copied.Seq > last })
 		p.Through = map[string]native.SessionPlace{sessionID: w.stores.place(last)}
@@ -286,6 +351,8 @@ func (w *world) answerText(c call, raw []byte) string {
 		return fmt.Sprintf("newest %d, list %d read %v, gaps %v", m.Newest[sessionID], seq, m.ListRead, m.Gaps)
 	case a.heartbeat.Mail != nil:
 		return "the mail is " + a.heartbeat.Mail.State
+	case a.heartbeat.MailFault != "":
+		return "its mail part cannot be read"
 	}
 	return string(a.heartbeat.Presence)
 }
@@ -434,9 +501,18 @@ func (m *message) body() string {
 	case kindModeTaken:
 		payload["delivery"] = map[string]any{"mode": "steer"}
 	}
+	if m.kind == kindTooLarge {
+		payload = map[string]any{
+			"reason": "too_large", "event_id": m.name, "original_topic": m.subject(), "stream_seq": 7, "size": 2_000_000, "source": "agent",
+			"source_session": otherSession, "payload_summary": m.name,
+		}
+	}
 	envelope := map[string]any{
 		"event_id": m.name, "source": "agent", "source_event_id": m.name, "topic": m.subject(), "dedupe_key": m.name, "issued_at": 1,
 		"payload_summary": m.name, "payload": string(must(json.Marshal(payload))), "trace_id": "trace", "sender": map[string]any{"session_id": otherSession},
+	}
+	if m.kind == kindTooLarge {
+		envelope["source"] = "envoy"
 	}
 	if format, ok := newerFormats[m.kind]; ok {
 		envelope["format"] = format

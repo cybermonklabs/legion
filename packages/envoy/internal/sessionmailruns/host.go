@@ -309,7 +309,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	w.say("host gets %s with %d", c.name, number)
 	c.at = w.fault(callGive)
 	c.stale = number < w.back
-	c.at.waitsNo = c.stale
+	c.at.waitsNo, c.at.unlike = c.stale, c.gap != nil || c.unread != nil
 	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_ends" || c.at.due == "host_waits" && !c.stale {
 		w.takes(c.at)
 	}
@@ -365,11 +365,13 @@ func (w *world) decide(o *Outside, c *hostCall) {
 	switch {
 	case c.stale, h.asked[c.name] < offs && !known, c.at.due == "host_not_now":
 		a = NotNow
+	case c.at.due == "host_never":
+		a = Never
 	case c.message != nil && c.unread == nil && (c.message.kind == kindNever || c.message.kind == kindNeverLate || c.message.isInAnotherMode() && !known):
 		a = Never
 	}
-	if a == NotNow {
-		if c.at.due == "host_not_now" {
+	if a == NotNow || a == Never && c.at.unlike {
+		if c.at.due == "host_not_now" || c.at.due == "host_never" {
 			w.takes(c.at)
 		}
 		off := []*hostCall{c}
@@ -384,7 +386,11 @@ func (w *world) decide(o *Outside, c *hostCall) {
 		}
 		w.mu.Unlock()
 		for _, x := range off {
-			w.answers(o, x, NotNow)
+			if x == c {
+				w.answers(o, x, a)
+			} else {
+				w.answers(o, x, NotNow)
+			}
 		}
 		return
 	}
