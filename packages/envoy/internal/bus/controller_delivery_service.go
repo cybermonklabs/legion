@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -43,16 +44,24 @@ type ControllerDeliveryAnswer struct {
 	Error string          `json:"error,omitempty"`
 }
 
-// CallControllerDelivery sends a request to the Dispatch reservation authority.
+// CallControllerDelivery sends a request to the Dispatch reservation authority. The authority's
+// members share one queue, and a member that stopped without leaving it still takes its share of
+// requests. So a request for an operation whose repeat answers as the first did is sent again on
+// the same reply inbox after 1, 3 and 7 seconds while no member answers, and the first answer ends
+// it. Every other operation is sent once. Either way the request keeps the one bound.
 func (c *Client) CallControllerDelivery(ctx context.Context, operation string, input any) (ControllerDeliveryAnswer, error) {
 	if !ConcreteSubject(operation) || strings.Contains(operation, ".") {
 		return ControllerDeliveryAnswer{}, fmt.Errorf("invalid controller delivery operation %q", operation)
 	}
-	return c.RequestControllerDeliveryRPC(ctx, ControllerDeliveryServicePrefix+operation, ControllerDeliveryReplyPrefix, input)
+	return c.requestControllerDelivery(ctx, ControllerDeliveryServicePrefix+operation, ControllerDeliveryReplyPrefix, input, controllerDeliveryResend(operation))
 }
 
 // RequestControllerDeliveryRPC sends a controller operation on one watched connection.
 func (c *Client) RequestControllerDeliveryRPC(ctx context.Context, subject, replyPrefix string, input any) (ControllerDeliveryAnswer, error) {
+	return c.requestControllerDelivery(ctx, subject, replyPrefix, input, 0)
+}
+
+func (c *Client) requestControllerDelivery(ctx context.Context, subject, replyPrefix string, input any, again time.Duration) (ControllerDeliveryAnswer, error) {
 	data, err := json.Marshal(input)
 	if err != nil {
 		return ControllerDeliveryAnswer{}, err
@@ -66,11 +75,11 @@ func (c *Client) RequestControllerDeliveryRPC(ctx context.Context, subject, repl
 	if err != nil {
 		return ControllerDeliveryAnswer{}, err
 	}
-	return c.requestControllerDeliveryOn(ctx, watch, subject, replyPrefix, data)
+	return c.requestControllerDeliveryOn(ctx, watch, subject, replyPrefix, data, again)
 }
 
-func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatch, subject, replyPrefix string, data []byte) (ControllerDeliveryAnswer, error) {
-	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, 0, replyPrefix+rand.Text())
+func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatch, subject, replyPrefix string, data []byte, again time.Duration) (ControllerDeliveryAnswer, error) {
+	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, again, replyPrefix+rand.Text())
 	if err != nil {
 		return ControllerDeliveryAnswer{}, fmt.Errorf("controller delivery %s: %w", subject, err)
 	}
@@ -82,6 +91,32 @@ func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatc
 		return ControllerDeliveryAnswer{}, fmt.Errorf("empty controller delivery answer for %s", subject)
 	}
 	return answer, nil
+}
+
+const controllerDeliveryFirstResend = time.Second
+
+var controllerDeliveryRepeatable = map[string]bool{
+	ControllerDeliveryStateOperation:                true,
+	ControllerDeliveryPendingClaimsOperation:        true,
+	ControllerHistoricalMailListOperation:           true,
+	ControllerDeliveryReserveOperation:              true,
+	ControllerDeliveryFinishOperation:               true,
+	ControllerDeliveryBatchReserveOperation:         true,
+	ControllerDeliveryBatchFinishOperation:          true,
+	ControllerDeliveryBeginClaimOperation:           false,
+	ControllerDeliveryCompleteOperation:             false,
+	ControllerDeliveryInitializeOperation:           false,
+	ControllerDeliveryReturnArchitectOperation:      false,
+	ControllerDeliveryAcceptArchitectOperation:      false,
+	ControllerDeliveryArchitectDispositionOperation: false,
+	ControllerHistoricalMailOperation:               false,
+}
+
+func controllerDeliveryResend(operation string) time.Duration {
+	if strings.HasPrefix(operation, WorkerOutboxReleaseOperationPrefix) || !controllerDeliveryRepeatable[operation] {
+		return 0
+	}
+	return controllerDeliveryFirstResend
 }
 
 // ServeControllerDelivery registers one member of the reservation authority's request queue.

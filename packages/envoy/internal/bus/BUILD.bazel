@@ -214,6 +214,7 @@ go_test(
         "consumer_list_refusal_test.go",
         "consumer_names_test.go",
         "consumer_update_test.go",
+        "controller_delivery_service_test.go",
         "controller_delivery_stream_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",
