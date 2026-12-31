@@ -214,7 +214,7 @@ func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
 		}
 		actions[index] = core.GoingActionV2{
 			Action: action.Action, Description: action.Description, Routes: routes,
-			Relations: action.Relations, Request: action.Request, Example: action.Example,
+			Relations: action.Relations, Request: action.Request, Example: catalogue.ActionsForAPI[0].Example,
 		}
 	}
 	return actions
