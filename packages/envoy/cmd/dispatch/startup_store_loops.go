@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -59,6 +60,10 @@ func (startup *startupState) startStoreLoops() {
 			}
 		})
 	}
+	runner.startJob(jobKeyFill, func() {
+		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
+	})
+	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})

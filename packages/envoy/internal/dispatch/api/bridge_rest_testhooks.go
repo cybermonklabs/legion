@@ -42,6 +42,8 @@ var BeginSuggestionPageForTest = beginSuggestionPage
 
 type BodyKindForTest = bodyKind
 
+var BoundedTransactionForTest = core.BoundedTransaction
+
 type CallerWriterForTest = callerWriter
 
 var CliBindingStepsForTest = cliBindingSteps

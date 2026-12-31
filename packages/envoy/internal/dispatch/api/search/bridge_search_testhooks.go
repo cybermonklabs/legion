@@ -39,7 +39,7 @@ const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferr
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
+var FillPacingPauseForTest = FillPacing.Pause
 
 var ParseSearchKindsForTest = parseSearchKinds
 

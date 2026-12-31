@@ -4,27 +4,45 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-type fillLoop struct {
-	fill                                 func(context.Context) (int64, error)
-	done                                 func(context.Context) (bool, error)
-	retry                                time.Duration
-	gone                                 error
-	table                                string
-	expectedRetry                        error
-	failedLine, doneFailedLine, goneLine string
+// FillPacing is the share of its own time that a background fill spends in batches, and the cluster
+// write-ahead log rate that it paces to.
+type FillPacing struct {
+	Duty              float64
+	WALBytesPerSecond int64
 }
 
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
+func (p FillPacing) Pause(elapsed time.Duration, walBytes int64) time.Duration {
+	dutyWait := float64(elapsed) * (1/p.Duty - 1)
+	walWait := float64(walBytes)/float64(p.WALBytesPerSecond)*float64(time.Second) - float64(elapsed)
+	wait := max(dutyWait, walWait, 0)
+	if wait >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(wait)
+}
+
+type FillLoop struct {
+	Fill                                 func(context.Context) (int64, error) `json:"-" dispatch:"private"`
+	Done                                 func(context.Context) (bool, error)  `json:"-" dispatch:"private"`
+	Retry                                time.Duration                        `json:"-" dispatch:"private"`
+	Gone                                 error                                `json:"-" dispatch:"private"`
+	Table                                string                               `json:"-" dispatch:"private"`
+	ExpectedRetry                        error                                `json:"-" dispatch:"private"`
+	FailedLine, DoneFailedLine, GoneLine string                               `json:"-" dispatch:"private"`
+}
+
+func RunLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill FillLoop) {
 	for {
 		finished, gone := false, false
 		duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
-			rows, err := fill.fill(ctx)
+			rows, err := fill.Fill(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -32,8 +50,8 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 				if gone = fill.progressRowGone(err); gone {
 					return
 				}
-				if !errors.Is(err, fill.expectedRetry) {
-					slog.Error(fill.failedLine, "error", err, "rows", rows)
+				if !errors.Is(err, fill.ExpectedRetry) {
+					slog.Error(fill.FailedLine, "error", err, "rows", rows)
 				}
 				return
 			}
@@ -48,11 +66,11 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 	}
 }
 
-func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
-	if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
+func (fill FillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
+	if c.Sleep(ctx, duty.Jittered(fill.Retry)) != nil {
 		return true
 	}
-	done, err := fill.done(ctx)
+	done, err := fill.Done(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return true
@@ -60,16 +78,16 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 		if fill.progressRowGone(err) {
 			return true
 		}
-		slog.Error(fill.doneFailedLine, "error", err)
+		slog.Error(fill.DoneFailedLine, "error", err)
 		return false
 	}
 	return done
 }
 
-func (fill fillLoop) progressRowGone(err error) bool {
-	if !errors.Is(err, fill.gone) {
+func (fill FillLoop) progressRowGone(err error) bool {
+	if !errors.Is(err, fill.Gone) {
 		return false
 	}
-	slog.Error(fill.goneLine, "error", err, "progress_table", fill.table)
+	slog.Error(fill.GoneLine, "error", err, "progress_table", fill.Table)
 	return true
 }

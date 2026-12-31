@@ -38,6 +38,8 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
+const SessionUseBeginForTest = sessionUseBegin
+
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 const AnyAdvancesFilterForTest = AnyAdvancesFilter
