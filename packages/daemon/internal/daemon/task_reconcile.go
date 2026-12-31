@@ -218,6 +218,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	if hint.Kind == intake.GitHubReviewSubmittedEvent {
+		return q.queueGitHubReview(ctx, snapshot, hint)
+	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil

@@ -81,6 +81,7 @@ type outbox struct {
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
+	resolveReviewSend     func(context.Context, string, string) (bool, error)
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
 	owed                  map[int64]roleNotice
@@ -984,6 +985,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.Notice:
 		if err := r.waitRetainedTaskNotice(ctx, row); err != nil {
 			return err
+		}
+		if value.GitHubReview != nil {
+			return r.deliverGitHubReview(ctx, row, value)
 		}
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:

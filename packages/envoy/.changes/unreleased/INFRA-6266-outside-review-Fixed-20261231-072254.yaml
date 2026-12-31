@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Dispatch keeps a signed GitHub review while it identifies the issue that owns the pull request.
+    Once attributed, the review wakes the daemon. Review text is available through the issue event
+    read and is omitted from notification wakes. The listener can resolve an uncertain direct send
+    before the daemon sends the review to the architect.
+time: 2026-12-31T07:22:54Z
+custom:
+    Issue: INFRA-6266

@@ -33,6 +33,9 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
 var ErrPublishRefused = errors.New("the listener refused the publish")
 
+// ErrReviewSendUncertain means Envoy bars the old key and cannot prove its original outcome.
+var ErrReviewSendUncertain = errors.New("the listener no longer has the original review delivery window")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -497,6 +500,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -508,6 +512,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
+		ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.Payload != "" {
 		send.Payload = &m.Payload
@@ -550,6 +555,40 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
 	return nil
+}
+
+// ResolveReviewSend asks Envoy to adjudicate the original direct send before routing to an architect.
+func (p *HTTPPublisher) ResolveReviewSend(ctx context.Context, target, key string) (bool, error) {
+	body, err := json.Marshal(listenerwire.ResolveReviewSendRequest{TargetSession: target, IdempotencyKey: key})
+	if err != nil {
+		return false, err
+	}
+	route := p.baseURL + listenerwire.ResolveReviewSendPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return false, redact.RequestError(listenerServer, route, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	response, err := p.client.Do(req)
+	if err != nil {
+		return false, redact.RequestError(listenerServer, route, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("resolve the original review send to %s: listener returned %s", target, response.Status)
+	}
+	var result listenerwire.ResolveReviewSendResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&result); err != nil ||
+		(result.Accepted == nil) != result.Uncertain {
+		return false, fmt.Errorf("listener returned no confirmed disposition of the review send to %s", target)
+	}
+	if result.Uncertain {
+		return false, ErrReviewSendUncertain
+	}
+	return *result.Accepted, nil
 }
 
 var ErrRefused = errors.New("the listener refused the message")

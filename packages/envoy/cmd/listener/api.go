@@ -643,6 +643,18 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
+		reviewAttempt := strings.HasPrefix(body.IdempotencyKey, reviewSendKeyPrefix)
+		var reviewCreated time.Time
+		if reviewAttempt {
+			project, sender := reviewSendCaller(r, body.IdempotencyKey)
+			var valid bool
+			reviewCreated, valid = reviewSendTime(body.IdempotencyKey, project)
+			if !valid || item.SourceSession != sender || item.Source != "agent" ||
+				!request.ConnectedOnly || !optedOutOfHandoff(body) || item.Role != "" || request.Project != "" {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key and an exact connected session")
+				return
+			}
+		}
 		if aliasSend {
 			if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses cannot carry a targeted delivery mode", "payload")
@@ -857,6 +869,16 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		if reviewAttempt {
+			if err := reviewSendWindow(ctx, d.client, reviewCreated); err != nil {
+				if errors.Is(err, errReviewHistoryUnavailable) {
+					record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewHistoryUnavailable.Error())
+					return
+				}
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+		}
 		var original bus.StoredAck
 		var epoch, streamID string
 		send := request.DirectSend
@@ -880,7 +902,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 				return original, err
 			}
-			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+			ack, err := d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+			if err == nil && reviewAttempt && ack.Duplicate {
+				var sealed bool
+				sealed, err = reviewMarkerAt(ctx, d.client, reviewMarkerSubject(targetSession, body.IdempotencyKey), placed.msgID, ack.Sequence)
+				if sealed {
+					err = errReviewRoutedToArchitect
+				}
+			}
+			return ack, err
 		}
 		duplicate, err := publishHeld(ctx, d.client, placed.subject, publish, record, sender, &item)
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
@@ -892,6 +922,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if err != nil {
 				logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", targetSession), slog.String("event_id", item.EventID))
 			}
+		}
+		if errors.Is(err, errReviewRoutedToArchitect) {
+			record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewRoutedToArchitect.Error())
+			return
 		}
 		if err != nil {
 			wake()
@@ -4150,6 +4184,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ResolveReviewSendPath, resolveReviewSendHandler(d))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")

@@ -214,6 +214,12 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			}
 		}
 	}
+	if envelope.GithubEvent == "pull_request_review" {
+		failed(partReviewNotice, in.recordReviewNotice(ctx, envelope))
+		if fencedOut(ctx) {
+			return false, failures
+		}
+	}
 	raw := envelope.Payload
 	if raw == "" {
 		failed(partMergeWindow, in.applyWindow(ctx, envelope, nil, nil))

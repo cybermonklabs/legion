@@ -15,16 +15,21 @@ type ReviewEvent struct {
 		HTMLURL     string     `json:"html_url"`
 		SubmittedAt *time.Time `json:"submitted_at"`
 		User        struct {
+			ID     int64
+			Type   string
 			Login  string
 			NodeID string `json:"node_id"`
 		}
 	}
 	PullRequest struct {
-		Number int64
-		Title  string
-		Head   struct{ SHA string }
+		ID        int64
+		Number    int64
+		Title     string
+		UpdatedAt *time.Time `json:"updated_at"`
+		Head      struct{ SHA string }
 	} `json:"pull_request"`
 	Repository struct {
+		ID       int64
 		FullName string `json:"full_name"`
 	}
 }

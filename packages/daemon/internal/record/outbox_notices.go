@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,6 +60,16 @@ type Notice struct {
 	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
+
+	GitHubReview *GitHubReviewNotice `json:"github_review,omitempty"`
+}
+
+// GitHubReviewNotice keeps the full review and the issue its attribution named.
+type GitHubReviewNotice struct {
+	SourceIssue    string `json:"source_issue"`
+	SourceEvent    int64  `json:"source_event,omitempty"`
+	SourceRevision int64  `json:"source_revision,omitempty"`
+	wireevents.GitHubReviewSubmitted
 }
 
 type ClosedChildNoticeProof struct {

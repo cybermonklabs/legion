@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -32,15 +33,32 @@ func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
+		return kind == "node.changed" || kind == "issue.github_review_submitted"
 	}))
 	classes["events"] = events
 	return classes
 }
 
+func beforeGitHubReview(classes RowSecurityList) RowSecurityList {
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+		return kind == "issue.github_review_submitted"
+	}))
+	classes["events"] = events
+	return classes
+}
+
+func rowSecurityGitHubReviewSQL() (string, error) {
+	return eventsStampSQL("", RowSecurityClasses)
+}
+
+func rowSecurityGitHubReviewDownSQL() (string, error) {
+	return eventsStampSQL("", beforeGitHubReview(maps.Clone(RowSecurityClasses)))
+}
+
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeGitHubReview(maps.Clone(RowSecurityClasses)))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

@@ -68,6 +68,17 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
+	if broker != nil {
+		for _, j := range judged {
+			if j.write == writeMoveHead {
+				reviews, err := appendReadyReviews(ctx, tx, broker, j.head.repo, j.number, nil)
+				if err != nil {
+					return 0, err
+				}
+				moved = append(moved, reviews...)
+			}
+		}
+	}
 	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
 	if err != nil {
 		return 0, err
