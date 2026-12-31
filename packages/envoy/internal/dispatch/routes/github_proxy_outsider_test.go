@@ -39,8 +39,9 @@ var proxyTitles = map[int]string{
 	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
-	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report",
+	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
+	908: "VAULT-1: caracal draft",
 }
 
 var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}
@@ -52,7 +53,7 @@ const (
 	proxyTransferred = 821
 )
 
-var proxyIssuesAlone = []int{809, 824}
+var proxyIssuesAlone = []int{809, 824, 825}
 
 var proxyRenamed = map[string]string{"acme/old-web": "acme/web", "acme/old-vault": "acme/vault"}
 
@@ -69,7 +70,7 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 		if now, renamed := proxyRenamed[repository]; renamed {
 			repository = now
 			if number == proxyTransferred {
-				number = 807
+				number = 825
 			}
 		}
 		title, ok := proxyTitles[number]

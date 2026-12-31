@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -188,17 +187,19 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent: an agent that works
-// for VAULT was the last to change the delivery settings. Alice, whom VAULT's list names, reads the title,
-// the folder, the machine and the terminal of its session there, before and after VAULT is private. Once it
-// is, bob, whom the list does not name, and an agent of alice's whose token names HUB alone read the same
-// settings without any of the four. While VAULT is public all read the same.
+// for VAULT was the last to change the delivery settings, with a token of alice's that names no project.
+// Alice, whom VAULT's list names, reads the title, the folder, the machine and the terminal of its session
+// there, before and after VAULT is private. Once it is, bob, whom the list does not name, and an agent of
+// alice's whose token names HUB alone read the same settings without any of the four. While VAULT is
+// public all read the same. The same holds, with VAULT's key as a fifth, where the row itself names VAULT
+// and nothing else ties the agent to it. The route takes no token that would leave such a row, so the test
+// writes it.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent(t *testing.T) {
 	t.Parallel()
 	const agentToken, writer = "a-token-of-alices-agent", "ses_0123456789ab"
 	origin := model.ActorOrigin{SessionTitle: "Okapi notes", Cwd: "/srv/numbat", Machine: "civet-box", Tmux: "genet-pane"}
 	words := []string{origin.SessionTitle, origin.Cwd, origin.Machine, origin.Tmux}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
-	apitest.SeedHubSettings(t, rig.Database)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub()))
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	caller := testserver.NewBrokerCaller(t)
@@ -207,13 +208,12 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughIt
 	rig.Broker.Says(agentToken, scoped)
 	apitest.SeedExec(t, rig.Database, "the project that the writing session works for", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, writer)
 	apitest.SeedExec(t, rig.Database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
-	settings, err := delivery.GetSettings(t.Context(), rig.Database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := delivery.PutSettings(t.Context(), rig.Database.Pool, settings,
-		model.Actor{Kind: "session", ID: writer, Origin: &origin}); err != nil {
-		t.Fatalf("change the delivery settings as VAULT's agent: %v", err)
+	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
+		"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
+		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
+		"actor": model.Actor{Kind: "session", ID: writer, Origin: &origin},
+	}, testserver.PersonalTokenHolding(t, rig.Database, model.ScopeSettings)); response.Code != http.StatusOK {
+		t.Fatalf("change the delivery settings as VAULT's agent: %d %s", response.Code, response.Body)
 	}
 
 	read := func(request *http.Request) string {
@@ -224,32 +224,39 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughIt
 		}
 		return response.Body.String()
 	}
-	for _, visibility := range []string{"public", "private", "public"} {
-		apitest.SeedExec(t, rig.Database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
-		for _, target := range []string{"/api/v1/settings/delivery", "/api/v2/settings/delivery"} {
-			member := read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
-			for _, word := range words {
-				if !strings.Contains(member, word) {
-					t.Errorf("GET %s with VAULT %s shows alice no %q of the agent that changed the settings: %s", target, visibility, word, member)
-				}
-			}
-			for name, outside := range map[string]string{
-				"bob":           read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
-				"alice's agent": read(caller.Presenting(t, http.MethodGet, target, agentToken, nil)),
-			} {
-				if visibility == "public" {
-					if outside != member {
-						t.Errorf("GET %s with VAULT public answers %s\n%s\nand alice\n%s", target, name, outside, member)
+	requireHeld := func(what string, words ...string) {
+		t.Helper()
+		for _, visibility := range []string{"public", "private", "public"} {
+			apitest.SeedExec(t, rig.Database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+			for _, target := range []string{"/api/v1/settings/delivery", "/api/v2/settings/delivery"} {
+				member := read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+				for _, word := range words {
+					if !strings.Contains(member, word) {
+						t.Errorf("%s: GET %s with VAULT %s shows alice no %q of the agent that changed the settings: %s", what, target, visibility, word, member)
 					}
-					continue
 				}
-				if fields := apitest.LeakedFields(outside, append(slices.Clone(words), "VAULT"), apitest.SightCall{}); len(fields) > 0 {
-					t.Errorf("GET %s shows %s the origin or project of VAULT's agent in %s", target, name, strings.Join(fields, ", "))
-				}
-				if !strings.Contains(outside, `"deploy_repo":"acme/widgets"`) || !strings.Contains(outside, writer) {
-					t.Errorf("GET %s no longer answers %s the settings and who changed them: %s", target, name, outside)
+				for name, outside := range map[string]string{
+					"bob":           read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
+					"alice's agent": read(caller.Presenting(t, http.MethodGet, target, agentToken, nil)),
+				} {
+					if visibility == "public" {
+						if outside != member {
+							t.Errorf("%s: GET %s with VAULT public answers %s\n%s\nand alice\n%s", what, target, name, outside, member)
+						}
+						continue
+					}
+					if fields := apitest.LeakedFields(outside, append(slices.Clone(words), "VAULT"), apitest.SightCall{}); len(fields) > 0 {
+						t.Errorf("%s: GET %s shows %s the origin or project of VAULT's agent in %s", what, target, name, strings.Join(fields, ", "))
+					}
+					if !strings.Contains(outside, `"deploy_repo":"acme/widgets"`) || !strings.Contains(outside, writer) {
+						t.Errorf("%s: GET %s no longer answers %s the settings and who changed them: %s", what, target, name, outside)
+					}
 				}
 			}
 		}
 	}
+	requireHeld("the agent's session works for VAULT", words...)
+	apitest.SeedExec(t, rig.Database, "a session that works for no project", `delete from session_projects where session_id = $1`, writer)
+	apitest.SeedExec(t, rig.Database, "VAULT's key in the row", `update delivery_settings set updated_by = jsonb_set(updated_by, '{project}', '"VAULT"')`)
+	requireHeld("the row names VAULT", append(words, `"project":"VAULT"`)...)
 }
