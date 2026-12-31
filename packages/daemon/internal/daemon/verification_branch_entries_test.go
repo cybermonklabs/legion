@@ -11,7 +11,7 @@ func TestTheVerificationNoticeNamesTheBranchTheTaskRecorded(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-214"
 	snapshot := dispatch.WorkflowSnapshot{Issue: key,
-		Plan: &dispatch.WorkflowPlan{ID: "plan", Generation: 1, Tasks: []dispatch.WorkflowTask{{ID: "renamed", Role: "implementer", Merges: new(false)}}},
+		Plan:  &dispatch.WorkflowPlan{ID: "plan", Generation: 1, Tasks: []dispatch.WorkflowTask{{ID: "renamed", Role: "implementer", Merges: new(false)}}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: "renamed", Key: "default/source", Role: "implementer", Attempt: "attempt"}},
 		Attempts: []dispatch.WorkflowAttempt{{ID: "attempt", Task: "renamed", TaskKey: "default/source", PlanID: "plan",
 			Definition: dispatch.WorkflowTask{ID: "renamed", Role: "implementer"}}}}
