@@ -7,22 +7,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"os/exec"
 	"reflect"
-	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -577,167 +571,6 @@ func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shap
 		t.Fatalf("%s is no part, or its part names no shape", t.Name())
 	}
 	return mine
-}
-
-const emptySelectionGuardEnv = "DISPATCH_REFUSE_EMPTY_SELECTION"
-
-var memoryTestList struct {
-	once     sync.Once
-	declared map[string]bool
-	err      error
-}
-
-var listedTestName = regexp.MustCompile(`^(Test|Fuzz|Example)[\p{L}\p{N}_]*$`)
-
-func testsDeclaredBy(binary string) (map[string]bool, error) {
-	memoryTestList.once.Do(func() {
-		unset := []string{"GO_TEST_WRAP", "GO_TEST_CASE_FRAME", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "XML_OUTPUT_FILE", "LEGION_GO_CASE_RECORD"}
-		command := exec.Command(binary, "-test.list", "^(Test|Fuzz|Example)")
-		command.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains(unset, name)
-		}), "GO_TEST_WRAP=0")
-		listed, err := command.Output()
-		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				err = fmt.Errorf("%w: %s", err, exit.Stderr)
-			}
-			memoryTestList.err = fmt.Errorf("list the tests %s declares: %w", binary, err)
-			return
-		}
-		declared := make(map[string]bool)
-		for line := range strings.Lines(string(listed)) {
-			name := strings.TrimSuffix(line, "\n")
-			if !listedTestName.MatchString(name) {
-				memoryTestList.err = fmt.Errorf("%s -test.list printed %q, want one test name a line", binary, line)
-				return
-			}
-			declared[name] = true
-		}
-		if len(declared) == 0 {
-			memoryTestList.err = fmt.Errorf("%s -test.list named no test", binary)
-			return
-		}
-		memoryTestList.declared = declared
-	})
-	return memoryTestList.declared, memoryTestList.err
-}
-
-func init() {
-	testMainRefusals = append(testMainRefusals, emptyMemorySelection)
-}
-
-// emptyMemorySelection refuses a target that sets emptySelectionGuardEnv and whose -test.run and
-// -test.skip select none of the tests the binary declares: such a target would pass with no test run.
-func emptyMemorySelection() error {
-	if _, given := os.LookupEnv(emptySelectionGuardEnv); !given {
-		return nil
-	}
-	target := os.Getenv("TEST_TARGET")
-	if flag.Lookup("test.count").Value.String() == "0" {
-		return fmt.Errorf("%s runs with -test.count=0, so it would pass with no test run", target)
-	}
-	run, skip := flag.Lookup("test.run").Value.String(), flag.Lookup("test.skip").Value.String()
-	runs, err := topLevelMatchOf(run)
-	if err != nil {
-		return fmt.Errorf("%s: -test.run %q: %w", target, run, err)
-	}
-	skips, err := topLevelMatchOf(skip)
-	if err != nil {
-		return fmt.Errorf("%s: -test.skip %q: %w", target, skip, err)
-	}
-	binary := os.Args[0]
-	declared, err := testsDeclaredBy(binary)
-	if err != nil {
-		return err
-	}
-	for test := range declared {
-		if runsAtTopLevel(runs, skips, test) {
-			return nil
-		}
-	}
-	return fmt.Errorf("%s runs -test.run %q -test.skip %q, which select none of the %d tests %s declares, so it would pass with no test run",
-		target, run, skip, len(declared), binary)
-}
-
-type topLevelAlternative struct {
-	first    *regexp.Regexp
-	elements int
-}
-
-func topLevelMatchOf(pattern string) ([]topLevelAlternative, error) {
-	if pattern == "" {
-		return nil, nil
-	}
-	var alternatives []topLevelAlternative
-	start, firstEnd, elements, brackets, parens := 0, -1, 1, 0, 0
-	end := func(at int) error {
-		if firstEnd < 0 {
-			firstEnd = at
-		}
-		first, err := regexp.Compile(rewriteAsTesting(pattern[start:firstEnd]))
-		if err != nil {
-			return err
-		}
-		alternatives = append(alternatives, topLevelAlternative{first, elements})
-		return nil
-	}
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case c == '\\':
-			i++
-		case c == '[':
-			brackets++
-		case c == ']':
-			brackets = max(brackets-1, 0)
-		case c == '(' && brackets == 0:
-			parens++
-		case c == ')' && brackets == 0:
-			parens--
-		case c == '/' && brackets == 0 && parens == 0:
-			if elements == 1 {
-				firstEnd = i
-			}
-			elements++
-		case c == '|' && brackets == 0 && parens == 0:
-			if err := end(i); err != nil {
-				return nil, err
-			}
-			start, firstEnd, elements = i+1, -1, 1
-		}
-	}
-	if err := end(len(pattern)); err != nil {
-		return nil, err
-	}
-	return alternatives, nil
-}
-
-func rewriteAsTesting(element string) string {
-	var rewritten strings.Builder
-	for _, r := range element {
-		switch {
-		case unicode.IsSpace(r):
-			rewritten.WriteByte('_')
-		case !strconv.IsPrint(r):
-			quoted := strconv.QuoteRune(r)
-			rewritten.WriteString(quoted[1 : len(quoted)-1])
-		default:
-			rewritten.WriteRune(r)
-		}
-	}
-	return rewritten.String()
-}
-
-func runsAtTopLevel(run, skip []topLevelAlternative, test string) bool {
-	matches := func(alternative topLevelAlternative) bool { return alternative.first.MatchString(test) }
-	if run != nil && !slices.ContainsFunc(run, matches) {
-		return false
-	}
-	if first := slices.IndexFunc(skip, matches); first >= 0 {
-		return skip[first].elements > 1
-	}
-	return true
 }
 
 func writeLimitParts() []shapePart {

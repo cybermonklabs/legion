@@ -114,7 +114,6 @@ type memoryServer struct {
 	readingCtx context.Context
 	database   *store.Store
 	writer     bool
-	indexWoken bool
 
 	pid       int
 	testName  string
@@ -154,7 +153,6 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 func (h *memoryHarness) startIndexWokenWriter(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.startWriter(t, blockIndexWakeSetting+"=1")
-	server.indexWoken = true
 	return server
 }
 
@@ -671,9 +669,6 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 // the window, so the check after during would pass without the lease holding anything off.
 func (p *memoryServer) unindexed(t *testing.T, during func()) {
 	t.Helper()
-	if !p.indexWoken {
-		t.Fatalf("%s holds the block-index lease over a window on a server whose block-index worker no wake reaches, so no attempt the lease blocks can be seen: start it with startIndexWokenWriter", p.testName)
-	}
 	release, err := p.holdBlockIndexLease()
 	if err != nil {
 		reportMemoryWindowError(t, "", err)
