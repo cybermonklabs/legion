@@ -4,12 +4,7 @@ import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
-import {
-  answerErrors,
-  answersOf,
-  routeAnswer,
-  type Schema,
-} from "../../test/route-answers";
+import { answerErrors, answersOf, routeAnswer, type Schema } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
