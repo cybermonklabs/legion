@@ -245,9 +245,7 @@ func (f *liveFacts) Discovers() bool {
 
 func (f *liveFacts) Prepare(ctx context.Context, checks []displaymodel.CheckBlock) bool {
 	f.fetched = f.prefetchCommitPulls(ctx, checks)
-	if f.server.ResultsPrefetched != nil {
-		f.server.ResultsPrefetched()
-	}
+	f.server.Hooks.afterResultsPrefetch()
 	return len(f.fetched) > 0
 }
 
@@ -284,9 +282,7 @@ func (f *liveFacts) unstore(repo, sha string, pulls delivery.CommitPulls) {
 
 func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
 	s := f.server
-	if s.ResultsReadingThrough != nil {
-		s.ResultsReadingThrough(ctx, repo, sha)
-	}
+	s.Hooks.beforeResultsReadThrough(ctx, repo, sha)
 	stored, unattributed, err := f.headStoredAt(ctx, repo, sha, issue)
 	switch {
 	case err != nil:
@@ -298,9 +294,7 @@ func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) pred
 	if failed, asked := f.askedPulls[pair]; asked {
 		return predicateAnswer{failed: failed || unattributed}
 	}
-	if s.ResultsClaiming != nil {
-		s.ResultsClaiming(ctx, repo, sha)
-	}
+	s.Hooks.beforeResultsClaim(ctx, repo, sha)
 	discovered := f.discover(ctx, repo, sha, issue, f.fetched[pair])
 	if discovered.cancelled {
 		return predicateAnswer{}
@@ -872,7 +866,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 			if s.CommitPulls.Refuses(repo, result.CommitSHA, s.ResultsNow()) || f.answeredElsewhereHolds(ctx, repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+			stored, unattributed, err := delivery.HeadStoredAt(s.Hooks.beforeStoredHeadsRead(ctx, repo, result.CommitSHA),
 				s.Deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, f.answers)
 			if err == nil && (!stored || unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
@@ -952,9 +946,7 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 	s := f.server
 	now := s.ResultsNow()
 	if !f.readOnly && s.CommitPulls.Claim(repo, sha, now) {
-		if s.ResultsClaimed != nil {
-			s.ResultsClaimed(ctx, repo, sha)
-		}
+		s.Hooks.afterResultsClaim(ctx, repo, sha)
 		return f.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
 	switch s.CommitPulls.Held(repo, sha, now) {
@@ -1007,9 +999,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	if storeErr == nil && s.ResultsStored != nil {
-		s.ResultsStored(ctx, repo, sha)
-	}
+	s.Hooks.afterResultsStore(ctx, repo, sha, storeErr)
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
 	}
@@ -1119,7 +1109,7 @@ func logFailedDiscovery(repo, sha string, err error) {
 
 func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
 	s := f.server
-	stored, unattributed, err = delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, sha), s.Deps.Store.Pool, repo, sha, issueKey, f.answers)
+	stored, unattributed, err = delivery.HeadStoredAt(s.Hooks.beforeStoredHeadsRead(ctx, repo, sha), s.Deps.Store.Pool, repo, sha, issueKey, f.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)

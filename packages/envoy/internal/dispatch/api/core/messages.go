@@ -159,12 +159,8 @@ func (s *Server) CreateStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if message.Target != nil && s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, DeliveryWrite{
-			PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents,
-		}); err != nil {
-			return model.Message{}, nil, err
-		}
+	if err := s.Hooks.beforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
+		return model.Message{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
@@ -177,7 +173,7 @@ func (s *Server) CreateStoredMessage(
 		message.Deliveries = []model.MessageDelivery{plan.attempt}
 		write := DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents}
 		if input.ReturnPending {
-			s.runAfterDeliveryCommit(ctx, write)
+			s.Hooks.afterDeliveryCommit(ctx, write)
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {

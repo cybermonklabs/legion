@@ -8,6 +8,7 @@ internal/dispatch/api/delivery.(*checkStatesSettler).recordCIExpiry
 internal/dispatch/delivery.execDiscoveryWrite
 internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordBranchComparison
+internal/dispatch/delivery.recordProjectRepositoryIDs
 internal/dispatch/delivery.writePullRequestHead
 internal/dispatch/githubapp/ratelimit.(*Store).record
 internal/dispatch/texttrees.Table.StoreModeTrees
