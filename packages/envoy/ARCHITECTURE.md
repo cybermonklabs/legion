@@ -392,7 +392,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
-  They open no other document but one that their own transaction has changed.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
   It leaves each other copy a row, in one statement, and the settlement of the copy writes the state.
   The ask repair opens documents only where it withdraws or restores a question.
