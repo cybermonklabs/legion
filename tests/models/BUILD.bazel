@@ -33,6 +33,7 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/marks:go_files",
     "//packages/envoy/marks/markstore:go_files",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
+    "//packages/envoy/rolelease:go_files",
 ]
 
 # A group holds at most four faults: with the scripts on the model itself, they take two rounds on the four processors of
@@ -52,6 +53,12 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/owed-end-faults": ["cpu:4"],
 }
 
+# Their targets are in //packages/envoy/modelreplay/roleservice.
+_ROLE_SERVICE_LEGS = [
+    "role-service/searches",
+    "role-service/tests",
+]
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//bazel/go:nats_server_stamp.bzl",
@@ -62,6 +69,7 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/marks:all_files",
     "//packages/envoy/marks/markstore:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
+    "//packages/envoy/rolelease:all_files",
     "//packages/envoy/scripts:nats-server-stamp.sh",
 ]
 
@@ -94,6 +102,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "role_service_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/roleservice:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "revocation_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + [
@@ -113,7 +129,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -368,6 +384,17 @@ with_tools_test(
 # keep
 exports_files(
     [
+        "role-service/role_service.qnt",
+        "role-service/role_service_checks.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleservice:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
@@ -426,6 +453,7 @@ filegroup(
         "dispatch-intake/**",
         "notice-delivery/**",
         "role-epoch/**",
+        "role-service/**",
         "stall-notice-envoy/**",
         "suspended-marks/**",
         "way-a/**",
