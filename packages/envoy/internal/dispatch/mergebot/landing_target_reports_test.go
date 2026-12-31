@@ -318,13 +318,21 @@ The owner review is present.
 		})
 	})
 
-	t.Run("github_passed_run_no_post", func(t *testing.T) {
+	t.Run("github_passed_run_no_success_without_its_required_checks", func(t *testing.T) {
 		r, g := testerGitHubStaging(t, "success")
 		r.b.Modes[stagingRepo] = mergebot.ModeLand
-		r.step(t)
-		r.step(t)
-		requirePassedPostRuleGitHubRun(t, r)
-		requireNoTesterGitHubWrites(t, g)
+		for range 3 {
+			r.step(t)
+		}
+		if s := r.first(t); s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+			t.Fatalf("staging = %+v; want the staging GitHub run 100 tested; logs=%s", s, r.logs.String())
+		}
+		if failure := landingFailure(t, r); !strings.Contains(failure, "did not pass at the staging commit") {
+			t.Fatalf("landing failure = %q; want the required check that did not pass at the staging commit; logs=%s", failure, r.logs.String())
+		}
+		if len(g.merges()) != 0 || hasPostRuleSuccess(g) || g.main != "base" {
+			t.Fatalf("a GitHub pass with no required check at its staging commit wrote %v", g.calls)
+		}
 	})
 
 	t.Run("build_unrelated_failure_posts", func(t *testing.T) {
@@ -636,15 +644,6 @@ func requirePostRuleWaiting(t *testing.T, r *stagingRig, staging mergebot.Stagin
 	if got.ID != staging.ID || got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() ||
 		len(githubMergeRows(t, r, staging)) != 0 || len(departures(t, r, staging.ID)) != 0 {
 		t.Fatalf("staging = %+v; want it to await valid evidence with no merge journal or departure", got)
-	}
-}
-
-func requirePassedPostRuleGitHubRun(t *testing.T, r *stagingRig) {
-	t.Helper()
-	s := r.first(t)
-	if s.Tester != mergebot.TesterGitHub || s.Verdict != mergebot.StagingPassed || s.EndedMode != mergebot.ModeStage ||
-		s.EndedAt.IsZero() || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("staging = %+v; want a recorded pass of GitHub run 100 in stage mode; logs=%s", s, r.logs.String())
 	}
 }
 

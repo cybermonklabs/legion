@@ -18,12 +18,13 @@ func (s *testerModeStore) EndStaging(_ context.Context, _ string, _ uuid.UUID, _
 	return true, nil
 }
 
-func TestMergeBotRedGroupGitHubVerdictEndsWithoutLanding(t *testing.T) {
+// A pass in land mode ends in land mode under either tester, so the landing proves and merges it.
+func TestMergeBotAPassInLandModeEndsInLandModeUnderEitherTester(t *testing.T) {
 	for _, tc := range []struct {
 		tester string
 		mode   string
 	}{
-		{TesterGitHub, ModeStage},
+		{TesterGitHub, ModeLand},
 		{TesterBuild, ModeLand},
 	} {
 		t.Run(tc.tester, func(t *testing.T) {

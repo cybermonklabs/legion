@@ -59,6 +59,11 @@ type landingGitHub struct {
 	texts         map[string]string
 	messages      []string
 	runs          map[postedRun]int64
+	// stagingChecks and stagingStatuses are what GitHub holds at a commit (ChecksAt); checksReadAt
+	// lists the commits ChecksAt read.
+	stagingChecks   map[string][]mergewindow.CheckRun
+	stagingStatuses map[string][]mergewindow.CommitStatus
+	checksReadAt    []string
 }
 
 type postedRun struct{ head, externalID, conclusion string }
@@ -230,6 +235,21 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 	}
 	g.checkReads = append(g.checkReads, head+" "+g.checks[head])
 	return g.checks[head], nil
+}
+
+// ChecksAt answers the check runs of names the test put at sha, and the statuses there.
+func (g *landingGitHub) ChecksAt(_ context.Context, _ string, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checksReadAt = append(g.checksReadAt, sha)
+	runs := slices.DeleteFunc(slices.Clone(g.stagingChecks[sha]), func(run mergewindow.CheckRun) bool { return !slices.Contains(names, run.Name) })
+	return runs, slices.Clone(g.stagingStatuses[sha]), nil
+}
+
+func (g *landingGitHub) checksRead() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.checksReadAt)
 }
 
 func (g *landingGitHub) editTitle(number int) {
