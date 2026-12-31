@@ -60,28 +60,31 @@
 // the branch head, and stamps answered_at and answered_marks. A read GitHub did not answer
 // anywhere (a 5xx, a rate limit, a network failure, the deadline) records the failure and keeps the
 // source owed until read_retry_at, 15 minutes after the first such read, then 30 minutes, then each
-// hour, unless an event marked the source after the read counted its marks: that event's due time
-// stays, so a push during the read is read at once. It also keeps the listings and blobs it got and
-// the part it failed on (read_parts, readParts), since a tree and a blob never change: the next read,
-// in any process and of any build, asks GitHub for none of them again. It keeps the .dispatch
-// listing of one commit, one notes listing, which a read at another commit takes where the .dispatch
-// listing names the same tree, and only the blobs those listings name: at most one notes set and
-// one CI checks map. When no push, save, grant or person's sync marked the source and no other
-// writer read it since, one retry of the streak asks first for the part that failed and looks the
-// head up only once that part answers (probe); each later retry of the streak, and any read after a
-// new mark, starts from the head lookup, so a part GitHub keeps refusing hides no moved head. A
-// failed lookup of the default branch for the CI checks map fails no read: the read goes on without
-// the authority to change the map (mapAuthority). A read that a failure of the database stopped
-// records nothing, not even a failed read or a retry time, and does not give its claim back: the
-// source stays owed, and the first claim after the claim's 5 minutes reads it, with no person's
-// sync. A give-back would let the same reader claim the source again at once. A person's sync in
-// the process of that read, which knows the read ended, takes its claim at once. So one read of a
-// source runs at a time; a lost event leaves a source stale for 24 hours after its last answer,
-// plus the hour to the next mark, the minute to the next claim and the read's 2 minutes, once
-// GitHub answers, and, while the push intake's hold is live, a source whose notes the last read
-// refused until its next event; and a quiet source costs one read a day. A person's sync in another
-// process waits until 2 minutes after the kept claim, within its own 2-minute call. A read a
-// person's sync claims, at once or after a wait, runs to its own read time, not to the end of the
-// call: the end of the call cuts no request of the read, and the person may get the call's timeout
-// while the read stores the answer.
+// hour, whatever marked the source during the read: a push after the read's head lookup waits for
+// that retry, which then starts from the head lookup, with no request more; a person's sync
+// (Refresh) reads at once. It also keeps the listings and blobs it got and the part it failed on
+// (read_parts, readParts), since a tree and a blob never change: the next read, in any process and
+// of any build, asks GitHub for none of them again. It keeps the .dispatch listing of one commit,
+// one notes listing, which a read at another commit takes where the .dispatch listing names the
+// same tree, and only the blobs those listings name: at most one notes set and one CI checks map.
+// The listing of a directory of more than 1,000 entries keeps the entries the rule keptRule names
+// takes, which a read of every build reads. When no push, save, grant or person's sync marked the
+// source and no other writer read it since, one retry of the streak asks first for the part that
+// failed and looks the head up only once that part answers (probe); each later retry of the streak,
+// and any read after a new mark, starts from the head lookup, so a part GitHub keeps refusing hides
+// no moved head. A failed lookup of the default branch for the CI checks map fails no read: the
+// read goes on without the authority to change the map (mapAuthority). A read that a failure of the
+// database stopped records no failed read and no retry time, and does not give its claim back; it
+// stores only the parts it got, under its claim (keepReadParts), so the next read asks GitHub for
+// none of them again and makes no probe the read made. The source stays owed, and the first claim
+// after the claim's 5 minutes reads it, with no person's sync. A give-back would let the same reader
+// claim the source again at once. A person's sync in the process of that read, which knows the read
+// ended, takes its claim at once. So one read of a source runs at a time; a lost event leaves a
+// source stale for 24 hours after its last answer, plus the hour to the next mark, the minute to
+// the next claim and the read's 2 minutes, once GitHub answers, and, while the push intake's hold
+// is live, a source whose notes the last read refused until its next event; and a quiet source
+// costs one read a day. A person's sync in another process waits until 2 minutes after the kept
+// claim, within its own 2-minute call. A read a person's sync claims, at once or after a wait, runs
+// to its own read time, not to the end of the call: the end of the call cuts no request of the
+// read, and the person may get the call's timeout while the read stores the answer.
 package architecture

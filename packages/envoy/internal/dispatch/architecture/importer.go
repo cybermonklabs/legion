@@ -53,7 +53,7 @@ type loadedSource struct {
 	edgesWithoutKind bool
 	failedTree       *string
 	failedKind       string
-	// kept holds the trees and blobs that reads GitHub stopped answering got (read_parts), and
+	// kept holds the listings and blobs that reads GitHub stopped answering got (read_parts), and
 	// granted says a grant marked the source since its last read covered one (grant_owed_at).
 	kept    *readParts
 	granted bool
@@ -79,12 +79,13 @@ func succeededAtColumn(claimedMarks, value string) string {
 // unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
 // owed, to be read again at read_retry_at, with the parts the read got kept for that read ($9). The
 // parts carry the read's last_sync_at, so the next read sees a read by another writer in between
-// (loadSourceWhere). The read backs off only when no event marked the source after the read counted
-// its marks ($7). The read may not have seen the head of an event after that count, and main reads
-// at each push, so the source keeps the due time that event set (a push clears read_retry_at).
+// (loadSourceWhere). The backoff holds after any mark during the read, a push's too: a mark that
+// sets no due time (a person's sync in another process, a push the release before records) would
+// otherwise leave the source due at once, and that person's sync reads again itself, one read more
+// than the release before sends. A push after the read's head lookup is read at the retry, from the
+// head lookup, since its mark stops the probe.
 const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
-	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()),
-	read_retry_at = case when read_marks = $7 then ` + retryAfter + ` else read_retry_at end`
+	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = ` + retryAfter
 
 type Importer struct {
 	store  *store.Store

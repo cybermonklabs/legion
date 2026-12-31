@@ -816,19 +816,25 @@ clears the owed read unless an event marked the source again after the read coun
 before it asked GitHub for the branch head. A read GitHub did not answer (a 5xx, a rate limit, a
 network failure or the 2-minute deadline, anywhere in the read) records the failure and leaves the
 source owed until its retry time: 15 minutes after the first such read, then 30 minutes, then each
-hour. A push during such a read leaves the source due at once. Such a read keeps the listings and
+hour. A push during such a read waits for that retry time, with no extra GitHub request; after a
+push that came once the read looked up the branch head, the retry starts from the branch head. A
+**Refresh** reads at once. Such a read keeps the listings and
 blobs it got and the part it failed on (`read_parts`), and the next read, on any server and of any
 build, asks GitHub for none of them again: a tree and a blob never change. It keeps the `.dispatch`
 listing of one commit, the listing of one architecture folder and only the blobs those listings
 name, so a branch that moves during an outage leaves at most one set of notes and one CI checks map
-behind. If no push, save in Settings, grant or **Refresh** marked the source since, and no other
+behind. Of a folder with more than 1,000 entries it keeps only the entries that the reads of every
+build can use (files named `*.md`, the `architecture` folder and the CI checks map). If no push,
+save in Settings, grant or **Refresh** marked the source since, and no other
 server read it since, one retry asks first for the part that failed and looks up the branch head
 only after that part answers. Each retry after it starts from the branch head, so a part GitHub
 keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 A failed lookup of the repository's default branch for the CI checks map does not fail the
 read: the read goes on and leaves the CI checks map as it is.
-A read that a database error stopped records nothing on the source's row, not even a failure or a
-retry time, and does not give its claim back: the source stays owed, and the first claim after the
+A read that a database error stopped records no failure and no retry time on the source's row,
+and does not give its claim back; it keeps the listings and blobs it got as a read GitHub did not
+answer does, under its claim, so the next read asks GitHub for none of them again. The source stays
+owed, and the first claim after the
 claim's 5 minutes reads it, with no **Refresh**. A claim given back would let the same server claim
 the source and ask GitHub again at once, so a database error that repeats would cost GitHub requests
 with no bound. A **Refresh** on the server whose read the database error stopped knows that read

@@ -13,9 +13,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +98,15 @@ type fakeSource struct {
 	// blobShaFollowsContent names each note's blob by its content too, as GitHub does, so a note a
 	// commit changes has a blob of another SHA; else a note's blob is named by its name alone.
 	blobShaFollowsContent bool
+	// dispatchPadding adds that many files that no read takes (pad0000.txt and on) to each
+	// .dispatch listing, so that a test can list a directory of more than maxKeptEntries entries.
+	dispatchPadding int
+
+	// history holds, by repository and commit, the notes and CI checks map the repository held at
+	// that commit when GitHub last answered a request of it there, so that GitHub answers a tree at
+	// a commit the branch left, and a blob by its SHA after the branch moves, as GitHub does: an
+	// object GitHub stored stays readable.
+	history map[string]map[string]fakeSnapshot
 
 	mu                sync.Mutex
 	mints             int
@@ -158,20 +169,73 @@ type fakeRepo struct {
 	holdBlobs          bool
 }
 
+// fakeSnapshot is what a repository held at a commit: its notes and its CI checks map.
+type fakeSnapshot struct {
+	files    map[string]string
+	ciChecks *string
+}
+
+// repo answers the repository r names, and records what it holds at its commit (history).
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
+	var repo fakeRepo
 	if strings.EqualFold(name, archRepo) {
-		return fakeRepo{
+		repo = fakeRepo{
 			commit: f.commit, files: f.files, ciChecks: f.ciChecks, branchMissing: f.branchMissing,
 			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
 			ciChecksBlobStatus: f.ciChecksBlobStatus, ciChecksSize: f.ciChecksSize, holdBlobs: f.holdArchBlobs,
-		}, true
+		}
+	} else {
+		held, ok := f.repos[name]
+		if !ok {
+			return fakeRepo{}, false
+		}
+		repo = *held
 	}
-	repo, ok := f.repos[name]
-	if !ok {
-		return fakeRepo{}, false
+	if repo.commit != "" && !repo.branchMissing {
+		snapshot := fakeSnapshot{files: maps.Clone(repo.files)}
+		if repo.ciChecks != nil {
+			snapshot.ciChecks = new(*repo.ciChecks)
+		}
+		f.mu.Lock()
+		if f.history == nil {
+			f.history = map[string]map[string]fakeSnapshot{}
+		}
+		key := strings.ToLower(name)
+		if f.history[key] == nil {
+			f.history[key] = map[string]fakeSnapshot{}
+		}
+		f.history[key][repo.commit] = snapshot
+		f.mu.Unlock()
 	}
-	return *repo, true
+	return repo, true
+}
+
+// atCommit answers repo as it was at commit, where GitHub answered a request at that commit before:
+// GitHub lists a tree at a commit the branch left.
+func (f *fakeSource) atCommit(r *http.Request, repo fakeRepo, commit string) fakeRepo {
+	if commit == repo.commit {
+		return repo
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if snapshot, ok := f.history[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))][commit]; ok {
+		repo.files, repo.ciChecks = snapshot.files, snapshot.ciChecks
+	}
+	return repo
+}
+
+// snapshots answers what the repository r names held at each commit GitHub answered a request at,
+// in the order of the commits: GitHub answers a blob by its SHA after the branch moves.
+func (f *fakeSource) snapshots(r *http.Request) []fakeSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := f.history[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
+	snapshots := make([]fakeSnapshot, 0, len(held))
+	for _, commit := range slices.Sorted(maps.Keys(held)) {
+		snapshots = append(snapshots, held[commit])
+	}
+	return snapshots
 }
 
 func archTreeSHA(commit string, files map[string]string, followsCommit bool) string {
@@ -204,7 +268,7 @@ func noteBlobSHA(name, content string, followsContent bool) string {
 	return "blob-" + name + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
-func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
+func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize, padding int) {
 	digest := sha256.New()
 	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
 	entries := []map[string]any{{"path": archSubdirName, "mode": "040000", "type": "tree", "sha": subSHA}}
@@ -213,6 +277,11 @@ func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, ma
 		entries = append(entries, map[string]any{
 			"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": mapSHA, "size": mapSize,
 		})
+	}
+	for n := range padding {
+		name := fmt.Sprintf("pad%04d.txt", n)
+		_, _ = fmt.Fprintf(digest, "%s\x00", name)
+		entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": 1})
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		"sha": "dispatch-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
@@ -344,13 +413,14 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.treeStatus)
 			return
 		}
+		repo = f.atCommit(r, repo, commit)
 		subSHA := archTreeSHA(commit, repo.files, f.treeShaFollowsCommit)
 		if dir == dispatchDir {
 			mapSHA, mapSize := "", 0
 			if repo.ciChecks != nil {
 				mapSHA, mapSize = ciChecksBlobSHA(*repo.ciChecks), cmp.Or(repo.ciChecksSize, len(*repo.ciChecks))
 			}
-			dispatchTree(f.t, w, subSHA, mapSHA, mapSize)
+			dispatchTree(f.t, w, subSHA, mapSHA, mapSize, f.dispatchPadding)
 			return
 		}
 		names := make([]string, 0, len(repo.files))
@@ -388,12 +458,16 @@ func (f *fakeSource) handler() http.Handler {
 				writeStatus(w, repo.blobStatus)
 				return
 			}
-			if repo.ciChecks == nil || ciChecksBlobSHA(*repo.ciChecks) != blobSHA {
+			held := slices.Concat([]fakeSnapshot{{ciChecks: repo.ciChecks}}, f.snapshots(r))
+			at := slices.IndexFunc(held, func(snapshot fakeSnapshot) bool {
+				return snapshot.ciChecks != nil && ciChecksBlobSHA(*snapshot.ciChecks) == blobSHA
+			})
+			if at < 0 {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			if err := json.NewEncoder(w).Encode(map[string]any{
-				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+				"content": base64.StdEncoding.EncodeToString([]byte(*held[at].ciChecks)), "encoding": "base64",
 			}); err != nil {
 				f.t.Errorf("encode ci-checks blob: %v", err)
 			}
@@ -404,9 +478,14 @@ func (f *fakeSource) handler() http.Handler {
 			return
 		}
 		content, ok := "", false
-		for name, file := range repo.files {
-			if noteBlobSHA(name, file, f.blobShaFollowsContent) == blobSHA {
-				content, ok = file, true
+		for _, snapshot := range slices.Concat([]fakeSnapshot{{files: repo.files}}, f.snapshots(r)) {
+			for name, file := range snapshot.files {
+				if noteBlobSHA(name, file, f.blobShaFollowsContent) == blobSHA {
+					content, ok = file, true
+				}
+			}
+			if ok {
+				break
 			}
 		}
 		if !ok {
@@ -2453,7 +2532,7 @@ func (b *movingBranch) handler() http.Handler {
 			if hasMap {
 				mapSHA = ciChecksBlobSHA(mapYAML)
 			}
-			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML))
+			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML), 0)
 			return
 		}
 		names := make([]string, 0, len(files))

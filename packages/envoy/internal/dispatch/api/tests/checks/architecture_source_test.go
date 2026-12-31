@@ -1368,9 +1368,10 @@ func TestASettingsSaveShortensABackoffToFiveMinutes(t *testing.T) {
 
 // A save in Settings after a read GitHub failed on a blob makes the read after the save ask GitHub
 // for the head first, not for the blob the failed read stopped at: the settings trigger adds a mark
-// to an owed source, and the save's handler clears last_sync_at, so the failed read is no longer
-// the source's last read. The importer's tests cover each guard alone; this one drives the real
-// handler.
+// to an owed source past the marks the failed read's parts counted, so the read does not probe,
+// and the save's handler clears last_sync_at, so the failed read is no longer the source's last
+// read. The test checks each guard on the row the real handler wrote, since either alone makes the
+// next read start from the head lookup.
 func TestASaveAfterAFailedReadStartsTheNextReadFromTheHeadLookup(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
@@ -1385,6 +1386,14 @@ func TestASaveAfterAFailedReadStartsTheNextReadFromTheHeadLookup(t *testing.T) {
 	rig.moving.failBlobs(0)
 	from := rig.moving.readCount()
 	saveArchSource(t, rig.handler, "the save after the failed read")
+	if marked := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and read_marks > (read_parts->>'marks')::bigint`); marked != 1 {
+		t.Errorf("after the save %d sources hold a mark past the marks the failed read's parts counted; want legion/arch, which the settings trigger marks", marked)
+	}
+	if cleared := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and last_sync_at is null and read_parts is not null`); cleared != 1 {
+		t.Errorf("after the save %d sources keep the failed read's parts with no last read; want legion/arch, whose last_sync_at the handler clears", cleared)
+	}
 	reachTheSaveHold(t, rig)
 	if reads := rig.moving.readsFrom(from); len(reads) == 0 || !strings.Contains(reads[0], "/commits/") {
 		t.Errorf("after the save the read asked GitHub for %v; want the head lookup first, not the blob the failed read stopped at", reads)

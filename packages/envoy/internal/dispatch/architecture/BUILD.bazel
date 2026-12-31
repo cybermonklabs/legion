@@ -49,6 +49,7 @@ go_test(
         "importer_test.go",
         "owed_test.go",
         "push_test.go",
+        "read_parts_test.go",
         "revisit_test.go",
         "start_test.go",
         "write_recipients_test.go",

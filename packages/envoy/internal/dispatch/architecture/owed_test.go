@@ -1491,11 +1491,12 @@ func TestARefreshFromEachProcessDuringAPushReadDownloadsTheNotesOnce(t *testing.
 	requireNothingOwed(t, database, "the push's read and the Refreshes")
 }
 
-// A read whose write of the import the database refuses keeps its claim (endRead). A Refresh from
-// another process 1 second later waits until 2 minutes after that claim, which leaves its call 1
-// second; the read it then claims runs to its own read time, past the call's deadline, reads the
-// notes once and stores them, with no failure recorded. Main's Refresh reads the notes once after
-// such a failure too, so the two reads cost what main's do.
+// A read whose write of the import the database refuses keeps its claim (endRead) and stores the
+// parts it got under it (keepReadParts). A Refresh from another process 1 second later waits until
+// 2 minutes after that claim, which leaves its call 1 second; the read it then claims runs to its
+// own read time, past the call's deadline, and stores the import, with no failure recorded. It asks
+// GitHub for the head and takes every tree and blob from the parts the failed read kept, where
+// main's Refresh reads the notes again, so the two reads cost less than main's.
 func TestARefreshAfterAReadTheDatabaseFailedReadsToItsOwnReadTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1553,7 +1554,7 @@ func TestARefreshAfterAReadTheDatabaseFailedReadsToItsOwnReadTime(t *testing.T) 
 	awaitTheMarkBesideTheClaim(t, database, kept, "the Refresh in the other process")
 	deadlines.AwaitArmedAt(t, "the Refresh's call deadline", start.Add(syncTimeout))
 	deadlines.Advance(syncTimeout - time.Second)
-	branch.holdBlobs(commitTwo)
+	branch.holdNextHeadLookup()
 	// The kept claim's read time passes: 2 minutes after the claim, 3 minutes before its end.
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources set read_claim_until = now() + interval '3 minutes' - interval '1 second'
@@ -1577,8 +1578,8 @@ func TestARefreshAfterAReadTheDatabaseFailedReadsToItsOwnReadTime(t *testing.T) 
 	if row := claimedRowOf(t, database); row.failures != 0 || row.lastError != "-" || row.retry != "-" || row.lastCommit != commitTwo {
 		t.Errorf("after the Refresh the source holds %+v; want %s, no failure and no retry time", row, commitTwo)
 	}
-	if held.heads != 1 || refreshed.heads != 1 || refreshed.trees != held.trees || refreshed.blobs != held.blobs {
-		t.Errorf("the failed read sent %+v and the Refresh %+v; want one head lookup each, and the notes of %s read once by each", held, refreshed, commitTwo)
+	if held.heads != 1 || refreshed.heads != 1 || refreshed.trees != 0 || refreshed.blobs != 0 || held.trees == 0 || held.blobs == 0 {
+		t.Errorf("the failed read sent %+v and the Refresh %+v; want one head lookup each, the notes of %s read by the failed read, and no tree or blob asked for again by the Refresh", held, refreshed, commitTwo)
 	}
 	requireNothingOwed(t, database, "the Refresh after the read the database failed")
 }
@@ -1879,7 +1880,8 @@ func sentBy(reads []timedRead, end time.Duration) receipts {
 }
 
 // ageReads moves each time the reads wrote on the sources back by age, as if age passed, the copy
-// of last_sync_at that kept parts carry included.
+// of last_sync_at that kept parts carry included, and the end of a claim a read kept when the
+// database failed it (endRead), so that claim ends as it would.
 func ageReads(t *testing.T, database *store.Store, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1887,6 +1889,7 @@ func ageReads(t *testing.T, database *store.Store, age time.Duration) {
 		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval,
 		    failed_tree_at = failed_tree_at - $1::interval, answered_at = answered_at - $1::interval,
 		    read_owed_at = read_owed_at - $1::interval, read_retry_at = read_retry_at - $1::interval,
+		    read_claim_until = read_claim_until - $1::interval,
 		    `+agedSyncedAt+`
 	`, strconv.Itoa(int(age.Seconds()))+" seconds"); err != nil {
 		t.Fatalf("move the sources' times back by %s: %v", age, err)

@@ -38,6 +38,7 @@ const (
 	fencedMessage        = "dispatch architecture: another read took the source during this read; this read stored nothing"
 	lapsedMessage        = "dispatch architecture: a read's claim was too old to begin its read; it asked GitHub nothing and gave the claim back"
 	readStoppedMessage   = "dispatch architecture: the process stopped during a read; the source stays owed to the next claim"
+	partsUnkeptMessage   = "dispatch architecture: a read the database failed did not keep the parts it got; the next read asks GitHub for them again"
 )
 
 // readsEnded holds once no read holds the source, or the read whose claim holds it may ask GitHub
@@ -66,6 +67,34 @@ func (i *Importer) keepClaim(claim *readClaim) {
 	now := time.Now()
 	i.forgetEndedClaimsLocked(now)
 	i.kept[claim.token] = now.Add(claimFor)
+}
+
+// keepsClaim says a read that ended with err keeps its claim (endRead): a failure of the database
+// ended it, an error the source's row does not record, while the process runs.
+func (i *Importer) keepsClaim(err error) bool {
+	return err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil
+}
+
+// keepReadParts stores the parts a read got (read_parts) when a failure of the database ended it
+// with its claim kept and nothing of its end stored (endRead): GitHub answered every request of
+// those parts, so the read after the claim ends takes them, asks GitHub for none of them again, and
+// makes no probe the read made (Probed). It writes under the read's claim and settings_saves, as
+// the read's end would, with the source's last_sync_at, which the read did not move, so the next
+// read takes the parts as those of the source's last read (loadSourceWhere). It gives back no claim
+// and writes nothing else. A failure of this write leaves the parts the read began with.
+func (i *Importer) keepReadParts(ctx context.Context, source loadedSource, claim *readClaim) {
+	kept, err := source.kept.stored()
+	if err == nil {
+		_, err = i.store.Pool.Exec(ctx, `
+			update architecture_sources
+			set read_parts = $3::jsonb || jsonb_build_object('synced_at', last_sync_at)
+			where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5
+			  and read_claim_until > clock_timestamp()
+		`, source.Project, source.ID, kept, claim.token, claim.saves)
+	}
+	if err != nil {
+		cmp.Or(i.PassLog, slog.Default()).Warn(partsUnkeptMessage, "project", source.Project, "repo", source.Repo, "error", err)
+	}
 }
 
 // keptClaims answers the claims keepClaim recorded that have not ended, and forgets the others.

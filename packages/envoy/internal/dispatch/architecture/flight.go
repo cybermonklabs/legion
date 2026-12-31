@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,14 +228,14 @@ func (i *Importer) readClaimedSource(base context.Context, project, repo string,
 // claim back with it. A read that stored nothing because another read or a save in Settings took the
 // source, its claim was too old to begin, its source moved or is gone, or the process stopped gives
 // the claim back now, with no failure and no retry time. A read that a failure of the database ended
-// (an error the source's row does not record: see resolve and refusesNotes) writes nothing more, its
-// give-back included: the source keeps its mark and the claim stays until its lease ends, and the
-// first claim after that reads the source again, with no person's sync. A give-back would let a
-// reader of this process claim the source again at once, so a failure that repeats would ask GitHub
-// again with no bound. A person's sync in this process may take the kept claim (keepClaim): a
-// person's syncs are as many as people send.
+// (an error the source's row does not record: see resolve and refusesNotes) writes nothing more but
+// the parts it got (keepReadParts), its give-back included: the source keeps its mark and the claim
+// stays until its lease ends, and the first claim after that reads the source again, with no
+// person's sync. A give-back would let a reader of this process claim the source again at once, so a
+// failure that repeats would ask GitHub again with no bound. A person's sync in this process may
+// take the kept claim (keepClaim): a person's syncs are as many as people send.
 func (i *Importer) endRead(claim *readClaim, err error) {
-	if err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil {
+	if i.keepsClaim(err) {
 		if claim != nil && !claim.stored {
 			i.keepClaim(claim)
 		}
@@ -243,7 +244,10 @@ func (i *Importer) endRead(claim *readClaim, err error) {
 	i.endClaim(claim)
 }
 
-func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
+// syncOnce reads the source claim holds. A read that a failure of the database ends with its claim
+// kept (keepsClaim) stores the parts it got under that claim first (keepReadParts), so the read
+// after the claim ends asks GitHub for none of them again.
+func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight, claim *readClaim) (_ model.ArchitectureSource, readErr error) {
 	source, err := i.loadSourceByRepo(ctx, project, repo)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -251,6 +255,11 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if source.ID != claim.id {
 		return source.ArchitectureSource, errSourceMoved
 	}
+	defer func() {
+		if i.keepsClaim(readErr) && !claim.stored {
+			i.keepReadParts(parent, source, claim)
+		}
+	}()
 	owner, name, token, importErr, err := i.resolve(ctx, &source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -296,7 +305,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
-	source.kept = source.kept.at(i.build, commit, claim)
+	source.kept = source.kept.at(commit, claim)
 	current := source.LastError == nil && !source.edgesWithoutKind
 	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
@@ -422,14 +431,31 @@ type readParts struct {
 
 // keptListing is a directory listing a read got: every entry, as GitHub answered it, so that a
 // read of any build applies its own keep rule to it (filtered). The listing of a directory of more
-// than maxKeptEntries entries holds only the entries Build's keep rule took, and only Build reads it.
+// than maxKeptEntries entries holds only the entries keptEntry takes, and says so in Rule.
 type keptListing struct {
 	githubapp.Dir
-	Build string `json:"build,omitempty"`
+	Rule string `json:"rule,omitempty"`
 }
 
 // maxKeptEntries bounds the entries of a kept listing.
 const maxKeptEntries = notes.MaxFiles
+
+// keptRule names the rule keptEntry keeps the entries of a large listing by. A read of any build
+// whose keep rule (keepRule) takes only entries keptEntry takes reads such a listing; a build whose
+// keep rule takes an entry keptEntry does not must name another rule here, so that its reads list
+// the directory again rather than take a listing that may lack the entry
+// (TestTheKeptRuleHoldsEveryEntryAReadTakes).
+const keptRule = "md-and-dispatch-1"
+
+// keptEntry is the rule keptRule names: of .dispatch, the architecture folder and the CI checks map
+// by name, of any kind; of the notes folder, each entry whose name ends in .md, in any case, of any
+// kind. It takes every entry keepRule takes, so a read of any build takes a listing kept by it.
+func keptEntry(dir string) func(string, notes.Kind) bool {
+	if dir == dispatchDir {
+		return func(name string, _ notes.Kind) bool { return name == archSubdirName || name == cichecks.FileName }
+	}
+	return func(name string, _ notes.Kind) bool { return strings.HasSuffix(strings.ToLower(name), ".md") }
+}
 
 // filtered answers the entries of the listing that keep takes.
 func (l keptListing) filtered(keep func(string, notes.Kind) bool) githubapp.Dir {
@@ -460,13 +486,13 @@ func keptParts(stored *string) *readParts {
 	return kept
 }
 
-// at answers the parts a read of commit by build may take: every blob, the .dispatch listing a
-// read got at commit, and the notes listing, which the read takes only where the .dispatch listing
-// names its tree (dir). A listing kept for one build goes to that build alone. It records the marks
-// claim counted just before its head lookup, the events that lookup answered: a later mark makes
-// the next read start from the head lookup (probe). It keeps Probed, so the streak's later reads do
-// not probe again.
-func (p *readParts) at(build, commit string, claim *readClaim) *readParts {
+// at answers the parts a read of commit may take: every blob, the .dispatch listing a read got at
+// commit, and the notes listing, which the read takes only where the .dispatch listing names its
+// tree (dir). A listing kept whole, or by the rule this build knows (keptRule), serves a read of
+// any build. It records the marks claim counted just before its head lookup, the events that
+// lookup answered: a later mark makes the next read start from the head lookup (probe). It keeps
+// Probed, so the streak's later reads do not probe again.
+func (p *readParts) at(commit string, claim *readClaim) *readParts {
 	at := &readParts{Commit: commit, Listings: map[string]keptListing{}, Blobs: map[string][]byte{}, Maps: map[string][]byte{},
 		Marks: claim.marks}
 	if p == nil {
@@ -476,7 +502,7 @@ func (p *readParts) at(build, commit string, claim *readClaim) *readParts {
 	maps.Copy(at.Blobs, p.Blobs)
 	maps.Copy(at.Maps, p.Maps)
 	for dir, listing := range p.Listings {
-		if (listing.Build == "" || listing.Build == build) && (dir == SourceDir || p.Commit == commit) {
+		if (listing.Rule == "" || listing.Rule == keptRule) && (dir == SourceDir || p.Commit == commit) {
 			at.Listings[dir] = listing
 		}
 	}
@@ -484,23 +510,22 @@ func (p *readParts) at(build, commit string, claim *readClaim) *readParts {
 }
 
 // keepListing keeps every entry of dir that GitHub listed, while they are at most maxKeptEntries;
-// else the entries build's keep rule takes, for build alone, while those are as few; else none. It
-// answers the entries keep takes.
-func (p *readParts) keepListing(build, dir string, listing githubapp.Dir, keep func(string, notes.Kind) bool) githubapp.Dir {
+// else the entries keptEntry takes, while those are as few; else none. It answers the entries keep
+// takes.
+func (p *readParts) keepListing(dir string, listing githubapp.Dir, keep func(string, notes.Kind) bool) githubapp.Dir {
 	if p.Listings == nil {
 		p.Listings = map[string]keptListing{}
 	}
 	whole := keptListing{Dir: listing}
-	taken := whole.filtered(keep)
-	switch {
+	switch large := whole.filtered(keptEntry(dir)); {
 	case len(listing.Files) <= maxKeptEntries:
 		p.Listings[dir] = whole
-	case len(taken.Files) <= maxKeptEntries:
-		p.Listings[dir] = keptListing{Dir: taken, Build: build}
+	case len(large.Files) <= maxKeptEntries:
+		p.Listings[dir] = keptListing{Dir: large, Rule: keptRule}
 	default:
 		delete(p.Listings, dir)
 	}
-	return taken
+	return whole.filtered(keep)
 }
 
 // failedOnBlob records as the failed part the first file of listing whose blob the parts lack: a
@@ -560,8 +585,9 @@ func keepNamed(blobs map[string][]byte, listing githubapp.Dir) {
 // the read after starts from it. A part GitHub keeps refusing (a purged blob's 404, a truncated
 // tree) would hide every later head from a probe on each retry, so only one read of a streak
 // probes, and each later read starts from the head lookup; any new mark does the same. The probe
-// asks for the same part whatever build reads, since the parts hold whole listings. It reads the CI
-// checks map's blob as the read does (readCIChecksMap), so a map it refuses is not a failure.
+// asks for the same part whatever build reads, since the parts hold listings every build reads
+// (keptRule). It reads the CI checks map's blob as the read does (readCIChecksMap), so a map it
+// refuses is not a failure.
 // importErr is GitHub's failure of the part; err ends the read with nothing stored.
 func (i *Importer) probe(ctx context.Context, source loadedSource, claim *readClaim, token, owner, name, mapRepo string) (importErr, err error) {
 	kept := source.kept
@@ -589,7 +615,7 @@ func (i *Importer) probe(ctx context.Context, source loadedSource, claim *readCl
 	default:
 		var listing githubapp.Dir
 		if listing, importErr = i.github.Dir(ctx, token, owner, name, kept.Commit, kept.Failed.Dir, anyEntry); importErr == nil {
-			kept.keepListing(i.build, kept.Failed.Dir, listing, keepRule(kept.Failed.Dir))
+			kept.keepListing(kept.Failed.Dir, listing, keepRule(kept.Failed.Dir))
 		}
 	}
 	if importErr == nil {
@@ -621,7 +647,7 @@ func (i *Importer) dir(ctx context.Context, parts *readParts, token, owner, name
 	if err != nil {
 		return githubapp.Dir{}, err
 	}
-	return parts.keepListing(i.build, dir, listing, keepRule(dir)), nil
+	return parts.keepListing(dir, listing, keepRule(dir)), nil
 }
 
 // refusesNotes reports whether a projection failed for what the notes say: a component id that
