@@ -24,7 +24,8 @@ const maxInt64 = uint64(^uint64(0) >> 1)
 type builtSQL string
 
 type Postgres struct {
-	state atomic.Pointer[statePublication]
+	state  atomic.Pointer[statePublication]
+	cursor atomic.Pointer[func(issue string)]
 }
 
 type statePublication struct {
@@ -44,6 +45,14 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 }
 
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
+
+func (s *Postgres) WatchDispatchCursor(moved func(issue string)) {
+	if moved == nil {
+		s.cursor.Store(nil)
+		return
+	}
+	s.cursor.Store(&moved)
+}
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank",

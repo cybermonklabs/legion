@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -138,6 +139,9 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		}
 		written.GatewayKey = row.Issue
 	}
+	if before.existed && issue.LastDispatchSeq > before.cursor {
+		s.dispatchCursorMoved(ctx, issue.Key)
+	}
 	if state == nil {
 		return written, nil
 	}
@@ -151,12 +155,26 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	return written, nil
 }
 
-const replacedIssueColumns = "priority, resolved_known, resolved_priority, status, row_version"
+func (s *Postgres) dispatchCursorMoved(ctx context.Context, issue string) {
+	moved := s.cursor.Load()
+	if moved == nil {
+		return
+	}
+	tell := func() { (*moved)(issue) }
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, tell)
+		return
+	}
+	tell()
+}
+
+const replacedIssueColumns = "priority, resolved_known, resolved_priority, status, row_version, last_dispatch_seq"
 
 type issueBeforeWrite struct {
 	existed  bool
 	high     bool
 	version  int64
+	cursor   int64
 	status   string
 	observed *IssueObservation
 }
@@ -165,7 +183,7 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	var priority, resolvedPriority *int
 	var replaced Issue
 	before := issueBeforeWrite{existed: true}
-	targets := []any{&priority, &replaced.Resolved.Known, &resolvedPriority, &before.status, &before.version}
+	targets := []any{&priority, &replaced.Resolved.Known, &resolvedPriority, &before.status, &before.version, &before.cursor}
 	var err error
 	if withObserved {
 		var observed IssueObservation

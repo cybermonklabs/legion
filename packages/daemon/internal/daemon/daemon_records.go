@@ -31,6 +31,16 @@ func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
 }
 
+type dispatchCursorWatch interface {
+	WatchDispatchCursor(moved func(issue string))
+}
+
+func (s projectRecords) WatchDispatchCursor(moved func(issue string)) {
+	if watched, ok := s.Store.(dispatchCursorWatch); ok {
+		watched.WatchDispatchCursor(moved)
+	}
+}
+
 func (s projectRecords) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
 	return s.MarkStoppedBy(ctx, tx, keys, by, record.StopActorUnnamed)
 }
