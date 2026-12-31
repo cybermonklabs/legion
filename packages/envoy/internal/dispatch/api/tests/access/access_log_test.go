@@ -994,9 +994,9 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			}
 			apitest.RequireOwnWriteStatus(t, apitest.AwaitResponse(t, answer), http.StatusOK)
 
-			requireDismissedFieldAlone(t, database, apitest.OneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0")
 			requireDismissedFieldAlone(t, database,
-				apitest.OneRouteLine(t, logged, http.MethodPost, "/api/v1/asks/{id}/answer"), "inbox_dismissed=1")
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/asks/{id}/answer"), "inbox_dismissed=1")
 			testserver.RequireOwnDismissal(t, f, f.AnsweredWrite(t, ask.ID))
 		})
 	}
@@ -1064,8 +1064,8 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			}
 
 			requireDismissedFieldAlone(t, database,
-				apitest.OneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "")
-			requireDismissedFieldAlone(t, database, apitest.OneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=1", marks...)
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=1", marks...)
 		})
 	}
 }

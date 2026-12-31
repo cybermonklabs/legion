@@ -8,7 +8,6 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [
-        "agents_projection_test.go",
         "command_receipt_inbox_test.go",
         "inbox_approval_gate_test.go",
         "inbox_counts_test.go",
@@ -18,7 +17,6 @@ go_test(
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
-        "inbox_mute_test.go",
         "inbox_read_test.go",
         "inbox_rows_test.go",
         "inbox_test.go",
@@ -29,10 +27,6 @@ go_test(
         "thread_page_etag_test.go",
         "thread_page_walk_test.go",
         "thread_pages_test.go",
-        "unread_ancestry_test.go",
-        "unread_counter_test.go",
-        "v2_me_inbox_dismissed_test.go",
-        "v2_me_unreadable_targets_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/inbox/inbox_test.tsv",  # keep
@@ -70,20 +64,16 @@ go_test(
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/payloadcases",
-        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

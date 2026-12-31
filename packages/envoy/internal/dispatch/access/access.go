@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -327,26 +326,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
 // stays in place for indexed callers; a roster can group its project pairs
 // and unpack the listener's single JSON record once instead.
-var RosterSessionsSQL = RosterSessions("$1::text[]", "$2")
-
-// RosterSessions is RosterSessionsSQL over the IDs that ids, a text[] expression, names, for the
-// viewer bound at viewerParam: a statement that reads its IDs itself, as the v2 agents page reads
-// its roster, applies the batch to them in its own SQL.
-func RosterSessions(ids, viewerParam string) string {
-	return strings.NewReplacer("$1::text[]", ids, "$2::jsonb", viewerParam+"::jsonb").Replace(rosterSessionsSQL)
-}
-
-// RosterSessionCandidates is the ids argument that applies RosterSessions to agent_roster. It spares
-// the statement a read of the whole roster while rosterSessionsSQL can pass only the viewer's own
-// session. If rosterSessionsSQL admits another session in that state, name it here too: otherwise
-// the answer and its total leave it out with no error.
-func RosterSessionCandidates(viewerParam string) string {
-	return `case when ` + ViewerFlag(viewerParam, "private") +
-		` and not exists (select from session_projects_filled) then array[` + viewerParam + `::jsonb->>'session']` +
-		` else array(select session_id from agent_roster) end`
-}
-
-const rosterSessionsSQL = Marker + "SessionClause */ " + `
+const RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id from unnest($1::text[]) as roster(id)
 	), viewer as materialized (

@@ -947,16 +947,17 @@ test("a #id in an Inbox thread subject projects as its question where the row na
   answerTheAsk();
   const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
-    <RowDismissContext.Provider
-      value={{ canMute: true, dismiss: () => {}, pending: new Map(), show: "inbox" }}
-    >
+    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>
   );
   try {
-    await view.findByRole("button", { name: "Dismiss: Decide Ship it? now" });
-    expect(view.getByRole("button", { name: "Mute: Decide Ship it? now" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(view.getByRole("button").getAttribute("aria-label")).toBe(
+        "Dismiss: Decide Ship it? now"
+      )
+    );
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now");
   } finally {
     view.unmount();

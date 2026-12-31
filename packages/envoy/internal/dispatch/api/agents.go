@@ -5,18 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
@@ -90,106 +89,129 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
-const agentActivityQuery = `
-		select k.session_id, k.open_asks, k.last_activity
-		from agent_activity k
-		where k.session_id = any($1::text[])
-	`
-
-type agentActivity struct {
-	openAsks     int
-	lastActivity *time.Time
-}
-
-func agentAnswerRow(session envoy.Session, kept agentActivity) core.AgentResponse {
-	return core.AgentResponse{Session: core.HostedSession(session), OpenAsks: kept.openAsks, LastActivity: apiform.TimestampPtr(kept.lastActivity)}
-}
-
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	roster, ok := s.agentsRoster(w, r, false)
+	rows, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
-	if len(roster.Sessions) == 0 {
-		core.WriteJSON(w, http.StatusOK, []core.AgentResponse{})
-		return
-	}
-	listing := roster.Listing
-	if err := listing.Built(roster.Sessions); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	seen, err := s.seenListedSessions(r.Context(), listing)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	activity, err := s.readListedActivity(r.Context(), listing, seen)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	hidden, err := s.hiddenRoleProjects(r.Context(), roster)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	shorter, err := listing.WithoutRolesNaming(roster.Sessions, hidden, seen)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	listing.Write(w, activity, seen, shorter)
+	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (core.RouteRoster, bool) {
-	if s.Deps.Envoy == nil {
-		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return core.RouteRoster{}, false
+func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.AgentResponse, bool) {
+	listed, ok := s.rosterSessions(w, r)
+	if !ok {
+		return nil, false
 	}
-
-	ownFetch := func() (core.RouteRoster, error) {
-		if keep {
-			return s.FetchAndStoreRouteRoster(r.Context())
-		}
-		return s.ListRouteRoster(r.Context()), nil
+	if len(listed) == 0 {
+		return []core.AgentResponse{}, true
 	}
-	var roster core.RouteRoster
-	var err error
-	switch {
-	case s.Deps.ListenerRosterUncached:
-		started := time.Now()
-		roster, err = ownFetch()
-		accesslog.TimingOf(r.Context()).AddRosterWait(time.Since(started))
-	case keep:
-		roster, err = s.ReadRouteRosterState(r.Context())
-	default:
-		roster, err = s.ReadRouteRoster(r.Context())
+	listedIDs := make([]string, len(listed))
+	for index, session := range listed {
+		listedIDs[index] = session.SessionID
 	}
-	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
-		roster, err = ownFetch()
-	}
+	visibility, err := s.agentRosterVisibility(r.Context(), listedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return core.RouteRoster{}, false
+		return nil, false
+	}
+	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.seen[session.SessionID] })
+	if len(sessions) == 0 {
+		return []core.AgentResponse{}, true
+	}
+	if sessions, err = s.withoutHiddenRoles(r.Context(), sessions); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	sort.SliceStable(sessions, func(left, right int) bool {
+		if sessions[left].LastSeen != sessions[right].LastSeen {
+			return sessions[left].LastSeen > sessions[right].LastSeen
+		}
+		return sessions[left].SessionID < sessions[right].SessionID
+	})
+	sessionIDs := make([]string, len(sessions))
+	for index, session := range sessions {
+		sessionIDs[index] = session.SessionID
+	}
+	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+
+	rows := make([]core.AgentResponse, 0, len(sessions))
+	for _, session := range sessions {
+		var lastActivity *string
+		if createdAt, ok := activity[session.SessionID]; ok {
+			lastActivity = apiform.TimestampPtr(&createdAt)
+		}
+		session.Host = cmp.Or(session.Host, session.MachineID)
+		rows = append(rows, core.AgentResponse{
+			Session:      session,
+			OpenAsks:     openAsks[session.SessionID],
+			LastActivity: lastActivity,
+		})
+	}
+	return rows, true
+}
+
+func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+	if s.Deps.Envoy == nil {
+		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, false
+	}
+
+	roster, err := s.ReadRouteRoster(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	if !roster.Answered && s.Lifetime.Err() != nil {
+		roster = s.ListRouteRoster(r.Context())
 	}
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			core.WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return core.RouteRoster{}, false
+			return nil, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return core.RouteRoster{}, false
+		return nil, false
 	}
-	if roster.Listing == nil {
-		roster.Listing = &core.AgentsListing{}
-	}
-	return roster, true
+	return roster.Sessions, true
 }
 
-func (s *server) projectsHiddenFrom(ctx context.Context, viewer model.Viewer, projects []string) ([]string, error) {
+func projectsNamedByRole(claim string) []string {
+	project, role := contracts.ParseRoleClaimKey(claim)
+	named := []string{project, contracts.RoleProject(role)}
+	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
+		if project, ok := contracts.IssueProject(issue); ok {
+			named = append(named, project)
+		}
+	}
+	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
+}
+
+func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || viewer.All || !viewer.AnyPrivate {
+		return sessions, err
+	}
+	var projects []string
+	for _, session := range sessions {
+		for _, role := range session.Roles {
+			for _, project := range projectsNamedByRole(role) {
+				if !slices.Contains(projects, project) {
+					projects = append(projects, project)
+				}
+			}
+		}
+	}
 	if len(projects) == 0 {
-		return nil, nil
+		return sessions, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
@@ -201,128 +223,16 @@ func (s *server) projectsHiddenFrom(ctx context.Context, viewer model.Viewer, pr
 	if err != nil {
 		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
 	}
-	return hidden, nil
-}
-
-func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.All || !viewer.AnyPrivate {
-		return sessions, err
-	}
-	hidden, err := s.projectsHiddenFrom(ctx, viewer, slices.Sorted(maps.Keys(core.SessionsByRoleProject(sessions))))
-	if err != nil || len(hidden) == 0 {
-		return sessions, err
+	if len(hidden) == 0 {
+		return sessions, nil
 	}
 	shown := slices.Clone(sessions)
 	for index := range shown {
-		shown[index].Roles = core.RolesNamingNoneOf(shown[index].Roles, hidden)
+		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
+			return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(hidden, project) })
+		})
 	}
 	return shown, nil
-}
-
-func (s *server) hiddenRoleProjects(ctx context.Context, roster core.RouteRoster) ([]string, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.All || !viewer.AnyPrivate {
-		return nil, err
-	}
-	return s.projectsHiddenFrom(ctx, viewer, slices.Sorted(maps.Keys(roster.Listing.RoleProjects(roster.Sessions))))
-}
-
-func (s *server) seenListedSessions(ctx context.Context, listing *core.AgentsListing) ([]bool, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if access.SeesEveryRow(viewer) {
-		return nil, nil
-	}
-	visibility, err := s.agentRosterVisibility(ctx, listing.IDs, false)
-	if err != nil {
-		return nil, err
-	}
-	seen := make([]bool, len(listing.IDs))
-	for slot, id := range listing.IDs {
-		seen[slot] = visibility.seen[id]
-	}
-	return seen, nil
-}
-
-func (s *server) liveAgentActivity(ctx context.Context, sessionIDs []string) (map[string]agentActivity, error) {
-	openAsks, err := s.agentOpenAskCounts(ctx, sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	lastActivity, err := s.agentLastActivity(ctx, sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	live := make(map[string]agentActivity, len(sessionIDs))
-	for _, id := range sessionIDs {
-		activity := agentActivity{openAsks: openAsks[id]}
-		if at, active := lastActivity[id]; active {
-			activity.lastActivity = &at
-		}
-		live[id] = activity
-	}
-	return live, nil
-}
-
-func (s *server) seenListedActivity(ctx context.Context, listing *core.AgentsListing, seen []bool) ([]core.ListedActivity, error) {
-	ids := make([]string, 0, len(listing.IDs))
-	for slot, id := range listing.IDs {
-		if seen[slot] {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	live, err := s.liveAgentActivity(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	activity := make([]core.ListedActivity, len(listing.IDs))
-	for _, id := range ids {
-		listed := core.ListedActivity{OpenAsks: live[id].openAsks}
-		if at := live[id].lastActivity; at != nil {
-			listed.LastActivity, listed.Active = *at, true
-		}
-		activity[listing.Slots[id]] = listed
-	}
-	return activity, nil
-}
-
-func (s *server) readListedActivity(ctx context.Context, listing *core.AgentsListing, seen []bool) ([]core.ListedActivity, error) {
-	if seen != nil {
-		return s.seenListedActivity(ctx, listing, seen)
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentActivityQuery, listing.IDs)
-	if err != nil {
-		return nil, fmt.Errorf("query agent activity: %w", err)
-	}
-	defer rows.Close()
-
-	activity := make([]core.ListedActivity, len(listing.IDs))
-	var sessionID pgtype.DriverBytes
-	var openAsks int
-	var lastActivity pgtype.Timestamptz
-	for rows.Next() {
-		if err := rows.Scan(&sessionID, &openAsks, &lastActivity); err != nil {
-			return nil, fmt.Errorf("scan agent activity: %w", err)
-		}
-		slot, listed := listing.Slots[string(sessionID)]
-		if !listed {
-			continue
-		}
-		if lastActivity.Valid && lastActivity.InfinityModifier != pgtype.Finite {
-			return nil, fmt.Errorf("scan agent activity: the last_activity of session %q is %s", sessionID, lastActivity.InfinityModifier)
-		}
-		activity[slot] = core.ListedActivity{OpenAsks: openAsks, LastActivity: lastActivity.Time, Active: lastActivity.Valid}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent activity: %w", err)
-	}
-	return activity, nil
 }
 
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -399,16 +309,12 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 	return seen, nil
 }
 
-var ownedPodSessionsStatement = ownedPodSessionsSelect("$1", "$2", "$3")
-
-func ownedPodSessionsSelect(ids, owners, person string) string {
-	return `select listed.id
-	from unnest(` + ids + `::text[], ` + owners + `::text[]) as listed (id, pod_owner)
+const ownedPodSessionsStatement = `select listed.id
+	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce(((select projects || '{}'::jsonb from route_roster_session_projects where id = true)->listed.id), '[]'::jsonb) = '[]'::jsonb
-		and coalesce((select bool_and(login = ` + person + `) from session_owners where session_id = listed.id), listed.pod_owner = ` + person + `)`
-}
+		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
+		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
 
 func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
 	defer core.AuthTimeOf(ctx).Span()()
@@ -437,50 +343,6 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	return rows.Err()
 }
 
-type agentsSeen struct {
-	viewer    []byte
-	podIDs    []string
-	podOwners []string
-	person    string
-}
-
-func agentsSeenIDs(first int) string {
-	viewer := fmt.Sprintf("$%d", first)
-	return `select visible.id from (` +
-		access.RosterSessions(access.RosterSessionCandidates(viewer), viewer) +
-		`) visible union ` +
-		ownedPodSessionsSelect(fmt.Sprintf("$%d", first+1), fmt.Sprintf("$%d", first+2), fmt.Sprintf("$%d", first+3))
-}
-
-func (s *server) agentsPageSeen(ctx context.Context) (*agentsSeen, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if access.SeesEveryRow(viewer) {
-		return nil, nil
-	}
-	seen := &agentsSeen{viewer: access.VisibilityArgument(viewer), podIDs: []string{}, podOwners: []string{}}
-	if viewer.Person == "" || viewer.Session != "" || s.Deps.PodView == nil {
-		return seen, nil
-	}
-	stop := core.AuthTimeOf(ctx).Span()
-	bindings, err := s.Deps.PodView.Bindings(ctx)
-	stop()
-	if err != nil {
-		if !errors.Is(err, podview.ErrNoLocations) {
-			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", err)
-		}
-		return seen, nil
-	}
-	seen.person = viewer.Person
-	for id, binding := range bindings {
-		seen.podIDs = append(seen.podIDs, id)
-		seen.podOwners = append(seen.podOwners, binding.Owner)
-	}
-	return seen, nil
-}
-
 type agentStateRow struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -506,25 +368,22 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, ok := s.agentsRoster(w, r, false)
+	sessions, ok := s.rosterSessions(w, r)
 	if !ok {
 		return
 	}
-	hidden, err := s.hiddenRoleProjects(r.Context(), roster)
+	sessions, err := s.withoutHiddenRoles(r.Context(), sessions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sessions := roster.Sessions
 	ids := make(map[string]struct{}, len(query.ID))
 	for _, id := range query.ID {
 		ids[id] = struct{}{}
 	}
 	roles := make(map[string]struct{}, len(query.Role))
 	for _, role := range query.Role {
-		if !core.RoleNamesOneOf(role, hidden) {
-			roles[role] = struct{}{}
-		}
+		roles[role] = struct{}{}
 	}
 	holdsNamedRole := func(role string) bool {
 		_, named := roles[role]
@@ -553,7 +412,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		}
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
-			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: core.RolesNamingNoneOf(session.Roles, hidden),
+			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
 			Capabilities: session.Capabilities, State: session.State,
 		}
 		if session.State != envoy.StateLive {

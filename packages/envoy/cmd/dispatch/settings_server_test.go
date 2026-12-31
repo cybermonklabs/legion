@@ -101,23 +101,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
-	"DISPATCH_INBOX_MUTE_ENABLED": func(t *testing.T) {
-		for _, config := range []struct {
-			env  map[string]string
-			want bool
-		}{
-			{env: nil, want: false},
-			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "off"}, want: false},
-			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "on"}, want: true},
-		} {
-			boot := resolveWith(t, config.env)
-			opts := appContextOptions(boot, routes.AppContextOptions{})
-			if boot.InboxMuteEnabled != config.want || opts.InboxMuteEnabled != config.want {
-				t.Errorf("%v: InboxMuteEnabled boot=%t route=%t, want %t", config.env, boot.InboxMuteEnabled, opts.InboxMuteEnabled, config.want)
-			}
-		}
-		refusedWith(t, map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "yes"}, `DISPATCH_INBOX_MUTE_ENABLED="yes"`)
-	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
