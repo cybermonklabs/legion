@@ -1,3 +1,4 @@
+import { HANDOFF_PHASE_PATTERN, HANDOFF_PHASE_RULE_WORDS } from "@legion/contracts/dispatch-tools";
 import { pathSegments } from "./dispatch-routes";
 import {
   type ApiAnswer,
@@ -542,16 +543,23 @@ function postRead(read: Read, member: "comment" | "message"): Json {
 }
 
 function handoffList(read: Read): Json {
-  const phase = read.query.get("phase");
+  const listed = read.answer(read.at("/issues/{key}/handoffs"));
+  const phase = read.query.get("phase") || null;
+  if (phase !== null && !HANDOFF_PHASE_PATTERN.test(phase))
+    throw refused(
+      "HANDOFF_INPUT",
+      `${JSON.stringify(phase)} is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`
+    );
   const sort = read.query.get("sort") ?? "-created_at";
   const body = read.include.has("body");
-  const listed = read.answer(read.at("/issues/{key}/handoffs"));
-  if (!Array.isArray(listed)) {
-    if (phase === null || sort !== "-version" || read.limit !== 1 || read.offset !== 0)
-      throw new Ended(undefined);
-    const latest = read.object(
-      v1At("/issues/{key}/handoffs/{phase}/latest", { ...read.params, phase })
-    );
+  const newest = phase !== null && sort === "-version" && read.limit === 1 && read.offset === 0;
+  const latestRoute = newest
+    ? v1At("/issues/{key}/handoffs/{phase}/latest", { ...read.params, phase })
+    : undefined;
+  if (listed !== null && !Array.isArray(listed)) {
+    if (latestRoute === undefined) throw new Ended(undefined);
+    if (noHandoff(read.v1.known(latestRoute))) return read.page([]);
+    const latest = read.object(latestRoute);
     return read.page([body ? latest : without(latest, ["body"])], { total: latest.version });
   }
   const oldestFirst = rows(listed)
@@ -564,16 +572,22 @@ function handoffList(read: Read): Json {
     );
   const page = read.page(sort.startsWith("-") ? oldestFirst.reverse() : oldestFirst);
   if (!body) return page;
+  const latest = latestRoute === undefined ? undefined : read.held(latestRoute);
   return {
     ...page,
-    items: rows(page.items).map((handoff) => ({
-      ...handoff,
-      ...picked(read.object(v1At("/handoffs/{id}", { id: String(handoff.id) })), [
-        "body",
-        "field_trees",
-      ]),
-    })),
+    items: rows(page.items).map((handoff) => {
+      const whole =
+        latest !== undefined && latest.id === handoff.id
+          ? latest
+          : read.object(v1At("/handoffs/{id}", { id: String(handoff.id) }));
+      return { ...handoff, ...picked(whole, ["body", "field_trees"]) };
+    }),
   };
+}
+
+function noHandoff(answer: ApiAnswer | undefined): boolean {
+  const body = answer?.status === 404 ? parsedAnswer(answer) : undefined;
+  return isJson(body) && body.code === "HANDOFF_NOT_FOUND";
 }
 
 function eventList(read: Read, template: string): Json {
