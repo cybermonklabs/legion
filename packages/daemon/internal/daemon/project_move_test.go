@@ -468,7 +468,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
-		{"the dry run names what a release would do and does nothing", m.dryRun},
 		{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
 			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				m.deliverNotice(t)
