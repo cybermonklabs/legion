@@ -927,3 +927,59 @@ func TestOneNoticeEndsWhatLiesBeforeTheConsumersStart(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewANewReportHasNoKeyThatTheSessionHasConfirmed(t *testing.T) {
+	t.Parallel()
+	front := func(sequence uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+	}
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T) *KnownExpiry
+	}{
+		{"the session confirmed the front gap of a frame whose report the record never got", func(t *testing.T) *KnownExpiry {
+			e := &KnownExpiry{StreamID: positionStream}
+			e.Notice(front(5))
+			told, _ := e.Report(anyExpiryAccess, ExpiryReportKey(1), time.Time{})
+			if told == nil {
+				t.Fatal("UNKNOWN: the first front gap is not told")
+			}
+			e.Confirm(told.Key)
+			e.Notice(front(9))
+			if waits, _ := e.Report(anyExpiryAccess, ExpiryReportKey(2), time.Time{}); waits != nil {
+				t.Fatalf("UNKNOWN: the second front gap is told at once: %+v", waits)
+			}
+			e.Confirm(front(9))
+			return e
+		}},
+		{"the session confirmed the front gap before its record was replaced unread", func(t *testing.T) *KnownExpiry {
+			e := (&KnownExpiry{StreamID: positionStream}).replacedUnread(3)
+			told, _ := e.Report(anyExpiryAccess, ExpiryReportKey(4), time.Time{})
+			if told == nil {
+				t.Fatal("UNKNOWN: the replaced record is not told")
+			}
+			e.Confirm(told.Key)
+			e.Notice(front(9))
+			if waits, _ := e.Report(anyExpiryAccess, ExpiryReportKey(5), time.Time{}); waits != nil {
+				t.Fatalf("UNKNOWN: the front gap is told at once: %+v", waits)
+			}
+			return e
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := row.start(t)
+			e.Answer(ExpiryKey{})
+			e.Lose(positionMail(11, positionAge))
+			report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(7), time.Time{})
+			if report == nil || !fresh || !slices.Contains(report.Losses, positionMail(11, positionAge).Key()) {
+				t.Fatalf("UNKNOWN: the later loss of 11 is told by %+v (new: %t)", report, fresh)
+			}
+			if report.Key == front(9) {
+				t.Errorf("the later loss of 11 is told under %+v, which the session has confirmed: its client shows nothing, and its next confirmation clears the loss", report.Key)
+			}
+			e.Confirm(report.Key)
+			t.Logf("told under %+v; after its confirmation the record has the losses %v", report.Key, lossesOf(e))
+		})
+	}
+}
