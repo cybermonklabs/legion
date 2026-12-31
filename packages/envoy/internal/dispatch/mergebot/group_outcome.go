@@ -64,11 +64,13 @@ type GroupOutcome struct {
 // A run with no result runs again, and the third run with no result, counted from s.Pushes
 // whichever works gave none (noResultRuns), ends the group. A failed run that runs again names the
 // jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
-// failed targets name a cancel. A passed run, or a failure that no member can have caused, merges
-// the group. Each member that a failed test proves as its only possible cause leaves, and the
-// others run again together. With no proven cause the group splits in two, in board order. A
-// group of one unit cannot split: with no proven cause it runs once more alone on main, and leaves
-// when that run fails too.
+// failed targets name a cancel. Any other failed first run with each member ready runs its failed
+// tests once more at the same commit, less the failures the base already has (secondRunTests);
+// the second run is judged, and no third run follows. A passed run, or a failure that no member
+// can have caused, merges the group. Each member that a failed test proves as its only possible
+// cause leaves, and the others run again together. With no proven cause the group splits in two,
+// in board order. A group of one unit cannot split: with no proven cause it runs once more alone
+// on main, and leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -97,7 +99,7 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
-	if tests := secondRunTests(r); verdict != CauseRunsAgain && len(tests) > 0 {
+	if tests := secondRunTests(r); verdict != CauseRunsAgain && len(notReady) == 0 && len(tests) > 0 {
 		return GroupOutcome{SecondRun: tests}
 	}
 	o := GroupOutcome{Record: record}
