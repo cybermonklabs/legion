@@ -42,6 +42,7 @@ type replayFact struct {
 
 type completionIndex struct {
 	questions  [][]question
+	direct     []int
 	lenders    [][]int
 	viable     []bool
 	firstSeats []bool
@@ -58,8 +59,16 @@ func (w *window) unstable(i int) bool {
 }
 
 func (w *window) completionIndex() completionIndex {
+	if w.index == nil {
+		index := w.indexCompletions()
+		w.index = &index
+	}
+	return *w.index
+}
+
+func (w *window) indexCompletions() completionIndex {
 	x := completionIndex{
-		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
+		questions: make([][]question, len(w.prs)), direct: make([]int, len(w.prs)), lenders: make([][]int, len(w.prs)),
 		viable: make([]bool, len(w.prs)), firstSeats: make([]bool, len(w.prs)),
 	}
 	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
@@ -88,24 +97,38 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
-	var mutable = make([]bool, len(w.prs))
+	mutable := make([]bool, len(w.prs))
+	var mutablePeers []int
+	allPeers := make([]int, len(w.prs))
 	for i := range w.prs {
+		allPeers[i] = i
 		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		if mutable[i] {
+			mutablePeers = append(mutablePeers, i)
+		}
 	}
 	for i := range w.prs {
 		if !w.subject(i) || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
 			continue
 		}
 		x.questions[i] = w.questions(i)
+		x.direct[i] = len(x.questions[i])
+		if len(mutablePeers) == 0 {
+			continue
+		}
+		peers := mutablePeers
+		if slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] }) {
+			peers = allPeers
+		}
 		seen := make(map[peerQuestion]bool, len(x.questions[i]))
 		for _, q := range x.questions[i] {
 			seen[peerQuestion{q.key, q.q}] = true
 		}
-		moves := slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] })
 		below := ""
 		for _, layer := range w.chain[i] {
-			for q, p := range w.prs {
-				if !moves && !mutable[q] || q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
+			for _, q := range peers {
+				p := &w.prs[q]
+				if q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
 					!w.mayLandOnDefault(q) || w.sameStack(i, q) || w.joinsStack(i, q) ||
 					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
 					continue
@@ -745,11 +768,17 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		return w.renderPass(judged, admissions)
 	}
 	x := w.completionIndex()
+	// The asks and the live judgement keep the indexed questions in their original order.
+	// Only the completion search omits the reads that already answered clean.
+	pending := make([][]question, len(x.questions))
 	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool {
-			return a[q.key].Verdict == conflicts.VerdictClean
-		})
+		for _, q := range qs {
+			if a[q.key].Verdict != conflicts.VerdictClean {
+				pending[i] = append(pending[i], q)
+			}
+		}
 	}
+	x.questions = pending
 	cache := make(map[[maxCompletionFacts]replayKey][]replaySet)
 	byNumber := make(map[int]Admission, len(admissions))
 	for _, c := range admissions {

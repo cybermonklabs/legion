@@ -224,6 +224,7 @@ type Admission struct {
 const maxChain = 30
 
 type window struct {
+	index             *completionIndex
 	s                 Snapshot
 	checkMode         bool
 	prs               []PullRequest
@@ -311,6 +312,7 @@ func newWindow(s Snapshot) *window {
 }
 
 func (w *window) refreshRanks() {
+	w.index = nil
 	w.sources = make([]rankSources, len(w.prs))
 	w.runSources = make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -1243,7 +1245,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if runUnread {
 		unread.add(w.unreadLayer[i].Unread, w.unreadLayer[i].Cause, p.Number)
 	}
-	asked := w.questions(i)
+	var asked []question
+	if w.index != nil && w.index.direct[i] > 0 {
+		asked = w.index.questions[i][:w.index.direct[i]]
+	} else {
+		asked = w.questions(i)
+	}
 	var mayHold map[string]int
 	var holders []Holder
 	baseConflict := false
@@ -1266,7 +1273,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		}
 	}
 	for _, q := range asked {
-		x, other := w.prs[q.x], w.prs[q.q]
+		answer, ok := a[q.key]
+		if !q.noHead && answer.Verdict == conflicts.VerdictClean {
+			continue
+		}
+		x, other := &w.prs[q.x], &w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
 			(w.queueEntry(q.q) || w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
@@ -1278,7 +1289,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 			continue
 		}
-		answer, ok := a[q.key]
 		switch {
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
