@@ -245,7 +245,9 @@ func growFlatCost(t *testing.T, database *store.Store, extra int, perRow bool) {
 			statement string
 			keys      bool
 		}{
+			{`alter table embeddings disable trigger search_coverage_embeddings_insert`, false},
 			{flatCostEnqueue, true},
+			{`alter table embeddings enable trigger search_coverage_embeddings_insert`, false},
 			{`select public.search_upkeep_touch_issues($1::text[]) where (select marking from public.search_upkeep_state where id)`, true},
 			{`select public.search_upkeep_emit_issue_text($1::text[]) where (select marking from public.search_upkeep_state where id)`, true},
 			{`set constraints all immediate`, false},
