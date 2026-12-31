@@ -122,6 +122,16 @@ func TestALostJobStartsNoSecondTurn(t *testing.T) {
 			after: func(r *rig) { r.turn("m2", "Go on.").next() },
 			want:  []string{"Start a job.", "Hold.", "/compact", "Go on."},
 		},
+		"after a turn that the controller cancelled": {
+			before: func(r *rig) {
+				r.turn("m1", "Hold.").next()
+				if cancelled, err := r.daemon.orders().CancelTurn(r.t.Context(), r.opened, r.running()); !cancelled || err != nil {
+					r.t.Fatalf("got %v, %v, want the turn cancelled", cancelled, err)
+				}
+				r.losesItsJob()
+			},
+			want: []string{"Start a job.", "Hold.", backgroundEnded},
+		},
 		"when a person stops the turn that says it": {
 			before: func(r *rig) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {

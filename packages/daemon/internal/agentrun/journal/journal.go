@@ -107,8 +107,8 @@ const (
 
 // Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
 // Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
-// turn without one. Stopped says that a person stopped the turn. Busy has the messages that the
-// launcher answered busy for during the turn.
+// turn without one. Stopped says that the turn was stopped, and Cancelled that the controller did that
+// and no person. Busy has the messages that the launcher answered busy for during the turn.
 type Turn struct {
 	ID           string    `json:"id"`
 	Conversation string    `json:"conversation"`
@@ -117,6 +117,7 @@ type Turn struct {
 	Kind         Kind      `json:"kind"`
 	Message      string    `json:"message,omitempty"`
 	Stopped      bool      `json:"stopped,omitempty"`
+	Cancelled    bool      `json:"cancelled,omitempty"`
 	Busy         []string  `json:"busy,omitempty"`
 }
 
@@ -191,8 +192,9 @@ func cut(calls []Call) []Call {
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
 // the keys of the reports and waits that no earlier end has. Compaction says that the turn was a
-// compaction, and is false in an end that a launcher saved before the journal kept this. Confirmed
-// says that the daemon has confirmed the end.
+// compaction, and Cancelled that the controller stopped it and no person. Both are false in an end
+// that a launcher saved before the journal kept them. Confirmed says that the daemon has confirmed the
+// end.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
@@ -203,6 +205,7 @@ type End struct {
 	Launch     Launch    `json:"launch,omitzero"`
 	Saved      []string  `json:"saved,omitempty"`
 	Compaction bool      `json:"compaction,omitempty"`
+	Cancelled  bool      `json:"cancelled,omitempty"`
 	Confirmed  bool      `json:"confirmed,omitempty"`
 }
 
@@ -550,15 +553,22 @@ func (j *Journal) Owe(message string) error {
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
 // since, unless the message has its proof. The same stop again changes nothing, so a message that
 // came after the first one is not held back.
-func (j *Journal) Stop(turn string) error {
+func (j *Journal) Stop(turn string) error { return j.stop(turn, false) }
+
+// Cancel records that the controller stopped the open turn, and does what Stop does. A person's stop
+// before or after it wins.
+func (j *Journal) Cancel(turn string) error { return j.stop(turn, true) }
+
+func (j *Journal) stop(turn string, cancelled bool) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Open == nil || s.Open.ID != turn {
 			return ErrNotOpen
 		}
 		if s.Open.Stopped {
+			s.Open.Cancelled = s.Open.Cancelled && cancelled
 			return nil
 		}
-		s.Open.Stopped = true
+		s.Open.Stopped, s.Open.Cancelled = true, cancelled
 		for id, m := range s.Messages {
 			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
 				m.Deferred, m.Stopped, m.At = true, true, now
@@ -622,7 +632,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Launch: s.Launch, Saved: saved, Compaction: open.Kind == KindCompact}
+			At: now, Launch: s.Launch, Saved: saved, Compaction: open.Kind == KindCompact, Cancelled: open.Cancelled}
 		s.Ends = append(s.Ends, end)
 		s.owe(open.Kind, end, calls)
 		if open.Kind == KindWork && ending.Reason == launcherwire.EndReasonCompleted && open.Conversation == s.Workspace.Conversation {

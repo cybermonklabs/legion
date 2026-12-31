@@ -40,7 +40,7 @@ func TestAnEndGoesOutUnderTheRunAndConversationItRanIn(t *testing.T) {
 	t.Parallel()
 	end := journal.End{
 		Turn: "turn-9", Number: 4, Run: shimwire.GenerationDir(7), Conversation: "conversation-A",
-		Reason: launcherwire.EndReasonStopped, At: time.Unix(1700000000, 0).UTC(), Compaction: true,
+		Reason: launcherwire.EndReasonStopped, At: time.Unix(1700000000, 0).UTC(), Compaction: true, Cancelled: true,
 	}
 	frame, err := turnEndedFrame(end)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestAnEndGoesOutUnderTheRunAndConversationItRanIn(t *testing.T) {
 	if frame.Generation != 7 || frame.Session != "conversation-A" {
 		t.Fatalf("the line carries generation %d and session %q, want 7 and conversation-A", frame.Generation, frame.Session)
 	}
-	if frame.End.Turn != "turn-9" || frame.End.Number != 4 || !frame.End.Compaction {
+	if frame.End.Turn != "turn-9" || frame.End.Number != 4 || !frame.End.Compaction || !frame.End.Cancelled {
 		t.Fatalf("the line's end = %#v, want the turn it ran in", frame.End)
 	}
 	for _, refused := range []journal.End{

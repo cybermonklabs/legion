@@ -140,7 +140,7 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 	case runs == nil:
 		return errors.New("no daemon connection is up to carry it")
 	}
-	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At, NextTry: end.NextTry, Compaction: end.Compaction}
+	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At, NextTry: end.NextTry, Compaction: end.Compaction, Cancelled: end.Cancelled}
 	if end.Error != (journal.TurnError{}) {
 		line.Error = &shimwire.LauncherTurnError{Code: end.Error.Code, Message: end.Error.Message}
 	}
@@ -508,6 +508,56 @@ func TestAnAgentWhoseReportHasNoAnswerYetIsNotAskedForIt(t *testing.T) {
 	}
 }
 
+func (r *startAgainRig) personStops(conversation, turn string) {
+	conn := r.dials(launcherwire.StopRequest{ID: uuid.NewString(), Conversation: conversation, Turn: turn})
+	r.t.Cleanup(func() { _ = conn.Close() })
+}
+
+func (r *startAgainRig) controllerCancels(conversation, turn string) {
+	r.mu.Lock()
+	orders := r.orders
+	r.mu.Unlock()
+	go func() { _, _ = orders.CancelTurn(context.Background(), conversation, turn) }()
+}
+
+func (r *startAgainRig) isStopped(stop func(conversation, turn string)) (turn string) {
+	r.t.Helper()
+	open := make(chan string, 1)
+	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+		var said agentrun.State
+		testwait.Eventually(r.t, "the launcher sees the turn", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			said = r.said
+			return said.Turn != ""
+		})
+		stop(said.Conversation, said.Turn)
+		open <- said.Turn
+		return turn.Hold()
+	})
+	turn = testwait.Receive(r.t, "the turn is stopped", open)
+	testwait.Eventually(r.t, "the daemon has the end of the stopped turn", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.ended == turn && r.said == agentrun.State{Conversation: r.said.Conversation, Ended: turn}
+	})
+	return turn
+}
+
+func TestAnAgentWhoseTurnTheControllerCancelledIsAskedForItsReport(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.isStopped(r.controllerCancels)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the controller cancelled its turn", 1, 0)
+	r.isStopped(r.controllerCancels)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the controller cancelled its next turn", 1, 1)
+	r.isStopped(r.personStops)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after a person stopped its third turn", 1, 1)
+}
+
 func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
 	t.Parallel()
 	r := newStartAgainRig(t)
@@ -515,27 +565,7 @@ func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
 		turn.Compaction("completed")
 		return agentruntest.Outcome{}
 	}
-	stopped := make(chan string, 1)
-	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
-		testwait.Eventually(t, "the launcher sees the turn", func() bool {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			return r.said.Turn != ""
-		})
-		r.mu.Lock()
-		stop := launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.said.Conversation, Turn: r.said.Turn}
-		r.mu.Unlock()
-		conn := r.dials(stop)
-		t.Cleanup(func() { _ = conn.Close() })
-		stopped <- stop.Turn
-		return turn.Hold()
-	})
-	turn := testwait.Receive(t, "a person stops the turn", stopped)
-	testwait.Eventually(t, "the daemon has the end of the turn that the person stopped", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.ended == turn && r.said == agentrun.State{Conversation: r.said.Conversation, Ended: turn}
-	})
+	turn := r.isStopped(r.personStops)
 	r.passes(time.Hour)
 	r.wantHeard(t, "an hour after a person stopped the agent", 0, 0)
 

@@ -135,6 +135,7 @@ type LauncherTurnEnded struct {
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // Compaction says that the turn was a compaction of the conversation, which is no turn of the agent's work.
+// Cancelled says that the controller stopped the turn, and no person did.
 type LauncherTurnEnd struct {
 	Turn       string                 `json:"turn"`
 	Number     uint64                 `json:"number"`
@@ -145,6 +146,7 @@ type LauncherTurnEnd struct {
 	Model      string                 `json:"model,omitempty"`
 	CostUSD    float64                `json:"costUsd,omitempty"`
 	Compaction bool                   `json:"compaction,omitempty"`
+	Cancelled  bool                   `json:"cancelled,omitempty"`
 	Error      *LauncherTurnError     `json:"error,omitempty"`
 	NextTry    time.Time              `json:"nextTry,omitzero"`
 }

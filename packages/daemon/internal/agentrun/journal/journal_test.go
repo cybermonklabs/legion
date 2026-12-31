@@ -318,6 +318,36 @@ func TestAStoppedMessageIsOwedAfterATurnThatNobodyStopped(t *testing.T) {
 	r.wantMessage("after a later turn", "message-1", Message{State: MessageOwed})
 }
 
+func TestAPersonsStopWinsOverACancelByTheController(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		does      func(r *rig, turn string)
+		cancelled bool
+	}{
+		"the controller alone":       {func(r *rig, turn string) { r.must(r.Cancel(turn)) }, true},
+		"the controller twice":       {func(r *rig, turn string) { r.must(r.Cancel(turn)); r.must(r.Cancel(turn)) }, true},
+		"a person alone":             {func(r *rig, turn string) { r.must(r.Stop(turn)) }, false},
+		"a person after it":          {func(r *rig, turn string) { r.must(r.Cancel(turn)); r.must(r.Stop(turn)) }, false},
+		"a person before it":         {func(r *rig, turn string) { r.must(r.Stop(turn)); r.must(r.Cancel(turn)) }, false},
+		"a person, and it was twice": {func(r *rig, turn string) { r.must(r.Cancel(turn)); r.must(r.Stop(turn)); r.must(r.Cancel(turn)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn := r.begin("message-1")
+			tc.does(r, turn)
+			r.wantMessage("after the stop", "message-1", Message{State: MessageStopped, Turn: turn})
+			r.reopen()
+			if end := r.end(turn, launcherwire.EndReasonCompleted); end.Reason != launcherwire.EndReasonStopped || end.Cancelled != tc.cancelled {
+				t.Errorf("the end is %+v, want it stopped, and cancelled %v", end, tc.cancelled)
+			}
+			if next := r.end(r.begin("message-2"), launcherwire.EndReasonCompleted); next.Cancelled {
+				t.Errorf("the end of the next turn is %+v, want it not cancelled", next)
+			}
+		})
+	}
+}
+
 func TestAStopTouchesNoLaterMessage(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

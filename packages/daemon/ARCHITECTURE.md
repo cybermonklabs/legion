@@ -104,6 +104,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An architect is not asked, and nobody is told of it, because a notice would start its next turn.
   That question also reaches an agent that read its task and could not start then: Dispatch records only the first reading of a task's text, so nothing else says that such an agent has not begun.
   When a turn ended in a model error that the launcher does not try again, the daemon sends the agent nothing, because each message would be one more try, and the architect hears of it instead.
+  Nobody asks an agent whose last turn a person stopped, but a turn that the controller cancelled counts as one that ended by itself.
   The launcher tries the turn of an architect again without a limit, since nobody in its issue could go on for it.
   A wait that an agent saved goes to Dispatch under its own ID, so a repeat is the same wait, and it ends at the agent's next turn, at its time, or when the agent declares another.
   The launcher sends these waits in the order in which the agent declared them, because in Dispatch each new one ends the one before it.
