@@ -38,8 +38,9 @@ import (
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
-// Neither route validation, a role's name nor a follow bounds an addressee's length. A session's
-// update notifies nobody, so only a comment exercises the route arm for an oversized stored address.
+// Neither route validation nor a role's name bounds an addressee's length, and a stored follower can
+// have a longer id than a new one may. A session's update notifies nobody, so only a comment
+// exercises the route arm for an oversized stored address.
 func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &apitest.RecordingOutboxPublisher{}
@@ -101,11 +102,7 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	follower, longFollower := apitest.RandText(native.NativeSessionIDMaxBytes), apitest.RandText(native.NativeSessionIDMaxBytes+1)
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	for _, session := range []string{follower, longFollower} {
-		if followed := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/"+session, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": session},
-		}); followed.Code != http.StatusNoContent {
-			t.Fatalf("a session of %d bytes follows the ask: status=%d body=%.300s", len(session), followed.Code, followed.Body.String())
-		}
+		apitest.SeedExec(t, database, "a stored follower past the bound of a new one", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask.ID, session)
 	}
 	routeTo("session:" + apitest.RandText(32))
 	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
