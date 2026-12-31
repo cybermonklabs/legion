@@ -121,8 +121,11 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
     (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
   );
   for (const [index, forms] of groups.entries()) {
-    await selectRow(page, replyRowId(roots[index] ?? ""));
-    const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
+    const root = roots[index] ?? "";
+    await selectRow(page, replyRowId(root));
+    const subject = inboxPane(page).locator(
+      `article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`
+    );
     await expectReadsReferences(subject, world, "link", forms);
   }
 });

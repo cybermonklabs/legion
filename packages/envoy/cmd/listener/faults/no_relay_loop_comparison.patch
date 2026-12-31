@@ -1,11 +1,11 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2462,7 +2462,7 @@
+@@ -2538,7 +2538,7 @@
  			}
  			msg.Delivered -= earlier[msg.StreamSeq]
  		}
 -		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +		checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
- 		m.takeExpiry(run, streamID, msg, checked, refusal)
+ 		checked, rules := m.sourceVerdict(msg, checked, refusal)
+ 		m.takeExpiry(run, streamID, msg, checked, rules.reason)
  		if refusal != "" {
- 			m.refuse(run, streamID, msg, "", refusal, m.acknowledgeWithheld(sessionID, streamID, msg, refusal))
