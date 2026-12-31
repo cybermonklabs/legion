@@ -599,6 +599,15 @@ const stepModelsStall = 30 * time.Second
 
 const stepModelsWait = 30 * time.Second
 
+const stepModelsBudget = 55 * time.Second
+
+func (r *stepModelsLive) bound(wait time.Duration) time.Duration {
+	if left := time.Until(r.deadline); left < wait {
+		return max(left, 0)
+	}
+	return wait
+}
+
 const stepModelsProbeInterval = time.Second
 
 const stepModelsOutboxSweep = time.Second
@@ -655,6 +664,8 @@ type stepModelsLive struct {
 	steps                                           map[string][2]int
 	scripted                                        map[string][2][]string
 	notes                                           *bytes.Buffer
+	deadline                                        time.Time
+	reported                                        map[claim.Token][]time.Time
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -785,6 +796,7 @@ func (r *stepModelsLive) writeEvidenceJSON(name string, value any) {
 }
 
 func newStepModelsLive(t *testing.T) *stepModelsLive {
+	started := time.Now()
 	t.Helper()
 	omp, claudeCode := testbin.OMP(t), testbin.Claude(t)
 	bun, err := hosttool.Path("bun")
@@ -809,6 +821,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	}
 
 	r := &stepModelsLive{
+		deadline:       started.Add(stepModelsBudget),
+		reported:       map[claim.Token][]time.Time{},
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		top:            t,
 		tokens:         &workflowTokenRecorder{},
@@ -1253,7 +1267,7 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	t := r.top
 	t.Helper()
 	var read stepModelsAdmission
-	admitted := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
+	admitted := testwait.Holds(r.bound(stepModelsWait), 200*time.Millisecond, func() bool {
 		read = r.admissionOf(issue)
 		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
 			read.status == "in_progress" && read.snapshotStatus == "in_progress" &&
@@ -1290,7 +1304,7 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	t.Helper()
 	r.awaitAdmission(issue)
 	var spec runtime.SpawnSpec
-	r.await("the daemon's launch of "+string(issue.architect), stepModelsWait, func() bool {
+	r.await("the daemon's launch of "+string(issue.architect), r.bound(stepModelsWait), func() bool {
 		launches := r.rt.LaunchesOf(issue.architect)
 		if len(launches) == 0 {
 			return false
@@ -1440,7 +1454,7 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
 	}
-	launched := testwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool {
+	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
 	if !launched {
@@ -1461,7 +1475,8 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 }
 
 func (r *stepModelsLive) driveTurns() {
-	deadline := time.NewTimer(stepModelsChainBound)
+	chainBound := r.bound(stepModelsChainBound)
+	deadline := time.NewTimer(chainBound)
 	defer deadline.Stop()
 	stall := time.NewTimer(stepModelsStall)
 	defer stall.Stop()
@@ -1487,7 +1502,9 @@ func (r *stepModelsLive) driveTurns() {
 			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
-				event.report <- r.stepReport(issue, event)
+				report := r.stepReport(issue, event)
+				r.reported[event.token] = append(r.reported[event.token], time.Now())
+				event.report <- report
 				continue
 			}
 			r.stopTask(issue, event)
@@ -1495,7 +1512,7 @@ func (r *stepModelsLive) driveTurns() {
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
 		case <-deadline.C:
-			ended(fmt.Sprintf("the chain's bound of %s ran out", stepModelsChainBound))
+			ended(fmt.Sprintf("the chain's bound of %s ran out (the test's budget is %s)", chainBound, stepModelsBudget))
 		}
 	}
 }
@@ -1625,7 +1642,7 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 		other = issue.tester
 	}
 	pane := r.panes[other]
-	ctx, cancel := context.WithTimeout(context.Background(), stepModelsWait)
+	ctx, cancel := context.WithTimeout(context.Background(), r.bound(stepModelsWait))
 	defer cancel()
 	if !r.panes[token].awaitQuiet(ctx, pane) {
 		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
@@ -1651,7 +1668,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.t.Helper()
 	pane := r.panes[event.token]
 	var state string
-	settled := testwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
+	settled := testwait.Holds(r.bound(stepModelsWait), 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		state = held.State
@@ -1766,11 +1783,14 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	r.watches[stop.issue.name] = watch
 	r.watching = true
 	deadline := stop.clock.Add(stepModelsWait)
+	if r.deadline.Before(deadline) {
+		deadline = r.deadline
+	}
 	go func() {
 		defer close(watch.done)
 		for {
 			asked := time.Now()
-			if stepModelsPastBound(stop.clock, stepModelsWait, asked) {
+			if !asked.Before(deadline) {
 				return
 			}
 			read, cancel := context.WithDeadline(context.Background(), deadline)
@@ -1778,7 +1798,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			err := r.readWorkflow(read, stop.issue, &snapshot)
 			answered := time.Now()
 			cancel()
-			if stepModelsPastBound(stop.clock, stepModelsWait, answered) {
+			if !answered.Before(deadline) {
 				return
 			}
 			if err != nil {
@@ -1807,12 +1827,8 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}()
 }
 
-func stepModelsPastBound(clock time.Time, bound time.Duration, at time.Time) bool {
-	return !at.Before(clock.Add(bound))
-}
-
 func stepModelsStopRecorded(state string) bool {
-	return state == "stopped" || state == "retired"
+	return state == "stopped"
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
@@ -1903,6 +1919,9 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 			deadline = at
 		}
 	}
+	if r.deadline.Before(deadline) {
+		deadline = r.deadline
+	}
 	ended := map[string]time.Time{}
 	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
 		r.reportWatches(false)
@@ -1975,7 +1994,10 @@ func (r *stepModelsLive) awaitStopEnded() {
 		}
 		r.observations = append(r.observations, stepModelsStopReads(watch.reads)...)
 		var snapshot json.RawMessage
-		if err := r.readWorkflow(context.Background(), stop.issue, &snapshot); err != nil {
+		read, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := r.readWorkflow(read, stop.issue, &snapshot)
+		cancel()
+		if err != nil {
 			r.note("the workflow of %s after the stop is not kept as evidence: %v", stop.issue.key, err)
 			continue
 		}
@@ -2043,7 +2065,7 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 	seen.Attempt, seen.Launch, seen.Session = held.ID, launch.Number, launch.Session
 	seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
 	state := stepModelsLaunchState(seen)
-	if state == "ended" && recorded {
+	if recorded && (state == "ended" || state == "retired") {
 		state = "stopped"
 	}
 	seen.Why = "after the stop: " + state
@@ -2216,7 +2238,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 		}
 		return true
 	}
-	if !testwait.Holds(stepModelsWait, 2*time.Second, read) {
+	if !testwait.Holds(r.bound(stepModelsWait), 2*time.Second, read) {
 		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
 			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
 	}
@@ -2434,10 +2456,40 @@ func (r *stepModelsLive) scriptedRecords() {
 				}
 			}
 		}
+		if why := stepModelsTesterGate(issue.lines, r.reported[issue.implementer]); why != "" {
+			r.fails("the gate of each tester attempt", "%s: %s", issue.key, why)
+		}
 		if len(issue.lines) != scripted {
 			r.fails("the scripted records", "`dispatch steps --issue %s` holds %d records, want %d, one for each scripted attempt:\n%s", issue.key, len(issue.lines), scripted, issue.printed)
 		}
 	}
+}
+
+// stepModelsTesterGate holds each tester attempt to the implementer report it tests: attempt k
+// starts only after the driver released the implementer's report k.
+func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
+	held := 0
+	for _, line := range lines {
+		if line.kind != "step" || line.role != string(claim.RoleTester) {
+			continue
+		}
+		if line.attempt < 1 || line.attempt > len(released) {
+			return fmt.Sprintf("the tester's attempt %d has no implementer report before it: the driver released %d", line.attempt, len(released))
+		}
+		started, err := time.Parse(time.RFC3339Nano, line.started)
+		if err != nil {
+			return fmt.Sprintf("the tester's attempt %d starts at %q: %v", line.attempt, line.started, err)
+		}
+		if !started.After(released[line.attempt-1]) {
+			return fmt.Sprintf("the tester's attempt %d started at %s, before the driver released the implementer's report %d at %s",
+				line.attempt, started.UTC().Format(time.RFC3339Nano), line.attempt, released[line.attempt-1].UTC().Format(time.RFC3339Nano))
+		}
+		held++
+	}
+	if held == 0 {
+		return "the records hold no tester attempt, so no gate was held"
+	}
+	return ""
 }
 
 func stepModelsOutputLines(out string) []string {
@@ -2481,7 +2533,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	if err != nil {
 		t.Fatalf("create %s: %v", capture.stream, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), r.deadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
@@ -2614,5 +2666,34 @@ func (r *stepModelsLive) claudeCapture() {
 	if !hasInit || !subagent || len(shared) == 0 {
 		r.fails("the capture's shapes", "%s's stream %s holds a system init line %t, an assistant line whose parent_tool_use_id is a string %t, "+
 			"and %d response ids on two or more assistant lines; want all three", capture.name, capture.stream, hasInit, subagent, len(shared))
+	}
+}
+
+func TestStepModelsChecksCatchARetiredRecordAndAnEarlyTester(t *testing.T) {
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	ended := base.Add(time.Second)
+	stop := stepModelsStop{issue: &stepModelsIssue{key: "SM-1"}, task: stepModelsCheckTask, attempt: "a1", launch: 1, session: "s1", asked: base, clock: base}
+	snapshot := func(step *stepModelsRecordRead) stepModelsTaskLaunches {
+		return stepModelsTaskLaunches{Attempts: []stepModelsTaskAttempt{{ID: "a1", Task: stepModelsCheckTask,
+			Launches: []stepModelsLaunchRead{{Number: 1, Session: "s1", EndedAt: &ended, Retired: true}}, Step: step}}}
+	}
+	if _, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot(nil)); assertion != "" || stepModelsStopRecorded(state) {
+		t.Errorf("a retired launch with no stopped record reads %q (%s%s), want it not counted as recorded", state, assertion, why)
+	}
+	if _, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot(&stepModelsRecordRead{Result: "stopped"})); assertion != "" || !stepModelsStopRecorded(state) {
+		t.Errorf("a retired launch with its stopped record reads %q (%s%s), want it counted as recorded", state, assertion, why)
+	}
+	released := []time.Time{base, base.Add(2 * time.Second)}
+	tester := func(attempt int, started time.Time) stepLine {
+		return stepLine{kind: "step", role: string(claim.RoleTester), attempt: attempt, started: started.Format(time.RFC3339Nano)}
+	}
+	if why := stepModelsTesterGate([]stepLine{tester(1, base.Add(time.Second)), tester(2, base.Add(3*time.Second))}, released); why != "" {
+		t.Errorf("each tester attempt started after its implementer report, and the gate check says %q, want no fault", why)
+	}
+	if why := stepModelsTesterGate([]stepLine{tester(1, base.Add(time.Second)), tester(2, base.Add(1500*time.Millisecond))}, released); why == "" {
+		t.Error("the tester's attempt 2 started before the implementer's report 2, and the gate check found no fault")
+	}
+	if why := stepModelsTesterGate(nil, released); why == "" {
+		t.Error("the records hold no tester attempt, and the gate check found no fault")
 	}
 }
