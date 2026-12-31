@@ -2,7 +2,12 @@ import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
 import { MAX_ASK_OPTIONS, MAX_ASK_WORDING, packLearningChoices } from "./learning-daily-packing.ts";
-import { fixedProposal, learningTarget, proposalKey } from "./learning-daily-proposals.ts";
+import {
+  fixedProposal,
+  fixedProposalVersion,
+  learningTarget,
+  proposalKey,
+} from "./learning-daily-proposals.ts";
 import type { LearningDispatchCreate } from "./learning-dispatch-create.ts";
 import {
   encodePublicLearningKeepOption,
@@ -69,7 +74,10 @@ export function dailyBatches(plan: DailyPlan, owner: string, records: readonly P
     if (oversized && !fixed) return;
     proposals.push(fixed);
     descriptions.push(
-      inlineDescription(edit, fixed ? `${ref}/artifact/${fixed.proposal_slug}@v1` : undefined)
+      inlineDescription(
+        edit,
+        fixed ? `${ref}/artifact/${fixed.proposal_slug}@v${fixedProposalVersion}` : undefined
+      )
     );
   }
   const capacity = MAX_ASK_WORDING - askQuestion(day, dailyAskKey(owner, day, 0)).length;

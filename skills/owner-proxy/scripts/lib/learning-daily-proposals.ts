@@ -15,6 +15,8 @@ import {
 } from "./learning-dispatch-create.ts";
 import { encodePublicLearningProposal } from "./learning-public-receipt.ts";
 
+export const fixedProposalVersion = 1;
+
 export function learningTarget(edit: DailyEdit) {
   const ref = `dispatch://${edit.project}/artifact/${edit.artifact}`;
   return edit.block === null ? ref : `${ref}#b-${edit.block}`;
@@ -52,10 +54,12 @@ export async function verifyFixedProposal(
   edit: DailyEdit
 ) {
   const point = asObject(
-    await getLearning(`/api/v1/issues/${issue}/artifacts/${row.proposal_slug}/versions/1`)
+    await getLearning(
+      `/api/v1/issues/${issue}/artifacts/${row.proposal_slug}/versions/${fixedProposalVersion}`
+    )
   );
   return (
-    point?.number === 1 &&
+    point?.number === fixedProposalVersion &&
     point.summary === row.proposal_key &&
     Array.isArray(point.authors) &&
     point.authors.length === 1 &&
@@ -119,7 +123,7 @@ export async function ensureFixedProposal(
       const valid =
         artifact?.issue_key === issue &&
         artifact.name === name &&
-        asObject(receipt?.version)?.number === 1 &&
+        asObject(receipt?.version)?.number === fixedProposalVersion &&
         typeof id === "string" &&
         uuid.test(id);
       returned = await save("receipt", { proposal_id: valid ? id : null });
@@ -156,7 +160,7 @@ export async function ensureFixedProposal(
         const version = asObject(artifact.versions[0]);
         const authors = version?.authors;
         if (
-          version?.number !== 1 ||
+          version?.number !== fixedProposalVersion ||
           version.summary !== key ||
           !Array.isArray(authors) ||
           authors.length !== 1

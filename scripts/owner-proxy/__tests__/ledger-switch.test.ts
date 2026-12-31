@@ -3,9 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { loadConfig, type Principles } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
@@ -13,12 +12,13 @@ import {
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 
+const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
 const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
 
-async function fixture(mode: "shadow" | "decide" = "shadow") {
+async function fixture(mode: "shadow" | "decide" = "shadow", principles?: Principles) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
@@ -31,6 +31,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         model: "fixture",
         ledger: to,
         records: "dispatch://GRAPH",
+        principles,
         ...(report && { report_to: reportTo }),
         kinds: {
           approvals: "off",
@@ -189,15 +190,57 @@ test("refuses an unchecked report destination and preserves a conflicting target
 test.each(["current", "retired", "historical"] as const)(
   "a saved judge resumes after cutover (%s)",
   async (principles) => {
-    const rig = await fixture("decide");
+    const historical = principles === "historical";
+    const rig = await fixture(
+      "decide",
+      historical
+        ? { document: "dispatch://EXAMPLE-2/artifact/restore-principles" }
+        : { path: "principles.md" }
+    );
     try {
+      const currentPrinciple = "Verify the restored queue before reopening it.";
+      const previousPrinciple = "Reopen the restored queue when the restore completes.";
+      const revisedPrinciple = "Verify both queues before reopening either.";
+      const principlesPath = join(rig.dir, "principles.md");
+      const model = join(rig.dir, "model");
+      const env = {
+        ...process.env,
+        PATH: `${rig.dir}:${process.env.PATH}`,
+        XDG_STATE_HOME: rig.dir,
+        OWNER_PROXY_OMP: model,
+        DISPATCH_URL: "http://127.0.0.1:1",
+        OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+      };
       const judge = randomUUID();
       const directory = join(rig.dir, "legion", "owner-proxy", "judges", judge);
       const packetDir = join(directory, "packet");
       mkdirSync(packetDir, { recursive: true });
       const at = new Date().toISOString();
-      const beforeRequestMs = principles === "historical" ? 60_000 : 1;
+      const beforeRequestMs = historical ? 60_000 : 1;
       const cutoff = new Date(Date.parse(at) - beforeRequestMs).toISOString();
+      if (historical) {
+        writeFileSync(
+          join(rig.dir, "dispatch"),
+          `#!${process.execPath}
+const [command, flag, path] = Bun.argv.slice(2);
+if (command !== "api" || flag !== "--path") throw new Error("Expected a Dispatch API read");
+const url = new URL(path, "http://localhost");
+const cut = url.searchParams.get("as_of");
+if (cut !== null && cut !== ${JSON.stringify(cutoff)})
+  throw new Error("Unexpected judgement cutoff " + cut);
+if (url.pathname === "/api/v1/issues/EXAMPLE-2/artifacts/restore-principles")
+  console.log(JSON.stringify({ id: "fixture-restore-principles" }));
+else if (url.pathname === "/api/v1/artifacts/fixture-restore-principles/text")
+  console.log(JSON.stringify(cut === null
+    ? { version: 2, markdown: ${JSON.stringify(currentPrinciple)} }
+    : { version: 1, markdown: ${JSON.stringify(previousPrinciple)} }));
+else throw new Error("Unexpected Dispatch route " + url.pathname);
+`,
+          { mode: 0o700 }
+        );
+      } else {
+        writeFileSync(principlesPath, currentPrinciple);
+      }
       const work = {
         kind: "questions",
         item: "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402",
@@ -230,9 +273,27 @@ test.each(["current", "retired", "historical"] as const)(
           line: "Check the restore checksum.",
         })
       );
-      const instructionsRevision = (
-        await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
-      ).revision;
+      const revision = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { loadConfig } from ${JSON.stringify(new URL("config.ts", lib).href)};
+import { readJudgeInstructions } from ${JSON.stringify(new URL("judge-instructions.ts", lib).href)};
+import { openLedger } from ${JSON.stringify(new URL("ledger.ts", lib).href)};
+const config = loadConfig(${JSON.stringify(rig.path)});
+const records = await openLedger(${JSON.stringify(rig.from)}).readDays();
+const { revision } = await readJudgeInstructions(config, ${JSON.stringify(work.project)}, records);
+console.log(revision);`,
+        ],
+        { env, stdout: "pipe", stderr: "pipe" }
+      );
+      const [revisionExit, revisionOutput, revisionError] = await Promise.all([
+        revision.exited,
+        new Response(revision.stdout).text(),
+        new Response(revision.stderr).text(),
+      ]);
+      expect(revisionExit, revisionError).toBe(0);
+      const instructionsRevision = revisionOutput.trim();
       const claim = await rig.source.append(
         newEntry({
           ...work,
@@ -275,7 +336,6 @@ test.each(["current", "retired", "historical"] as const)(
       );
       const argument = "The restore also touches the production queue.";
       writeFileSync(join(packetDir, "argument.json"), JSON.stringify({ argument, entries: [] }));
-      const model = join(rig.dir, "model");
       const revised = {
         verdict: "act",
         action: "answer",
@@ -299,18 +359,21 @@ for await (const line of createInterface({ input: process.stdin })) {
         { mode: 0o700 }
       );
       expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-      if (principles !== "current")
-        await rig.target.append(
-          newEntry({
-            type: "principle_retired",
-            kind: "proxy",
-            project: work.project,
-            session,
-            actor: session,
-            principle_id: line.id,
-            reason: "owner_rejected",
-          })
-        );
+      if (principles === "retired") writeFileSync(principlesPath, revisedPrinciple);
+      const retirement =
+        principles === "current"
+          ? undefined
+          : await rig.target.append(
+              newEntry({
+                type: "principle_retired",
+                kind: "proxy",
+                project: work.project,
+                session,
+                actor: session,
+                principle_id: line.id,
+                reason: "owner_rejected",
+              })
+            );
       const { changed_at } = loadConfig(rig.path);
       const configuredAt = Date.parse(changed_at);
       await rig.target.append(
@@ -363,10 +426,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           write_grant_expiries: { TEST_READER: null },
         })
       );
-      const module = new URL(
-        "../../../skills/owner-proxy/scripts/lib/judge-runtime.ts",
-        import.meta.url
-      );
+      const module = new URL("judge-runtime.ts", lib);
       const child = Bun.spawn(
         [
           process.execPath,
@@ -376,7 +436,7 @@ for await (const line of createInterface({ input: process.stdin })) {
        process.exitCode = result.exitCode;`,
         ],
         {
-          env: { ...process.env, XDG_STATE_HOME: rig.dir, OWNER_PROXY_OMP: model },
+          env,
           stderr: "pipe",
           stdout: "ignore",
         }
@@ -386,9 +446,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(
         (await rig.source.readDays()).filter(({ judge_session }) => judge_session === judge)
       ).toEqual([claim]);
-      expect(
-        (await rig.target.readDays()).filter(({ judge_session }) => judge_session === judge)
-      ).toMatchObject([
+      const rows = await rig.target.readDays();
+      expect(rows).toContainEqual(line);
+      if (retirement) expect(rows).toContainEqual(retirement);
+      const instructions = await Bun.file(join(directory, "instructions.json")).json();
+      expect(instructions.principles).toMatchObject(
+        historical
+          ? { version: 1, text: previousPrinciple }
+          : { text: principles === "retired" ? revisedPrinciple : currentPrinciple }
+      );
+      expect(rows.filter(({ judge_session }) => judge_session === judge)).toMatchObject([
         { id: claim.id, type: "verdict_before" },
         {
           type: "verdict",
@@ -405,6 +472,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               }),
           mode: principles === "current" ? "decide" : "shadow",
           verdict_before: first,
+          verdict_before_at: at,
           verdict_before_hash: hash,
           instructions_revision: instructionsRevision,
         },

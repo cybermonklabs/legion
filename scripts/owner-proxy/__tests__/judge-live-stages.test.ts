@@ -123,10 +123,6 @@ test.each(fixtures)(
       await writeFile(
         join(directory, "dispatch"),
         `#!${process.execPath}
-if (Bun.argv[2] === "doc-read") {
-  await Bun.write(Bun.stdout, Bun.argv.includes("--as-of") ? "The previous build queue policy." : ${JSON.stringify(currentPrinciple)});
-  process.exit(0);
-}
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
 let result;
 if (url.pathname === "/api/v1/asks/${askId}") result = ${JSON.stringify(ask)};
@@ -136,8 +132,8 @@ else if (url.pathname === "/api/v1/issues/TEST-42") result = {
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
 else if (url.pathname === "/api/v1/issues/TEST-43/artifacts/principles") result = { id: "fixture-principles" };
 else if (url.pathname === "/api/v1/artifacts/fixture-principles/text") result = {
-  version: url.searchParams.has("as_of") ? 1 : 2,
-  markdown: url.searchParams.has("as_of") ? "The previous build queue policy." : ${JSON.stringify(currentPrinciple)},
+  version: 2,
+  markdown: ${JSON.stringify(currentPrinciple)},
 };
 else if (url.pathname === "/api/v1/search") result = { results: [] };
 else throw new Error("Unexpected Dispatch route " + url.pathname);

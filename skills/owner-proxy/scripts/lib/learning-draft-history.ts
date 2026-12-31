@@ -107,7 +107,6 @@ export async function hasOwnerSpecApproval(
   return direct.size > 0;
 }
 
-/** @internal A carried review can be appended in the edit transaction before its version event. */
 export async function ownerApprovedBeforeDraftEdit(
   artifact: string,
   owner: string,

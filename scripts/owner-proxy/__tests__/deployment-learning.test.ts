@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const scripts = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
 const cutoff = "2026-01-02T12:00:00.000Z";
@@ -18,6 +21,9 @@ function observeDeployments(probe: string) {
   const program = `
     import ${JSON.stringify(new URL("learning-entries.ts", scripts).href)};
     import { observeGitHubLearning } from ${JSON.stringify(new URL("learning-github-answer.ts", scripts).href)};
+    import { recordSampleWake } from ${JSON.stringify(new URL("sample-draw.ts", scripts).href)};
+    import { withSampleJournal } from ${JSON.stringify(new URL("sample-journal-file.ts", scripts).href)};
+    import { stableRevision } from ${JSON.stringify(new URL("wake-state.ts", scripts).href)};
     const config = { path: process.execPath, projects: {}, kinds: { deployments: 'shadow' }, owner: { github: 'owner', email: 'owner@example.test' } };
     const revision = {
       run_id: 81, run_attempt: 3, environment_id: 2, environment: 'SMOKE',
@@ -54,11 +60,16 @@ function observeDeployments(probe: string) {
     const bounded = bounds(${JSON.stringify(after)}, ${JSON.stringify(latest)});
     console.log(JSON.stringify(await (async () => { ${probe} })()));
   `;
-  const result = Bun.spawnSync([process.execPath, "-e", program], {
-    env: { ...process.env, OMP_SESSION_ID: "fixture-observer" },
-  });
-  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-  return JSON.parse(result.stdout.toString());
+  const directory = mkdtempSync(join(tmpdir(), "deployment-learning-"));
+  try {
+    const result = Bun.spawnSync([process.execPath, "-e", program], {
+      env: { ...process.env, OMP_SESSION_ID: "fixture-observer", XDG_STATE_HOME: directory },
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return JSON.parse(result.stdout.toString());
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 test("deployment learning uses audit time or a complete post-cover source interval", () => {
@@ -123,22 +134,50 @@ test("deployment learning uses audit time or a complete post-cover source interv
   expect(unproved).toEqual([]);
 });
 
-test("legacy deployment sample flags hold approvals and rejections", () => {
-  const result = observeDeployments(`
+test("journal-selected deployment samples hold approvals and rejections", () => {
+  const { held, flagOnly } = observeDeployments(`
+    const at = ${JSON.stringify(after)};
+    const earlierVerdict = {
+      id: ${JSON.stringify(verdictId)}, type: 'verdict', verdict: 'act',
+      kind: 'deployments', item: target, revision, project: 'SMOKE', at: ${JSON.stringify(cutoff)},
+    };
+    const selectDeployment = async (wakeId, sampledRevision) => {
+      const candidate = {
+        key: target, kind: 'deployments', project: 'SMOKE', revision: stableRevision(sampledRevision),
+        source: 'github', mode: 'shadow', arrivedAt: ${JSON.stringify(before)},
+        question: 'Approve this deployment?', options: ['Approve', 'Reject'],
+        verdict: { category: 'act', choice: 'Approve', text: 'Proceed.' },
+      };
+      await withSampleJournal(config.path, ({ append }) =>
+        recordSampleWake({
+          wakeId, wokeAt: ${JSON.stringify(cutoff)}, share: 1, items: [candidate],
+        }, append, () => 0)
+      );
+    };
+    await selectDeployment('older-attempt', { ...revision, run_attempt: 2 });
+    const flagOnly = await observed(at, exact, [{ ...earlierVerdict, action: 'approve', sample: true }]);
+    await selectDeployment('current-attempt', revision);
     const pairs = [
       ['approve', 'approved'], ['approve', 'rejected'],
       ['reject', 'approved'], ['reject', 'rejected'],
     ];
-    return Promise.all([exact, bounded].map((evidence) =>
-      Promise.all(pairs.map(([action, outcome]) => observed(
-        ${JSON.stringify(after)}, { ...evidence, outcome }, [{
-          id: ${JSON.stringify(verdictId)}, type: 'verdict', verdict: 'act', sample: true, action,
-          kind: 'deployments', item: target, revision, project: 'SMOKE', at: ${JSON.stringify(cutoff)},
-        }],
-      ))),
+    const held = await Promise.all([exact, bounded].map((evidence) =>
+      Promise.all(pairs.map(([action, outcome]) =>
+        observed(at, { ...evidence, outcome }, [{ ...earlierVerdict, action }]),
+      )),
     ));
+    return { held, flagOnly };
   `);
-  expect(result).toEqual([
+  expect(flagOnly).toMatchObject([
+    {
+      type: "owner_answer",
+      trigger: "direct",
+      answered_at: after,
+      audit_receipt: auditReceipt,
+      link,
+    },
+  ]);
+  expect(held).toEqual([
     [[], [], [], []],
     [[], [], [], []],
   ]);

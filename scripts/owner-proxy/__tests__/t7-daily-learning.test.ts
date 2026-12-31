@@ -60,9 +60,13 @@ test.each([
     await withDailyLearningFixture(
       async (fixture) => {
         const result = await fixture.run();
-        expect(result.exitCode).not.toBe(0);
-        expect(result.stderr).toContain("learning");
-        expect(result.stderr).toContain("learning_to");
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toEqual({
+          error: expect.stringMatching(
+            /\/proxy\.yaml: learning: propose requires learning_to to name a Dispatch issue$/
+          ),
+        });
         expect((await fixture.read()).calls).toEqual([]);
       },
       "propose",
@@ -756,13 +760,18 @@ test("daily learning keeps another project moving when a pending own ask is unre
     expect(resumed.modelInputs).toEqual([[first.text], [independent.text]]);
     expect(resumed.asks).toHaveLength(2);
     expect(resumed.asks[1]?.options[0]?.description).toContain("in OTHER");
-    expect(await fixture.rows()).toContainEqual(
+    const days = (await fixture.rows()).filter(({ type }) => type === "learning_day");
+    expect(days).toContainEqual(
       expect.objectContaining({
-        type: "learning_day",
-        day: "2026-12-31",
+        day: "2026-12-30",
         source_cursor: 12,
+        source_cursor_at: "2026-12-30T00:00:00.000Z",
       })
     );
+    const incomplete = days.find(({ day }) => day === "2026-12-31");
+    expect(incomplete).toBeDefined();
+    expect(incomplete).not.toHaveProperty("source_cursor");
+    expect(incomplete).not.toHaveProperty("source_cursor_at");
   });
 }, 30_000);
 

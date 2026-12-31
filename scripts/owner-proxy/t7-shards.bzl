@@ -49,7 +49,7 @@ _SHARDS = {
         ],
         "deployment-learning": [
             "deployment learning uses audit time or a complete post-cover source interval",
-            "legacy deployment sample flags hold approvals and rejections",
+            "journal-selected deployment samples hold approvals and rejections",
             "deployment learning separates owner prose from the proxy's published act",
         ],
         "learning-evidence": [

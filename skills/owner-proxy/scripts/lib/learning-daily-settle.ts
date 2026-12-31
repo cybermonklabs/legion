@@ -10,7 +10,11 @@ import {
   needsProposalDocument,
 } from "./learning-daily-batches.ts";
 import { settleDraftEdits, settleRacedDraft } from "./learning-daily-drafts.ts";
-import { ensureFixedProposal, verifyFixedProposal } from "./learning-daily-proposals.ts";
+import {
+  ensureFixedProposal,
+  fixedProposalVersion,
+  verifyFixedProposal,
+} from "./learning-daily-proposals.ts";
 import { unfinishedBatch } from "./learning-daily-schedule.ts";
 import { LearningWriteRefused } from "./learning-dispatch-create.ts";
 
@@ -74,7 +78,7 @@ export async function settleLearningBatches(
             const proposal = batch.proposals?.[index];
             if (proposal && !(await verifyFixedProposal(issue, proposal, edit)))
               throw new Error(
-                `The fixed proposal document no longer proves ${proposal.proposal_slug}@v1`
+                `The fixed proposal document no longer proves ${proposal.proposal_slug}@v${fixedProposalVersion}`
               );
             if (typeof opened.ask_ref !== "string")
               throw new Error("The selected edit lacks its attributable answer");
