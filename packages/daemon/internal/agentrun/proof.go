@@ -176,7 +176,7 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
 		if r.journal.Message(s.id).Unread {
-			r.watchers.Go(func() { r.untilRead(s.id, s.turn, s.conversation, place) })
+			r.watchers.Go(func() { r.untilRead(s.id, s.conversation, place) })
 		}
 	}
 	r.notify()
@@ -192,9 +192,12 @@ func (r *runner) isRead(conversation string, place Place) (bool, error) {
 	return false, nil
 }
 
-func (r *runner) untilRead(id, turn, conversation string, place Place) {
-	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
-		_, over := r.journal.End(turn)
+func (r *runner) untilRead(id, conversation string, place Place) {
+	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, conversation); wait = min(2*wait, slowestLook) {
+		if !r.journal.Message(id).Unread {
+			return
+		}
+		_, runs := r.journal.OpenTurn()
 		read, err := r.isRead(conversation, place)
 		switch {
 		case err != nil:
@@ -204,21 +207,32 @@ func (r *runner) untilRead(id, turn, conversation string, place Place) {
 				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
 			}
 			return
-		case over:
+		case runs:
+			late = 0
+		default:
 			late++
 		}
 		if backoff.Sleep(r.life, wait) != nil {
 			return
 		}
 	}
+}
+
+func (r *runner) readsNow(id, conversation string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
-		return
+	if r.turn != nil {
+		return false
+	}
+	end, _ := r.journal.LastEnd()
+	held := end.Reason == launcherwire.EndReasonStopped || end.Error.Code == journal.CodeContextOverflow || end.Error.Code == journal.CodeModelRefused
+	if held || end.Conversation != conversation || !r.journal.Message(id).Unread || !r.free() || r.owes() || r.triesAgain() {
+		return true
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
-		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", turn, "error", err)
+		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "error", err)
 	}
+	return true
 }
 
 func (r *runner) watchUnread() {
@@ -231,7 +245,7 @@ func (r *runner) watchUnread() {
 				}
 			}
 		}
-		turn, conversation := r.journal.Message(id).Turn, r.conversation
-		r.watchers.Go(func() { r.untilRead(id, turn, conversation, place) })
+		conversation := r.conversation
+		r.watchers.Go(func() { r.untilRead(id, conversation, place) })
 	}
 }
