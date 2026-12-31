@@ -3,6 +3,7 @@ import { openDispatchGate } from "./host-records-dispatch-gate";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { endHost, hostRecords, rowText } from "./host-records-runtime";
 
+/** Opens Oh My Pi sessions whose calls of Dispatch each go by a route of their own. */
 export function piSessions(scenarios: PiScenarios): OpenSession {
   const { door, model, relay, rig, selection } = scenarios;
   return async ({ dir, asked, asProxy }) => {
