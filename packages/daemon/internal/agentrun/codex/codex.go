@@ -54,7 +54,7 @@ import (
 
 const stopText = `
 
-When a person stops your work, the conversation shows "<turn_aborted>". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message. A message after that line is a new request, also when it asks for the same again: carry it out.`
+When a person stops your work, the conversation shows "<turn_aborted>". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and do only what a message after that line asks, also when it asks for the same again.`
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
 //
