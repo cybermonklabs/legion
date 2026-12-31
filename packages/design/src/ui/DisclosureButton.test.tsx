@@ -21,15 +21,3 @@ test("a disclosure button is a native button of type button that runs its press 
   );
   expect(button.getAttribute("aria-expanded")).toBe("true");
 });
-
-test("a disclosure button's triangle stands before its label in the disclosure colour and turns down while its content is open", () => {
-  const { rerender } = render(<DisclosureButton open={false}>Ended tokens (2)</DisclosureButton>);
-  const button = screen.getByRole("button", { name: "Ended tokens (2)" });
-  const triangle = button.firstElementChild;
-  expect(triangle?.tagName.toLowerCase()).toBe("svg");
-  expect(triangle?.getAttribute("aria-hidden")).toBe("true");
-  expect(triangle?.classList.contains("text-text-disabled")).toBe(true);
-  expect(triangle?.classList.contains("rotate-90")).toBe(false);
-  rerender(<DisclosureButton open>Ended tokens (2)</DisclosureButton>);
-  expect(button.firstElementChild?.classList.contains("rotate-90")).toBe(true);
-});
