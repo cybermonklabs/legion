@@ -36,7 +36,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role on.
   Each package has one job, and the arrows go one way: the program knows the engine and its stores, both know the rules, and the rules know the wire contracts alone.
 
-  - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake, a suspended role.
+  - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake.
     It gets values and the time, and it returns the next record or a refusal.
 
   - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
@@ -1530,9 +1530,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The stores of the role service ask a stream's leader again each second for five seconds where nobody answers, and send a write once.
   A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
 
-- A pass lists the suspend marks before the leases, and an act writes in the order that its decision's fields have.
-  The other way round, a role that a session claimed before its mark, or a holder whose leases are lost between two writes, would be missed.
-
 - An engine lives on one NATS connection that never connects again by itself, and so does every answer.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
@@ -1721,7 +1718,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.
 
-- An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
+- An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
   `marks/markstore` reads and writes that store: `Store` at its leader, which reaches the keys of every owner, and `Owner` for one owner's keys alone.
   `marks/markowner` is the loop of an owner over `Owner`: each of its steps follows from the owner's record and a value that it has just found.
@@ -1736,7 +1733,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The owner writes both.
   Fan-out ends a mark when its session has ended or has moved.
   An operator ends one, or writes `complete`, for an owner that does not do it itself (`envoy-infra fanout marks`).
-  Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
+  Fan-out keeps its answer to a mark in its own store, `envoy_fanout`.
+  The role service reads no mark: a suspended agent keeps its roles by its lease alone, and a hard claim or a soft one after it has gone takes them.
 
 - The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
   Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
