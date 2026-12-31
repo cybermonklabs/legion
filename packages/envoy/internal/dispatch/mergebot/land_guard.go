@@ -79,7 +79,7 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 				"repo", repo, "branch", branch, "error", read.err)
 		})
 		return mergewindow.BranchRules{}, false
-	case !live.Read || read.rules.Ref != branch || live.Version != judged.Version:
+	case !live.Read || read.rules.Ref != branch:
 		b.noticeRules(repo, "changed "+judged.Version+" "+live.Version, func(log *slog.Logger) {
 			log.Info("dispatch: merge bot waits for the window's next judgment: the rules of the default branch changed since it judged",
 				"repo", repo, "branch", branch, "judged_version", judged.Version, "version", live.Version)
