@@ -283,7 +283,7 @@ func (o *Outbox) OneAtATime() bool {
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
 // hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// events.LogChannel, whose every new connection signals too, to catch up what it missed, and
+// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
 // Deps.Events, which needs no notification), this
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
@@ -371,7 +371,7 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{events.LogChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -383,7 +383,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == events.LogChannel:
+			case channel == events.EventsChannel:
 				o.signal()
 			case channel == "dispatch_rank_orders":
 				o.signalRankOrders()

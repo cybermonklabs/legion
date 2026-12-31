@@ -691,7 +691,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(events.LogChannel)
+	cfg.Events = hub.Wake(events.EventsChannel)
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, f.clock)
 	type receipt struct {
 		ask string

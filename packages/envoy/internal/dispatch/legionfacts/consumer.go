@@ -168,7 +168,7 @@ type Deps struct {
 	Leases     duty.Leases
 	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
-	// pglisten.Hub wake on events.LogChannel.
+	// pglisten.Hub wake on events.EventsChannel.
 	Events <-chan struct{}
 	// Observations is signalled when the Legion state intake has recorded a daemon's state, a
 	// batch of its state events or a whole read, and when a Legion setting is written: the hub's

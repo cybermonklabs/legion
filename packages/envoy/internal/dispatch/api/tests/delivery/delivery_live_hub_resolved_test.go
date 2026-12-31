@@ -444,7 +444,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			if _, err := rig.Database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
 				t.Fatalf("truncate events: %v", err)
 			}
-			apitest.NotifyChannel(t, rig.Database, events.LogChannel, "")
+			apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
 			rig.WaitForEvent(t, start, "the hub's start in the reset log", testserver.NoteIs("events seeded"))
 			seed.require(t, rig, "once the hub started again", seed.child, false)
 			seed.require(t, rig, "once the hub started again", seed.root, false)

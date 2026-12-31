@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// LogChannel is the channel on which every process's readers of the event log are woken: by the
+// EventsChannel is the channel on which every process's readers of the event log are woken: by the
 // notification that the insert triggers of events and search_items_queue send, and by a LogWaker.
-const LogChannel = "dispatch_events"
+const EventsChannel = "dispatch_events"
 
 const (
 	wakeReadEvery     = 50 * time.Millisecond

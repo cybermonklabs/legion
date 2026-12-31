@@ -136,7 +136,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	source := apitest.CreateOutcomeIssue(t, handler, project, "Source issue")
 
 	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
-	wake := hub.Wake(events.LogChannel)
+	wake := hub.Wake(events.EventsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 

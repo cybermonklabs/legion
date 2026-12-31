@@ -115,7 +115,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 
 	redial := world.notices.Drop(t)
 	world.writeGroup(t)
-	world.notices.Hub.Signal(events.LogChannel)
+	world.notices.Hub.Signal(events.EventsChannel)
 	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "the group's change")
 	world.bob.SentNothingUnread(t, "the group lost bob while nothing listened")
 	redial()

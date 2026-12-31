@@ -85,7 +85,7 @@ type Config struct {
 	Serving <-chan struct{}
 	// Events is signalled after each commit that wrote an event, every 250 ms while an open write
 	// holds the horizon below the newest id, and every 500 ms while the search queue holds a row (the
-	// listener hub's wake on the events channel, events.LogChannel): the holder's passes run on it,
+	// listener hub's wake on the events channel, events.EventsChannel): the holder's passes run on it,
 	// but while the horizon holds events back only on a signal that finds it moved
 	// (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
 	// re-reads.

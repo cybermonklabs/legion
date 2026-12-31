@@ -43,9 +43,9 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
-	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.LogChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, events.LogChannel)
+	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
 	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
 	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
 	var factsWorkflow *legionfacts.WorkflowSignals
@@ -61,14 +61,14 @@ func (state *startupState) configureWakes() {
 	}
 	if natsClient != nil {
 		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
-		privateProjectsWake = wakeFor(jobPrivateProjects, events.LogChannel)
+		privateProjectsWake = wakeFor(jobPrivateProjects, events.EventsChannel)
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
 		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
-		eventStoreWake = wakeFor(jobEventStoreMigrations, events.LogChannel)
+		eventStoreWake = wakeFor(jobEventStoreMigrations, events.EventsChannel)
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
@@ -80,7 +80,7 @@ func (state *startupState) configureWakes() {
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
 		if runner.allows(jobMergeWindow) {
-			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.LogChannel)}
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.EventsChannel)}
 		}
 	}
 	var mergeGroupCancelWake <-chan struct{}
@@ -90,22 +90,22 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
 	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
 	if !boot.SearchFillOff {
-		textVersionsEventsWake = wakeFor(jobKeywordFill, events.LogChannel)
+		textVersionsEventsWake = wakeFor(jobKeywordFill, events.EventsChannel)
 		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
 	}
 	var pushEvents, pushReleased <-chan struct{}
 	if boot.Push.key != nil {
-		pushEvents = wakeFor(jobPushSender, events.LogChannel)
+		pushEvents = wakeFor(jobPushSender, events.EventsChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.LogChannel)
+	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
 	fileTextWakes := api.FileTextWakes{
-		Fresh:   wakeFor(jobFileTextExtractor, events.LogChannel),
-		Backlog: wakeFor(jobFileTextExtractor, events.LogChannel),
+		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
+		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
-	outboxEventsWake := wakeFor(jobOutboxPublisher, events.LogChannel)
+	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
 	if runner.allows(jobEventWakes) {
 		state.configureLogWaker()
 	}
@@ -164,7 +164,7 @@ func (state *startupState) configureLogWaker() {
 		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
 	failures.Declare()
 	waker := events.NewLogWaker(pool)
-	waker.Readers = func() { state.listenerHub.Signal(events.LogChannel) }
+	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
 	waker.Failed = func() { failures.Inc() }
 	state.logWaker = waker
 }

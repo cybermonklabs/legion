@@ -644,7 +644,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
 	if deps.Notices != nil && set.Has(roles.API) {
-		deps.Notices.Handle(events.LogChannel, func(string) { s.EventRelay.Wake() })
+		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
 		s.DeliveryHub.Listen(deps.Notices)
 	}
 	s.startTestHooks(lifetime)

@@ -226,7 +226,7 @@ func (r *EventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
-		Channels:    []string{events.LogChannel},
+		Channels:    []string{events.EventsChannel},
 		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,

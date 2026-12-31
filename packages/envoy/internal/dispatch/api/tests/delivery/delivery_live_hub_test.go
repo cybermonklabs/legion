@@ -795,7 +795,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		truncate events restart identity cascade;
 		update issues set title = 'Ship the widgets' where key = '`+key+`';
-		select pg_notify('`+events.LogChannel+`', '');
+		select pg_notify('`+events.EventsChannel+`', '');
 	`); err != nil {
 		t.Fatalf("truncate events: %v", err)
 	}

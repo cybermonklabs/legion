@@ -476,6 +476,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 
 	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
 	head := apitest.EventHead(t, rig.Database)
-	apitest.NotifyChannel(t, rig.Database, events.LogChannel, "")
+	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
 	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
 }

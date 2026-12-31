@@ -37,7 +37,7 @@ const GitHubCaller = "merge_window"
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (events.LogChannel, on which the insert triggers' notifications and the
+// commit of any event (events.EventsChannel, on which the insert triggers' notifications and the
 // process's own read of the log wake it; cmd/dispatch passes both): every write that can move an
 // issue's delivery rank, a move of its board rank, a
 // status change to or from done, or a blocked_by link added or removed, appends its event in its

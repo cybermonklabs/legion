@@ -3697,7 +3697,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.LogChannel); err != nil {
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
 	}
 	storetest.WaitForLockWaiters(t, next, 2)

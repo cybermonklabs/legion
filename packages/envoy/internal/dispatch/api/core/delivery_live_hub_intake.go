@@ -82,7 +82,7 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 		}
 		(*names)[name] = struct{}{}
 	}
-	notices.Handle(events.LogChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
+	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
 	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
 	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.hearFreshness(row) }) })
 	notices.Handle(legion.StateChannel, func(project string) { tell(func(heard *hubHeard) { named(&heard.projects, project) }) })

@@ -884,7 +884,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if err != nil || putBack.RowsAffected() != 1 {
 		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
 	}
-	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.LogChannel); err != nil {
+	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake the outbox for the event put back: %v", err)
 	}
 	f.PublishOutbox(t)

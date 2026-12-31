@@ -63,12 +63,12 @@ func newWakeRig(t *testing.T) *wakeRig {
 		database: database, reads: &failingReads{Pool: database.Pool},
 		clock:   clocktest.New(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)),
 		logged:  &storetest.LockedLog{},
-		readers: []<-chan struct{}{hub.Wake(LogChannel), hub.Wake(LogChannel)},
+		readers: []<-chan struct{}{hub.Wake(EventsChannel), hub.Wake(EventsChannel)},
 	}
 	waker := NewLogWaker(rig.reads)
 	rig.horizon = waker.horizon
 	waker.horizon.clock, waker.horizon.logger = rig.clock, slog.New(slog.NewTextHandler(rig.logged, nil))
-	waker.Readers = func() { hub.Signal(LogChannel) }
+	waker.Readers = func() { hub.Signal(EventsChannel) }
 	waker.Failed = func() { rig.failed.Add(1) }
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

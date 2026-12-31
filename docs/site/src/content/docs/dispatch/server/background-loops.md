@@ -9,7 +9,7 @@ The goroutine that runs them also reads and pings the listener's connection, so 
 
 Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
-Register a new reader of the log on the process's shared listener for `events.LogChannel`, which that wake signals, instead of giving it a timer or a listener of its own.
+Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a timer or a listener of its own.
 The wake also repeats with nothing new to read, for as long as an open write holds the log back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
 

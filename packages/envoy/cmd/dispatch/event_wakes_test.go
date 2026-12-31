@@ -203,7 +203,7 @@ func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	const marker = "event_wakes_marker"
-	if _, err := conn.Exec(ctx, `listen `+events.LogChannel+`; listen `+marker); err != nil {
+	if _, err := conn.Exec(ctx, `listen `+events.EventsChannel+`; listen `+marker); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	for _, write := range writes {
@@ -223,7 +223,7 @@ func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 			notified++
 		}
 		if notified > 0 {
-			t.Errorf("%s sent %d notifications on %s inside its transaction, want none", write.name, notified, events.LogChannel)
+			t.Errorf("%s sent %d notifications on %s inside its transaction, want none", write.name, notified, events.EventsChannel)
 		}
 	}
 }

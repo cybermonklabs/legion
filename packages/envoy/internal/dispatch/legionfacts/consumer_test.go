@@ -819,7 +819,7 @@ func (c *consumer) startLoop(t *testing.T) (stop func()) {
 	t.Helper()
 	deps, sched, at := c.deps, c.sched, c.at
 	deps.Leases = storetest.Leases(t, c.database.Pool)
-	deps.Events = hubtest.Wakes(t, c.database, events.LogChannel)[0]
+	deps.Events = hubtest.Wakes(t, c.database, events.EventsChannel)[0]
 	sched.now = func() time.Time { return at }
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

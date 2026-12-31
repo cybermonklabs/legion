@@ -38,7 +38,7 @@ func UploadFileVersion(t *testing.T, handler http.Handler, issueKey, name, conte
 
 func StartFileTextExtractor(t *testing.T, database *store.Store, objects files.Store) {
 	t.Helper()
-	wakes := hubtest.Wakes(t, database, events.LogChannel, events.LogChannel, processes.MembershipChannel)
+	wakes := hubtest.Wakes(t, database, events.EventsChannel, events.EventsChannel, processes.MembershipChannel)
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		api.RunFileTextExtractor(ctx, database, objects, "", api.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
 	})

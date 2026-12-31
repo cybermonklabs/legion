@@ -215,7 +215,7 @@ func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters core.SearchParam
 
 func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		api.RunSearchItemsWorker(ctx, database, wake)
 	})

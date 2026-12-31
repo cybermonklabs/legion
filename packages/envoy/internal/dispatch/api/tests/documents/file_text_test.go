@@ -567,7 +567,7 @@ func TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor(t *testing.T) {
 	id := oweFileVersion(t, handler, database, issue, "twice.log", []byte("version two\n"), 0)
 	requireFileTextState(t, database, "the first owed version", id, 2, "pending", "")
 	const marker = "file_text_test_marker"
-	wakes := hubtest.Wakes(t, database, events.LogChannel, marker)
+	wakes := hubtest.Wakes(t, database, events.EventsChannel, marker)
 	testwait.Receive(t, "the extractor's wake once its LISTEN stands", wakes[0])
 	testwait.Receive(t, "the marker's wake once its LISTEN stands", wakes[1])
 	woke := func() bool {
