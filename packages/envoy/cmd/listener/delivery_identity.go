@@ -476,6 +476,12 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 	delete(record.identities, identity.key)
 }
 
+func (m *sessionRelays) givenBackLocked(receipt relayReceipt) {
+	if record, identity := receipt.relay, receipt.identity; record != nil && !record.ended && identity != nil && !identity.settled {
+		identity.nakPending = true
+	}
+}
+
 func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, withheld bool, reason string) {
 	record, identity, delivered := receipt.relay, receipt.identity, receipt.copied.deliveryCount
 	if record == nil || record.ended {

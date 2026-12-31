@@ -165,17 +165,24 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 }
 
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
+	return r.readDefinitions(ctx, repo, branch, names, false)
+}
+
+func (r *repositoryRoles) readDefinitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string, fresh bool) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	key := r.branchKey(repo, branch)
 	paths := make([]string, len(names))
 	for i, name := range names {
 		paths[i] = repositoryRolePath(claim.Role(name))
 	}
-	commit, err := r.head(ctx, repo, key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
+	var listing roleListing
+	var err error
+	if fresh {
+		listing, err = r.freshRoleListing(ctx, repo, branch)
+	} else {
+		listing, err = r.listRoleFiles(ctx, repo, key)
 	}
-	listing, err := r.listRoleFilesAt(ctx, repo, key, commit)
+	commit := listing.commit
 	switch {
 	case err != nil:
 		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
@@ -196,7 +203,13 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 				repositoryRolePath(role), repo, commit, size, prompts.MostRoleFileBytes)}
 			continue
 		}
-		file, err := r.readCurrentAt(ctx, repo, key, role, commit)
+		var file roleFile
+		var err error
+		if fresh {
+			file, err = r.fetch(ctx, repo, role, commit, roleFile{})
+		} else {
+			file, err = r.readCurrentAt(ctx, repo, key, role, commit)
+		}
 		switch {
 		case err != nil:
 			return nil, nil, err
@@ -217,6 +230,18 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		defined = append(defined, definition)
 	}
 	return defined, refused, nil
+}
+
+func (r *repositoryRoles) freshRoleListing(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
+	github, err := r.readClient(ctx, repo)
+	if err != nil {
+		return roleListing{}, err
+	}
+	commit, err := readHead(ctx, github, repo, branch)
+	if err != nil {
+		return roleListing{}, err
+	}
+	return r.fetchRoleListing(ctx, github, repo, commit)
 }
 
 func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
