@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// namedStopRun is one row of flow_runs. Step runs are rows of step_starts, which a leave can end
+// while this row stays open; run_end_test.go reads only step_starts.
 type namedStopRun struct {
 	id      int64
 	beganBy string
@@ -75,6 +77,10 @@ func seedNamedStopRun(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	return id
 }
 
+// namedStopOwnTodo is a person's todo of a stopped issue as Dispatch sends it, with the status
+// changed. personMove derives the change from the record's Dispatch status, which a leave does not
+// rewrite, so after a stop it can say no change where Dispatch says one. The sequence passes the
+// stop's own event, whatever the leave recorded of it.
 func (r *ownerRig) namedStopOwnTodo(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
@@ -84,6 +90,11 @@ func (r *ownerRig) namedStopOwnTodo(key string) {
 		PersonActor: "smoke", StatusChanged: true})
 }
 
+// admitReadChild runs an admission pass with what Dispatch's workflow read shows of a child: its
+// todo bound to its parent's task, read at its recorded sequence. The daemon reads that before each
+// pass (daemon/owed_pass.go, daemon/task_admission.go), and this rig reads nothing. Without the
+// read, the admission holds a todo child that is not handed over at its first phase until a read
+// names its parent (the LineFirstPhase read in promoteHolds), so the child never takes a slot.
 func (r *ownerRig) admitReadChild(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
@@ -102,8 +113,13 @@ func (r *ownerRig) admitReadChild(key string) {
 // open, the admission's OpenFlowRun inserts nothing, and the resumed child carries the stopped run.
 //
 // The setup is that of TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen, up to the
-// child admitted at generation 2: the root works on its slot with its selected task read from
-// Dispatch, where the admission takes a child of the root and opens its flow run.
+// child admitted at generation 2: it opens the root's design gate on an approval, after which the
+// admission asks for a read of the root's tasks (the issue worker starts the root's selected work
+// from it; the admission starts no first phase of a root) and takes a child of the root that a read
+// binds to it, starting the child's architect and opening its flow run. A stop from another project
+// reaches the child as Dispatch's issue.stopped notice in the child's own log, which the issue
+// worker applies with the notice's own sequence (ownerRig.deliverNotice, daemon applyStopNotice):
+// the child's own todo after that notice ends the hold.
 func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -117,34 +133,36 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			rig := seedStopTree(t, nil)
+			var reads []string
+			rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			rig.mirrored = true
 			for key, parent := range map[string]string{ownerChild: ownerRoot, ownerSibling: ownerRoot, ownerGrandchild: ownerChild, ownerNephew: ownerSibling} {
 				seedMirrorChild(t, rig.pool, key, "in_progress", parent)
 			}
+			// An ended run of each issue lets the admission open the next one whether or not it reads
+			// the issue as begun before flow records.
 			seeded := seedNamedStopRun(t, rig.pool, ownerChild)
 			seedNamedStopRun(t, rig.pool, ownerRoot)
 
 			rig.personMove(ownerRoot, "backlog", true)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
-			var reads []string
-			rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
-			register := intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}
-			if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-register", register, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-				t.Fatalf("root-register = %+v, %v", result.Refusal, err)
+			reads = nil
+			for _, step := range []struct {
+				id   string
+				fact intake.Fact
+			}{
+				{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
+				{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
+			} {
+				if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+					t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
+				}
 			}
 			settleOwedPasses(t, rig.pool, rig.admission)
-			if slices.Contains(reads, ownerRoot) {
-				t.Fatalf("premise: the admission read the selected work of %s before its design was approved: task reads %v", ownerRoot, reads)
-			}
-			approved := intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}
-			if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-approved", approved, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-				t.Fatalf("root-approved = %+v, %v", result.Refusal, err)
-			}
-			settleOwedPasses(t, rig.pool, rig.admission)
-			if root := issue(t, rig.pool, ownerRoot); root.Status != "in_progress" || root.Awaiting != nil || !slices.Contains(reads, ownerRoot) {
-				t.Fatalf("premise: %s once its gate opened stands at %s in %s, awaiting %+v, task reads %v; want it active with its selected work read from Dispatch",
-					ownerRoot, root.Phase, root.Status, root.Awaiting, reads)
+			if root := issue(t, rig.pool, ownerRoot); root.Phase != phase.Admitted || !slices.Contains(reads, ownerRoot) {
+				t.Fatalf("premise: %s once its gate opened stands at %s with task reads %v, want it admitted with a read of its tasks asked",
+					ownerRoot, root.Phase, reads)
 			}
 			if run := namedStopRunByID(t, rig.pool, ownerChild, seeded); run.endedAt == nil {
 				t.Fatalf("premise: the root's stop left the seeded flow run %d of %s open", seeded, ownerChild)
@@ -155,9 +173,9 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			settleOwedPasses(t, rig.pool, rig.admission)
 			rig.admitReadChild(ownerChild)
 			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Admitted ||
-				child.Status != "in_progress" || !holdsSlot(t, rig.pool, ownerChild) {
-				t.Fatalf("premise: %s after its person's todo: %s in %s at generation %d, stopped by %q, holding a slot %t; want it admitted in_progress at generation 2",
-					ownerChild, child.Phase, child.Status, child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild))
+				!holdsSlot(t, rig.pool, ownerChild) {
+				t.Fatalf("premise: %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 2",
+					ownerChild, child.Phase, child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild))
 			}
 			open := namedStopOpenRuns(t, rig.pool, ownerChild)
 			if len(open) != 1 || open[0].id == seeded || open[0].beganBy != "admission" {

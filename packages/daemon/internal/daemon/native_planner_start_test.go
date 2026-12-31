@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -26,7 +27,7 @@ import (
 // back only a task that produces work until the design is approved (INFRA-3570 R37; Dispatch
 // RequiresSourceApproval), and the daemon reads neither the approval nor the root's children to
 // start a task. So the planner starts on the selected plan with or without the approval, and a
-// child the root's stop still holds does not hold it. The control: the root's own stop does.
+// child the root's stop still holds does not hold it. The control stops the root itself.
 func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsApprovedWhileItsChildIsStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -136,8 +137,9 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			err := st.Pool().QueryRow(ctx, `select coalesce(attempt::text, '') from task_take_requests
 				where issue = $1 and task_key = $2 and readiness_revision = 6`, custodyTestIssue, planner).Scan(&taken)
 			if tc.rootStopped {
-				if err == nil || takes.Load() != 0 || len(r.rt.CallsOf("Spawn")) != 0 {
-					t.Fatalf("the stopped root's planner was taken: grant %q, %v, %d take requests, spawns %+v", taken, err, takes.Load(), r.rt.CallsOf("Spawn"))
+				if !errors.Is(err, pgx.ErrNoRows) || takes.Load() != 0 || len(r.rt.CallsOf("Spawn")) != 0 {
+					t.Fatalf("the stopped root's planner should have no grant, take or spawn: grant %q, lookup error %v, %d take requests, spawns %+v",
+						taken, err, takes.Load(), r.rt.CallsOf("Spawn"))
 				}
 				return
 			}
