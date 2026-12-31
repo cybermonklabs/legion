@@ -280,7 +280,6 @@ The search statement itself gives the reranker step its input (each hit's kind, 
 An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
 In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
-The reads that hide a plan's needs from a caller who cannot read their issues run after the reranker, for the plans on the page alone, so a reranked page sends no read that the same page unreranked would not.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
 It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
 The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.

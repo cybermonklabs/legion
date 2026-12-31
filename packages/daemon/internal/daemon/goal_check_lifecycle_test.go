@@ -745,6 +745,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
 	r.runner.dispatch = &outboxDispatch{issue: remote}
 	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
 	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
 			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)
