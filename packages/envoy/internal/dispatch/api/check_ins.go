@@ -446,7 +446,7 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
 	credential, err := s.RequestCredentialArgument(r)

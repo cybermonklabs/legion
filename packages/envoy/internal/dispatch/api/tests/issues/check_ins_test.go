@@ -1213,6 +1213,33 @@ func (g *statementGate) hold(t *testing.T, f checkInFixture, step string, send f
 	return testwait.Receive(t, step+" after ANS became private", answered)
 }
 
+func TestAnIssuesCheckInAnswersEachReadOnlyTokenAsAnotherIssueReadDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	issue := testserver.SeedProject(t, rig, "WORK", "Work").Issue
+	answers := ciphertokentest.NarrowedAnswers(t, caller.Jkt, apitest.BrokerTestSession, time.Now().Add(time.Hour).Unix())
+	compare := func(when string) {
+		t.Helper()
+		for kind, answer := range answers {
+			token := "narrowed-from-a-" + kind
+			rig.Broker.Says(token, answer)
+			for _, key := range []string{issue, "WORK-404"} {
+				read := func(resource string) string {
+					response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+key+"/"+resource, token, nil))
+					return fmt.Sprintf("%d %s", response.Code, apitest.RefusalCode(response.Body.Bytes()))
+				}
+				if got, want := read("check-in"), read("attestations"); got != want {
+					t.Errorf("%s, the token narrowed from a %s reads the check-in of %s: %s, and its attestations: %s", when, kind, key, got, want)
+				}
+			}
+		}
+	}
+	compare("while no project is private")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "WORK")
+	compare("once WORK is private")
+}
+
 func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
 	t.Parallel()
 	gate := newStatementGate("begin isolation level repeatable read")
