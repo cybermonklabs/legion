@@ -15,6 +15,7 @@ go_library(
         "conn.go",
         "drift.go",
         "gateway_class.go",
+        "intenttracing.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",

@@ -21,6 +21,7 @@ import {
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
+import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -1037,30 +1038,35 @@ export default function legionExtension(pi: PiApi): void {
     if (legionToolRegistered) return;
     legionToolRegistered = true;
     pi.registerTool(
-      createLegionTool({
-        pi,
-        daemon: roleDaemon,
-        session: (context) => {
-          const sessionID = context.sessionManager.getSessionId();
-          const active = claimSession.capability(sessionID);
-          if (active !== undefined) {
-            return { kind: active.role === "architect" ? "architect" : "phase-worker", ...active };
-          }
-          if (controllerSession.isClaimedSession(sessionID)) {
-            return { kind: "controller", sessionID, reader: controllerSession.reader(sessionID) };
-          }
-          throw new Error("legion is available only to this session's registered claim");
-        },
-        controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
-        onUpdateAnswered,
-        onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
-        env: process.env,
-        handoffReport: paneHandoffReport(process.env),
-        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: sessionDispatchClient,
-        tellAgent,
-        publishWait,
-      })
+      withoutHostIntent(
+        createLegionTool({
+          pi,
+          daemon: roleDaemon,
+          session: (context) => {
+            const sessionID = context.sessionManager.getSessionId();
+            const active = claimSession.capability(sessionID);
+            if (active !== undefined) {
+              return {
+                kind: active.role === "architect" ? "architect" : "phase-worker",
+                ...active,
+              };
+            }
+            if (controllerSession.isClaimedSession(sessionID)) {
+              return { kind: "controller", sessionID, reader: controllerSession.reader(sessionID) };
+            }
+            throw new Error("legion is available only to this session's registered claim");
+          },
+          controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
+          onUpdateAnswered,
+          onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
+          env: process.env,
+          handoffReport: paneHandoffReport(process.env),
+          branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+          dispatch: sessionDispatchClient,
+          tellAgent,
+          publishWait,
+        })
+      )
     );
   };
 

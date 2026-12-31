@@ -169,6 +169,7 @@ go_test(
         "gitorigin_cache_test.go",
         "init_failure_test.go",
         "install_test.go",
+        "intenttracing_test.go",
         "issue_suspend_test.go",
         "issueworkdisk_test.go",
         "keeper_start_test.go",

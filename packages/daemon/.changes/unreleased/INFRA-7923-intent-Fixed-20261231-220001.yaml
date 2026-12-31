@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Every role on Oh My Pi, the controller included, starts with `PI_INTENT_TRACING=1`, and the answer engine's settings say the same. Oh My Pi 19.9 otherwise asks a model for no intent outside a terminal, and Dispatch's live view then titles a tool call with its command or path instead of the agent's own words. Set `PI_INTENT_TRACING` to `0` in `runtime.tmux.pane_env` or `runtime.kubernetes.pod.env` to switch intents off; the variable outranks `tools.intentTracing` in a settings file.
+time: 2026-12-31T22:00:01Z
+custom:
+  Issue: INFRA-7923

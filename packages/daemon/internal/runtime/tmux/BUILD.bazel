@@ -75,6 +75,7 @@ go_test(
         "foreign_test.go",
         "ghcredential_role_app_test.go",
         "ghcredential_test.go",
+        "intenttracing_test.go",
         "launch_baseline_test.go",
         "launcher_test.go",
         "launcherpane_real_test.go",

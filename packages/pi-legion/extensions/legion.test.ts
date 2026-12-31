@@ -8729,6 +8729,30 @@ describe("the Legion plugin's inventory", () => {
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
 
+  test("every tool of the inventory answers a call that still holds the host's intent as it answers the call without it", async () => {
+    const pane = await claimPane({ role: "implementer", sessionId: "ses_intent" });
+    await pane.start();
+    const unknown = "no_such_field";
+
+    const tools = pane.tools.filter(({ name }) => LEGION_INVENTORY.tools.includes(name));
+    expect(tools).toHaveLength(LEGION_INVENTORY.tools.length);
+    for (const tool of tools) {
+      for (const op of ["handoff_complete", "read_build"]) {
+        const answer = (parameters: Record<string, unknown>) =>
+          tool.execute(
+            "call",
+            { op, [unknown]: "x", ...parameters },
+            undefined,
+            undefined,
+            pane.context
+          );
+        const plain = await answer({});
+        expect(JSON.stringify(plain.content)).toContain(unknown);
+        expect(await answer({ i: "Trying the operation" })).toEqual(plain);
+      }
+    }
+  });
+
   test("the operator's controller, started and claimed by /legion-controller-start, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
     const sessionId = "ses_inventory_controller";
     const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));

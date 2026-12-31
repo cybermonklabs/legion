@@ -129,6 +129,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "GIT_TERMINAL_PROMPT=0",
 		"-e", "PERSON_SIGNIN_TRADE=off",
 		"-e", "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-43,legion.role=tester",
+		"-e", "PI_INTENT_TRACING=1",
 		"-e", "JJ_USER=legion-tester",
 		"-e", "TZ=UTC",
 		"-e", "LEGION_BOOT_TOKEN_FILE=/state/secrets/legion-omp-legion-43-tester",

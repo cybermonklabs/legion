@@ -74,7 +74,7 @@ each issue's pod (every role of it alike) and the image probe's.
   — every agent's state home is under the issue's scratch on the issue's volume, which the `/legion` mount fence already covers
   — but a mount there would still land on what that init container writes, so it is refused here rather than left to fail in a pod).
   `legion config check` runs the same check.
-  `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
+  `PI_CONFIG_FILES`, `OTEL_RESOURCE_ATTRIBUTES` and `PI_INTENT_TRACING` are composed here rather than refused, and a launch spec may set none of them (`Env sets <name>, which the runtime sets itself`).
   A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
   A spend row names an arm (`legion.arms`, below), an issue, a role or a repository where the collector keeps it.

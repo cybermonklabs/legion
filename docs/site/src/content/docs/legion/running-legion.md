@@ -1122,6 +1122,9 @@ What each part is for:
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
+  Legion sets `PI_INTENT_TRACING` to `1` for a role on Oh My Pi, so that Dispatch's live view can
+  title each tool call with the agent's own words. Give it `0` here to switch that off: the
+  variable outranks `tools.intentTracing` in a settings file.
   Under tmux it is not where a pane's environment begins: a pane inherits the daemon's own
   environment less the names Legion owns, and `pane_env` is what you add to or write over that.
   `PATH` and the four `XDG_*` directories are yours to set there.

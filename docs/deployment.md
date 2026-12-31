@@ -1695,6 +1695,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. With no overlay it is `:`, a list that names no file: Oh My Pi fills an empty one from an `.env` file, that of the checkout, its agent directory, its config root or the home directory, so an operator's own `~/.env` names no overlay either. |
+| `PI_INTENT_TRACING` | sets | `1` on an Oh My Pi pane, or the value `pane_env` gives it. Oh My Pi then asks the model for a short intent with each tool call, which Dispatch's live view shows as the call's title. Unset, Oh My Pi 19.9 asks for none in a pane. The variable outranks `tools.intentTracing` in every settings file, `pi_config_files` included, so `0` in `pane_env` is the way to switch intents off. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs before each of its commands, built by the runtime from the launcher directory: it turns `set -e`, `set -u` and `set -o pipefail` off and puts the launcher directory first on `PATH` again, since the agent's shell replays the `PATH` the operator's rc file left. |
 | `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
 | `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
@@ -1823,9 +1824,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   `XDG_STATE_HOME: <state_dir>/home/.local/state`; a pane user may not write there (the boot makes
   no `home` in the `0710` state directory), so under one leave the four unset or point them at
   directories provisioned for that user.
-  `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
-  `PI_CONFIG_FILES` from `pi_config_files` and so refuses that name in the list above, while the
-  attributes are the operator's to begin and the runtime's to finish.
+  `pane_env` accepts two names that the runtime also sets, `OTEL_RESOURCE_ATTRIBUTES` and
+  `PI_INTENT_TRACING`. The runtime composes `PI_CONFIG_FILES` from `pi_config_files` and so refuses
+  that name in the list above, while the attributes are the operator's to begin and the runtime's to
+  finish, and `PI_INTENT_TRACING` is `1` on an Oh My Pi pane only where `pane_env` gives it no value.
   The operator sets the attributes this deployment's spend is billed
   under, and each pane carries them with its own `legion.issue` and `legion.role` after them,
   so a pane's own attributes name the issue it serves. A pane of an issue carries

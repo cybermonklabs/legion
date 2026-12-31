@@ -116,6 +116,7 @@ var runtimeOwned = func() map[string]bool {
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
 	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue, role, repository and experiment arms",
+	runtime.IntentTracingVariable:   "the runtime sets to 1 for a role on Oh My Pi where the operator names no value",
 }
 
 var runtimeOwnedOrComposed = func() map[string]bool {
@@ -1169,6 +1170,9 @@ func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 			}
 		})
 		spec.Variants = carried
+	}
+	if l.runsOMP() {
+		env = composeEntry(env, runtime.IntentTracingVariable, runtime.IntentTracing)
 	}
 	return composeEntry(env, runtime.SpendAttributesVariable, func(operator string) string {
 		return runtime.SpendResourceAttributes(operator, spec)

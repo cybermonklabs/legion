@@ -72,7 +72,7 @@ var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
 var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true}
 
-var composed = map[string]bool{runtime.SpendAttributesVariable: true}
+var composed = map[string]bool{runtime.SpendAttributesVariable: true, runtime.IntentTracingVariable: true}
 
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
@@ -312,6 +312,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 	}
 	add(runtime.SpendAttributesVariable, runtime.SpendResourceAttributes(in.OperatorEnv[runtime.SpendAttributesVariable], spec))
+	if runtime.Of(spec.Backend) == runtime.BackendOmp {
+		add(runtime.IntentTracingVariable, runtime.IntentTracing(in.OperatorEnv[runtime.IntentTracingVariable]))
+	}
 	for _, name := range sortedKeys(spec.Env) {
 		if codex && (runtime.ReplacedByCodex(name) || codexPaneCredential(name)) {
 			continue
