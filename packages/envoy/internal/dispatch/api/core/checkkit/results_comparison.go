@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -549,7 +550,7 @@ func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.Chec
 	if learned {
 		c.clearHeadComparisons()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && connwait.EndedOnRefusal(ctx) == nil {
 		c.keepFetched(ctx, reads)
 	}
 }

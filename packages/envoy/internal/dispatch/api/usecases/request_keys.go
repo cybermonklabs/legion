@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -42,6 +43,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
 	keepsAnswer, releasesRefusals := !mounted.AnswerHoldsSecret, mounted.ReleasesRefusals()
+	handler = requestkit.AnswerRefusedWait(handler)
 	run := apiplatform.Of(s.Server).Slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
@@ -189,6 +191,16 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
+		if apirefusal.IsWaitRefusal(answer.RefusalCode()) {
+			settled = true
+			if dropsAnswer.Load() {
+				w.Header().Del(contracts.IdempotencyKeyHeader)
+				answer.Header().Del(contracts.IdempotencyKeyHeader)
+			}
+			answer.Deliver()
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(detached, claim)
+			return
+		}
 		refusal, named := s.invocationRefusal(r, answer)
 		keepsSteps := len(refusal) <= core.KeyedAnswerKept
 		if named && keepsSteps {

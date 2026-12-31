@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -131,6 +132,7 @@ type openOptions struct {
 	decorators          []Decorator
 	identity            uuid.UUID
 	hooks               openHooks
+	connectionWaits     connwait.Bounds
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -190,8 +192,14 @@ func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
 }
 
+// WithConnectionWaits is how long a request waits for a connection of the pools that requests share
+// (connwait.DefaultBounds without it).
+func WithConnectionWaits(bounds connwait.Bounds) OpenOption {
+	return func(o *openOptions) { o.connectionWaits = bounds }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	options := openOptions{roles: roles.All}
+	options := openOptions{roles: roles.All, connectionWaits: connwait.DefaultBounds}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
@@ -202,6 +210,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	}
 	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
 		return nil, err
+	}
+	if err := options.connectionWaits.Check(); err != nil {
+		return nil, fmt.Errorf("store.WithConnectionWaits: %w", err)
 	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
@@ -253,7 +264,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.noStatementTimeout {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
-	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
+	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer, &options.connectionWaits)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
 	baseAppName := config.ConnConfig.RuntimeParams["application_name"]

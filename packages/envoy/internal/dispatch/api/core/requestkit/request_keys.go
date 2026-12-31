@@ -80,20 +80,18 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 	if s.RequestKeyRenewal > 0 {
 		every = s.RequestKeyRenewal
 	}
-	stopped := make(chan struct{})
-	var renewing duty.Work
-	renewing.Go(func() {
+	renewing, stopRenewing := context.WithCancelCause(run)
+	var renewals duty.Work
+	renewals.Go(func() {
 		ticker := clock.NewTicker(s.Clock(), every, false)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopped:
-				return
-			case <-run.Done():
+			case <-renewing.Done():
 				return
 			case <-ticker.C():
 				ticker.Took()
-				if !s.RenewRequestKey(claim) {
+				if !s.RenewRequestKey(renewing, claim) {
 					return
 				}
 				ticker.Next()
@@ -101,19 +99,24 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 		}
 	})
 	return sync.OnceFunc(func() {
-		close(stopped)
-		renewing.Wait()
+		stopRenewing(store.ErrStopped)
+		renewals.Wait()
 	})
 }
 
-func (s *Server) RenewRequestKey(claim core.RequestKeyClaim) bool {
+func (s *Server) RenewRequestKey(renewing context.Context, claim core.RequestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), core.KeyedBookkeeping)
 	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer context.AfterFunc(renewing, func() { stop(store.ErrStopped) })()
 	tag, err := s.Deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
 		  and status is null and leased_at is not null
 	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	if renewing.Err() != nil {
+		return false
+	}
 	if err != nil {
 		slog.Warn("dispatch: renew a keyed request's lease", "error", err)
 		return true
@@ -873,7 +876,20 @@ func (s *Server) SettleRequestKey(
 func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
-	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
+	s.freeRequestKey(bookkeeping, claim)
+}
+
+// ReleaseRequestKeyLater frees the key of claim beside the request, and waits for a connection as long
+// as that takes.
+func (s *Server) ReleaseRequestKeyLater(ctx context.Context, claim core.RequestKeyClaim) {
+	release := func() { s.freeRequestKey(accesslog.Detached(context.WithoutCancel(ctx)), claim) }
+	if !s.Detached.Go(release) {
+		release()
+	}
+}
+
+func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
+	if _, err := s.Deps.Store.Pool.Exec(ctx, `
 		with released as (
 			update request_keys set leased_at = null
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null

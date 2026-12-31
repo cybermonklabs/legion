@@ -146,8 +146,8 @@ var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handl
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
 }
 
-var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim) bool {
-	return requestkit.Of(s.Server).RenewRequestKey(claim)
+var ServerRenewRequestKeyForTest = func(s *server, renewing apicontext.Context, claim apicore.RequestKeyClaim) bool {
+	return requestkit.Of(s.Server).RenewRequestKey(renewing, claim)
 }
 
 var ServerRenewRequestKeyLeaseForTest = func(s *server, run apicontext.Context, claim apicore.RequestKeyClaim) func() {

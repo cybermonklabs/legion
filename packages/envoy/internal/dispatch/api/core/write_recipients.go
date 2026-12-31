@@ -160,7 +160,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
-	keyed, keepsAnswer := w.ResponseWriter.(*KeyedAnswer)
+	keyed, keepsAnswer := keptUnderAKey(w.ResponseWriter)
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keepsAnswer && !preferred {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -200,6 +200,19 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		status = http.StatusOK
 	}
 	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+}
+
+func keptUnderAKey(w http.ResponseWriter) (*KeyedAnswer, bool) {
+	for {
+		if answer, keyed := w.(*KeyedAnswer); keyed {
+			return answer, true
+		}
+		layer, wraps := w.(interface{ Unwrap() http.ResponseWriter })
+		if !wraps {
+			return nil, false
+		}
+		w = layer.Unwrap()
+	}
 }
 
 type RecipientJSON struct {

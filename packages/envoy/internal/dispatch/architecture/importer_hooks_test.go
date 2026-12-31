@@ -52,8 +52,9 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	rig.syncOf(archRepo, later)
 	receiveBeforeTheDeadline(t, "the later call to stamp its call", laterStamped)
 	installation.releaseHeld(t)
-	receiveBeforeTheDeadline(t, "the starter's flight to end",
-		rig.process.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) { return nil, nil }))
+	ended, _, leave := rig.process.syncs.DoChan(t.Context(), syncKey("CORE", archRepo), func(context.Context) (any, error) { return nil, nil })
+	defer leave()
+	receiveBeforeTheDeadline(t, "the starter's flight to end", ended)
 	releaseLater()
 	answer := receiveBeforeTheDeadline(t, "the later call's answer", later)
 

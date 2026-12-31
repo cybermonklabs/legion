@@ -61,6 +61,38 @@ The product leaves out five kinds of connection:
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch and the runs' shared-key sessions.
 
+## How long a request waits for a connection
+
+A request waits a limited time for a database connection, so that a full server answers at once what it can and tells the rest to come back.
+It takes a connection for each read or transaction, and can wait several times.
+
+- Until the request has had a connection, all its waits together last at most `DISPATCH_CONNECTION_WAIT_FIRST`, half a second by default.
+  Dispatch then answers `429 OVERLOADED`: nothing of the request ran.
+  Where the request has called another service, such as GitHub, the answer is `503 DATABASE_BUSY`.
+
+- After that, each wait lasts at most `DISPATCH_CONNECTION_WAIT_LATER`, 2 seconds by default.
+  Dispatch then answers `503 DATABASE_BUSY`, and has stored nothing that the request writes.
+
+- Once one wait has passed its limit, Dispatch ends each later wait of the request at once.
+  A create goes on without its check for near copies, and its answer says so.
+
+- A request that has committed waits without a limit, so it answers its own result.
+  So does one that stores a renewed login or GitHub link, and one whose answer has begun, such as an open socket.
+
+Both answers carry a `Retry-After` of 1 to 3 seconds, drawn for each answer, so that the refused requests do not all come back together.
+A request that is one of several waiting for one shared read, such as the read of a person's session, is refused by its own limit and leaves the read to the others.
+The answer goes out before Dispatch frees the request's `Idempotency-Key`, so the same key can be sent again.
+
+The limits hold for requests on the `shared` pool, on the pool of the event log's safe horizon, and on a request pool.
+They do not hold for the server's own work, for a write of an approved Going row, or on the pools that only documents, calls to GitHub, room appends or health checks use.
+
+`/metrics` shows the two limits as `dispatch_db_first_connection_wait_bound_seconds` and `dispatch_db_later_connection_wait_bound_seconds`.
+[`envoy_dispatch_overload_refusals_total`](/legion/dispatch/running-dispatch/) counts each refused request.
+At most once a minute, the server also logs the WARN line `dispatch: refused requests that got no database connection in time`, with `refused`, `first_wait` and `later_wait`, the counts since the last such line.
+A refused request writes no ERROR line.
+
+If refusals go on, look for what holds the connections: the [callers that spend the database's time](#caller-share-of-database-time), long statements, and [lock waits](#lock-waits).
+
 ## Connection lifetime
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.

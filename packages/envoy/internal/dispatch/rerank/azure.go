@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -111,6 +112,7 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 		return nil, fmt.Errorf("rerank: azure sign-in: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	accesslog.NoteOutsideCall(ctx)
 	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url))

@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,6 +52,15 @@ type leavingSessions struct {
 
 func (s leavingSessions) EnsureSession(ctx context.Context, _ string) (int64, error) {
 	return 0, endedAsItsClientLeft(ctx, s.leave)
+}
+
+type leavingPrincipals struct {
+	linkPrincipals
+	leave func()
+}
+
+func (p leavingPrincipals) BoundPrincipal(ctx context.Context, _, _ string) (auth.Principal, bool, error) {
+	return auth.Principal{}, false, endedAsItsClientLeft(ctx, p.leave)
 }
 
 func callbackRequest(t *testing.T, rig *signInRig, claims map[string]any) *http.Request {
@@ -107,6 +119,27 @@ func TestASignInOrALinkWhoseClientLeavesWritesNoErrorLine(t *testing.T) {
 		{"the dev sign-in records the person", "/auth/_dev/signin", http.StatusInternalServerError, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
 			sessions := &memorySessionStore{generations: map[string]int64{}}
 			return devSignInRouterOn(t, leavingRecord{newMemoryPeople(), leave}, sessions), devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
+		}},
+		{"whoami reads the browser's sign-in", "/auth/whoami", http.StatusInternalServerError, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
+			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Principals: leavingPrincipals{leave: leave},
+					Sessions: &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}}
+			})
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			for _, cookie := range signedInAt(t, linkGeneration) {
+				request.AddCookie(cookie)
+			}
+			return handler, request
+		}},
+		{"whoami reads the event log's head", "/auth/whoami", http.StatusServiceUnavailable, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
+			_, ctx := newTestRouter(t)
+			leaving := *ctx
+			leaving.eventHead = func(ctx context.Context) (int64, error) { return 0, endedAsItsClientLeft(ctx, leave) }
+			handler, background := New(&leaving, api.Register, roles.All)
+			cleanupRouterBackground(t, background)
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			request.Header.Set(identity.UserHeader, signedInLogin)
+			return handler, request
 		}},
 		{"a GitHub link starts", githubLinkStartPath, http.StatusInternalServerError, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRig(t, &linkGitHub{})

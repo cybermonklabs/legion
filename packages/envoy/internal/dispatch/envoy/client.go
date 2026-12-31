@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/nettimeout"
@@ -544,6 +545,7 @@ func (c *Client) listenerDialer() *net.Dialer {
 
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
+	accesslog.NoteOutsideCall(parent)
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
 	response, err := c.httpClient.Do(request.WithContext(ctx))
 	if err != nil {

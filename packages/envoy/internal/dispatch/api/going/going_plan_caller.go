@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -340,7 +341,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		kept.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
 	}
-	answer, code, wait := Of(a.S).ServeGoingWrite(core.WithoutAuthTime(ctx), caller, calls[0], mutation)
+	answer, code, wait := Of(a.S).ServeGoingWrite(accesslog.AsBackground(core.WithoutAuthTime(ctx)), caller, calls[0], mutation)
 	if wait > 0 {
 		if !a.triesRowOnce {
 			*busy = wait

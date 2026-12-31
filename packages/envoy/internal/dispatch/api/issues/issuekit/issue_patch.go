@@ -284,7 +284,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	defer func() {
 		if readingClose && call.CloseRetry != nil && call.CloseRetry.Ctx != nil && call.CloseRetry.Ctx.Err() != nil &&
 			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
-			attemptErr = errCloseLocksContended
+			attemptErr = errCloseWindowEnded
 		}
 	}()
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
@@ -382,7 +382,7 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 	call.Close.Cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
 	if err == nil && read != nil {
-		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.AsideFromRequest(ctx), call.Key, read.checks)
 	}
 	if err != nil || !read.readsExactBranches() {
 		return read, err
@@ -412,8 +412,9 @@ func (s *Server) writeIssueTransaction(
 	exact := verifiedRead.readsExactBranches()
 	if exact {
 		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.CloseRetry.Ctx, options)
-		if errors.Is(err, store.ErrAcquireWait) {
-			return IssueWriteResult{}, errCloseLocksContended
+		windowEnded := call.CloseRetry.Ctx.Err() != nil && requestCtx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
+		if windowEnded || errors.Is(err, store.ErrAcquireWait) {
+			return IssueWriteResult{}, errCloseConnectionWaited
 		}
 	} else {
 		tx, err = pool.BeginTx(ctx, options)

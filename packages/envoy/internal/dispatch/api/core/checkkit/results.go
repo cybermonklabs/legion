@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -95,7 +96,7 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
 	body, reader, err := s.DiscoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
-		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.WholeReads); flushErr != nil {
+		if flushErr := delivery.RequestCIWholeReads(store.AsideFromRequest(ctx), s.Deps.Store.Pool, reader.WholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
 		}
 	}
@@ -185,6 +186,9 @@ func (s *Server) DiscoverIssueChecks(
 			}
 			defer release()
 		}
+		var endReads context.CancelFunc
+		ctx, endReads = connwait.EndOnRefusal(ctx)
+		defer endReads()
 		reader = NewComparisonReader(s.Server, at, readOnly, map[string]core.RepositoryAnswer{issueKey: repo})
 		reader.ShareGitHubFacts(ctx)
 		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
@@ -202,12 +206,19 @@ func (s *Server) DiscoverIssueChecks(
 			finishLearning()
 		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
+		if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+			return IssueCheckResults{}, nil, refused
+		}
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
 		reader.HeadCI = headCI
 		for index := range checks {
-			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
+			compared[index], err = reader.Answer(ctx, &checks[index])
+			if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+				return IssueCheckResults{}, nil, refused
+			}
+			if err != nil {
 				return IssueCheckResults{}, reader, err
 			}
 		}

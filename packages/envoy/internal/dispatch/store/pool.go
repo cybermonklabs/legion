@@ -1866,7 +1866,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, row PoolRow, size int, s
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, row.Name, row.applicationName, settings)
+	config := p.separateConfig(size, row, settings)
 	if !row.throughConn {
 		p.refusePrepared(config, row.Name)
 	}
@@ -1892,7 +1892,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row, nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -1925,28 +1925,32 @@ func (p *Pool) Identity() uuid.UUID { return p.identity }
 // caller names.
 func (p *Pool) SessionName(name string) string { return SessionName(name, p.identity) }
 
-// separateConfig is a pool configuration copied from the shared pool's and sized at size. Its
-// connections name themselves applicationName in pg_stat_activity, after the shared pool's own name
-// when it has one and before the process's identity (applicationName), or keep the shared pool's
+// separateConfig is row's pool configuration, copied from the shared pool's and sized at size. Its
+// connections name themselves row's application name in pg_stat_activity, after the shared pool's own
+// name when it has one and before the process's identity (applicationName), or keep the shared pool's
 // name when it is empty, and send settings in their startup message beside the shared pool's
 // (sessionSettings). The copy keeps the shared pool's tracer, so its connections give back a large
-// statement's arguments on release too (argumentReleaser), and keeps any MaxConnIdleTime and
-// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime).
-func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
-	config := p.ConfigNamed(name)
+// statement's arguments on release too (argumentReleaser), but bounds no request's wait for a
+// connection unless row says so (connwait), and keeps any MaxConnIdleTime and HealthCheckPeriod
+// configured on the shared pool (WithMaxConnIdleTime).
+func (p *Pool) separateConfig(size int, row PoolRow, settings map[string]string) *pgxpool.Config {
+	config := p.ConfigNamed(row.Name)
+	if !row.boundsRequests {
+		config.ConnConfig.Tracer = withoutWaitBounds(config.ConnConfig.Tracer)
+	}
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
 	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period.
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	if applicationName != "" || len(settings) > 0 {
+	if row.applicationName != "" || len(settings) > 0 {
 		if config.ConnConfig.RuntimeParams == nil {
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
 		maps.Copy(config.ConnConfig.RuntimeParams, settings)
-		if applicationName != "" {
-			config.ConnConfig.RuntimeParams["application_name"] = p.applicationName(applicationName)
+		if row.applicationName != "" {
+			config.ConnConfig.RuntimeParams["application_name"] = p.applicationName(row.applicationName)
 		}
 	}
 	return config

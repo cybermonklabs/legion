@@ -15,10 +15,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -79,7 +79,7 @@ type Importer struct {
 	owner   context.Context
 	abandon context.CancelFunc
 	running duty.Work
-	syncs   singleflight.Group
+	syncs   connwait.Group
 	pushMu  sync.Mutex
 	pushes  map[string]*pushedSource
 	ended   endedFlights
@@ -212,7 +212,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	i.runAfterCalledAt()
 	for {
 		started := false
-		answered := i.syncs.DoChan(key, func() (any, error) {
+		answered, joined, leave := i.syncs.DoChan(ctx, key, func(ctx context.Context) (any, error) {
 			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
@@ -226,9 +226,11 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		})
 		i.runAfterFlightTaken()
 		select {
-		case <-ctx.Done():
-			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
+		case <-joined.Done():
+			leave()
+			return model.ArchitectureSource{}, time.Time{}, joined.Err()
 		case result := <-answered:
+			leave()
 			flight := result.Val.(*syncFlight)
 			ownAnswer := started || !refusedAtCommit(result.Err)
 			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {

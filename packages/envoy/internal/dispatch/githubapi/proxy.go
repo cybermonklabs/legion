@@ -226,7 +226,8 @@ func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() 
 func (u *undecodable) Unwrap() error { return u.err }
 
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
-// holds none), else from GitHub as the App's installation.
+// holds none), else from GitHub as the App's installation. A read of Dispatch's own that got no
+// database connection in time ends the request, so a busy database sends no reads to GitHub.
 //
 // Requests for one path, or for one pull request or issue in any case of its repository's name,
 // share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
@@ -273,6 +274,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
+	if apirefusal.WriteWaitRefusal(w, r, apirefusal.V1, err) {
+		return
+	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, r, target, limited)
 		return
@@ -300,6 +304,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
 		case err != nil:
+			if apirefusal.WriteWaitRefusal(w, r, apirefusal.V1, err) {
+				return
+			}
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub",
 					append([]any{"path", target}, apirefusal.LogFields(err)...)...)

@@ -313,7 +313,7 @@ func withGoingCaller(ctx context.Context, caller core.ResolvedCaller) context.Co
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
-	ctx = withGoingCaller(core.WithoutAuthTime(ctx), caller)
+	ctx = accesslog.AsBackground(withGoingCaller(core.WithoutAuthTime(ctx), caller))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.S.Deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

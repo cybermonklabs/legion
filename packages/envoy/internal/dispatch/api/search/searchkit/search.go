@@ -1817,16 +1817,21 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			if bound < time.Millisecond {
 				return
 			}
-			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
+			stoppable, stop := context.WithCancelCause(keywordRead)
+			keywordCtx, cancel := clock.WithDeadline(stoppable, deadline)
+			stopRead := func() {
+				stop(store.ErrStopped)
+				cancel()
+			}
 			if !s.ReadWork.Go(func() {
 				keywordTrace := &SearchTrace{steps: make([]SearchStep, 0, 3)}
 				response, err := s.RunKeywordSearch(WithSearchTrace(keywordCtx, keywordTrace), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
 			}) {
-				cancel()
+				stopRead()
 				return
 			}
-			cancelKeyword = cancel
+			cancelKeyword = stopRead
 		})
 	}
 	stopHedge := core.JoinedCallback(func(run func()) func() bool {

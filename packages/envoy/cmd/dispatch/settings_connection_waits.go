@@ -1,0 +1,58 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const (
+	firstConnectionWaitSetting = "DISPATCH_CONNECTION_WAIT_FIRST"
+	laterConnectionWaitSetting = "DISPATCH_CONNECTION_WAIT_LATER"
+)
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 34,
+	Settings: []setting{
+		{Name: firstConnectionWaitSetting, Default: fmt.Sprintf("`%s`", connwait.DefaultBounds.First), Required: "no",
+			Description: "How long a request waits in all for its first pooled database connection, a positive Go duration such as `500ms`." +
+				" Past it Dispatch refuses the request with 429 `OVERLOADED`, or with 503 `DATABASE_BUSY` where the request has called another service." +
+				" It holds on the shared pool and on the event horizon pool, and never for background work."},
+		{Name: laterConnectionWaitSetting, Default: fmt.Sprintf("`%s`", connwait.DefaultBounds.Later), Required: "no",
+			Description: "How long a request waits for each connection after its first, a Go duration no shorter than `" + firstConnectionWaitSetting + "`." +
+				" Past it Dispatch refuses the request with 503 `DATABASE_BUSY`. A request that has committed waits without a limit."},
+	},
+})
+
+func connectionWaits(env settingValues, problems *settingProblems) connwait.Bounds {
+	bounds := connwait.DefaultBounds
+	read := func(name string, bound *time.Duration) {
+		raw := strings.TrimSpace(env.get(name))
+		if raw == "" {
+			return
+		}
+		value, err := time.ParseDuration(raw)
+		if err != nil || value <= 0 {
+			problems.invalid(name, fmt.Errorf("%s=%q (expected a positive Go duration, such as %s)", name, raw, *bound))
+			return
+		}
+		*bound = value
+	}
+	read(firstConnectionWaitSetting, &bounds.First)
+	read(laterConnectionWaitSetting, &bounds.Later)
+	if !problems.has(firstConnectionWaitSetting, laterConnectionWaitSetting) && bounds.Check() != nil {
+		problems.group("invalid", fmt.Errorf("%s=%s is longer than %s=%s; a later wait is no shorter than the first",
+			firstConnectionWaitSetting, bounds.First, laterConnectionWaitSetting, bounds.Later), firstConnectionWaitSetting, laterConnectionWaitSetting)
+	}
+	return bounds
+}
+
+func registerConnectionWaitMetrics(registry *metrics.Registry, bounds connwait.Bounds) {
+	registry.NewFloatGauge("dispatch_db_first_connection_wait_bound_seconds",
+		"How long a request waits in all for its first pooled connection before Dispatch refuses it ("+firstConnectionWaitSetting+").").Set(bounds.First.Seconds())
+	registry.NewFloatGauge("dispatch_db_later_connection_wait_bound_seconds",
+		"How long a request waits for each connection after its first before Dispatch refuses it ("+laterConnectionWaitSetting+").").Set(bounds.Later.Seconds())
+}

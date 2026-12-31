@@ -1077,7 +1077,9 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
-`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+`envoy_dispatch_overload_refusals_total` counts each answer in which the web server refused a request because it had too much to do, labelled `method`, `route` and `code` as the histogram above, `error`, the refusal's code, and `wait`, what the request waited for.
+`OVERLOADED` and `DATABASE_BUSY` are requests that got no database connection in time: `wait` is `first` where the request had no connection yet, and `later` where it had one ([How long a request waits for a connection](/legion/dispatch/server/database-limits/#how-long-a-request-waits-for-a-connection)).
+`EDIT_QUEUE_FULL` has the `wait` `turn`, and `REQUEST_BODIES_BUSY` has `body`.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
 A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -104,6 +105,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, body json.Ra
 }
 
 func (c *Client) answer(request *http.Request, path string) (status int, body json.RawMessage, err error) {
+	accesslog.NoteOutsideCall(request.Context())
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", request.Method, path, err)

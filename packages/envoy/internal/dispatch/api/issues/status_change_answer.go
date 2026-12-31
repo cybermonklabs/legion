@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -62,6 +63,9 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
+	if _, waited := apirefusal.WaitRefusalOf(r, err); waited && core.ViewerHidesRows(r.Context()) {
+		changed = nil
+	}
 	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}

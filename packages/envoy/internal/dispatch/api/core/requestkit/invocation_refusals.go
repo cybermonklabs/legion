@@ -111,6 +111,10 @@ func (s *Server) WithInvocationRefusalSteps(r *http.Request, member string, body
 	if _, exists := members[member]; exists {
 		return nil, false
 	}
+	var code string
+	if json.Unmarshal(members["code"], &code) == nil && apirefusal.IsWaitRefusal(code) {
+		return nil, false
+	}
 	input, err := ParseInvocation(r)
 	if err != nil || input == nil {
 		return nil, false

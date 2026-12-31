@@ -378,7 +378,7 @@ func takeCommitPullPermit(
 	ctx context.Context, pool *store.Pool, installation int64, at time.Time, started bool, from time.Time,
 ) (time.Time, bool, error) {
 	share := CommitPullShare(installation)
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
@@ -421,7 +421,7 @@ func takeCommitPullPermit(
 // returnCommitPullPermit gives back one permit installation's budget charged in minute. Like the
 // take, it commits outside the block schema's fence (outside_fence.txt).
 func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation int64, minute time.Time) error {
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}

@@ -268,7 +268,7 @@ func TestARepositoryThatTheAppGainsIsReadByTheNextPass(t *testing.T) {
 }
 
 func refuseCommitsThatWrite(ctx context.Context, written string, refuse func() error) context.Context {
-	return store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return store.WithFenceStep(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var writes bool
 		if err := tx.QueryRow(ctx, `select exists (`+written+`)`).Scan(&writes); err != nil || !writes {
 			return err
@@ -717,7 +717,7 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, head.Repo)
 	})
 	client, branches := fake.newTestClient(), &Branches{}
-	refused := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+	refused := store.WithFenceStep(ctx, func(context.Context, pgx.Tx) error {
 		return errors.New("refuse the correction's commit")
 	})
 	now := time.Now()

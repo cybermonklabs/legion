@@ -331,6 +331,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	registerConnectionWaitMetrics(met, boot.ConnectionWaits)
 	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
 	runner.startJob(jobSearchCoverageReport, func() {

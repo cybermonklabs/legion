@@ -25,6 +25,11 @@ It shares the names as constants but not the statuses, so a changed status break
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 The answer for a missing route carries it too.
 
+`429 OVERLOADED` and `503 DATABASE_BUSY` say that the server had no database connection for the request in time.
+Wait for `Retry-After`, 1 to 3 seconds, and send the request again, a keyed write under the same key.
+After `OVERLOADED` nothing of the request ran, so a write without a key can be sent again too.
+After `DATABASE_BUSY` Dispatch stored nothing that the request writes, but the request can have called another service.
+
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key, since the old key replays its refusal.
 On the graph writes, whose key keeps no 4xx (see the [keyed-write layer](/legion/dispatch/server/keyed-writes/)), the same key runs the request again.
 The wait is the reconciliation period, not a promise that the index finishes by then.

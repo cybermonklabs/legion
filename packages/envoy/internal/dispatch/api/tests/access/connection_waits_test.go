@@ -1,0 +1,145 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func boundedStore(t *testing.T, bounds connwait.Bounds) *store.Store {
+	t.Helper()
+	return storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 4)
+}
+
+type answered struct {
+	response *httptest.ResponseRecorder
+	took     time.Duration
+}
+
+func answering(serve func() *httptest.ResponseRecorder) <-chan answered {
+	answers := make(chan answered, 1)
+	began := time.Now()
+	go func() {
+		response := serve()
+		answers <- answered{response, time.Since(began)}
+	}()
+	return answers
+}
+
+func TestARequestThatGetsNoConnectionIsToldToTryAgainWhateverItsCredential(t *testing.T) {
+	t.Parallel()
+	type rig struct {
+		pool    *store.Pool
+		request func() *httptest.ResponseRecorder
+	}
+	rows := map[string]func(t *testing.T, database *store.Store) rig{
+		"a token of the secrets broker": func(t *testing.T, database *store.Store) rig {
+			broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database})
+			agent := broker.AgentOf(t, "alice", "CORE")
+			return rig{database.Pool, func() *httptest.ResponseRecorder { return agent(http.MethodGet, "/api/v1/whoami", nil) }}
+		},
+		"the shared token with a session new to the server": func(t *testing.T, database *store.Store) rig {
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+			issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Held", "The spec.")
+			return rig{database.Pool, func() *httptest.ResponseRecorder {
+				return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+					"body": "a comment of a new session", "actor": map[string]string{"kind": "session", "id": "00000000-0000-4000-8000-000000007287"},
+				})
+			}}
+		},
+	}
+	for _, row := range cacheRows() {
+		rows[row.name] = func(t *testing.T, database *store.Store) rig {
+			process, present := row.build(t, false, database)
+			return rig{process.served.Pool, func() *httptest.ResponseRecorder { return process.serve(present()) }}
+		}
+	}
+	for name, build := range rows {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := build(t, boundedStore(t, connwait.DefaultBounds))
+			release := storetest.HoldConnections(t, rig.pool, 0)
+			answer := testwait.Receive(t, "the answer while the pool is held", answering(rig.request))
+			t.Logf("answered in %s", answer.took)
+			apitest.RequireTryAgain(t, "the request while the pool is held", answer.response.Result(), apicode.Overloaded)
+			release()
+			if response := rig.request(); response.Code/100 != 2 {
+				t.Errorf("the request sent again once the pool is free: status=%d body=%s, want it done", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestEachRequestOfASharedIdentityReadIsRefusedByItsOwnWait(t *testing.T) {
+	t.Parallel()
+	database := boundedStore(t, connwait.DefaultBounds)
+	process := newRevocationProcess(t, database)
+	cookie := process.signIn(t, "google-subject-a")
+	process.cache.ForgetLogin(revokedPerson)
+	storetest.HoldConnections(t, process.served.Pool, 0)
+	request := func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) }
+	first := answering(request)
+	time.Sleep(connwait.DefaultBounds.First / 2)
+	second := answering(request)
+	for name, answers := range map[string]<-chan answered{"the first request": first, "the second request": second} {
+		answer := testwait.Receive(t, name+"'s answer", answers)
+		apitest.RequireTryAgain(t, name, answer.response.Result(), apicode.Overloaded)
+		if answer.took < connwait.DefaultBounds.First {
+			t.Errorf("%s was refused after %s, before its own wait of %s was over", name, answer.took, connwait.DefaultBounds.First)
+		}
+	}
+}
+
+func lapseConfirmation(t *testing.T, process *revocationProcess) {
+	t.Helper()
+	if _, err := process.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
+		t.Fatalf("date the confirmation two hours back: %v", err)
+	}
+	process.cache.ForgetLogin(revokedPerson)
+}
+
+func TestAnIssuerThatAnswersSlowlyRefusesNoRequest(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 500 * time.Millisecond, Later: time.Second}
+	process := newRevocationProcess(t, boundedStore(t, bounds))
+	cookie := process.signIn(t, "google-subject-a")
+	lapseConfirmation(t, process)
+	process.issuer.DelayToken(2 * bounds.Later)
+	if response := process.serve(withCookie(cookie)); response.Code != http.StatusOK {
+		t.Errorf("a request whose person's issuer took %s: status=%d body=%s, want 200", 2*bounds.Later, response.Code, response.Body.String())
+	}
+}
+
+func TestARenewedLoginIsStoredHoweverLongItWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	process := newRevocationProcess(t, boundedStore(t, bounds))
+	cookie := process.signIn(t, "google-subject-a")
+	lapseConfirmation(t, process)
+	process.issuer.DelayToken(time.Second)
+	answers := answering(func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) })
+	testwait.Eventually(t, "the issuer to be asked for the renewal", func() bool { return len(process.issuer.TokenRequests()) > 1 })
+	release := storetest.HoldConnections(t, process.served.Pool, 0)
+	testwait.Eventually(t, "the issuer to have renewed the login", func() bool { return process.issuer.Refreshes() == 1 })
+	time.Sleep(3 * bounds.Later)
+	release()
+	if answer := testwait.Receive(t, "the answer of the request that renewed the login", answers); answer.response.Code != http.StatusOK {
+		t.Errorf("the request that renewed the login: status=%d body=%s, want 200", answer.response.Code, answer.response.Body.String())
+	}
+	process.issuer.DelayToken(0)
+	lapseConfirmation(t, process)
+	if response := process.serve(withCookie(cookie)); response.Code != http.StatusOK {
+		t.Errorf("the person's next request, which renews with the token that was stored: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+}
