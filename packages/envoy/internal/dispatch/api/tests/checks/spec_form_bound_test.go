@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.T) {
@@ -25,7 +25,7 @@ func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.
 		t.Errorf("the refusal holds %d of %d findings, want %d of more than %d",
 			len(refused.Findings), refused.FindingsTotal, core.SpecFormFindingsHeldForTest, core.SpecFormFindingsHeldForTest)
 	}
-	read := apitest.DecodeBody[api.SpecFormReadForTest](t, apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice"))
+	read := apitest.DecodeBody[documents.SpecFormReadForTest](t, apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice"))
 	if len(read.Findings) != core.SpecFormFindingsHeldForTest || read.FindingsTotal != refused.FindingsTotal {
 		t.Errorf("the read route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, core.SpecFormFindingsHeldForTest, refused.FindingsTotal)
 	}
