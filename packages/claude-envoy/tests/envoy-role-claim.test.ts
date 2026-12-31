@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test"
+import { expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -685,7 +685,9 @@ test.each([
           method: "POST",
           url: "http://listener/v1/roles/set",
           status: 503,
-          responseBody: JSON.stringify({ error: "the listener lost the reply after moving the role" }),
+          responseBody: JSON.stringify({
+            error: "the listener lost the reply after moving the role",
+          }),
         })
       }
       return { claimed: true, interest: noInterest(input.sessionID), warnings: [] }
@@ -707,6 +709,7 @@ test.each([
     }
     return realRm(file, rmOptions)
   })
+  onTestFinished(() => remove.mockRestore())
   const namedClaim = {
     sessionID: next,
     previousSessionID: old,
@@ -721,6 +724,8 @@ test.each([
   }
   const nextRecord = { ...oldRecord, session_id: next }
   try {
+    await settled("the startup heartbeat", watched.changed())
+    registrations.length = 0
     await session.rememberRole("reviewer")
     await writeSessionHandoff(handoff, next)
     await settled("the heartbeat with the first named claim", watched.changed())
@@ -737,7 +742,9 @@ test.each([
       expect(session.role()).toBe("not known")
       expect(holder).toBe(first === "predecessor" ? old : next)
       expect(await readPersistedRole(oldFile)).toEqual(oldRecord)
-      expect(await readPersistedRole(nextFile)).toEqual(first === "removal" ? nextRecord : undefined)
+      expect(await readPersistedRole(nextFile)).toEqual(
+        first === "removal" ? nextRecord : undefined,
+      )
       expect(nextAtRemoval).toEqual(first === "removal" ? [next] : [])
     }
 
@@ -757,12 +764,11 @@ test.each([
     }
 
     await settled("a heartbeat after the role move has settled", watched.changed())
-    expect(registrations).toEqual([old, next, next, next])
+    expect(registrations).toEqual([next, next, next])
     expect(claims.filter((claim) => claim.previousSessionID !== undefined)).toEqual(
       first === "third" ? [namedClaim] : [namedClaim, namedClaim],
     )
   } finally {
-    remove.mockRestore()
     await session.shutdown()
   }
 })

@@ -32,7 +32,6 @@ import * as channelServer from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { recordedTakes } from "../src/taken-messages"
 import * as turnState from "../src/user-turn-state"
 import {
   connectionClosedError,
@@ -49,6 +48,7 @@ import {
 } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 
 isolatePaneEnvironment()
 
@@ -2362,26 +2362,43 @@ test.each([
   30_000,
 )
 
-const deleteAnswers = ["deleted", "kept", "unreached", 400, 408, 503, "unanswered", "then 403", "then closed"] as const
+const deleteAnswers = [
+  "deleted",
+  "kept",
+  "unreached",
+  400,
+  408,
+  503,
+  "unanswered",
+  "then 403",
+  "then closed",
+] as const
 
-test.each(deleteAnswers.flatMap((answer) => ([true, false] as const).map((relay) => ({ answer, relay }))))(
-  "N2 /clear handles DELETE $answer with the old relay open=$relay",
-  async ({ answer, relay }) => {
-    const old = "ses_delete_table_old"
-    const next = "ses_delete_table_next"
-    const directory = scratchState()
-    const handoff = sessionHandoffFile(directory, 819)
-    const identity = new SessionIdentity(old, "/tmp")
-    const watched = handoffTrigger()
-    const connection = new FakeNats()
-    const replacement = new FakeNats()
-    const dial = Promise.withResolvers<void>()
-    const sent: string[] = []
-    const attempts: string[] = []
-    const registered = new Set(relay || answer === "kept" ? [old] : [])
-    const refusal = (status: number) => new EnvoyApiError({ method: "DELETE", url: "https://listener.example", status, responseBody: "{}" })
-    let first = true
-    const session = await startChannelSession(optionsWithRecords(identity, directory, {
+test.each(
+  deleteAnswers.flatMap((answer) => ([true, false] as const).map((relay) => ({ answer, relay }))),
+)("N2 /clear handles DELETE $answer with the old relay open=$relay", async ({ answer, relay }) => {
+  const old = "ses_delete_table_old"
+  const next = "ses_delete_table_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 819)
+  const identity = new SessionIdentity(old, "/tmp")
+  const watched = handoffTrigger()
+  const connection = new FakeNats()
+  const replacement = new FakeNats()
+  const dial = Promise.withResolvers<void>()
+  const sent: string[] = []
+  const attempts: string[] = []
+  const registered = new Set(relay || answer === "kept" ? [old] : [])
+  const refusal = (status: number) =>
+    new EnvoyApiError({
+      method: "DELETE",
+      url: "https://listener.example",
+      status,
+      responseBody: "{}",
+    })
+  let first = true
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
       connection,
       handoffPid: 819,
       watchHandoff: watched.watchHandoff,
@@ -2392,9 +2409,10 @@ test.each(deleteAnswers.flatMap((answer) => ([true, false] as const).map((relay)
       },
       hostRecords: {
         file: (id) => join(directory, `${id}.records`),
-        open: (input) => !relay && input.binding.sessionId === old
-          ? Promise.resolve({ kind: "unavailable", reason: "the old store is unavailable" })
-          : new SavingStore(input.binding.sessionId, true).open(input),
+        open: (input) =>
+          !relay && input.binding.sessionId === old
+            ? Promise.resolve({ kind: "unavailable", reason: "the old store is unavailable" })
+            : new SavingStore(input.binding.sessionId, true).open(input),
       },
       client: recordingClient([], {
         subscribe: async ({ sessionID }) => {
@@ -2429,35 +2447,42 @@ test.each(deleteAnswers.flatMap((answer) => ([true, false] as const).map((relay)
           throw refusal(403)
         },
       }),
-    }))
-    try {
-      await settled("the startup heartbeat", watched.changed())
-      sent.length = 0
-      await writeSessionHandoff(handoff, next)
-      await settled("the first DELETE and any restoration", watched.changed())
-      const committed = answer === "deleted" || answer === "kept"
-      const restore = relay && !committed && answer !== "unreached" && answer !== 400 && answer !== "then closed"
-      expect({ id: identity.id, attempts, sent, registrations: [...registered] }).toEqual({
-        id: committed ? next : old,
-        attempts: answer === "then 403" ? [old, old] : [old],
-        sent: committed ? [next] : restore ? [old] : [],
-        registrations: answer === "kept" ? [old, next] : committed ? [next]
-          : restore || (relay && (answer === 400 || answer === "unreached")) ? [old] : [],
-      })
-      if (answer === "then closed") {
-        dial.resolve()
-        await turnsUntil("the replacement has flushed", () => replacement.flushes > 0)
-        await settled("the replacement registration", watched.changed())
-      }
-      await settled("the next eligible heartbeat", watched.changed())
-      expect(identity.id).toBe(next)
-      expect(registered.has(next)).toBe(true)
-    } finally {
+    }),
+  )
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    sent.length = 0
+    await writeSessionHandoff(handoff, next)
+    await settled("the first DELETE and any restoration", watched.changed())
+    const committed = answer === "deleted" || answer === "kept"
+    const restore =
+      relay && !committed && answer !== "unreached" && answer !== 400 && answer !== "then closed"
+    expect({ id: identity.id, attempts, sent, registrations: [...registered] }).toEqual({
+      id: committed ? next : old,
+      attempts: answer === "then 403" ? [old, old] : [old],
+      sent: committed ? [next] : restore ? [old] : [],
+      registrations:
+        answer === "kept"
+          ? [old, next]
+          : committed
+            ? [next]
+            : restore || (relay && (answer === 400 || answer === "unreached"))
+              ? [old]
+              : [],
+    })
+    if (answer === "then closed") {
       dial.resolve()
-      await session.shutdown(async () => true)
+      await turnsUntil("the replacement has flushed", () => replacement.flushes > 0)
+      await settled("the replacement registration", watched.changed())
     }
-  },
-)
+    await settled("the next eligible heartbeat", watched.changed())
+    expect(identity.id).toBe(next)
+    expect(registered.has(next)).toBe(true)
+  } finally {
+    dial.resolve()
+    await session.shutdown(async () => true)
+  }
+})
 
 test("N5 publication failure restores the old registration and schedules the next move", async () => {
   const old = "ses_publication_retry_old"
@@ -2477,27 +2502,31 @@ test("N5 publication failure restores the old registration and schedules the nex
     return true
   })
   onTestFinished(() => stderr.mockRestore())
-  const session = await startChannelSession(optionsWithRecords(identity, directory, {
-    handoffPid: 820,
-    watchHandoff: watched.watchHandoff,
-    scheduleRetry(run) {
-      retry.resolve(run)
-      return () => undefined
-    },
-    client: recordingClient([], {
-      subscribe: async ({ sessionID }) => {
-        registered.add(sessionID)
-        if (sessionID === next) moved.resolve()
-        return noInterest(sessionID)
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      handoffPid: 820,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry(run) {
+        retry.resolve(run)
+        return () => undefined
       },
-      unregisterSession: async ({ sessionID }) => { registered.delete(sessionID) },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          registered.add(sessionID)
+          if (sessionID === next) moved.resolve()
+          return noInterest(sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          registered.delete(sessionID)
+        },
+      }),
+      hostRecords: {
+        file: (id) => join(directory, `${id}.records`),
+        open: (input) => new SavingStore(input.binding.sessionId, true).open(input),
+        leaves: before.note,
+      },
     }),
-    hostRecords: {
-      file: (id) => join(directory, `${id}.records`),
-      open: (input) => new SavingStore(input.binding.sessionId, true).open(input),
-      leaves: before.note,
-    },
-  }))
+  )
   try {
     await settled("the startup heartbeat", watched.changed())
     await writeSessionHandoff(handoff, next)
@@ -2542,7 +2571,9 @@ function writerFixture(watchesHandoff = true) {
   }
   const phases = channelServer.handoffPhases(vars, identity, watchesHandoff, {
     flush: () => io.flush(),
-    followNext: (next) => { effects.push(`follow:${next}`) },
+    followNext: (next) => {
+      effects.push(`follow:${next}`)
+    },
     deleteOld: (id, fenced, landed) => {
       effects.push(`delete:${id}:${fenced()}`)
       return io.delete(fenced, landed)
@@ -2560,44 +2591,56 @@ function writerFixture(watchesHandoff = true) {
   return { vars, phases, begin, identity, effects, io }
 }
 
-test.each(["steady", "recovering", "moving", "reconnecting", "closed", "lost", "stopping"] as const)(
-  "N7 move admission checks %s",
-  (at) => {
-    const { vars, phases, begin } = writerFixture()
-    if (at === "recovering") phases.lost()
-    if (at === "moving") begin()
-    if (at === "reconnecting") vars.reconnecting = true
-    if (at === "closed") void vars.connection.close()
-    if (at === "lost") vars.connectionLost = { closeError: undefined, dialError: undefined }
-    if (at === "stopping") vars.shuttingDown = true
-    const prior = vars.handoff
-    const move = phases.begin("ses_writer_next")
-    expect(move !== undefined).toBe(at === "steady")
-    expect(vars.handoff).toBe(at === "steady" ? move : prior)
-  },
-)
+test.each([
+  "steady",
+  "recovering",
+  "moving",
+  "reconnecting",
+  "closed",
+  "lost",
+  "stopping",
+] as const)("N7 move admission checks %s", (at) => {
+  const { vars, phases, begin } = writerFixture()
+  if (at === "recovering") phases.lost()
+  if (at === "moving") begin()
+  if (at === "reconnecting") vars.reconnecting = true
+  if (at === "closed") void vars.connection.close()
+  if (at === "lost") vars.connectionLost = { closeError: undefined, dialError: undefined }
+  if (at === "stopping") vars.shuttingDown = true
+  const prior = vars.handoff
+  const move = phases.begin("ses_writer_next")
+  expect(move !== undefined).toBe(at === "steady")
+  expect(vars.handoff).toBe(at === "steady" ? move : prior)
+})
 
-test.each(["confirmed", "unconfirmed", "failed flush", "epoch", "subscription", "relay", "connection", "reconnecting", "stopping"] as const)(
-  "N7 a recovery ticket on a %s path",
-  async (at) => {
-    const { vars, phases, io } = writerFixture()
-    phases.lost()
-    const ticket = phases.ticket()
-    if (at === "failed flush") io.flush = () => Promise.reject(new Error("flush refused"))
-    if (at !== "unconfirmed") await phases.confirm()
-    if (at === "epoch") vars.inboundEpoch++
-    if (at === "subscription" && vars.relay !== undefined) vars.relay.subscription = undefined
-    if (at === "relay" && vars.relay !== undefined) vars.relay = { ...vars.relay }
-    if (at === "connection") vars.connection = new FakeNats()
-    if (at === "reconnecting") vars.reconnecting = true
-    if (at === "stopping") vars.shuttingDown = true
-    expect(phases.eligible(ticket)).toBe(at === "confirmed")
-    if (at !== "reconnecting" && at !== "stopping") {
-      phases.settle(ticket)
-      expect(vars.handoff.kind).toBe(at === "confirmed" ? "steady" : "recovering")
-    }
-  },
-)
+test.each([
+  "confirmed",
+  "unconfirmed",
+  "failed flush",
+  "epoch",
+  "subscription",
+  "relay",
+  "connection",
+  "reconnecting",
+  "stopping",
+] as const)("N7 a recovery ticket on a %s path", async (at) => {
+  const { vars, phases, io } = writerFixture()
+  phases.lost()
+  const ticket = phases.ticket()
+  if (at === "failed flush") io.flush = () => Promise.reject(new Error("flush refused"))
+  if (at !== "unconfirmed") await phases.confirm()
+  if (at === "epoch") vars.inboundEpoch++
+  if (at === "subscription" && vars.relay !== undefined) vars.relay.subscription = undefined
+  if (at === "relay" && vars.relay !== undefined) vars.relay = { ...vars.relay }
+  if (at === "connection") vars.connection = new FakeNats()
+  if (at === "reconnecting") vars.reconnecting = true
+  if (at === "stopping") vars.shuttingDown = true
+  expect(phases.eligible(ticket)).toBe(at === "confirmed")
+  if (at !== "reconnecting" && at !== "stopping") {
+    phases.settle(ticket)
+    expect(vars.handoff.kind).toBe(at === "confirmed" ? "steady" : "recovering")
+  }
+})
 
 test.each(["unchanged", "changed path", "ambiguous DELETE", "no relay", "no handoff"] as const)(
   "N7 abort classifies debt with %s",
@@ -2613,9 +2656,13 @@ test.each(["unchanged", "changed path", "ambiguous DELETE", "no relay", "no hand
       }
       await expect(phases.complete(move)).rejects.toThrow("unanswered")
     }
-    expect(phases.interrupted(move)).toBe(at === "changed path" || at === "no relay" || at === "no handoff")
+    expect(phases.interrupted(move)).toBe(
+      at === "changed path" || at === "no relay" || at === "no handoff",
+    )
     expect(phases.abort(move)).toBe(at !== "unchanged")
-    expect(vars.handoff.kind).toBe(at === "changed path" || at === "ambiguous DELETE" ? "recovering" : "steady")
+    expect(vars.handoff.kind).toBe(
+      at === "changed path" || at === "ambiguous DELETE" ? "recovering" : "steady",
+    )
     const phase = vars.handoff
     phases.abort(move)
     expect(vars.handoff).toBe(phase)
@@ -2635,44 +2682,58 @@ test("N7 publication runs with the valid move and the switch starts in steady", 
       effects.push(`publish:${identity.id}`)
     })
   })
-  expect(effects).toEqual(["follow:ses_writer_next", "delete:ses_writer_old:false", "publish:ses_writer_old", "switch:steady"])
+  expect(effects).toEqual([
+    "follow:ses_writer_next",
+    "delete:ses_writer_old:false",
+    "publish:ses_writer_old",
+    "switch:steady",
+  ])
   expect(identity.id).toBe("ses_writer_next")
   expect(phases.interrupted(move)).toBe(true)
-  await expect(phases.complete(move)).rejects.toHaveProperty("constructor.name", "HandoffInterrupted")
+  await expect(phases.complete(move)).rejects.toHaveProperty(
+    "constructor.name",
+    "HandoffInterrupted",
+  )
   expect(effects).toHaveLength(4)
 })
 
-test.each(["step", "flush", "delete"].flatMap((step) => [false, true].map((rejects) => ({ step, rejects }))))(
-  "N7 $step respects its move across microtasks, rejection=$rejects",
-  async ({ step, rejects }) => {
-    for (let offset = 0; offset <= 12; offset++) {
-      const { vars, phases, begin, effects, io } = writerFixture()
-      const move = begin()
-      const entered = Promise.withResolvers<void>()
-      const gate = Promise.withResolvers<void>()
-      const hold = (): Promise<void> => {
-        entered.resolve()
-        return gate.promise
-      }
-      if (step === "flush") io.flush = hold
-      if (step === "delete") io.delete = hold
-      const running = step === "step"
-        ? phases.step(move, hold(), () => { effects.push("step") })
-        : phases.complete(move, () => { effects.push("publish") })
-      const error = new Error(`${step} failed`)
-      const result = running.catch((failure: unknown) => failure)
-      await settled("the writer's held effect", entered.promise)
-      if (rejects) gate.reject(error)
-      else gate.resolve()
-      for (let turn = 0; turn < offset; turn++) await Promise.resolve()
-      const earlier = [...effects]
-      vars.inboundEpoch++
-      const outcome = await settled("the interrupted writer", result)
-      expect(effects).toEqual(earlier)
-      if (offset === 0) expect(outcome).toHaveProperty("constructor.name", "HandoffInterrupted")
+test.each(
+  ["step", "flush", "delete"].flatMap((step) =>
+    [false, true].map((rejects) => ({ step, rejects })),
+  ),
+)("N7 $step respects its move across microtasks, rejection=$rejects", async ({ step, rejects }) => {
+  for (let offset = 0; offset <= 12; offset++) {
+    const { vars, phases, begin, effects, io } = writerFixture()
+    const move = begin()
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const hold = (): Promise<void> => {
+      entered.resolve()
+      return gate.promise
     }
-  },
-)
+    if (step === "flush") io.flush = hold
+    if (step === "delete") io.delete = hold
+    const running =
+      step === "step"
+        ? phases.step(move, hold(), () => {
+            effects.push("step")
+          })
+        : phases.complete(move, () => {
+            effects.push("publish")
+          })
+    const error = new Error(`${step} failed`)
+    const result = running.catch((failure: unknown) => failure)
+    await settled("the writer's held effect", entered.promise)
+    if (rejects) gate.reject(error)
+    else gate.resolve()
+    for (let turn = 0; turn < offset; turn++) await Promise.resolve()
+    const earlier = [...effects]
+    vars.inboundEpoch++
+    const outcome = await settled("the interrupted writer", result)
+    expect(effects).toEqual(earlier)
+    if (offset === 0) expect(outcome).toHaveProperty("constructor.name", "HandoffInterrupted")
+  }
+})
 
 test("N17 a failed queued heartbeat fulfils and reports the failure once", async () => {
   const old = "ses_queued_failure"
@@ -2688,22 +2749,24 @@ test("N17 a failed queued heartbeat fulfils and reports the failure once", async
   onTestFinished(() => stderr.mockRestore())
   let send = 0
   let heldAt = Number.POSITIVE_INFINITY
-  const session = await startChannelSession(sessionOptions(new SessionIdentity(old, "/tmp"), directory, {
-    handoffPid: 821,
-    watchHandoff: watched.watchHandoff,
-    scheduleRetry: () => () => undefined,
-    client: recordingClient([], {
-      subscribe: async ({ sessionID }) => {
-        send++
-        if (send === heldAt) {
-          entered.resolve()
-          await release.promise
-        }
-        if (send === heldAt + 1) throw new Error("queued registration refused")
-        return noInterest(sessionID)
-      },
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), directory, {
+      handoffPid: 821,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          send++
+          if (send === heldAt) {
+            entered.resolve()
+            await release.promise
+          }
+          if (send === heldAt + 1) throw new Error("queued registration refused")
+          return noInterest(sessionID)
+        },
+      }),
     }),
-  }))
+  )
   try {
     await settled("the startup heartbeat", watched.changed())
     heldAt = send + 1
@@ -2711,7 +2774,10 @@ test("N17 a failed queued heartbeat fulfils and reports the failure once", async
     await settled("the first heartbeat registration", entered.promise)
     const queued = watched.changed()
     release.resolve()
-    await settled("the active and refused queued heartbeats both fulfil", Promise.all([first, queued]))
+    await settled(
+      "the active and refused queued heartbeats both fulfil",
+      Promise.all([first, queued]),
+    )
     expect(send).toBe(heldAt + 1)
     expect(errors.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
       expect.stringContaining("queued registration refused"),
@@ -2722,7 +2788,12 @@ test("N17 a failed queued heartbeat fulfils and reports the failure once", async
   }
 })
 
-const preDeleteFailures = ["handoff file read", "fork metadata read", "departure staging", "flush"] as const
+const preDeleteFailures = [
+  "handoff file read",
+  "fork metadata read",
+  "departure staging",
+  "flush",
+] as const
 
 test.each(preDeleteFailures)(
   "N10 a failed %s before DELETE preserves the old registration and the next heartbeat moves",
@@ -2754,18 +2825,22 @@ test.each(preDeleteFailures)(
       return true
     })
     onTestFinished(() => stderr.mockRestore())
-    const handoffReads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-      if (failing && failure === "handoff file read") throw error
-      return readHandoff(file)
-    })
+    const handoffReads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(
+      async (file) => {
+        if (failing && failure === "handoff file read") throw error
+        return readHandoff(file)
+      },
+    )
     onTestFinished(() => handoffReads.mockRestore())
-    const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, id) => {
-      if (id === next) {
-        forkReads += 1
-        if (failing && failure === "fork metadata read") throw error
-      }
-      return readFork(file, id)
-    })
+    const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(
+      async (file, id) => {
+        if (id === next) {
+          forkReads += 1
+          if (failing && failure === "fork metadata read") throw error
+        }
+        return readFork(file, id)
+      },
+    )
     onTestFinished(() => metadataReads.mockRestore())
     const flush = connection.flush.bind(connection)
     const flushes = spyOn(connection, "flush").mockImplementation(() => {
@@ -2811,9 +2886,13 @@ test.each(preDeleteFailures)(
       expect([...registered]).toEqual([old])
       expect(connection.hasFlushed(relay)).toBe(true)
       if (failure === "handoff file read") {
-        connection.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
-        await turnsUntil("the channel to report the ended relay subscription", () =>
-          notices(notifier, "Envoy inbound unavailable").length === 1,
+        connection.failSubscription(
+          relay,
+          serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
+        )
+        await turnsUntil(
+          "the channel to report the ended relay subscription",
+          () => notices(notifier, "Envoy inbound unavailable").length === 1,
         )
         expect(connection.liveSubscriptions(relay)).toBe(0)
       }
@@ -2853,20 +2932,27 @@ test.each(preDeleteFailures)(
         deleted: [old],
         adopted: [next],
       })
-      expect(registrations.slice(registrationsBeforeFailure).map(({ sessionID }) => sessionID)).toEqual([
-        old,
-        next,
-      ])
+      expect(
+        registrations.slice(registrationsBeforeFailure).map(({ sessionID }) => sessionID),
+      ).toEqual([old, next])
       expect(session.topics()).toContain(nextSubject)
       expect(await before.of(next)).toEqual([{ sessionId: old, leftAt: expect.any(Number) }])
     } finally {
-      await settled("shutdown after the N10 handoff", session.shutdown(async () => true))
+      await settled(
+        "shutdown after the N10 handoff",
+        session.shutdown(async () => true),
+      )
     }
   },
 )
 
 const moveSweepWork = ["fork read", "Codex staging", "flush", "DELETE"] as const
-const moveSweepInterruptions = ["close for good", "isClosed before callback", "disconnect", "shutdown"] as const
+const moveSweepInterruptions = [
+  "close for good",
+  "isClosed before callback",
+  "disconnect",
+  "shutdown",
+] as const
 const moveSweepCases = moveSweepWork.flatMap((work) =>
   moveSweepInterruptions.map((interruption) => ({ work, interruption })),
 )
@@ -2934,7 +3020,8 @@ async function runMoveSweep(
   const step = Promise.withResolvers<void>()
   const interruptionObserved = Promise.withResolvers<number>()
   const error = new EnvoyUnreachedError(`N1 injected ${work} rejection`)
-  const state = (): string => JSON.stringify({ work, outcome, interruption, timing, id: identity.id, events, written })
+  const state = (): string =>
+    JSON.stringify({ work, outcome, interruption, timing, id: identity.id, events, written })
   const hold = (): Promise<void> => {
     stepEntered.resolve()
     return step.promise
@@ -2950,11 +3037,13 @@ async function runMoveSweep(
     return true
   })
   onTestFinished(() => stderr.mockRestore())
-  const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, id) => {
-    const sources = await readFork(file, id)
-    if (work === "fork read" && id === next) await hold()
-    return sources
-  })
+  const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(
+    async (file, id) => {
+      const sources = await readFork(file, id)
+      if (work === "fork read" && id === next) await hold()
+      return sources
+    },
+  )
   onTestFinished(() => metadataReads.mockRestore())
   const topicFollows = spyOn(channelTopics, "createChannelTopics").mockImplementation((...args) => {
     const topics = createTopics(...args)
@@ -2986,7 +3075,11 @@ async function runMoveSweep(
           unregisterSession: async (input) => {
             const { fenced } = input as typeof input & { readonly fenced?: () => boolean }
             if (fenced?.()) {
-              throw new EnvoyStoppingError("unregisterSession", "DELETE", `https://listener.example/v1/sessions/${old}`)
+              throw new EnvoyStoppingError(
+                "unregisterSession",
+                "DELETE",
+                `https://listener.example/v1/sessions/${old}`,
+              )
             }
             events.push("first DELETE attempt")
             if (work !== "DELETE") return
@@ -3074,9 +3167,11 @@ async function runMoveSweep(
       await expect(readFile(departure)).rejects.toMatchObject({ code: "ENOENT" })
     }
     if ("whileHeld" in timing) {
-      expect(written.filter((line) =>
-        line.includes("registry heartbeat failed") && line.includes(error.message),
-      )).toEqual([])
+      expect(
+        written.filter(
+          (line) => line.includes("registry heartbeat failed") && line.includes(error.message),
+        ),
+      ).toEqual([])
     }
   } finally {
     step.resolve()
@@ -3100,7 +3195,9 @@ test("N1 an uninterrupted handoff produces each effect through adoption", async 
 })
 
 test.each(
-  moveSweepCases.flatMap((row) => (["fulfils", "rejects"] as const).map((outcome) => ({ ...row, outcome }))),
+  moveSweepCases.flatMap((row) =>
+    (["fulfils", "rejects"] as const).map((outcome) => ({ ...row, outcome })),
+  ),
 )(
   "N1 $interruption from 0 to 12 microtask turns after $work $outcome prevents unstarted effects",
   async ({ work, outcome, interruption }) => {
@@ -3170,7 +3267,10 @@ test.each(["with a handoff file", "without a handoff file"] as const)(
           ? { handoffPid: 1919, watchHandoff: watched.watchHandoff }
           : {}),
         client: recordingClient([], {
-          getInterest: async () => ({ ...noInterest(id), topics: [`notifications.agent.${id}`, topic] }),
+          getInterest: async () => ({
+            ...noInterest(id),
+            topics: [`notifications.agent.${id}`, topic],
+          }),
           subscribe: async (input) => {
             requests.push(input)
             if (requests.length === 1) {
@@ -3394,7 +3494,10 @@ for (const loss of registrationBoundaryLosses) {
           await registrationBoundaryReconnect(nats)
           expect(nats.subscriptions.get(relay)).toBe(subscription)
         } else {
-          nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+          nats.failSubscription(
+            relay,
+            serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
+          )
           await turnsUntil("the stopped relay pump", () => output().includes("relay subscription"))
         }
         reply.resolve()
@@ -3421,17 +3524,17 @@ for (const loss of registrationBoundaryLosses) {
         if (resubscribed !== undefined) {
           await settled("the heartbeat with a replacement subscription", resubscribed)
         }
-        expect(roleWork).toEqual(
-          resubscribed === undefined ? [] : ["set reviewer", "get reviewer"],
-        )
+        expect(roleWork).toEqual(resubscribed === undefined ? [] : ["set reviewer", "get reviewer"])
         await turnsUntil(
           "restored inbound delivery after a current answer",
           () => notices(notifier, "Envoy inbound restored").length > 0,
         )
         expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
-        expect(output().split("\n").filter((line) => line.includes("session id changed"))).toEqual([
-          `envoy: session id changed ${id} -> ${next}; re-registered`,
-        ])
+        expect(
+          output()
+            .split("\n")
+            .filter((line) => line.includes("session id changed")),
+        ).toEqual([`envoy: session id changed ${id} -> ${next}; re-registered`])
         expect(output()).not.toContain("registry heartbeat failed")
       } finally {
         reply.resolve()
@@ -3518,7 +3621,10 @@ for (const mode of ["with a handoff file", "without a handoff file"] as const) {
         await turn()
         freshReply.resolve()
         await settledInRealTime("the interrupted heartbeat", firstBeat)
-        await settledInRealTime("the registry writes after reconnect", session.rememberRole("reviewer"))
+        await settledInRealTime(
+          "the registry writes after reconnect",
+          session.rememberRole("reviewer"),
+        )
         expect(roleCalls).toEqual([])
         expect(retries).toEqual([])
         expect(output()).not.toContain("registry heartbeat failed")
@@ -3608,9 +3714,8 @@ for (const admission of ["steady", "recovering"] as const) {
         if (admission === "recovering") {
           refuseNext = true
           await registrationBoundaryReconnect(nats)
-          await turnsUntil(
-            "the refused reconnect registration that leaves recovery owed",
-            () => output().includes("the reconnect registration was not answered"),
+          await turnsUntil("the refused reconnect registration that leaves recovery owed", () =>
+            output().includes("the reconnect registration was not answered"),
           )
           expect(fetched).toHaveLength(setupCount + 1)
           expect(nats.hasFlushed(relay)).toBe(true)
@@ -3626,8 +3731,13 @@ for (const admission of ["steady", "recovering"] as const) {
           nats.emitStatus("disconnect")
           await turn()
         } else {
-          nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
-          await turnsUntil("the relay pump to observe the end", () => output().includes("relay subscription"))
+          nats.failSubscription(
+            relay,
+            serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
+          )
+          await turnsUntil("the relay pump to observe the end", () =>
+            output().includes("relay subscription"),
+          )
         }
         credentialsReleased = true
         credentialsReady.resolve()
@@ -3722,8 +3832,9 @@ test("N4 a registration confirmation times out before sending and the next heart
       return release.promise
     }
     nats.emitStatus("reconnect")
-    await turnsUntil("the reconnect registration starting its confirmation flush", () =>
-      nats.flushAttempts > flushesBefore || registrations.length > sentBefore,
+    await turnsUntil(
+      "the reconnect registration starting its confirmation flush",
+      () => nats.flushAttempts > flushesBefore || registrations.length > sentBefore,
     )
     expect(registrations).toHaveLength(sentBefore)
     await settledInRealTime("the held flush", entered.promise)
@@ -3733,7 +3844,10 @@ test("N4 a registration confirmation times out before sending and the next heart
     expect(registrations).toHaveLength(sentBefore)
     expect(nats.flushAttempts).toBe(flushesBefore + 1)
 
-    await settledInRealTime("the heartbeat confirming and registering without the held flush", watched.changed())
+    await settledInRealTime(
+      "the heartbeat confirming and registering without the held flush",
+      watched.changed(),
+    )
     expect(nats.flushAttempts).toBe(flushesBefore + 2)
     expect(registrations.slice(sentBefore).map(({ sessionID }) => sessionID)).toEqual([old])
   } finally {
@@ -3771,9 +3885,13 @@ test("N6 a successful resubscription needs only one flush before registering the
     const flushesBefore = nats.flushAttempts
     const subscription = nats.subscriptions.get(relay)
     expect(nats.hasFlushed(relay)).toBe(true)
-    nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
-    await turnsUntil("the ended subscription reported as unavailable", () =>
-      notices(notifier, "Envoy inbound unavailable").length === 1,
+    nats.failSubscription(
+      relay,
+      serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
+    )
+    await turnsUntil(
+      "the ended subscription reported as unavailable",
+      () => notices(notifier, "Envoy inbound unavailable").length === 1,
     )
     await settledInRealTime("the heartbeat that resubscribes and registers", watched.changed())
     expect(nats.subscriptions.get(relay)).toBeDefined()
@@ -3810,8 +3928,9 @@ test("N13 a session without a handoff file registers after a replacement confirm
     replacement.failFlushes = 100
     const sentBefore = calls.length
     await first.closeForGood(serverRefusal("Authorization Violation"))
-    await turnsUntil("the replacement either registers or reports why it deferred", () =>
-      replacement.flushes > 1 || calls.length > sentBefore,
+    await turnsUntil(
+      "the replacement either registers or reports why it deferred",
+      () => replacement.flushes > 1 || calls.length > sentBefore,
     )
     expect(replacement.flushes).toBe(1)
     await settledInRealTime("the registration on the replacement", registered.promise)
@@ -3857,7 +3976,10 @@ test("N13 a session without a handoff file counts a short reconnect's registrati
     const reconnect = calls.at(-1)?.delivery
     expect(reconnect?.epoch).toBeDefined()
     expect(reconnect?.epoch).not.toBe(initialEpoch)
-    expect((await settledInRealTime("a follow after the reconnect answer", session.follow([]))).registrationError).toBeUndefined()
+    expect(
+      (await settledInRealTime("a follow after the reconnect answer", session.follow([])))
+        .registrationError,
+    ).toBeUndefined()
     expect(calls.at(-1)?.delivery?.resume).toEqual({ stream_id: "stream-1", seq: 42 })
     expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
     expect(notices(notifier, "Envoy inbound restored")).toEqual([])
@@ -3894,7 +4016,11 @@ for (const reconnect of [false, true]) {
                 method: "POST",
                 url: "https://envoy.example/api/subscribe",
                 status: 403,
-                responseBody: JSON.stringify({ error: "no project", reason: "topic_not_in_project", refused: [topic] }),
+                responseBody: JSON.stringify({
+                  error: "no project",
+                  reason: "topic_not_in_project",
+                  refused: [topic],
+                }),
               })
             }
             return noInterest(input.sessionID)
@@ -3906,7 +4032,10 @@ for (const reconnect of [false, true]) {
       const sentBefore = calls.length
       refuse = true
       const follow = session.follow([topic])
-      const held = await settledInRealTime("the registration that includes the refused topic", asked.promise)
+      const held = await settledInRealTime(
+        "the registration that includes the refused topic",
+        asked.promise,
+      )
       expect(held.topics).toContain(topic)
       if (reconnect) {
         nats.emitStatus("disconnect")
@@ -3970,9 +4099,13 @@ test("N13 a resubscription still needs confirmation after the reconnect supersed
       nextAsked.resolve()
       return newFlush.promise
     }
-    nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
-    await turnsUntil("the relay reported unavailable", () =>
-      notices(notifier, "Envoy inbound unavailable").length === 1,
+    nats.failSubscription(
+      relay,
+      serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
+    )
+    await turnsUntil(
+      "the relay reported unavailable",
+      () => notices(notifier, "Envoy inbound unavailable").length === 1,
     )
     jest.advanceTimersByTime(25)
     await settledInRealTime("the first resubscription's held confirmation", firstAsked.promise)
@@ -3988,15 +4121,17 @@ test("N13 a resubscription still needs confirmation after the reconnect supersed
     oldFlush.reject(new Error("the previous generation's PONG never arrived"))
     await turn()
     jest.advanceTimersByTime(25)
-    await turnsUntil("a current-generation flush or a premature registration", () =>
-      confirmations >= 2 || calls.length > sentBefore,
+    await turnsUntil(
+      "a current-generation flush or a premature registration",
+      () => confirmations >= 2 || calls.length > sentBefore,
     )
     expect(calls).toHaveLength(sentBefore)
     await settledInRealTime("the new generation's held confirmation", nextAsked.promise)
     expect(nats.liveSubscriptions(relay)).toBe(1)
     newFlush.resolve()
-    await turnsUntil("inbound restored after the new generation confirms", () =>
-      notices(notifier, "Envoy inbound restored").length === 1,
+    await turnsUntil(
+      "inbound restored after the new generation confirms",
+      () => notices(notifier, "Envoy inbound restored").length === 1,
     )
     expect(calls[sentBefore]).toEqual({ epoch: expect.any(String), confirmed: true })
     expect(calls[sentBefore]?.epoch).not.toBe(originalEpoch)
@@ -4011,11 +4146,14 @@ test("N13 a resubscription still needs confirmation after the reconnect supersed
 const recoveryOldId = "ses_n11_old"
 const recoveryNextId = "ses_n11_next"
 
-async function startRecoveryHandoff(connection: RecoveryFlushNats, controls: {
-  readonly current?: () => RecoveryFlushNats
-  readonly reopen?: NonNullable<Parameters<typeof sessionOptions>[2]>["reopen"]
-  readonly scheduleRetry?: NonNullable<Parameters<typeof sessionOptions>[2]>["scheduleRetry"]
-} = {}) {
+async function startRecoveryHandoff(
+  connection: RecoveryFlushNats,
+  controls: {
+    readonly current?: () => RecoveryFlushNats
+    readonly reopen?: NonNullable<Parameters<typeof sessionOptions>[2]>["reopen"]
+    readonly scheduleRetry?: NonNullable<Parameters<typeof sessionOptions>[2]>["scheduleRetry"]
+  } = {},
+) {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 911)
   const watched = handoffTrigger()
@@ -4075,7 +4213,9 @@ async function startRecoveryHandoff(connection: RecoveryFlushNats, controls: {
     expect(await before.of(recoveryNextId)).toEqual([
       { sessionId: recoveryOldId, leftAt: expect.any(Number) },
     ])
-    expect(operations.filter((op) => op === `delete ${recoveryOldId}`)).toHaveLength(previousDeletes + 1)
+    expect(operations.filter((op) => op === `delete ${recoveryOldId}`)).toHaveLength(
+      previousDeletes + 1,
+    )
     const restored = operations.indexOf(`answer ${recoveryOldId} confirmed`)
     expect(restored).toBeGreaterThanOrEqual(0)
     expect(operations.lastIndexOf(`delete ${recoveryOldId}`)).toBeGreaterThan(restored)
@@ -4085,11 +4225,20 @@ async function startRecoveryHandoff(connection: RecoveryFlushNats, controls: {
   operations.length = 0
   calls.length = 0
   return {
-    beat, writeNext, unchanged, movedAfterRecovery, lines, operations, calls, effects, notifier,
+    beat,
+    writeNext,
+    unchanged,
+    movedAfterRecovery,
+    lines,
+    operations,
+    calls,
+    effects,
+    notifier,
     endRelay: () => current().failSubscription(relay, refusal),
-    relayStopped: () => turnsUntil("the relay subscription ending", () =>
-      lines.some((line) => line.includes(`the relay subscription of ${recoveryOldId} stopped`)),
-    ),
+    relayStopped: () =>
+      turnsUntil("the relay subscription ending", () =>
+        lines.some((line) => line.includes(`the relay subscription of ${recoveryOldId} stopped`)),
+      ),
     shutdown: async () => {
       jest.useRealTimers()
       await session.shutdown(async () => true)
@@ -4142,9 +4291,11 @@ for (const during of ["before /clear", "in the handoff flush", "in the DELETE"] 
         await row.relayStopped()
         release.resolve()
       }
-      await turnsUntil("the recovery registration or an early move", () =>
-        row.operations.includes(`send ${recoveryOldId}`) ||
-        row.operations.includes(`send ${recoveryNextId}`),
+      await turnsUntil(
+        "the recovery registration or an early move",
+        () =>
+          row.operations.includes(`send ${recoveryOldId}`) ||
+          row.operations.includes(`send ${recoveryNextId}`),
       )
       await row.unchanged(attempted)
       await settledInRealTime("the old id waiting for its listener answer", registering.promise)
@@ -4176,7 +4327,10 @@ test("N11 a DELETE answered while disconnected cannot publish before the reconne
     }
     await row.writeNext()
     const interrupted = row.beat("the move whose DELETE answers while disconnected")
-    const fenced = await settledInRealTime("the move's DELETE entering the listener", deleting.promise)
+    const fenced = await settledInRealTime(
+      "the move's DELETE entering the listener",
+      deleting.promise,
+    )
     expect(fenced?.()).toBe(false)
     const subscription = nats.subscriptions.get(deliverSubject(recoveryOldId))
     expect(subscription).toBeDefined()
@@ -4217,10 +4371,11 @@ for (const unreached of [false, true]) {
     })
     const requested = Promise.withResolvers<void>()
     const accept = Promise.withResolvers<void>()
-    const read = Promise.withResolvers<void>()
+    let readBeforeReply = false
+    let replyReleased = false
     if (!unreached) {
       holdHandoffRead("session ID read", recoveryNextId, async () => {
-        read.resolve()
+        readBeforeReply ||= !replyReleased
       })
     }
     let reachable = !unreached
@@ -4235,7 +4390,10 @@ for (const unreached of [false, true]) {
       await settledInRealTime("the reconnect's registration", requested.promise)
       await row.writeNext()
       if (unreached) {
-        const shortRetry = await settledInRealTime("the lane scheduling a short retry", retry.promise)
+        const shortRetry = await settledInRealTime(
+          "the lane scheduling a short retry",
+          retry.promise,
+        )
         await row.beat("a /clear while the listener is still unreachable")
         await row.unchanged(0)
         expect(row.operations).not.toContain(`answer ${recoveryOldId} confirmed`)
@@ -4246,15 +4404,17 @@ for (const unreached of [false, true]) {
         await turnsUntil("the short retry registering the old id", () =>
           row.operations.includes(`answer ${recoveryOldId} confirmed`),
         )
-        expect(row.calls.slice(sentBefore).map(({ sessionID }) => sessionID)).toEqual([recoveryOldId])
+        expect(row.calls.slice(sentBefore).map(({ sessionID }) => sessionID)).toEqual([
+          recoveryOldId,
+        ])
       } else {
         const whileHeld = row.beat("a /clear while the reconnect registration is still held")
-        await settledInRealTime("the heartbeat reading the new id before the listener replies", read.promise)
         await turn()
         await row.unchanged(0)
+        replyReleased = true
         accept.resolve()
         await whileHeld
-        await row.unchanged(0)
+        expect(readBeforeReply).toBe(false)
         expect(notices(row.notifier, "Envoy inbound unavailable")).toEqual([])
       }
       await row.beat("the move after settling the reconnect registration")
@@ -4303,14 +4463,17 @@ test("N11 a replacement flush without a subscription cannot confirm the later su
     const paused = row.beat("the heartbeat held while the replacement opens")
     await settledInRealTime("the held handoff-file read", reading.promise)
     await first.closeForGood(serverRefusal("Authorization Violation"))
-    await turnsUntil("the replacement subscribing before its serialized confirmation", () =>
-      replacement.liveSubscriptions(relay) === 1,
+    await turnsUntil(
+      "the replacement subscribing before its serialized confirmation",
+      () => replacement.liveSubscriptions(relay) === 1,
     )
     row.endRelay()
     await row.relayStopped()
     release.resolve()
     await paused
-    expect(await settledInRealTime("the replacement flush seeing no subscription", firstFlush.promise)).toBe(0)
+    expect(
+      await settledInRealTime("the replacement flush seeing no subscription", firstFlush.promise),
+    ).toBe(0)
     await row.beat("the failed confirmation of the replacement's new subscription")
     expect(replacement.flushAttempts).toBeGreaterThanOrEqual(2)
     await row.unchanged(0)
@@ -4331,13 +4494,13 @@ test("N11 a disconnect status from the closed connection changes neither the epo
   jest.useFakeTimers()
   const late = Promise.withResolvers<"disconnect" | undefined>()
   const delivered = Promise.withResolvers<void>()
-  const first = new class extends RecoveryFlushNats {
+  const first = new (class extends RecoveryFlushNats {
     override async *status() {
       const type = await late.promise
       if (type === "disconnect") yield { type }
       delivered.resolve()
     }
-  }()
+  })()
   const replacement = new RecoveryFlushNats()
   let current: RecoveryFlushNats = first
   const row = await startRecoveryHandoff(first, {
@@ -4445,14 +4608,16 @@ test("N14 a turn-state read completed after shutdown installs no router and reco
     return { handled: [], commands: [], rows: [{ row: "old-row", message_id: "before-stop" }] }
   })
   onTestFinished(() => reading.mockRestore())
-  const session = await startChannelSession(sessionOptions(identity, directory, {
-    handoffPid: 822,
-    watchHandoff: watched.watchHandoff,
-    router: () => {
-      routers.push(identity.id)
-      return emptyHandoffRouter()
-    },
-  }))
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      handoffPid: 822,
+      watchHandoff: watched.watchHandoff,
+      router: () => {
+        routers.push(identity.id)
+        return emptyHandoffRouter()
+      },
+    }),
+  )
   try {
     await settled("the startup heartbeat", watched.changed())
     await writeSessionHandoff(handoff, next)
@@ -4483,12 +4648,14 @@ test.each(["turn read", "router builder", "departure cleanup"] as const)(
     const before = codexSessionsBefore(directory)
     const calls: string[] = []
     const routers: string[] = []
+    const observed: string[] = []
     const roleWork: string[] = []
     const errors: string[] = []
     const error = new Error(`failed ${which} in N14`)
     const read = turnState.readUserTurnState
     const reading = spyOn(turnState, "readUserTurnState").mockImplementation(async (file) => {
-      if (which === "turn read" && file === turnState.userTurnStateFile(directory, next)) throw error
+      if (which === "turn read" && file === turnState.userTurnStateFile(directory, next))
+        throw error
       return read(file)
     })
     onTestFinished(() => reading.mockRestore())
@@ -4499,8 +4666,14 @@ test.each(["turn read", "router builder", "departure cleanup"] as const)(
     onTestFinished(() => stderr.mockRestore())
     const router = () => {
       if (identity.id === next && which === "router builder") throw error
-      routers.push(identity.id)
-      return emptyHandoffRouter()
+      const id = identity.id
+      routers.push(id)
+      return {
+        ...emptyHandoffRouter(),
+        observe: () => {
+          observed.push(id)
+        },
+      }
     }
     const common = {
       handoffPid: 823,
@@ -4518,20 +4691,35 @@ test.each(["turn read", "router builder", "departure cleanup"] as const)(
         },
       }),
     }
-    const options = which === "departure cleanup"
-      ? optionsWithRecords(identity, directory, {
-        ...common,
-        hostRecords: {
-          file: (id) => join(directory, `${id}.records`),
-          open: (input) => new SavingStore(input.binding.sessionId, true).open(input),
-          leaves: async (previous, id, move) => {
-            await before.note(previous, id, move)
-            throw error
-          },
-        },
-      })
-      : sessionOptions(identity, directory, common)
-    const session = await startChannelSession(options)
+    const options =
+      which === "departure cleanup"
+        ? optionsWithRecords(identity, directory, {
+            ...common,
+            hostRecords: {
+              file: (id) => join(directory, `${id}.records`),
+              open: (input) => {
+                if (input.binding.sessionId === next) {
+                  session.observe({
+                    kind: "append",
+                    uuid: "row-during-record-opening",
+                    door: "prompt",
+                    origin: { kind: "user" },
+                    message: {
+                      type: "user",
+                      content: [{ type: "text", text: "observed during records opening" }],
+                    },
+                  })
+                }
+                return new SavingStore(input.binding.sessionId, true).open(input)
+              },
+              leaves: async (previous, id, move) => {
+                await before.note(previous, id, move)
+                throw error
+              },
+            },
+          })
+        : sessionOptions(identity, directory, common)
+    const session: ChannelSession = await startChannelSession(options)
     try {
       await settled("the startup heartbeat", watched.changed())
       await settled("the predecessor's role record", session.rememberRole("reviewer"))
@@ -4552,6 +4740,7 @@ test.each(["turn read", "router builder", "departure cleanup"] as const)(
         expect(roleWork).toEqual([])
       }
       expect(routers.includes(next)).toBe(which === "departure cleanup")
+      expect(observed).toEqual([])
     } finally {
       await session.shutdown(async () => true)
     }
@@ -4571,33 +4760,40 @@ test.each([false, true])("N14 quick return to a closing relay with shutdown=%s",
   const returned = Promise.withResolvers<void>()
   const states: { id: string; state: turnState.UserTurnState }[] = []
   let stopping: Promise<void> | undefined
-  const session = await startChannelSession(sessionOptions(identity, directory, {
-    connection: nats,
-    handoffPid: 824,
-    watchHandoff: watched.watchHandoff,
-    adopted: (_from, id) => {
-      if (id === old && stop) stopping = session.shutdown(async () => true)
-    },
-    router: (state) => {
-      states.push({ id: identity.id, state })
-      if (states.length > 2) returned.resolve()
-      return {
-        ...emptyHandoffRouter(),
-        prepare: async () => {
-          entered.resolve()
-          await release.promise
-          return undefined
-        },
-      }
-    },
-  }))
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      handoffPid: 824,
+      watchHandoff: watched.watchHandoff,
+      adopted: (_from, id) => {
+        if (id === old && stop) stopping = session.shutdown(async () => true)
+      },
+      router: (state) => {
+        states.push({ id: identity.id, state })
+        if (states.length > 2) returned.resolve()
+        return {
+          ...emptyHandoffRouter(),
+          prepare: async () => {
+            entered.resolve()
+            await release.promise
+            return undefined
+          },
+        }
+      },
+    }),
+  )
   try {
     await settled("the startup heartbeat", watched.changed())
     const frame = "_INBOX.n14-closing"
     nats.emitRelay(old, {
       subject: `notifications.agent.${old}`,
       seq: 1,
-      raw: personSendFrame({ session: old, eventId: "evt-n14", messageId: "msg-n14", body: "A turn still being prepared" }),
+      raw: personSendFrame({
+        session: old,
+        eventId: "evt-n14",
+        messageId: "msg-n14",
+        body: "A turn still being prepared",
+      }),
       reply: frame,
     })
     await settled("the old router holding a relay frame", entered.promise)
@@ -4636,31 +4832,33 @@ test("N14 shutdown sends one bounded DELETE and fences the held move's retry", a
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const calls: { id: string; timeout?: number }[] = []
-  const session = await startChannelSession(optionsWithRecords(identity, directory, {
-    handoffPid: 825,
-    watchHandoff: watched.watchHandoff,
-    registrationSettleMs: 10,
-    hostRecords: {
-      file: (id) => join(directory, `${id}.records`),
-      open: new SavingStore(old, true).open,
-      leaves: before.note,
-    },
-    client: recordingClient([], {
-      unregisterSession: async (input) => {
-        const { sessionID, timeoutMs } = input
-        const { fenced } = input as typeof input & { readonly fenced?: () => boolean }
-        if (timeoutMs !== undefined) {
-          calls.push({ id: sessionID, timeout: timeoutMs })
-          return
-        }
-        calls.push({ id: sessionID })
-        entered.resolve()
-        await release.promise
-        if (!fenced?.()) calls.push({ id: sessionID })
-        throw new EnvoyUnansweredError("the move DELETE lost its reply")
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      handoffPid: 825,
+      watchHandoff: watched.watchHandoff,
+      registrationSettleMs: 10,
+      hostRecords: {
+        file: (id) => join(directory, `${id}.records`),
+        open: new SavingStore(old, true).open,
+        leaves: before.note,
       },
+      client: recordingClient([], {
+        unregisterSession: async (input) => {
+          const { sessionID, timeoutMs } = input
+          const { fenced } = input as typeof input & { readonly fenced?: () => boolean }
+          if (timeoutMs !== undefined) {
+            calls.push({ id: sessionID, timeout: timeoutMs })
+            return
+          }
+          calls.push({ id: sessionID })
+          entered.resolve()
+          await release.promise
+          if (!fenced?.()) calls.push({ id: sessionID })
+          throw new EnvoyUnansweredError("the move DELETE lost its reply")
+        },
+      }),
     }),
-  }))
+  )
   try {
     await settled("the startup heartbeat", watched.changed())
     await writeSessionHandoff(handoff, next)
@@ -4689,15 +4887,20 @@ test.each([false, true])("N14 shutdown handles DELETE refusal with retain=%s", a
     return true
   })
   onTestFinished(() => stderr.mockRestore())
-  const session = await startChannelSession(sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
-    client: recordingClient([], {
-      unregisterSession: async ({ sessionID }) => {
-        attempts.push(sessionID)
-        throw new Error("shutdown DELETE refused")
-      },
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+      client: recordingClient([], {
+        unregisterSession: async ({ sessionID }) => {
+          attempts.push(sessionID)
+          throw new Error("shutdown DELETE refused")
+        },
+      }),
     }),
-  }))
-  await settled("shutdown keeping or removing the registration", session.shutdown(async () => retain))
+  )
+  await settled(
+    "shutdown keeping or removing the registration",
+    session.shutdown(async () => retain),
+  )
   expect(attempts).toEqual(retain ? [] : [id])
   expect(errors.filter((line) => line.includes("session deregistration failed"))).toEqual(
     retain ? [] : [expect.stringContaining("shutdown DELETE refused")],
