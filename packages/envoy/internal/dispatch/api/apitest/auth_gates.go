@@ -23,6 +23,7 @@ var namedByTheirCaller = []string{
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole", "core.seenIssueKeysOf",
 	"github.(*Connections).Account", "github.(*Connections).AccessToken", "github.Authority",
+	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)
