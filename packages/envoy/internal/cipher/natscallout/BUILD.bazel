@@ -94,6 +94,9 @@ LEVEL_GOLDENS = [
 # keep
 LOGIN = [
     "TestALargeRequestIsDroppedBesideASignIn",
+    "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
+    "TestLoginLengthDrawsFromTimeLeft",
+    "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
     "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",
     "TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel",
     "TestLoginLevelLoopAnswersWhatALeftQueueHolds",
