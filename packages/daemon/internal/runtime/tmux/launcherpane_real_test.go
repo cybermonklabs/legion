@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -145,9 +146,14 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 	l.rt = l.newRuntime(func(o *Options) {
 		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
+		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
+			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
+		}
 	})
 	listener.SetLauncherResolver(l.rt.LauncherResolver(resolve))
 }
+
+func (l *launcherPaneRig) taskDir(name string) string { return filepath.Join(l.dir, "task-"+name) }
 
 func (l *launcherPaneRig) agentSpec(issue string) runtime.SpawnSpec {
 	spec := l.spec(issue, issue, claim.RoleImplementer)
@@ -225,6 +231,24 @@ func TestRealTmuxAStopEndsTheAgentOfALauncherAndItsBackgroundWork(t *testing.T) 
 			}
 			l.wantNoWork(t, loc, job, lines)
 		})
+	}
+}
+
+func TestRealTmuxTheLauncherOfAPaneRunsInTheWorkspaceOfItsTask(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-29")
+	spec.TaskWorktree = &runtime.TaskWorktree{Name: "check"}
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := l.rt.matchesProcessDirectory(ctx, panePid(t, loc), l.taskDir("check")); err != nil || !in {
+		t.Errorf("the launcher of the pane runs in the workspace of its task: %t, %v", in, err)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Error(err)
 	}
 }
 

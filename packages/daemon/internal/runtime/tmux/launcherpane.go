@@ -33,9 +33,10 @@ const (
 func launcherTokenFlag(path string) string { return " --token-file " + shellprefix.Word(path) + " " }
 
 // launcherShellCommand is the command of a pane whose process is a launcher: it starts the agent
-// program when the daemon orders it, and ends everything below it with the pane.
+// program when the daemon orders it, and ends everything below it with the pane. It runs in the
+// workspace of the agent, by which VerifyTaskWorktree knows the pane.
 func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
-	return paneExec(c) + launcherMarker + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
+	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + launcherMarker + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
 		"--role " + shellprefix.Word(string(role)) + " --sandbox " + shellprefix.Word(c.socket) +
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }
