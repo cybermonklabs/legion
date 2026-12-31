@@ -71,7 +71,7 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
 
-3. On an old backup, now restore the database, make its private projects private and take the people off its projects' lists again, and raise its event ids, as the upgrade guide says.
+3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 
 4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 

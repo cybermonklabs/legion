@@ -1854,21 +1854,38 @@ A login that may not make roles, such as the one the AWS bootstrap makes, stops 
 
 **After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
 The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
-Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#restoring-a-database) stopped until these steps are done:
+Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#restoring-a-database) stopped until these steps are done.
+An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
 
-1. Compare the private projects with those from before the restore.
-   This query on the restored database names the ones it has:
+1. Where you can still read the database that the backup replaces, run this query there and on the restored database, and compare the answers:
 
    ```sql
-   select key from projects where visibility = 'private' order by key;
+   select p.key, p.visibility, p.owner,
+     array(select a.principal from project_access a
+           where a.project_key = p.key and a.principal_kind = 'person' order by 1) as people
+   from projects p order by p.key;
    ```
 
-   Where you can still read the database that the backup replaces, run the same query there.
-   Where you cannot, run `nats kv ls envoy_private_projects` on the NATS hub, which the restore does not touch.
-   It prints the key of each project that was private or was turning private, and `synced`, which is no project.
-   That list can lack a project, so then also ask the owner of each project that `DISPATCH_PRIVATE_SWITCH` names, where it is set, since only a project it names can turn private.
+   - A project is private in the replaced database, and public or missing in the restored one: make it private in step 2.
 
-   For each project that was private and that the restored database does not name, run this on the restored database as Dispatch's login:
+   - A person is on the list in the restored database, and not in the replaced one: take them off in step 3.
+
+   - A project has another owner in the replaced database: give it to that owner in step 5.
+
+   Every other difference lets nobody see more than before the restore, and a project's owner can set it again once Dispatch runs.
+
+   Then copy which agent sessions reached which project, since the comparison does not show a person who had a project only for a time after the backup:
+
+   ```sh
+   psql '<replaced database>' -c "\copy session_reached_projects (session_id, project_key) to 'reached.csv' csv"
+   psql '<restored database>' -c "\copy session_reached_projects (session_id, project_key) from 'reached.csv' csv"
+   ```
+
+   Where you cannot read the replaced database, run `nats kv ls envoy_private_projects` on the NATS hub, which the restore does not touch.
+   It prints the key of each project that was private or was turning private, and `synced`, which is no project.
+   That list can lack a project, so then also ask the projects' owners which project was private, whom they took off a list since the backup, and which project changed its owner.
+
+2. For each project to make private, run this on the restored database as Dispatch's login:
 
    ```sql
    update projects set visibility = 'private' where key = '<KEY>';
@@ -1883,26 +1900,6 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
    insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
-
-   Once Dispatch has started, a warning in its log that names a project's key means that the restored database and the hub's list did not agree on that project.
-   It can also come for a project that you made private here, so run the first query again: if it does not name the project, this step missed it.
-   Do not count on a warning: a project whose key somebody deleted from the hub's list brings none.
-
-2. Where you can still read the database that the backup replaces, ask it what changed since the backup:
-
-   ```sql
-   select e.created_at, e.project_key, e.payload->>'change' as change, c.principal, c.owner
-   from project_access_changes c join events e on e.id = c.event_id
-   where e.created_at > '<time of the backup>'
-     and e.payload->>'change' in ('person_added', 'person_removed', 'owner')
-   order by e.id;
-   ```
-
-   `person_removed` means that `principal` was taken off the list, and `owner` that the project went from `principal` to `owner`.
-   For each person and project the last `person_added` or `person_removed` counts, and for each project the last `owner`.
-   Read the lines of public projects too, since a project can have become private after the backup.
-   Where you cannot read that database, ask each private project's owner.
-   The event store's `project.access_changed` rows name the project, the change and the time, but not the person.
 
 3. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
 
@@ -1921,13 +1918,19 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
    The second statement keeps the person's earlier agent sessions from everybody who does not see the project: without it, they are judged by what the person sees now.
    These statements record no event, so write down whom you took off.
 
-4. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> <email>` with the new owner.
+4. If the release that you start next is older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` on an old backup, now raise the event ids by hand.
+   The statement stands below, at **Before a release older than `legion-envoy-v56.0.0`**.
+   Without it, Envoy drops new events for up to 72 hours, with no error, and that of the next step can be the first.
+
+5. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> '<email>'` with the new owner, from the release that you start next.
+   The command migrates the database as that release does, and a newer release drops the tables of fills that only an older one can finish.
    It needs no running Dispatch, and it records the change and the former owner's sessions itself.
    It refuses an owner who has not signed in as far as the restored database knows: then give the project to another full member first, and to its owner once they have signed in again.
 
-5. Start Dispatch, then the broker.
+6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
+   Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
-A list can also name a group, but no release build writes groups, and none puts a person on hold or makes one a limited member, so a restore brings nothing of these back.
+7. Start Dispatch, then the broker.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
