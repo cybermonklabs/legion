@@ -49,7 +49,7 @@ func run(in, out string) error {
 			rendered[index].Markdown, err = pmdoc.Render(doc)
 		}
 		if err != nil {
-			rendered[index].Error = err.Error()
+			return fmt.Errorf("document %d: %w", index, err)
 		}
 	}
 	encoded, err := json.Marshal(rendered)
