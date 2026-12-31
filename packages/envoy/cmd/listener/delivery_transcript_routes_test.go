@@ -125,12 +125,12 @@ func (route transcriptRoute) record(t *testing.T) {
 	route.in.counters(t, route.rig.harness.metrics, []string{"test_"}, "reason", "kind")
 }
 
-type transcriptBound struct {
+type transcriptRouteBound struct {
 	name            string
 	limit, overhead int
 }
 
-func (route transcriptRoute) text(size transcriptSize, bounds ...transcriptBound) string {
+func (route transcriptRoute) text(size transcriptSize, bounds ...transcriptRouteBound) string {
 	first := bounds[0]
 	for _, bound := range bounds[1:] {
 		if bound.limit-bound.overhead < first.limit-first.overhead {
@@ -203,13 +203,13 @@ func transcriptRelayFrameHeaderBytes(in *transcriptInput, subject string) int {
 	return n
 }
 
-func transcriptBodyBound(t *testing.T, calibration map[string]any) transcriptBound {
+func transcriptBodyBound(t *testing.T, calibration map[string]any) transcriptRouteBound {
 	t.Helper()
 	body, err := json.Marshal(calibration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return transcriptBound{"the request body limit", apiBodyLimit, len(body) - len(calibration["message"].(string))}
+	return transcriptRouteBound{"the request body limit", apiBodyLimit, len(body) - len(calibration["message"].(string))}
 }
 
 func (route transcriptRoute) calibrate(t *testing.T, fields map[string]any, dispatch bool) bool {
@@ -250,27 +250,27 @@ func transcriptKeptLane(role string, kept bool) string {
 	return bus.KeptRoleSubject(role)
 }
 
-func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration map[string]any, kind, topic, lane string, live, stored bool) []transcriptBound {
+func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration map[string]any, kind, topic, lane string, live, stored bool) []transcriptRouteBound {
 	t.Helper()
-	bounds := []transcriptBound{transcriptBodyBound(t, calibration)}
+	bounds := []transcriptRouteBound{transcriptBodyBound(t, calibration)}
 	switch {
 	case kind == "unanswered":
 		return bounds
 	case calibration["source"] == "dispatch":
-		bounds = append(bounds, transcriptBound{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration, topic)})
+		bounds = append(bounds, transcriptRouteBound{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration, topic)})
 	default:
-		bounds = append(bounds, transcriptBound{"admission's measure of the envelope", transcriptCap, transcriptEnvelopeOverhead(t, calibration, topic)})
+		bounds = append(bounds, transcriptRouteBound{"admission's measure of the envelope", transcriptCap, transcriptEnvelopeOverhead(t, calibration, topic)})
 		if stored {
-			bounds = append(bounds, transcriptBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, route, calibration, topic, lane)})
+			bounds = append(bounds, transcriptRouteBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, route, calibration, topic, lane)})
 		}
 	}
 	if !stored {
 		return bounds
 	}
 	if live {
-		return append(bounds, transcriptBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, route.last(t, lane).Data, lane)})
+		return append(bounds, transcriptRouteBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, route.last(t, lane).Data, lane)})
 	}
-	return append(bounds, transcriptBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, lane)) - transcriptCalibration})
+	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, lane)) - transcriptCalibration})
 }
 
 func transcriptPublishLane(role, kind string, live bool) string {
@@ -331,16 +331,16 @@ func requireTranscriptRoleNotKept(t *testing.T, what string, answer limitedAnswe
 	}
 }
 
-func transcriptRoleSendBounds(t *testing.T, route transcriptRoute, calibration map[string]any, role, target string, kept, stored bool) []transcriptBound {
+func transcriptRoleSendBounds(t *testing.T, route transcriptRoute, calibration map[string]any, role, target string, kept, stored bool) []transcriptRouteBound {
 	t.Helper()
-	bounds := []transcriptBound{
+	bounds := []transcriptRouteBound{
 		transcriptBodyBound(t, calibration),
 		{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration, contracts.LegacyAgentSubject(target))},
 	}
 	if !stored {
 		return bounds
 	}
-	return append(bounds, transcriptBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kept))) - transcriptCalibration})
+	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kept))) - transcriptCalibration})
 }
 
 // TestTranscriptRouteBoundSizesAnInputToTheByte holds rows 11, 12 and 12b's sizing to the bytes each
@@ -392,7 +392,7 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 			in := tr.input(index+1, "a "+name+" at "+size.name)
 			var route transcriptRoute
 			var fields map[string]any
-			var bounds []transcriptBound
+			var bounds []transcriptRouteBound
 			var subject string
 			dispatch := edge.kind == "dispatch" || edge.kind == "unanswered"
 			switch edge.route {
@@ -554,14 +554,14 @@ func transcriptDirectFields(in *transcriptInput, target, label string, dispatch 
 	return fields
 }
 
-func transcriptDirectBounds(t *testing.T, route transcriptRoute, calibration map[string]any, subject string, dispatch bool) []transcriptBound {
+func transcriptDirectBounds(t *testing.T, route transcriptRoute, calibration map[string]any, subject string, dispatch bool) []transcriptRouteBound {
 	t.Helper()
 	calibrated := route.last(t, subject)
 	admission := "admission's measure of the stored message"
 	if dispatch {
 		admission = "admission of a copy for a session"
 	}
-	return []transcriptBound{
+	return []transcriptRouteBound{
 		transcriptBodyBound(t, calibration),
 		{admission, transcriptCap, transcriptStoredBytes(calibrated) - transcriptCalibration},
 		{"the relay frame the session reads", route.maxPayload, transcriptFrameOverhead(route.in, calibrated.Data, subject)},
