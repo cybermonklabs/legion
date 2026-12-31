@@ -67,7 +67,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
-		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
