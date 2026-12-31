@@ -137,7 +137,7 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 
 	// The first census sets its hold and stops at its convert check; the session family's cutover
 	// row is then written done under that hold.
-	code, _, _ := h.streamsRunWith(stub, noStores, "census")
+	code, _, _ := h.streamsRun(stub, "census")
 	require.Equal(t, 1, code, "the census before the family is converted")
 	id := h.row().HoldID
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
@@ -162,7 +162,7 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	h.op.Hub.HTTP = &http.Client{Transport: raftz}
 	waits := h.op.waits
 	h.op.waits.barrier = 2 * time.Second
-	code, stdout, stderr := h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
+	code, stdout, stderr := h.streamsRun(stub, "census", "--hold", id, "--family", "session")
 	h.op.waits = waits
 	require.Equal(t, 2, code, "a census whose meta barrier reads no meta group")
 	require.Contains(t, stdout+stderr, "/raftz")
@@ -171,7 +171,7 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	servers := len(h.s.Cluster.Servers)
 	require.NotEmpty(t, raftz.counted(false, map[int]func() error{1: plant("before"), servers + 1: plant("after")}), "the census read no /raftz")
 
-	code, stdout, _ = h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
+	code, stdout, _ = h.streamsRun(stub, "census", "--hold", id, "--family", "session")
 	require.Empty(t, raftz.planted(), "the plants")
 	read := raftz.counted(false, nil)
 	require.Len(t, read, servers, "the census did not read each declared server's /raftz: %v", read)

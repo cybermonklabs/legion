@@ -4,10 +4,9 @@
 // work a client left inside a server can land after the hold's listings, and a held command
 // (envoy-infra streams, envoy-infra buckets) changes the hub's streams with no other writer.
 //
-// The census's readers and the daemon stores' stream-id writer are envoy-infra consumer-names',
-// which this build does not carry: cmd/envoy-infra sets no Deps.Readers on the RealDeps it passes,
-// so `streams census`, and a hub-restore abort with daemon stores to reconcile, end UNKNOWN until a
-// build sets them.
+// The census's readers are envoy-infra consumer-names', which this build does not carry:
+// cmd/envoy-infra sets no Deps.Readers on the RealDeps it passes, so `streams census` ends UNKNOWN
+// until a build sets them.
 //
 // The hold row and its journal live in the Postgres database that BROKER_NATS_LOGIN_DATABASE_URL
 // names, or in the secrets broker's own where that is unset, signed by the operator's key, and are

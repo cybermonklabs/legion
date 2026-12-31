@@ -54,16 +54,10 @@ PARTS = [
         "TestHoldRunsNoCallbackAfterAFailedProof",
     ],
     [
-        "TestHoldTheCensusReportsGoneAndUnreconciledStores",
+        "TestHoldAbortReleasesOverEveryCutoverRow",
     ],
     [
-        "TestHoldAbortReconcilesTheDaemonStores",
-    ],
-    [
-        "TestHoldAbortRecordsTheStoresItFoundGone",
-    ],
-    [
-        "TestHoldTheCensusReconcilesTheDaemonStoresStreamID",
+        "TestHoldTheCensusReadsTheCutoverRows",
     ],
     [
         "TestHoldRestartProveAndBarrierCountsTheProbesRefusalOnlyForTheRecordedToken",
@@ -105,7 +99,6 @@ PARTS = [
         "TestHoldSetsRerunInHeldWithNoAdmittedProbeRecordIsUnknown",
     ],
     [
-        "TestHoldTheCensusReadsTheDaemonFamiliesFromTheCutoverRows",
         "TestHoldAnOlderJournalPutBackIsUnknown",
     ],
     [
@@ -118,7 +111,6 @@ PARTS = [
     ],
     [
         "TestHoldAProveRefusedByTheProbeCheckWritesItsStop",
-        "TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt",
     ],
     [
         "TestHoldTheReplySubject",
@@ -198,7 +190,6 @@ PARTS = [
     ],
     [
         "TestHoldTheRestartWaitsForEachStreamsGroup",
-        "TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows",
         "TestHoldACensusStopNamesEveryChangeItLeft",
         "TestHoldTheStreamsWordsRunOnlyInTheirHolds",
     ],
@@ -321,14 +312,6 @@ SUBTESTS = [
             "abort/a bucket that exists answers not found from one member",
             "abort/the STREAM.INFO of an unlisted bucket answers an error",
             "abort/a purge refused",
-        ],
-    ),
-    (
-        "TestHoldACrashedAbortIsRerunWhole",
-        "writerhold_crashed_abort",
-        [
-            "the control: the rerun's reconcile leaves a store unreconciled",
-            "the rerun reconciles and releases",
         ],
     ),
 ]

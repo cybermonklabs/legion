@@ -120,7 +120,6 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 	op := &Operator{
 		Hub: Hub{Host: KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
 			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{disks}}},
-		Kube:         s.Kube.Client,
 		URLs:         s.Cluster.URLs(),
 		Connect:      s.ConnectOperator,
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },

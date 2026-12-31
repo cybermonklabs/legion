@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
@@ -22,17 +21,11 @@ import (
 )
 
 // Operator is a hold command's reach of the hub: its declared servers through the Hub's Host, the
-// operator's NATS connection and the probe's, and the Kubernetes client its reads of the daemon
-// stores' addresses take.
+// operator's NATS connection and the probe's.
 type Operator struct {
 	// Hub reaches the declared servers through its Host: KubeHub in a real run. hub-restore's disk
 	// reads also need that Host to be a DiskHost with disks (Operator.disks).
 	Hub Hub
-	// Kube is the operator's Kubernetes client, which reads the daemon Deployments and ConfigMap
-	// RetiredStoresConfigMap (daemonDeployments) for the census and hub-restore's abort: a real
-	// run's is the client its KubeHub reads the hub with. With none, those reads fail, and a census
-	// or an abort that needs them is UNKNOWN.
-	Kube kubernetes.Interface
 	// Connect dials the hub as the operator, on a connection made with
 	// nats.CustomInboxPrefix(natsgrant.OperatorInbox). The auth service decides it under the hold
 	// row's phase at that moment, so a command that moves the row connects again.

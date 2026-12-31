@@ -33,7 +33,10 @@ import (
 // row lost in prepare before its journal was written) it deletes the cohort record alone and writes
 // no entry, which the table admits with no journal (holdrecord's ReleasedNoJournalAbort); otherwise
 // it writes the done entry an abort killed after its move left unwritten.
-func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) error {
+//
+// It reads no cutover row: it judges no family, so a row that a census names or refuses never keeps a
+// hold from its end.
+func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
 	row, err := records.Row(ctx)
 	if err != nil {
 		return err
@@ -65,15 +68,9 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores
 	}
 	printStopRecords(stdout, after)
 	hub := d.Workflow == holdrecord.WorkflowHubRestore
-	var outputs map[string]string
 	if hub {
 		if err := abortDisks(ctx, op, d); err != nil {
 			return stop(err)
-		}
-		if _, proved := holdrecord.Proven(d); proved {
-			if outputs, err = abortReconcile(ctx, records, op, stores, o, stdout); err != nil {
-				return stop(err)
-			}
 		}
 	}
 	if err := removeBarriers(ctx, op); err != nil {
@@ -87,7 +84,7 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores
 	if hub {
 		changed = abortDisks(ctx, op, d)
 	}
-	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandAbort, outputs); err != nil {
+	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandAbort, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "aborted hold %s in %s: row gen %d, released\n", o.holdID, d.Workflow, moved.Gen)
@@ -196,38 +193,6 @@ func abortPrepared(ctx context.Context, records *holdrecord.Client, row holdreco
 	}
 	fmt.Fprintf(stdout, "aborted hold %s from prepare: row gen %d, released\n", o.holdID, moved.Gen)
 	return nil
-}
-
-// abortReconcile is hub-restore's abort's reconcile of the daemon stores after a done prove: the
-// restore put ENVOY_NOTIFICATIONS back, so each daemon store's recorded stream identity is checked
-// before the release admits the daemons. Its families are the cutover rows' daemon/<P> families;
-// each store is read at the address its one source names (KubeDaemonDeployments, on the hold's own
-// Kubernetes client, Operator.Kube: its daemon's Deployment, or a retired project's entry of
-// RetiredStoresConfigMap), with the operator's own --daemon-database entries, by stores, the
-// writer Deps.Readers.Stores names (none in this build: CensusReaders). The abort goes on only when
-// the writer's result places every daemon family in exactly one list (StreamIDResult.Covers), each
-// store it places at an address exactly one source names, and leaves none unreconciled
-// (reconcileStreamIDs); any other answer, a writer missing among them, is UNKNOWN or a refusal
-// naming each store, and the abort writes its stop, whose reason names each store found gone with
-// the server's answer and its address. Otherwise it returns the abort's done outputs:
-// stream_id.daemon/<P> for each store it rewrote and gone.daemon/<P> for each found gone, as the
-// census records them. A rerun of a crashed abort runs it again from the start, trusting nothing
-// the crashed run wrote.
-func abortReconcile(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) (map[string]string, error) {
-	cutovers, err := records.Cutovers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	families := daemonFamilies(cutovers)
-	if len(families) == 0 {
-		return nil, nil
-	}
-	nc, err := op.Connect(ctx)
-	if err != nil {
-		return nil, unknownf(StepPreflight, err, "connect to reconcile the daemon stores")
-	}
-	defer nc.Close()
-	return reconcileStreamIDs(ctx, nc, stores, op.daemonDeployments(), families, o.daemonDatabases, stdout)
 }
 
 // printStopRecords prints what each stopped command left, as abort's latest intent carries it, in

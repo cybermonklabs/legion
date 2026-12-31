@@ -272,8 +272,7 @@ func connectObservedOperator(urls []string, tokenFile, name string, observer *di
 
 // NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
 // (--nats), the operator's connection to them (ConnectOperator, with --token-file) and the probe's
-// credential (--probe-token-file), as every run of the hold's commands reads them. It sets no
-// Kubernetes client (Operator.Kube).
+// credential (--probe-token-file), as every run of the hold's commands reads them.
 func NewOperator(h HubFlags, host Host) *Operator {
 	var observer *dialobserve.Observer
 	if provider, ok := host.(dialobserve.Provider); ok {
@@ -291,9 +290,8 @@ func NewOperator(h HubFlags, host Host) *Operator {
 }
 
 // openOperator opens a real run's reach of the hub h names (NewOperator): its Kubernetes objects
-// through KubeHub, with the in-cluster configuration (the operator's Job) or KUBECONFIG's, the
-// Compute API for its disks (ComputeDisks), and the same Kubernetes client as the Operator's own
-// (Operator.Kube).
+// through KubeHub, with the in-cluster configuration (the operator's Job) or KUBECONFIG's, and the
+// Compute API for its disks (ComputeDisks).
 func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {
@@ -310,8 +308,6 @@ func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the Compute API: %w", err)
 	}
-	op := NewOperator(h, KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
-		Forward: APIForwarder{Config: config}, Disks: ComputeDisks{Service: computeService}})
-	op.Kube = client
-	return op, nil
+	return NewOperator(h, KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
+		Forward: APIForwarder{Config: config}, Disks: ComputeDisks{Service: computeService}}), nil
 }

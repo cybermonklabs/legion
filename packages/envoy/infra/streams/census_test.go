@@ -65,18 +65,15 @@ func startCensus(t *testing.T, grant natsgrant.Permissions) *census {
 	return c
 }
 
-// input is the census's input on c: held, by a hold that every stream made here is older than, every
-// family converted, the barrier and the records' and
+// input is the census's input on c: held, by a hold that every stream made here is older than, the
+// session family converted, the barrier and the records' and
 // fresh names' reads each counted in the order they came, a meta barrier that runs the listing and
 // answers one meta leader, the listener machine ids hub and x, and the listener's fresh durable
-// recorded under the session family.
+// recorded.
 func (c *census) input() streams.CensusInput {
 	return streams.CensusInput{
 		Phase:    phase(natsgrant.OperatorPhaseHeld),
-		Families: []string{"session", "dispatch"},
-		Cutovers: func(context.Context) (map[string]string, error) {
-			return map[string]string{"session": streams.CutoverDone, "dispatch": streams.CutoverDone}, nil
-		},
+		Cutovers: cutoverRows(map[string]string{"session": streams.CutoverDone}),
 		Barrier: func(_ context.Context, bucket string) error {
 			if bucket == bus.SessionConsumersBucket {
 				c.barrierAt.Store(c.calls.Add(1))
@@ -86,9 +83,9 @@ func (c *census) input() streams.CensusInput {
 		HeldSince:   time.Now().Add(10 * time.Minute),
 		MetaBarrier: oneMetaLeader,
 		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}}),
-		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
+		RecordedFreshNames: func(context.Context) ([]string, error) {
 			c.freshAt.Store(c.calls.Add(1))
-			return map[string][]string{"session": {c.listenerFresh}}, nil, nil
+			return []string{c.listenerFresh}, nil
 		},
 		RecordedSessionConsumers: func(context.Context) ([]streams.ConsumerShape, error) {
 			c.recordsAt.Store(c.calls.Add(1))
@@ -98,6 +95,11 @@ func (c *census) input() streams.CensusInput {
 			}}, nil
 		},
 	}
+}
+
+// cutoverRows is a CensusInput's Cutovers that answers rows, family to state.
+func cutoverRows(rows map[string]string) func(context.Context) (map[string]string, error) {
+	return func(context.Context) (map[string]string, error) { return rows, nil }
 }
 
 func (c *census) consumers(t *testing.T, stream string) []string {
@@ -932,8 +934,7 @@ func TestStreamsCensusTakesAnEdgeListenersConsumersAsDeclared(t *testing.T) {
 
 // A census that cannot list every stream is UNKNOWN, exit 2, and names none it saw: under a held
 // grant without STREAM.NAMES, as the held lists were before the census needed it, the names never
-// agree with the list. A census outside a hold, or before every family is converted, refuses by
-// name.
+// agree with the list. A census outside a hold refuses by name.
 func TestStreamsCensusThatCannotListIsUnknown(t *testing.T) {
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
 	var withoutNames natsgrant.Permissions
@@ -957,54 +958,108 @@ func TestStreamsCensusThatCannotListIsUnknown(t *testing.T) {
 	in.Phase = phase(natsgrant.OperatorPhasePrepare)
 	_, err = streams.Census(t.Context(), conn, in)
 	require.ErrorIs(t, err, streams.ErrWrongPhase)
-	in = c.input()
-	in.Cutovers = func(context.Context) (map[string]string, error) {
-		return map[string]string{"session": streams.CutoverDone}, nil
-	}
-	_, err = streams.Census(t.Context(), conn, in)
-	require.ErrorIs(t, err, streams.ErrNotConverted)
-	require.ErrorContains(t, err, "dispatch (no row)")
 }
 
-// Under a hold no creator runs, so a consumer in a family's fresh form, <base>~<nuid>, that no
-// selection record names is the orphan of a crashed create: for each family, a listener's durable,
-// Dispatch's delivery durable and a daemon's, the census names the unrecorded fresh name and not the
-// recorded one.
+// The rows of the families that an older release converted, dispatch and daemon/<project key>, which
+// no route deletes, are named LEFT: beside them the census reports and exits as it does without them.
+func TestStreamsCensusLeavesTheRowsOfRetiredFamilies(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	conn := c.connect(t, operatorInbox, nil)
+	without, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Zero(t, without.ExitCode(), "%v", without.Lines())
+
+	in := c.input()
+	in.Cutovers = cutoverRows(map[string]string{"session": streams.CutoverDone, "dispatch": streams.CutoverDone, "daemon/PUB": "rolled_back"})
+	report, err := streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.Zero(t, report.ExitCode(), "%v", report.Lines())
+	require.Len(t, report.Left, 2, "%v", report.Lines())
+	require.Equal(t, "daemon/PUB", report.Left[0].Family)
+	require.Equal(t, "dispatch", report.Left[1].Family)
+	require.Contains(t, report.Lines()[0], "LEFT cutover row daemon/PUB: ")
+	require.Contains(t, report.Lines()[1], "LEFT cutover row dispatch: ")
+	require.Equal(t, without.Lines(), report.Lines()[2:], "the rows changed the rest of the report")
+}
+
+// unreadHub is the hub of a census that must stop before it reads it: every request fails.
+type unreadHub struct{}
+
+func (unreadHub) RequestWithContext(_ context.Context, subject string, _ []byte) (*natsgo.Msg, error) {
+	return nil, fmt.Errorf("the census sent a request on %s", subject)
+}
+
+// A row of a family that this build neither converts nor knows as retired can be a newer build's, for
+// something this build cannot judge: the census is UNKNOWN, names the row and says to run a newer
+// build, whatever the session row holds, and reads nothing of the hub.
+func TestStreamsCensusOverAnUnknownFamilyIsUnknown(t *testing.T) {
+	for _, family := range []string{"later", "later/PUB", "daemon", "daemon/", "dispatch/PUB"} {
+		for _, session := range []string{"rolled_back", streams.CutoverDone} {
+			in := pagedCensus()
+			in.Cutovers = cutoverRows(map[string]string{"session": session, "dispatch": streams.CutoverDone, family: streams.CutoverDone})
+			report, err := streams.Census(t.Context(), unreadHub{}, in)
+			require.NoError(t, err, "a row of %q", family)
+			require.Equal(t, 2, report.ExitCode(), "a row of %q: %v", family, report.Lines())
+			require.Len(t, report.Unknown, 1, "a row of %q: %v", family, report.Lines())
+			require.Contains(t, report.Unknown[0], fmt.Sprintf("cutover row %q", family))
+			require.Contains(t, report.Unknown[0], "an envoy-infra newer than this one")
+		}
+	}
+}
+
+// The census runs only once the session family's row is done: with no row, or one in another state,
+// it is refused, naming the family and what its row holds, whatever rows of retired families are
+// done, and reads nothing of the hub.
+func TestStreamsCensusWaitsForTheSessionFamilysConversion(t *testing.T) {
+	for state, says := range map[string]string{"": "session (no row)", "rolled_back": "session (rolled_back)"} {
+		rows := map[string]string{"dispatch": streams.CutoverDone, "daemon/PUB": streams.CutoverDone}
+		if state != "" {
+			rows["session"] = state
+		}
+		in := pagedCensus()
+		in.Cutovers = cutoverRows(rows)
+		_, err := streams.Census(t.Context(), unreadHub{}, in)
+		require.ErrorIs(t, err, streams.ErrNotConverted, says)
+		require.ErrorContains(t, err, says)
+	}
+}
+
+// Under a hold no creator runs, so a consumer in a declared durable's fresh form, <base>~<nuid>, that
+// no selection record names is the orphan of a crashed create: of each program, a listener,
+// Dispatch and a daemon, the census names the unrecorded fresh name and not the recorded one.
 func TestStreamsCensusNamesAnUnrecordedFreshName(t *testing.T) {
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	daemon := streams.ConsumerShape{
 		Stream: bus.Stream, Name: "legion-go-PUB-github", FilterSubjects: []string{"notifications.github.>"}, AckPolicy: natsgo.AckExplicitPolicy,
 	}
 	create := map[string]func(name string) *natsgo.ConsumerConfig{
-		"session": listenerConsumer,
-		"dispatch": func(name string) *natsgo.ConsumerConfig {
+		bus.ListenerDurable("hub"): listenerConsumer,
+		bus.DispatchDeliveryDurable: func(name string) *natsgo.ConsumerConfig {
 			config := bus.DispatchDeliveryConsumer()
 			config.Durable = name
 			config.DeliverSubject = natsgo.NewInbox()
 			return &config
 		},
-		"daemon/PUB": func(name string) *natsgo.ConsumerConfig {
+		daemon.Name: func(name string) *natsgo.ConsumerConfig {
 			return &natsgo.ConsumerConfig{Durable: name, FilterSubjects: daemon.FilterSubjects, AckPolicy: natsgo.AckExplicitPolicy}
 		},
 	}
-	bases := map[string]string{"session": bus.ListenerDurable("hub"), "dispatch": bus.DispatchDeliveryDurable, "daemon/PUB": daemon.Name}
 	in := c.input()
-	freshNames := map[string][]string{"session": {c.listenerFresh}}
-	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) { return freshNames, nil, nil }
+	freshNames := []string{c.listenerFresh}
+	in.RecordedFreshNames = func(context.Context) ([]string, error) { return freshNames, nil }
 	in.Consumers = streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}, Daemons: []streams.ConsumerShape{daemon}})
-	unrecorded := map[string]string{}
-	for family, base := range bases {
-		kept, orphan := base+"~"+nuid.Next(), base+"~"+nuid.Next()
-		if family == "session" {
-			kept = c.listenerFresh
-		} else {
-			_, err := c.js.AddConsumer(bus.Stream, create[family](kept))
+	var unrecorded []string
+	for base, config := range create {
+		if base != bus.ListenerDurable("hub") {
+			kept := base + "~" + nuid.Next()
+			_, err := c.js.AddConsumer(bus.Stream, config(kept))
 			require.NoError(t, err)
-			freshNames[family] = append(freshNames[family], kept)
+			freshNames = append(freshNames, kept)
 		}
-		_, err := c.js.AddConsumer(bus.Stream, create[family](orphan))
+		orphan := base + "~" + nuid.Next()
+		_, err := c.js.AddConsumer(bus.Stream, config(orphan))
 		require.NoError(t, err)
-		unrecorded[family] = orphan
+		unrecorded = append(unrecorded, orphan)
 	}
 
 	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
@@ -1014,32 +1069,6 @@ func TestStreamsCensusNamesAnUnrecordedFreshName(t *testing.T) {
 		requireFinding(t, report.Left, bus.Stream, orphan, "no selection record names")
 	}
 	require.Len(t, report.Left, len(unrecorded), "the census named a recorded fresh name: %v", report.Lines())
-}
-
-// A consumer of a family whose store is gone (the gone names CensusInput.RecordedFreshNames
-// reads) is named with that reason, whatever its configuration, in its own name or its fresh form:
-// the records that alone tell an orphan from a selected name went with the store.
-func TestStreamsCensusLeavesAGoneStoresConsumers(t *testing.T) {
-	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	const gone, why = "legion-go-GONE-github", "the project's store is gone"
-	fresh := gone + "~" + nuid.Next()
-	for _, name := range []string{gone, fresh} {
-		_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-			Durable: name, FilterSubject: "notifications.dispatch.issue.*.>", AckPolicy: natsgo.AckNonePolicy,
-		})
-		require.NoError(t, err)
-	}
-	in := c.input()
-	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) {
-		return map[string][]string{"session": {c.listenerFresh}}, map[string]string{gone: why}, nil
-	}
-
-	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
-	require.NoError(t, err)
-	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	for _, name := range []string{gone, fresh} {
-		requireFinding(t, report.Left, bus.Stream, name, why)
-	}
 }
 
 // The census reads the recorded fresh names after its barrier on their bucket: a record committed
@@ -1052,18 +1081,18 @@ func TestStreamsCensusReadsFreshNamesAfterItsBarrier(t *testing.T) {
 	late := bus.ListenerDurable("hub") + "~" + nuid.Next()
 	_, err := c.js.AddConsumer(bus.Stream, listenerConsumer(late))
 	require.NoError(t, err)
-	records := map[string][]string{"session": {c.listenerFresh}}
+	records := []string{c.listenerFresh}
 	in := c.input()
 	barrier := in.Barrier
 	in.Barrier = func(ctx context.Context, bucket string) error {
 		if bucket == bus.SessionConsumersBucket {
-			records["session"] = append(records["session"], late)
+			records = append(records, late)
 		}
 		return barrier(ctx, bucket)
 	}
-	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) {
+	in.RecordedFreshNames = func(context.Context) ([]string, error) {
 		c.freshAt.Store(c.calls.Add(1))
-		return map[string][]string{"session": slices.Clone(records["session"])}, nil, nil
+		return slices.Clone(records), nil
 	}
 
 	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)

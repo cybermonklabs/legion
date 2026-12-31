@@ -39,9 +39,9 @@ func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {
 }
 
 // A census checks, before it sets or takes any hold, what needs no write: that this build passes it
-// its three readers (CensusReaders: the recorded session consumers, the recorded fresh names and
-// the daemon stores' stream-id writer, none of which cmd/envoy-infra passes yet), and that its
-// --family values, when it is given any, are the cutover rows' families. Either failing is UNKNOWN
+// its two readers (CensusReaders: the recorded session consumers and the recorded fresh names,
+// neither of which cmd/envoy-infra passes yet), and that its --family value, when it is given one,
+// is the family a hold converts and has a cutover row. Either failing is UNKNOWN
 // (2) with the row as it was: no hold prepared or set, no intent, no barrier key, and no stop that
 // only `hold abort` could end. The control is a census that sets its own hold, writes its intent
 // and puts its barrier key before both checks, and leaves the row held.
@@ -57,9 +57,8 @@ func TestHoldACensusThatCannotRunSetsNoHold(t *testing.T) {
 		says    string
 	}{
 		{"no reader at all, as this build passes", CensusReaders{}, nil, ErrNoRecordReader.Error()},
-		{"no reader of the fresh names", CensusReaders{Recorded: stub, Stores: noStores}, nil, ErrNoFreshNamesReader.Error()},
-		{"no writer of the daemon stores", CensusReaders{Recorded: stub, FreshNames: noFreshNames}, nil, ErrNoStoreWriter.Error()},
-		{"a --family no cutover row holds", CensusReaders{Recorded: stub, FreshNames: noFreshNames, Stores: noStores},
+		{"no reader of the fresh names", CensusReaders{Recorded: stub}, nil, ErrNoFreshNamesReader.Error()},
+		{"a --family no cutover row holds", CensusReaders{Recorded: stub, FreshNames: noFreshNames},
 			[]string{"--family", "session"}, "session is a --family with no cutover row"},
 	} {
 		code, _, stderr := h.streamsRunReaders(c.readers, append([]string{"census"}, c.args...)...)

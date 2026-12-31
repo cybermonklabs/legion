@@ -28,12 +28,12 @@ func TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier(t *testing.T) {
 	var calls int
 	var barrierValue string
 	var barrier error
-	reader := func(ctx context.Context, conn *nats.Conn, _ DaemonDeployments, _ []string, _ string, _ []string) (FreshNamesRead, error) {
+	reader := func(ctx context.Context, conn *nats.Conn) ([]string, error) {
 		calls++
 		barrierValue, barrier = lastBySubject(ctx, conn, bus.SessionConsumersBucket, kvrecords.HoldBarrierKey)
-		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
+		return nil, nil
 	}
-	readers := CensusReaders{Recorded: stub, FreshNames: reader, Stores: noStores}
+	readers := CensusReaders{Recorded: stub, FreshNames: reader}
 
 	code, _, _ := h.streamsRunReaders(readers, "census")
 	require.Equal(t, 1, code, "the census before the family is converted")

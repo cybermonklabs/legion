@@ -24,9 +24,7 @@ import (
 // of ENVOY_MEASURE, and prints an undeclared consumer LEFT, which the stop does not name since the
 // census did not change it. With the republish taken out by hand the census passes over that
 // consumer, and `hold release` ends the hold. An exit after an UNKNOWN records `unknown: read …;
-// unread …; <what the run changed>`, never `unchanged`: TestHoldReleaseAfterAStreamsCensus (no reader) and
-// TestHoldTheCensusReportsGoneAndUnreconciledStores (a store unreconciled) show it. The control:
-// with stops that record no unknown reading, those two UNKNOWN stops record `unchanged`.
+// unread …; <what the run changed>`, never `unchanged`: TestHoldReleaseAfterAStreamsCensus shows it.
 func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -53,11 +51,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	h.s.HoldWithoutTheSteps(t, id)
 	_, err = h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
-	names := func(context.Context, *nats.Conn, DaemonDeployments, []string, string, []string) (FreshNamesRead, error) {
-		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
-	}
-	readers := CensusReaders{Recorded: stub, FreshNames: names, Stores: noStores}
-	code, stdout, stderr := h.streamsRunReaders(readers, "census", "--hold", id)
+	code, stdout, stderr := h.streamsRun(stub, "census", "--hold", id)
 	require.Equal(t, 1, code, "the census over a republish its declaration does not have: %s%s", stdout, stderr)
 	require.Contains(t, stdout, "LEFT "+bus.Stream+" consumer "+stray+": ")
 
@@ -79,7 +73,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	})
 	id = h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
 	h.s.HoldWithoutTheSteps(t, id)
-	code, stdout, stderr = h.streamsRunReaders(readers, "census", "--hold", id)
+	code, stdout, stderr = h.streamsRun(stub, "census", "--hold", id)
 	require.Zero(t, code, "the census over an undeclared consumer alone: %s%s", stdout, stderr)
 	require.Contains(t, stdout, "LEFT "+bus.Stream+" consumer "+stray+": ")
 	code, _, stderr = h.run(actionRelease, "--hold", id, "--reason", "over a census that passed")

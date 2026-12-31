@@ -11,10 +11,9 @@ body: |-
   `envoy-infra streams census` reports each stream and consumer that the build does not declare or
   that differs from its declaration, and changes and deletes nothing. It takes every listing it
   relies on inside the hold's meta barrier.
-  In this release every `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a
-  hub-restore `hold abort` with daemon stores to reconcile ends UNKNOWN too: the census's readers of
-  the recorded session consumers and fresh names, and the daemon stores' stream-id writer, are
-  `envoy-infra consumer-names`', which this release does not carry.
+  In this release every `streams census` ends UNKNOWN (exit 2), before it sets a hold: the census's
+  readers of the recorded session consumers and fresh names are `envoy-infra consumer-names`', which
+  this release does not carry.
   The dev stack's `--callout` mode makes its streams as natsd's own admin user. Its brokers set
   `BROKER_NATS_STREAMS_OPERATOR_MADE=true`, and its listener and Dispatch start with
   `ENVOY_STREAMS_OPERATOR_MADE=1`.

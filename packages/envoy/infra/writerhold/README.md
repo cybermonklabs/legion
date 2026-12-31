@@ -65,7 +65,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 |---|---|
 | `hold prepare --workflow W --reason R` | Refuses a row that is not `released` (a second hold is refused), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
-| `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below), and a hub-restore abort reconciles the daemon stores on the hub. |
+| `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below). |
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
@@ -367,11 +367,19 @@ that record `unchanged`; over any other, `hold abort` is the way out. `hold set`
 no such account: its restart and its meta barrier change no stored data, and release's rule reads
 none of set's entries.
 
-`streams census` reads and reconciles every family the broker's cutover rows hold, as hub-restore's
-abort reads the daemon ones, and its convert check refuses one whose row is not `done`. The broker
-takes a row of the family `session` alone; a `dispatch` or `daemon/<P>` row is one that an older
-broker stored. `--family` is optional; when any is given, the values must be exactly the rows'
-families, or the census is UNKNOWN, naming each one missing or extra, before it reads anything.
+`streams census` reads the broker's cutover rows first:
+
+| Row | What the census does |
+|---|---|
+| `session`, the one family a hold converts | It refuses to run (exit 1) until the row is `done` |
+| `dispatch` or `daemon/<P>`, which an older release converted | It prints the row `LEFT`. The exit is the same as without the row |
+| Any other family | UNKNOWN (exit 2), naming the row. A newer build can have written it for something that this build cannot judge, so run the census with a newer `envoy-infra` |
+
+Over a row of an unknown family, a census with no `--hold` sets no hold. In a hold that stands it
+writes its stop, which `hold abort` needs.
+
+`--family session` is optional, and says that you expect that row. When it is given and the row is
+missing, the census ends UNKNOWN before it writes anything.
 
 The census changes nothing and deletes nothing on the hub but its own barrier key: a stream or a
 consumer that nobody declares can hold a reader's only position or the only copy of a message.
@@ -393,12 +401,10 @@ A failed census writes a stop, so `hold release` waits for a census that passes.
 failure names and run the census again with `--hold`, or end the hold with `hold abort`, which the
 stop admits.
 
-The census's three readers (the recorded session consumers, the recorded fresh names and the daemon
-stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry:
-`cmd/envoy-infra` sets none (no `Deps.Readers` on the `RealDeps()` it passes). So in this build
-every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
-hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
-UNKNOWN until a build sets those readers.
+The census's two readers (the recorded session consumers and the recorded fresh names) are
+`envoy-infra consumer-names`', which this build does not carry: `cmd/envoy-infra` sets neither (no
+`Deps.Readers` on the `RealDeps()` it passes). So in this build every `streams census` ends UNKNOWN
+(exit 2), naming the reader it lacks, before it sets or takes a hold.
 
 ## Abort
 
@@ -413,17 +419,8 @@ UNKNOWN until a build sets those readers.
   Last before its row move it removes the barrier key from every bucket (see "The barrier key at a hold's end").
 - In hub-restore, after a done `hold prove`, it is admitted only after a stop. It then checks each
   claim against the newest done prove's disk, and names a proven disk that is gone (a 404, or
-  another id under the name). Before it releases, it reconciles each daemon store of the
-  `daemon/<P>` cutover rows (`--daemon-database P=<file>`, repeat), each at the address exactly
-  one source names: the daemon's Deployment, or, for a project retired after the cutover, its entry
-  of ConfigMap `envoy-operator/envoy-operator-retired-stores`. It releases only when every store is
-  changed, gone or already consistent at such an address; a store both sources name, or neither,
-  is left unreconciled, naming each source, and it stops, naming each store. Each store found gone
-  (the server's SQLSTATE 3D000 answer, at the database and instance its source and the operator's
-  file both name) is recorded in the journal: in the stop's reason beside the stores left
-  unreconciled, and in the done entry as `gone.daemon/<P>`, beside `stream_id.daemon/<P>` for each
-  store it rewrote. This build passes no writer of the stores (see the census above), so with any
-  `daemon/<P>` cutover row this abort ends UNKNOWN (exit 2) and writes its stop.
+  another id under the name).
+- It reads no cutover row, so no row that a census names or refuses keeps a hold from its end.
 - On a row restored `released` with its hold id while its journal shows `prepare` (no done
   `hold set`, not ended), it is admitted, deletes the cohort record and writes its `done` entry,
   which ends the hold. With no journal at all (a row lost in `prepare` before its journal was
@@ -602,10 +599,6 @@ change reaches none of these targets runs none of them.
   of the records starts empty, a database admin who deletes a set hold's journal and puts back its
   signed `prepare` row makes the abort release it. The hold accepts this residual, which only a
   database admin can cause.
-- The census and hub-restore's abort read ConfigMap `envoy-operator/envoy-operator-retired-stores`
-  (`KubeDaemonDeployments`) with the operator's own Kubernetes identity, which needs `get` on it.
-  That grant is the deployment's. Until it applies, the read is refused, so a census or an abort
-  with any `daemon/<P>` cutover row ends UNKNOWN and changes no store: it fails closed.
 
 ## Refusals and exit codes
 
@@ -613,8 +606,8 @@ change reaches none of these targets runs none of them.
 - 1: refused, naming what. Examples: "no command has stopped"; a claim not on its expected disk;
   "the hold has ended".
 - 2: a usage error, or UNKNOWN, a reading that is not whole, which is never a pass. Examples: a
-  record the broker answers below its floor; no hold row for `hold status` to verify; a daemon
-  store left unreconciled; a monitoring page missing.
+  record the broker answers below its floor; no hold row for `hold status` to verify; a cutover row
+  of a family that the build does not know; a monitoring page missing.
 
 The operator's grant per phase is `natsgrant.Operator(phase)`. Only the clustered hub is built: no
 VM hub path, no `compute.instances.*` read, and no IAP forwarding.

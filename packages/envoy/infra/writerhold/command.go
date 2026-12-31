@@ -77,7 +77,6 @@ type options struct {
 	holdID, workflow, reason string
 	bootstrap                bool
 	restored, snapshots      flagerr.StringList
-	daemonDatabases          flagerr.StringList
 	broker                   BrokerSelection
 }
 
@@ -90,9 +89,7 @@ type KeyStore interface {
 }
 
 // Command runs `envoy-infra hold` with args, the words after "hold", on d, and returns its exit
-// code. A real run's d is RealDeps(); d.Readers.Stores is the daemon stores' stream-id writer that
-// hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
-// census's alone.
+// code. A real run's d is RealDeps(); d.Readers are the census's alone.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
 	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
@@ -124,7 +121,6 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.BoolVar(&o.bootstrap, "bootstrap", false, "write the first row, released at gen 1")
 	flags.Var(&o.restored, "restored", "a restored target and its disk or volume, <target>=<disk>")
 	flags.Var(&o.snapshots, "snapshot", "a restored target and its snapshot, <target>=<snapshot>")
-	flags.Var(&o.daemonDatabases, "daemon-database", "for hub-restore's abort: a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
 	o.broker.register(flags)
 	if code := flagerr.Parse(flags, args[1:], "hold", usage, stderr); code >= 0 {
 		return o, code
@@ -187,8 +183,7 @@ func (o options) usageProblem() string {
 	case actionAbort, actionRelease:
 		add(need("hold", o.holdID))
 		// Each removes the barrier key on an operator connection before its row move
-		// (removeBarriers), and hub-restore's abort reconciles the daemon stores on one too
-		// (abortReconcile); with no URL nats.go would dial its own default with the operator's token.
+		// (removeBarriers); with no URL nats.go would dial its own default with the operator's token.
 		if len(o.NATS) == 0 {
 			add("--nats is required: the hub's client URLs")
 		}
@@ -271,7 +266,7 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	case actionPrepare:
 		return prepare(ctx, records, op, o, stdout)
 	case actionAbort:
-		return abort(ctx, records, op, d.Readers.Stores, o, stdout)
+		return abort(ctx, records, op, o, stdout)
 	case actionRelease:
 		return release(ctx, records, op, o, stdout)
 	case actionSet:

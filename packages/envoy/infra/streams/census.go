@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -216,11 +217,8 @@ type CensusInput struct {
 	Settings streamset.Settings
 	// Phase reads the hold row's phase: the census runs only while it is held.
 	Phase Phase
-	// Families are the cutover families the declared set names: session, and each dispatch or
-	// daemon/<project key> whose row an older broker stored. Cutovers reads each one's row, verified
-	// (holdrecord.Client.Cutovers), family to state: the census runs only once every family's is
-	// done, after the writer hold's convert.
-	Families []string
+	// Cutovers reads the broker's cutover rows, verified (holdrecord.Client.Cutovers), family to
+	// state: the census runs only once ConvertedFamily's is done, after the writer hold's convert.
 	Cutovers func(ctx context.Context) (map[string]string, error)
 	// Barrier takes the hold's bucket barrier on bucket (holdrecord.Barrier with this hold's id),
 	// so a record committed before it whose apply the leader still holds is read.
@@ -245,21 +243,35 @@ type CensusInput struct {
 	// envoy.bucket and the hold barrier hold.barrier).
 	RecordedSessionConsumers func(ctx context.Context) ([]ConsumerShape, error)
 	// RecordedFreshNames reads, after the barrier on KV_envoy_session_consumers, the fresh consumer
-	// names the selection records name, family to names: each name in its fresh form,
-	// <base>~<nuid>, as a convert or a create gives it, for the listeners' durables, Dispatch's two
-	// durables and each daemon's, current and retiring. Under a hold no creator runs, so a consumer
-	// in a fresh form no family's list names is a crashed create's orphan, and the census names it
-	// so. It is a plain set per family, which the writer hold reads from the
-	// consumer-names records; the census reads their union, since every family's fresh names begin
-	// with that family's own base names. With them it reads the gone names: the base names of the
-	// notification stream's consumers whose family's store is gone (its database no longer
-	// exists), each to why. A consumer of the stream named one of them, or in its fresh form
-	// <name>~<nuid>, is named with that reason, whatever its configuration: the records that alone
-	// tell an orphan from a selected name are gone with the store.
-	RecordedFreshNames func(ctx context.Context) (fresh map[string][]string, gone map[string]string, err error)
+	// names the selection records name: each name in its fresh form, <base>~<nuid>, as a convert or a
+	// create gives it, current and retiring. Under a hold no creator runs, so a consumer in a fresh
+	// form that is not among them is a crashed create's orphan, and the census names it so.
+	RecordedFreshNames func(ctx context.Context) ([]string, error)
 }
 
-// ErrNotConverted is a census asked for before every family's cutover row is done.
+// ConvertedFamily is the one cutover family that a hold of this build converts.
+const ConvertedFamily = "session"
+
+const retiredRow = "this build converts nothing of the family, which an older release did, and gives its row no meaning"
+
+// UnknownFamilies says of each cutover row of rows, family to state, whose family this build neither
+// converts nor knows as retired, why no census of this build can judge it.
+func UnknownFamilies(rows map[string]string) []string {
+	var unknown []string
+	for _, family := range slices.Sorted(maps.Keys(rows)) {
+		if family != ConvertedFamily && !retiredFamily(family) {
+			unknown = append(unknown, fmt.Sprintf("cutover row %q: this build does not know the family; a newer build can have written the row for something that it converts and this one cannot judge, so run the census with an envoy-infra newer than this one", family))
+		}
+	}
+	return unknown
+}
+
+func retiredFamily(family string) bool {
+	project, daemon := strings.CutPrefix(family, "daemon/")
+	return family == "dispatch" || daemon && project != ""
+}
+
+// ErrNotConverted is a census asked for before ConvertedFamily's cutover row is done.
 var ErrNotConverted = errors.New("the census runs only after convert")
 
 // Census lists every stream of the account on conn and every consumer of each declared one, and
@@ -272,7 +284,11 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 //   - a consumer whose name matches no shape, or whose configuration differs from its shape's, with
 //     the consumer's info as the hub answered it and its owner, who puts it right. A consumer in a
 //     shape's fresh form, <base>~<nuid>, matches it only when in.RecordedFreshNames names it: under
-//     a hold no creator runs, so an unrecorded one is a crashed create's orphan.
+//     a hold no creator runs, so an unrecorded one is a crashed create's orphan;
+//   - a cutover row of a retired family, dispatch or daemon/<project key>, which no route deletes.
+//
+// It is UNKNOWN, before it reads the hub, over a cutover row of any other family but ConvertedFamily
+// (UnknownFamilies).
 //
 // It fails, naming each:
 //   - an undeclared stream made since the hold began (in.HeldSince): a program that the hold should
@@ -293,7 +309,7 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // STREAM.LIST's own total equals the streams it returned, its missing list is empty and STREAM.NAMES
 // agrees (ListStreams), and each declared stream's CONSUMER.LIST is whole (ListConsumers); otherwise
 // the census is UNKNOWN. It runs only as the operator inside a hold (held; check is the word for any
-// other time), only once every family is converted, and reads the recorded session consumers and
+// other time), only once ConvertedFamily is converted, and reads the recorded session consumers and
 // fresh names only after its barrier on their bucket.
 func Census(ctx context.Context, conn Requester, in CensusInput) (Report, error) {
 	return census(ctx, conn, in, streamset.Declared(in.Settings))
@@ -304,8 +320,15 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
-	if err := requireConverted(ctx, in); err != nil {
-		return Report{}, err
+	rows, err := in.Cutovers(ctx)
+	if err != nil {
+		return Report{}, fmt.Errorf("streams census: read the cutover rows: %w", err)
+	}
+	if unknown := UnknownFamilies(rows); len(unknown) > 0 {
+		return Report{Unknown: unknown}, nil
+	}
+	if state := rows[ConvertedFamily]; state != CutoverDone {
+		return Report{}, fmt.Errorf("streams census: %w: run convert first; not done: %s (%s)", ErrNotConverted, ConvertedFamily, cmp.Or(state, "no row"))
 	}
 	if in.Barrier == nil || in.RecordedSessionConsumers == nil || in.RecordedFreshNames == nil {
 		return Report{Unknown: []string{"no barrier or no reader of the recorded session consumers or fresh names: their consumers cannot be told from planted ones"}}, nil
@@ -320,16 +343,14 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	if err != nil {
 		return Report{Unknown: []string{"read the recorded session consumers: " + err.Error()}}, nil
 	}
-	freshNames, gone, err := in.RecordedFreshNames(ctx)
+	freshNames, err := in.RecordedFreshNames(ctx)
 	if err != nil {
 		return Report{Unknown: []string{"read the recorded fresh consumer names: " + err.Error()}}, nil
 	}
 	shapes := slices.Concat(in.Consumers, recorded)
 	fresh := map[string]bool{}
-	for _, names := range freshNames {
-		for _, name := range names {
-			fresh[name] = true
-		}
+	for _, name := range freshNames {
+		fresh[name] = true
 	}
 
 	var streams []streamset.Info
@@ -358,6 +379,11 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		return Report{Unknown: []string{"the listing inside the meta barrier: " + err.Error()}}, nil
 	}
 	var report Report
+	for _, family := range slices.Sorted(maps.Keys(rows)) {
+		if retiredFamily(family) {
+			report.Left = append(report.Left, Finding{Family: family, What: retiredRow})
+		}
+	}
 	for _, info := range streams {
 		name := info.Config.Name
 		stream, ok := declaredStream(declared, name)
@@ -371,11 +397,7 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 			continue
 		}
 		for _, consumer := range consumers[name] {
-			why, ok := goneName(gone, name, consumer.Name)
-			if !ok {
-				why = shapeMismatch(shapes, fresh, name, consumer)
-			}
-			if why != "" {
+			if why := shapeMismatch(shapes, fresh, name, consumer); why != "" {
 				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why + "; " + consumerOwner(name, consumer.Name), Info: consumer})
 			}
 		}
@@ -463,28 +485,6 @@ func declaredStream(declared []streamset.Stream, name string) (streamset.Stream,
 	return streamset.Stream{}, false
 }
 
-// requireConverted refuses a census, naming convert, until every family in.Families names has a
-// cutover row in state done. A census that names no family is refused too: it would check nothing.
-func requireConverted(ctx context.Context, in CensusInput) error {
-	if len(in.Families) == 0 || in.Cutovers == nil {
-		return fmt.Errorf("streams census: %w: no family named, so no cutover row was read", ErrNotConverted)
-	}
-	rows, err := in.Cutovers(ctx)
-	if err != nil {
-		return fmt.Errorf("streams census: read the cutover rows: %w", err)
-	}
-	var waiting []string
-	for _, family := range in.Families {
-		if state := rows[family]; state != CutoverDone {
-			waiting = append(waiting, fmt.Sprintf("%s (%s)", family, cmp.Or(state, "no row")))
-		}
-	}
-	if len(waiting) > 0 {
-		return fmt.Errorf("streams census: %w: run convert first; not done: %s", ErrNotConverted, strings.Join(waiting, ", "))
-	}
-	return nil
-}
-
 // unswitchable names the first setting of info's stream nats-server cannot turn off once it is on
 // and stream, its declaration, does not carry, and is empty for none: only a declaration of the
 // notification stream under Settings.NotificationsAllowMsgTTL carries one, a per-message TTL.
@@ -533,23 +533,6 @@ func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string,
 		return mismatch
 	}
 	return "its name matches no declared consumer"
-}
-
-// goneName is why consumer, of stream, is a gone family's (the gone names
-// CensusInput.RecordedFreshNames reads): named one of gone's names, or in that name's fresh form,
-// on the notification stream; and false for any other.
-func goneName(gone map[string]string, stream, consumer string) (string, bool) {
-	if stream != bus.Stream {
-		return "", false
-	}
-	if why, ok := gone[consumer]; ok {
-		return why, true
-	}
-	if cut := strings.LastIndexByte(consumer, '~'); cut > 0 && nuidLike(consumer[cut+1:]) {
-		why, ok := gone[consumer[:cut]]
-		return why, ok
-	}
-	return "", false
 }
 
 // freshFormOf reports whether name is shape's fresh form, <shape>~<nuid>, the name a convert or a

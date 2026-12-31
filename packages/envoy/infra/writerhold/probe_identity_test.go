@@ -43,9 +43,6 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
 	recorded := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
-	names := func(context.Context, *nats.Conn, DaemonDeployments, []string, string, []string) (FreshNamesRead, error) {
-		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
-	}
 	h.awaitStreamLeaders()
 	operator := h.heldOperatorConn()
 	testwait.Eventually(t, "the hub lists every stream", func() bool {
@@ -53,7 +50,7 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 		return err == nil
 	})
 	operator.Close()
-	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: recorded, FreshNames: names, Stores: noStores}, "census", "--hold", id)
+	code, stdout, stderr := h.streamsRun(recorded, "census", "--hold", id)
 	require.Zero(t, code, "the census after the prove: %s%s", stdout, stderr)
 
 	code, stdout, stderr = h.run(actionRelease, "--hold", id, "--reason", "the hub restore is done")

@@ -76,11 +76,11 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	require.Zero(t, code, "hold set after the republish's removal")
 
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
-	code, _, _ = h.streamsRunWith(stub, noStores, "census", "--hold", id)
+	code, _, _ = h.streamsRun(stub, "census", "--hold", id)
 	require.Equal(t, 1, code, "the census before the family is converted")
 	_, err = h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
-	code, stdout, _ := h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
+	code, stdout, _ := h.streamsRun(stub, "census", "--hold", id, "--family", "session")
 	require.Equal(t, 1, code, "the census that found %s's republish", streamset.MeasureStream)
 	require.Contains(t, stdout, streamset.MeasureStream+`: republish "envoy-measure.k -> plant.measure", which its declaration does not have`)
 	require.NotContains(t, stdout, "CHANGED ")

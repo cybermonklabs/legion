@@ -376,7 +376,7 @@ takes any write a listed key signs. So a rotation goes in this order:
    deleted row of another family again. Once its row is deleted, `session` has no cutover
    row until a hold's conversion or rollback writes one again (`Cutovers()`, which reads every
    family's row, fails on one left signed by a key no longer listed), and the streams census, which
-   runs only once every family it declares has a `done` cutover row (INFRA-4015's plan), exits
+   runs only once the cutover row of `session` is `done`, exits
    naming that step until the family is converted again, so a `hub-restore` hold, which a census
    completes, cannot complete either. Each copy the second read lists stops reading once the old
    key leaves the list: take it again with the new key, and delete the old one. Then remove the old

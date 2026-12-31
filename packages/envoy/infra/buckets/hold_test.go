@@ -80,7 +80,6 @@ func newHeldBuckets(t *testing.T) *heldBuckets {
 	op := &writerhold.Operator{
 		Hub: writerhold.Hub{Host: writerhold.KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
 			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{holdtest.NewDisks(len(s.Cluster.Servers))}}},
-		Kube:         s.Kube.Client,
 		URLs:         s.Cluster.URLs(),
 		Connect:      s.ConnectOperator,
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },

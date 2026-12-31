@@ -14,11 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
@@ -31,17 +26,10 @@ import (
 )
 
 // streamsRun runs `envoy-infra streams <args>` in the stack with the hold's flags, recorded the
-// census's reader of the recorded session consumers, a reader of fresh names that names none, and
-// no writer of the daemon stores.
+// census's reader of the recorded session consumers, and a reader of fresh names that names none.
 func (h *heldStack) streamsRun(recorded RecordedSessionConsumers, args ...string) (int, string, string) {
 	h.t.Helper()
-	return h.streamsRunWith(recorded, nil, args...)
-}
-
-// streamsRunWith is streamsRun with stores, the census's writer of the daemon stores' stream ids.
-func (h *heldStack) streamsRunWith(recorded RecordedSessionConsumers, stores StreamIDWriter, args ...string) (int, string, string) {
-	h.t.Helper()
-	return h.streamsRunReaders(CensusReaders{Recorded: recorded, FreshNames: noFreshNames, Stores: stores}, args...)
+	return h.streamsRunReaders(CensusReaders{Recorded: recorded, FreshNames: noFreshNames}, args...)
 }
 
 // streamsRunReaders runs `envoy-infra streams <args>` in the stack with readers.
@@ -69,17 +57,9 @@ func (h *heldStack) streamsArgs(args ...string) []string {
 	return full
 }
 
-// noStores is a writer of the daemon stores' stream ids for a stack with no daemon store: it
-// changes nothing.
-func noStores(context.Context, *nats.Conn, DaemonDeployments, []string, []string) (StreamIDResult, error) {
-	return StreamIDResult{}, nil
-}
-
 // noFreshNames is a reader of the recorded fresh names for a stack with no selection record: it
 // names none.
-func noFreshNames(context.Context, *nats.Conn, DaemonDeployments, []string, string, []string) (FreshNamesRead, error) {
-	return FreshNamesRead{Names: map[string][]string{}}, nil
-}
+func noFreshNames(context.Context, *nats.Conn) ([]string, error) { return nil, nil }
 
 // journalCommands are the hold's journal entries, each "<command> <state>".
 func (h *heldStack) journalCommands(id string) []string {
@@ -342,7 +322,7 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 	id = h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
 	h.s.HoldWithoutTheSteps(t, id)
 	before = h.journalCommands(id)
-	code, _, stderr = h.streamsRunWith(func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }, noStores,
+	code, _, stderr = h.streamsRun(func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil },
 		"census", "--hold", id)
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "streams census")
@@ -350,8 +330,8 @@ func TestHoldTheStreamsWordsRunOnlyInTheirHolds(t *testing.T) {
 }
 
 // `hold release` succeeds after a streams-census hold: the census, its only command, writes its
-// intent and its done entry, which completes the record. The census runs with the stack's every
-// family converted (each cutover row done) and a stub reader of the recorded session consumers.
+// intent and its done entry, which completes the record. The census runs with the session
+// family converted (its cutover row done) and a stub reader of the recorded session consumers.
 // A census whose reader fails is UNKNOWN (exit 2) and, as every command can, writes a stop entry,
 // whose record is the UNKNOWN's account with this hold's barrier key, which the census put before
 // its reader, never `unchanged` (a census with no reader at all sets no hold:
@@ -368,14 +348,14 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 
 	// The first census sets its hold and stops at its convert check; the session family's cutover
 	// row is then written done under that hold.
-	code, _, _ := h.streamsRunWith(stub, noStores, "census")
+	code, _, _ := h.streamsRun(stub, "census")
 	require.Equal(t, 1, code, "the census before the family is converted")
 	id := h.row().HoldID
 	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
 	require.NoError(t, err)
 
 	// A reader that fails: UNKNOWN, and a stop entry naming the barrier key it left.
-	code, _, stderr := h.streamsRunWith(failing, noStores, "census", "--hold", id, "--family", "session")
+	code, _, stderr := h.streamsRun(failing, "census", "--hold", id, "--family", "session")
 	require.Equal(t, 2, code, "a census whose reader fails")
 	require.Contains(t, stderr, "the recorded session consumers cannot be read")
 	last := h.journal(id).Ops[len(h.journal(id).Ops)-1]
@@ -391,7 +371,7 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 	require.Equal(t, 1, code, "control: release over a pending census intent")
 	require.Contains(t, stderr, holdrecord.ErrBusy.Error())
 
-	code, stdout, _ := h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
+	code, stdout, _ := h.streamsRun(stub, "census", "--hold", id, "--family", "session")
 	require.Zero(t, code, "the census with a reader")
 	require.Contains(t, stdout, "streams census done in hold")
 	require.Contains(t, h.journalCommands(id), "streams census done")
@@ -403,68 +383,43 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 
 // The census reads the recorded fresh consumer names (CensusReaders.FreshNames; envoy-infra
 // consumer-names' reader, which this build does not carry) before it reports anything, and
-// passes them to streams.Census as RecordedFreshNames. It gives the reader its --family values,
-// --dispatch-database-file and each --daemon-database entry. With no reader, or a reader that
-// cannot read a store, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
+// passes them to streams.Census as RecordedFreshNames. With no reader, or a reader that
+// cannot read a record, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
 // same census with a reader, which is done. That an unrecorded fresh-form consumer is named and a
 // recorded one is not is streams.Census's own rule, which its package's tests show.
 func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	ctx := context.Background()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
-	args := []string{"census", "--dispatch-database-file", "/run/dispatch-db", "--daemon-database", "P=/run/daemon-db"}
 
 	// The first census sets its hold and stops at its convert check, which streams.Census refuses
 	// with a zero report, so it prints none; the session family's cutover row is then written done
 	// under that hold.
-	code, stdout, _ := h.streamsRunWith(stub, noStores, args...)
+	code, stdout, _ := h.streamsRun(stub, "census")
 	require.Equal(t, 1, code, "the census before the family is converted")
 	require.NotContains(t, stdout, "CLEAN", "a census refused at its convert check printed a clean report")
 	id := h.row().HoldID
-	_, err := h.s.Records.PutCutover(ctx, "session", "done", id)
+	_, err := h.s.Records.PutCutover(context.Background(), "session", "done", id)
 	require.NoError(t, err)
-	held := append([]string{"census", "--hold", id}, args[1:]...)
 
 	// A census that stops before streams.Census answers prints no report: no "CLEAN" beside its
 	// UNKNOWN.
-	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: stub, Stores: noStores}, held...)
+	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: stub}, "census", "--hold", id)
 	require.Equal(t, 2, code, "a census with no reader of the fresh names")
 	require.Contains(t, stderr, ErrNoFreshNamesReader.Error())
 	require.NotContains(t, stdout, "CLEAN", "an UNKNOWN census printed a clean report")
-	failing := func(context.Context, *nats.Conn, DaemonDeployments, []string, string, []string) (FreshNamesRead, error) {
-		return FreshNamesRead{}, errors.New("the dispatch store cannot be read")
+	failing := func(context.Context, *nats.Conn) ([]string, error) {
+		return nil, errors.New("the selection records cannot be read")
 	}
-	code, stdout, stderr = h.streamsRunReaders(CensusReaders{Recorded: stub, FreshNames: failing, Stores: noStores}, held...)
+	code, stdout, stderr = h.streamsRunReaders(CensusReaders{Recorded: stub, FreshNames: failing}, "census", "--hold", id)
 	require.Equal(t, 2, code, "a census whose fresh-names reader fails")
-	require.Contains(t, stderr, "the dispatch store cannot be read")
+	require.Contains(t, stderr, "the selection records cannot be read")
 	require.NotContains(t, stdout, "CLEAN", "an UNKNOWN census printed a clean report")
 	require.NotContains(t, h.journalCommands(id), CommandStreamsCensus+" done")
 
-	_, err = h.s.Kube.Client.AppsV1().Deployments(DaemonNamespace).Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Name: "legion-daemon-p", Namespace: DaemonNamespace, Annotations: map[string]string{DaemonProjectAnnotation: "P"},
-	}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	var gotFamilies, gotDaemons, gotDeployments []string
-	var gotDispatch string
-	reader := func(ctx context.Context, _ *nats.Conn, deployments DaemonDeployments, families []string, dispatch string, daemons []string) (FreshNamesRead, error) {
-		gotFamilies, gotDispatch, gotDaemons = families, dispatch, daemons
-		listed, err := deployments(ctx)
-		if err != nil {
-			return FreshNamesRead{}, err
-		}
-		for _, d := range listed {
-			gotDeployments = append(gotDeployments, d.Name+" "+d.Annotations[DaemonProjectAnnotation])
-		}
-		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
-	}
-	code, stdout, _ = h.streamsRunReaders(CensusReaders{Recorded: stub, FreshNames: reader, Stores: noStores}, held...)
+	code, stdout, _ = h.streamsRun(stub, "census", "--hold", id)
 	require.Zero(t, code, "the census with a reader of the fresh names")
 	require.Contains(t, stdout, "CLEAN", "control: the census that ran prints its report")
-	require.Equal(t, []string{"session"}, gotFamilies)
-	require.Equal(t, "/run/dispatch-db", gotDispatch)
-	require.Equal(t, []string{"P=/run/daemon-db"}, gotDaemons)
-	require.Equal(t, []string{"legion-daemon-p P"}, gotDeployments, "the reader was not handed the hold's own Deployments")
 	require.Contains(t, h.journalCommands(id), CommandStreamsCensus+" done")
 }
 
@@ -502,27 +457,4 @@ func TestHoldTheMeasureStreamIsNotPostchecked(t *testing.T) {
 		{Stream: bus.Stream, What: "raised"},
 	}})
 	require.Equal(t, map[string]Change{roles: {Kind: ChangeRecreated}}, changes)
-}
-
-// KubeDaemonDeployments lists the Deployments of namespace legion alone, each by its name with its
-// annotations, and answers a list the API server refuses as its error. Control: a Deployment of
-// another namespace is not listed.
-func TestKubeDaemonDeploymentsListsTheDaemonsNamespace(t *testing.T) {
-	ctx := context.Background()
-	client := fake.NewClientset(
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "legion-daemon-a", Namespace: DaemonNamespace,
-			Annotations: map[string]string{DaemonProjectAnnotation: "A", DaemonStoreDatabaseAnnotation: "daemon_a"}}},
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "envoy",
-			Annotations: map[string]string{DaemonProjectAnnotation: "B"}}},
-	)
-	listed, err := KubeDaemonDeployments(client)(ctx)
-	require.NoError(t, err)
-	require.Equal(t, []DaemonDeployment{{Name: "legion-daemon-a",
-		Annotations: map[string]string{DaemonProjectAnnotation: "A", DaemonStoreDatabaseAnnotation: "daemon_a"}}}, listed)
-	client.PrependReactor("list", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, errors.New("deployments is forbidden")
-	})
-	_, err = KubeDaemonDeployments(client)(ctx)
-	require.ErrorContains(t, err, "deployments is forbidden")
-	require.ErrorContains(t, err, "namespace legion")
 }

@@ -54,7 +54,6 @@ func TestASeedGivenAsNatsIsRefusedUnechoed(t *testing.T) {
 }
 
 // `hold release` and `hold abort` dial the hub to remove barrier keys before their row moves.
-// A hub-restore abort also reconciles the daemon stores on an operator connection.
 // Without --nats each command is a usage error, 2, naming --nats, before anything opens.
 // The control is a command that takes no --nats, which opens the broker's routes.
 func TestHoldReleaseAndAbortTakeNats(t *testing.T) {

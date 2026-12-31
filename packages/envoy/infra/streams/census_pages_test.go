@@ -104,24 +104,19 @@ func (a *pagedAPI) writes() []string {
 	return writes
 }
 
-// pagedCensus is a census's input with nothing beside the hub to read: held, its one family
+// pagedCensus is a census's input with nothing beside the hub to read: held, the session family
 // converted, the barrier taken, a meta barrier that answers one meta leader, and no recorded
 // consumer or fresh name.
 func pagedCensus() streams.CensusInput {
 	return streams.CensusInput{
-		Phase:    phase(natsgrant.OperatorPhaseHeld),
-		Families: []string{"session"},
-		Cutovers: func(context.Context) (map[string]string, error) {
-			return map[string]string{"session": streams.CutoverDone}, nil
-		},
+		Phase:                    phase(natsgrant.OperatorPhaseHeld),
+		Cutovers:                 cutoverRows(map[string]string{"session": streams.CutoverDone}),
 		HeldSince:                time.Now(),
 		Barrier:                  func(context.Context, string) error { return nil },
 		MetaBarrier:              oneMetaLeader,
 		Consumers:                streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub"}}),
 		RecordedSessionConsumers: func(context.Context) ([]streams.ConsumerShape, error) { return nil, nil },
-		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
-			return nil, nil, nil
-		},
+		RecordedFreshNames:       func(context.Context) ([]string, error) { return nil, nil },
 	}
 }
 

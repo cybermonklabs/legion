@@ -68,6 +68,9 @@ type Finding struct {
 	Stream, Consumer string
 	// What is the finding: "missing", a setting's difference, "made", "raised" and so on.
 	What string
+	// Family is the family of a cutover row that the census left, with no Stream, and empty for any
+	// other finding.
+	Family string
 	// Info is a consumer the census left, as the hub answered its configuration and its position, and
 	// nil for any other finding.
 	Info *nats.ConsumerInfo
@@ -79,7 +82,10 @@ type Finding struct {
 }
 
 func (f Finding) String() string {
-	if f.Consumer == "" {
+	switch {
+	case f.Family != "":
+		return "cutover row " + f.Family + ": " + f.What
+	case f.Consumer == "":
 		return f.Stream + ": " + f.What
 	}
 	line := fmt.Sprintf("%s consumer %s: %s", f.Stream, f.Consumer, f.What)
@@ -104,8 +110,9 @@ type Report struct {
 	// clean.
 	Unknown []string
 	// Left are what the census found outside the declared set and left as it was, each named with why
-	// and with what puts it right: an undeclared stream older than the hold, and a consumer that is
-	// undeclared or differs from its declaration. They are neither a change nor a failure.
+	// and with what puts it right: an undeclared stream older than the hold, a consumer that is
+	// undeclared or differs from its declaration, and a cutover row of a retired family. They are
+	// neither a change nor a failure.
 	Left []Finding
 }
 

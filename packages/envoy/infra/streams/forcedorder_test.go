@@ -135,7 +135,7 @@ type censusResult struct {
 	err    error
 }
 
-// census starts the census on the operator's connection, held, every family converted, with the
+// census starts the census on the operator's connection, held, the session family converted, with the
 // declared consumers and the session consumers the records bucket holds (recordedSessionConsumers).
 // With barrier it takes holdrecord.Barrier on the records' bucket before it reads, as the writer
 // hold's census does; without it, the control, it takes none.
@@ -147,10 +147,9 @@ func (f *forcedCensus) census(t *testing.T, barrier bool) censusRun {
 	require.NoError(t, err)
 	run := censusRun{read: make(chan []streams.ConsumerShape, 1), done: make(chan censusResult, 1)}
 	in := streams.CensusInput{
-		Phase:    phase(natsgrant.OperatorPhaseHeld),
-		Families: []string{"session", "dispatch"},
+		Phase: phase(natsgrant.OperatorPhaseHeld),
 		Cutovers: func(context.Context) (map[string]string, error) {
-			return map[string]string{"session": streams.CutoverDone, "dispatch": streams.CutoverDone}, nil
+			return map[string]string{"session": streams.CutoverDone}, nil
 		},
 		Barrier: func(ctx context.Context, bucket string) error {
 			if !barrier {
@@ -165,9 +164,7 @@ func (f *forcedCensus) census(t *testing.T, barrier bool) censusRun {
 			run.read <- shapes
 			return shapes, err
 		},
-		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
-			return nil, nil, nil
-		},
+		RecordedFreshNames: func(context.Context) ([]string, error) { return nil, nil },
 	}
 	go func() {
 		report, err := streams.Census(ctx, f.operator, in)

@@ -26,10 +26,9 @@ type Deps struct {
 	// Keys opens the signing key's store, which `hold keygen` writes; with none, keygen fails with
 	// ErrNoKeyStore.
 	Keys func(ctx context.Context) (KeyStore, error)
-	// Readers are the census's readers. Readers.Stores is the daemon stores' stream-id writer, which
-	// hub-restore's abort runs too; nil for none. RealDeps sets none, and cmd/envoy-infra, the one
-	// caller that can set them, since their package imports this one, sets none in this build: so
-	// the census, and a hub-restore abort with daemon stores to reconcile, are UNKNOWN.
+	// Readers are the census's readers. RealDeps sets none, and cmd/envoy-infra, the one caller that
+	// can set them, since their package imports this one, sets none in this build: so the census is
+	// UNKNOWN.
 	Readers CensusReaders
 	// ServingBroker is the serving broker's read (BrokerRoute.Read), the one read of it that `hold
 	// set`'s preflight and `hold broker-check` make: a real run's reads through InClusterRoute, the
