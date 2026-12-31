@@ -19,7 +19,7 @@ func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	r2 := secondRuntime(t, g, func(o *Options) { o.AgentSecrets = &broker })()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession

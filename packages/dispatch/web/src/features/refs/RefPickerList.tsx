@@ -437,7 +437,7 @@ export function RefPickerList({
   return (
     <Listbox
       aria-label={words.label}
-      className={`relative z-(--layer-popup) max-h-[min(13rem,var(--available-height,13rem))] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`relative z-(--layer-popup) max-h-[min(var(--picker-limit,13rem),var(--available-height,13rem))] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
       ref={list}
