@@ -2243,7 +2243,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/spec-targets.test.ts"],
     bun_args = ["e2e/spec-targets.test.ts"],
-    data = [":e2e_population"],
+    data = [":e2e_population"] + glob(["e2e/**/*.e2e.ts"]),
     install = False,
     script = None,
     tools = ["tar"],
