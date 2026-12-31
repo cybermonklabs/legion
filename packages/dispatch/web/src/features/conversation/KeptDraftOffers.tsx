@@ -59,8 +59,8 @@ export function DraftOffer({
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
-  const drop = handingOn(dropped);
-  const take = taken === undefined ? undefined : handingOn(taken);
+  const drop = left === undefined ? dropped : handingOn(dropped);
+  const take = left === undefined || taken === undefined ? taken : handingOn(taken);
   return (
     <div className="space-y-2" ref={left}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
