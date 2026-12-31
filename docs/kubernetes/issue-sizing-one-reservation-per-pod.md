@@ -82,9 +82,9 @@ Karpenter checks the limits eventually consistently, because it provisions in pa
 At the defaults three pods fit a floor node, so `limits.cpu: 256` makes about 32 floor nodes and places about 96 two-CPU pods (less what the nodes' daemonsets hold), and a larger instance type places more, up to the 128 two-CPU pods that 256 CPU holds; `limits.memory` divided by 64 GiB, a floor node's memory, bounds the nodes too when that is the smaller, three pods to each (a `Burstable` issue pod's lower request places more on each node)
 — where the tree-volume layout ran one tree per node, each pinned to a node of its own.
 `admission_cap` counts the issues the daemon has started, not the pods: an issue holds no admission slot in `accepting`, `retro` or `merging` unless it has a live binding to the effective review approval of its head.
-A wait on another issue keeps the issue's slot: a slot reserves capacity for its issue through its waits, and only a stop, a close or a refusal of a grant that Dispatch has not committed gives it back ([Admission and the `legion` label](../site/src/content/docs/legion/concepts.md#admission-and-the-legion-label)).
-Its pod can stand where it holds no slot: through an acceptance, retro or merge with no binding; while it owes its worker a start and waits in the line for a slot; and in `verifying`, from its merge to its close, which also waits for its production check where the project asks for one.
-So the issue pods a deployment runs at once are at most `admission_cap`, plus the issues standing in `accepting`, `retro` or `merging`, plus the issues owed a start that wait in the line for a slot, plus the merged issues standing in `verifying`.
+An issue whose task a `blocked_by` link holds keeps its slot through the wait, so `admission_cap` counts it ([Admission and the `legion` label](../site/src/content/docs/legion/concepts.md#admission-and-the-legion-label)).
+Its pod can stand where it holds no slot: through an acceptance, retro or merge with no binding; while it waits without a slot; while it owes its worker a start and waits in the line for a slot; and in `verifying`, from its merge to its close, which also waits for its production check where the project asks for one.
+So the issue pods a deployment runs at once are at most `admission_cap`, plus the issues standing in `accepting`, `retro` or `merging`, plus the issues that wait without a slot, plus the issues owed a start that wait in the line for a slot, plus the merged issues standing in `verifying`.
 Fewer run than that bound, for two reasons.
 A pod stands from its issue's first role start to its close, which waits for its production check where the project asks for one, or to the end of its retro after the close; no idle time ends it sooner, even once every claim of the issue has stopped ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 And an open issue of a live tree is not a running pod by itself: a child the daemon has not started yet has no slot and no pod, and neither has any issue of a tree whose root still waits in the line.
@@ -96,7 +96,7 @@ the image probe pod, its own 500m / 1Gi, present during a preflight or a live bo
 and, under `controller: daemon`, the controller's pod, 1 CPU / 4Gi at the default, for as long as the daemon runs.
 Size the NodePool's limits for the nodes that bound needs, three default issue pods to a floor node, plus room for those two pods.
 An issue in `accepting`, `retro` or `merging` can keep its pod with no slot if the effective review approval of its head does not bind one.
-A merged issue in `verifying` until its close can also keep a pod without a slot.
+An issue that waits without a slot, or a merged issue in `verifying` until its close, can also keep a pod without a slot.
 
 A NodePool with no room for the probe pod itself does not refuse the boot.
 The probe pod stays `Pending` with `PodScheduled=False Unschedulable`;

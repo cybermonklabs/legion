@@ -80,15 +80,18 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	}
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", "FP-99")
+	var linked record.VisibleBlockers
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
-		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
+		linked = keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
+		return slices.Equal(linked.Keys, []string{"FP-99"})
 	})
 	keepsSlot("while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
 	p.move(11, "in_progress")
-	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on nothing", func(api.State) bool {
-		return len(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys) == 0
+	p.waitState("the daemon to keep Dispatch's newer answer that FP-11 waits on nothing", func(api.State) bool {
+		kept, held := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
+		return held && kept.Revision > linked.Revision && len(kept.Keys) == 0
 	})
 	keepsSlot("once its link is gone")
 	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
