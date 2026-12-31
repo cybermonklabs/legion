@@ -80,8 +80,8 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate three small builds under one budget of 3s = %v, want nil", err)
 	}
-	if took := time.Since(started); took < 3*time.Second {
-		t.Errorf("migrate of three stalled small builds returned after %v, want at least the budget, 3s", took)
+	if took, least := time.Since(started), store.budget-indexBuildBudgetFloor; took < least {
+		t.Errorf("migrate of three stalled small builds returned after %v, want at least %v, the budget less the remainder at which the step sends no build", took, least)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
