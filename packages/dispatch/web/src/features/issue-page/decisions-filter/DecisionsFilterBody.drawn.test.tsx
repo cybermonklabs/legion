@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -1872,6 +1872,30 @@ test.each(["reader act", "unrelated focus loss"] as const)(
     }
   }
 );
+
+test("f on a row with an open Change passes Send change while its box is blank", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const view = renderBody(wholeIssue());
+  try {
+    const row = rowOf(view, D("second"));
+    const change = row.querySelector('button[data-row-action="change"]');
+    if (change === null) throw new Error("the review row draws no Change");
+    await user.click(change);
+    const send = within(row).getByRole("button", { name: CONTROL_LABELS.send_change });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    act(() => row.focus());
+    const stops: (Element | null)[] = [];
+    while (!stops.includes(document.activeElement)) {
+      stops.push(document.activeElement);
+      await user.keyboard("f");
+    }
+    expect(stops.length, "f went to no control of the row").toBeGreaterThan(1);
+    expect(stops).not.toContain(send);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a decision the reader sent a Change on says so, leaves the review list and draws the change", async () => {
   await warmMarkdownRenderer();

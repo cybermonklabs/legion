@@ -293,7 +293,6 @@ export default {
       mode_btw: MODE_LABELS.btw,
       mode_send: MODE_LABELS.steer,
       stop_trying: STOP_TRYING_LABEL,
-      target_end_mark: "×",
       target_separator: "·",
     },
   },

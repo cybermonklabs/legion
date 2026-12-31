@@ -121,6 +121,15 @@ a {
   --color-success: var(--color-page-passed);
 }
 
+[data-palette="page-decision"] {
+  --color-surface: var(--color-page-paper);
+  --color-surface-hover: var(--color-page-mark);
+  --color-border-strong: var(--color-page-decision);
+  --color-text: var(--color-page-decision);
+  --color-primary: var(--color-page-decision);
+  --color-on-primary: var(--color-page-paper);
+}
+
 [data-palette="page"] > :not([data-palette="page"]) {
   --color-bg: var(--app-bg);
   --color-surface: var(--app-surface);

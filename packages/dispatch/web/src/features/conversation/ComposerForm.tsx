@@ -27,7 +27,7 @@ export function ComposerForm({
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
   readonly heldSend: boolean;
-  readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
+  readonly late: Omit<ComponentProps<typeof ComposerLateStatus>, "outlined"> | undefined;
   readonly outlined: boolean;
   readonly pillsHold: RefObject<((press: HeldPress) => void) | undefined>;
   readonly pressCapture: Pick<
@@ -55,7 +55,7 @@ export function ComposerForm({
       ref={formRef}
     >
       {children}
-      {late === undefined ? null : <ComposerLateStatus {...late} />}
+      {late === undefined ? null : <ComposerLateStatus {...late} outlined={outlined} />}
     </form>
   );
   if (frame === undefined) return form;
