@@ -55,6 +55,7 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",

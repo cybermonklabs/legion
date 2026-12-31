@@ -86,6 +86,7 @@ type Deps struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
@@ -126,14 +127,14 @@ type Deps struct {
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
 	// sets either.
 	RoleSender rolesend.Sender
-	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	Undelivered rolesend.UndeliveredWriter
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueUndelivered noted as
+	// stored: the message about the events that the build before Undelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -1357,6 +1358,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	ownSources := make(map[string]struct{})
 	var taskChanges, finalized []int64
 	want := newWanted()
+	var notices placedNotices
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -1372,6 +1374,10 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			continue
 		}
 		event.item = item
+		if err := notices.add(event); err != nil {
+			event.resolveErr = err
+			continue
+		}
 		resolvable = append(resolvable, event)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			dependencySources[source] = struct{}{}
@@ -1410,6 +1416,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
+		notices.hideOrigins(ctx, deps)
 		return nil
 	}); err != nil {
 		return err
@@ -1756,6 +1763,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+		if event.Notify && !model.DeclaresEventPayload(event.Type) {
+			return d, addRoute(d, item.routing.route)
+		}
 		return d, nil
 	}
 	message, _ := messageOf(event)
@@ -2350,8 +2360,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType &&
-		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
@@ -2360,9 +2369,20 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
+func undeliveredEventType(event model.Event) string {
+	switch undelivered := model.DecodedEventPayload(event).(type) {
+	case model.RoleUndeliveredEventPayload:
+		return undelivered.EventType
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(undelivered, "event_type")
+	default:
+		return ""
+	}
+}
+
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
 
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
 		if _, held := fields[name]; !held {
 			continue
@@ -2376,12 +2396,6 @@ func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed 
 }
 
 func topicPayload(payload any) (any, error) {
-	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
-		}
-		return payload, nil
-	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
 		raw, encoded = stored.StoredJSON(), true
@@ -2528,7 +2542,7 @@ func payloadSummary(event model.Event, slug string) string {
 	switch {
 	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
-		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		// so its summary names the rule that changed (issues.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	case undecoded:
 	case event.Type == "ask.answered":

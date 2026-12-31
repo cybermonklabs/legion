@@ -99,6 +99,10 @@ type overrides struct {
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -116,6 +120,7 @@ type overrides struct {
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
@@ -184,7 +189,7 @@ type plan struct {
 	stateToken              string
 	secrets                 map[string]string
 	listener                listenerCredential
-	roleSide                notify.Roles
+	roleService             *notify.RoleServiceClient
 	nats                    natsConnection
 	instructions            string
 	instructionsCopies      *instructionsCopies
@@ -230,6 +235,10 @@ type plan struct {
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -333,7 +342,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		beforeStartRecord:       o.beforeStartRecord,
+		beforeStartCut:          o.beforeStartCut,
+		beforeProcessStart:      o.beforeProcessStart,
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

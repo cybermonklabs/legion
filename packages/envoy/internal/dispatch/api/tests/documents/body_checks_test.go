@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // The types below are declared outside package api, as a module's are: an ask by an unexported
@@ -88,5 +92,46 @@ func TestWriteJSONLeavesTheAnswerToAWriterThatWritesIt(t *testing.T) {
 	core.WriteJSON(writer, http.StatusCreated, "made")
 	if writer.status != http.StatusCreated || writer.body != "made" || under.Body.Len() > 0 {
 		t.Errorf("the writer was given %d %v and %q was written past it, want 201 made and nothing", writer.status, writer.body, under.Body.String())
+	}
+}
+
+// TestEachBodyThatHasACheckIsAskedForIt lists the /api/v2 routes whose body the server finds each
+// check on. A body whose method is renamed, unexported or left behind when the route moves still
+// compiles and is no longer asked; here its route goes missing by name. A route whose new body has
+// a check is added to its list.
+func TestEachBodyThatHasACheckIsAskedForIt(t *testing.T) {
+	t.Parallel()
+	composed := apptest.New(t).Composed
+	for _, check := range []struct {
+		asked reflect.Type
+		want  []string
+	}{
+		{reflect.TypeFor[routing.SessionAddressing](), []string{
+			"PATCH /api/v2/me/marks",
+			"PATCH /api/v2/me/marks/{kind}/{id}",
+		}},
+		{reflect.TypeFor[routing.JSONBodyValidator](), []string{
+			"PATCH /api/v2/issues/{key}",
+			"POST /api/v2/issues",
+			"POST /api/v2/issues/{key}/notice-comments",
+			"POST /api/v2/issues/{key}/parent-approvals",
+		}},
+		{reflect.TypeFor[routing.JSONFaultNamer](), []string{
+			"PATCH /api/v2/issues/{key}",
+			"POST /api/v2/issues",
+		}},
+	} {
+		var got []string
+		for _, route := range composed {
+			if strings.HasPrefix(route.Pattern(), "/api/v2/") && slices.ContainsFunc(BodyTypes(route.Route), func(body reflect.Type) bool {
+				return reflect.PointerTo(body).Implements(check.asked)
+			}) {
+				got = append(got, route.Key())
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, check.want) {
+			t.Errorf("the server asks the body of %q for %s, want %q", got, check.asked, check.want)
+		}
 	}
 }

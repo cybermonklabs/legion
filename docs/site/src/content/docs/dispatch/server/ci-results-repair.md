@@ -35,7 +35,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A repository that holds no such workflow file (GitHub's 404 for the listing or for the read of the workflow's state below), whose owner the App is installed on no repository of, or whose workflow GitHub names deleted or disabled, lists nothing, and that is no failure.
 
-- A listing or a read that fails otherwise is named at WARN, `dispatch: CI-results repair listed no CI-results runs of a workflow` with `repository`, `path` and `error`, or `dispatch: CI-results repair did not read a CI-results run; the next pass reads it again` with `repository`, `run_id`, `attempt`, `project` and `error`, and the pass goes on with the next.
+- A listing or a read that fails otherwise is named at WARNING, `dispatch: CI-results repair listed no CI-results runs of a workflow` with `repository`, `path` and `error`, or `dispatch: CI-results repair did not read a CI-results run; the next pass reads it again` with `repository`, `run_id`, `attempt`, `project` and `error`, and the pass goes on with the next.
 
 ## A CI-results workflow that is not active
 
@@ -45,7 +45,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
   One that GitHub names not active is logged at INFO, `dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active`, with `repository`, `path` and `state`; an answer that names no state counts as `active`.
 
 - The read fails open: each read waits at most 5 seconds for GitHub (`delivery.CIResultsStateProbeTimeout`), and a pass spends at most 15 seconds on state reads in all (`delivery.CIResultsStateProbeBudget`).
-  A read that does not finish in time, or that fails, lists the workflow as it would with no read of its state, under the pass's own bound, logs `dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again` at WARN with `repository`, `path` and `error`, and is made again by the next pass; once the 15 seconds are spent, the pass lists the workflows it has not read the state of as before.
+  A read that does not finish in time, or that fails, lists the workflow as it would with no read of its state, under the pass's own bound, logs `dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again` at WARNING with `repository`, `path` and `error`, and is made again by the next pass; once the 15 seconds are spent, the pass lists the workflows it has not read the state of as before.
   A GitHub rate limit ends the pass as it does at a listing.
 
 ## Where a listing starts
@@ -59,7 +59,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A run whose latest attempt GitHub has held `queued` for more than a day (`delivery.CIResultsQueueLimit`) counts as finished where GitHub lists no job of that attempt, or answers 404 for its jobs, as it does for a run deleted since the listing: GitHub can leave such a run queued for good, and it would otherwise hold the watermark and every sweep's position at its creation.
   The day is a margin this code chooses: GitHub documents no time within which it gives a queued run its jobs, and no queue limit for a job on its hosted runners, which the CI-results workflows run on; the one queue limit it documents is 24 hours, for a job waiting for a self-hosted runner.
-  The listing asks GitHub for that attempt's jobs once in the process's life when GitHub answers with the jobs or a 404, reads nothing else of the run, and logs it once at WARN, `dispatch: CI-results repair skips a CI-results run GitHub left queued for more than a day`, with its `reason` (`no_job`, or `run_not_found` for the 404), `repository`, `run_id`, `attempt`, `created_at` and `queued_since`.
+  The listing asks GitHub for that attempt's jobs once in the process's life when GitHub answers with the jobs or a 404, reads nothing else of the run, and logs it once at WARNING, `dispatch: CI-results repair skips a CI-results run GitHub left queued for more than a day`, with its `reason` (`no_job`, or `run_not_found` for the 404), `repository`, `run_id`, `attempt`, `created_at` and `queued_since`.
   A listing of those jobs that fails otherwise logs `dispatch: CI-results repair did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again`, and the run holds the listing until a later pass lists its jobs.
   A younger queued run, one GitHub lists a job of, and one in any other status that has not completed hold the listing.
 
@@ -78,17 +78,17 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 ## A project's default repository the App is missing from
 
 - At most once an hour (`delivery.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover, reading the installation list and each installation's repositories from the client's cache where it is fresh.
-  It names those the App is on nowhere in one WARN, `dispatch: CI-results repair skipped a repository it holds no token for`, with `repositories_without_app` and `count`.
+  It names those the App is on nowhere in one WARNING, `dispatch: CI-results repair skipped a repository it holds no token for`, with `repositories_without_app` and `count`.
 
 - GitHub mints no token for such a repository, so no CI-results run of it is read; a person mends it by installing the App or changing the default.
 
 - A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
 
-- A check that cannot read the installations says so at WARN, `dispatch: CI-results repair did not read the App's installations`, and is made again at the next pass.
+- A check that cannot read the installations says so at WARNING, `dispatch: CI-results repair did not read the App's installations`, and is made again at the next pass.
 
-- The check skips suspended installations and logs `dispatch: CI-results repair skipped a repository whose App installation is suspended` at WARN, with `account` and `defaults_unchecked`, for each affected account.
+- The check skips suspended installations and logs `dispatch: CI-results repair skipped a repository whose App installation is suspended` at WARNING, with `account` and `defaults_unchecked`, for each affected account.
 
-- Where it cannot read a live installation's repositories, it logs `dispatch: CI-results repair did not read the repositories of an App installation` at WARN, with `installation`, `account` and `defaults_unchecked`, and goes on with the other installations.
+- Where it cannot read a live installation's repositories, it logs `dispatch: CI-results repair did not read the repositories of an App installation` at WARNING, with `installation`, `account` and `defaults_unchecked`, and goes on with the other installations.
 
 - A missing App and a suspended installation are noted together, as one failure, on the delivery reconcile's attempt.
 
