@@ -237,7 +237,7 @@ text_overfull as materialized (
 ),
 text_tied as materialized (
   select t.kind, t.id,
-         row_number() over (partition by t.kind order by coalesce(i.updated_at, t.created_at, ` + ofPost("created_at") + `) desc, t.id) as place
+         row_number() over (partition by t.kind order by t.id) as place
     from (
       select t.issue_key, array_agg(t.kind) as kinds, array_agg(t.id) as ids, array_agg(t.created_at) as created
         from (select t.kind, t.id, t.created_at, coalesce(t.issue_key, ` + ofPost("issue_key") + `) as issue_key
