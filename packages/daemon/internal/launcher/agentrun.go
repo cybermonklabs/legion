@@ -429,7 +429,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -597,7 +597,7 @@ func (m *manager) agentSettings(
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := os.MkdirAll(each, 0o700); err != nil {
@@ -759,7 +759,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
-	m.startBeside(life, command, own, settings)
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon)
 		endRun()
@@ -770,6 +770,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			active.forcedExit = &code
 		}
 		m.mu.Unlock()
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()

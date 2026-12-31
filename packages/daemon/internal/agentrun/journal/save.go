@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ type state struct {
 	Run          string            `json:"run,omitempty"`
 	Conversation Conversation      `json:"conversation,omitzero"`
 	Launch       Launch            `json:"launch,omitzero"`
+	WantsTask    bool              `json:"wants_task,omitempty"`
 	Open         *Turn             `json:"open,omitempty"`
 	Ended        map[string]uint64 `json:"ended,omitempty"`
 	Ends         []End             `json:"ends,omitempty"`
@@ -37,6 +39,7 @@ type state struct {
 	Retry        Retry             `json:"retry,omitzero"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
+	Held         []Held            `json:"held,omitempty"`
 }
 
 type entry struct {
@@ -45,9 +48,18 @@ type entry struct {
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
+	Dropped   bool               `json:"dropped,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
+	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
+}
+
+func (m entry) went(now time.Time) time.Time {
+	if m.Dropped {
+		return now
+	}
+	return cmp.Or(m.Went, now)
 }
 
 func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
@@ -55,6 +67,13 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
 		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+	}
+}
+
+func (s *state) drop(dropped bool) {
+	for id, m := range s.Messages {
+		m.Dropped = dropped
+		s.Messages[id] = m
 	}
 }
 
@@ -189,6 +208,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
+	next.WantsTask = next.WantsTask || j.asked
 	now := j.now().UTC()
 	if err := apply(&next, now); err != nil {
 		return err
@@ -207,7 +227,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	}
 	err = j.save(data)
 	if onDisk(err) {
-		j.state, j.data = written, data
+		j.state, j.data, j.asked = written, data, false
 	}
 	j.saved = err == nil
 	if err != nil {

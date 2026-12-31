@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,7 +210,7 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
-		if got := raw(claude, message); got != want {
+		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
 	}
@@ -265,6 +266,32 @@ func TestEndingOfATurn(t *testing.T) {
 			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: prompt is too long"},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "400", Message: "prompt is too long", Retryable: &no,
+			}},
+		},
+		"a full conversation": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"total_cost_usd":0,"terminal_reason":"prompt_too_long"}`},
+			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: Prompt is too long"},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Prompt is too long", Retryable: &no,
+			}},
+		},
+		"a full conversation that Claude Code sends to no model": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","total_cost_usd":0,"terminal_reason":"blocking_limit"}`},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Prompt is too long", Retryable: &no,
+			}},
+		},
+		"a conversation that is full again after each compaction": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"result":"Autocompact is thrashing","total_cost_usd":0,"terminal_reason":"rapid_refill_breaker"}`},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Autocompact is thrashing", Retryable: &no,
+			}},
+		},
+		"a model that refuses": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"This request was refused.","total_cost_usd":0.5}`},
+			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, CostUSD: 0.5, Error: journal.TurnError{
+				Code: "model_refused", Message: "This request was refused.", Retryable: &no,
 			}},
 		},
 		"an end of Claude Code that the adapter calls an end of the turn": {
@@ -388,6 +415,7 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		prompt = `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Remember this code word: WALRUS7."}]},"uuid":"aa658bf9-a72d-45b8-b6ed-3f449443e1d1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
 		queued = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Reply with BANANA"}],"source_uuid":"b87bdde4-0c8a-4d45-bf5c-fef89b10a88b","origin":{"kind":"human"}},"type":"attachment","uuid":"010deece-1c7f-4985-9de6-ff796671b4ac","timestamp":"2026-12-27T07:14:51.266Z"}`
 		result = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Read: MANGO","tool_use_id":"toolu_01"}]},"uuid":"c639248a-631d-4f02-86d1-184c2225f883","timestamp":"2026-12-27T07:16:33.302Z"}`
+		joined = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Do this.\n"},{"type":"text","text":"And this."}]},"uuid":"dc467e4d-a142-4431-82f9-4b971daeec8e","timestamp":"2026-12-27T07:22:23.914Z","origin":{"kind":"human"}}`
 		notice = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<task-notification>done</task-notification>"},"uuid":"709fe037-1abb-4672-b9ce-8f555b02f38e","timestamp":"2026-12-27T07:18:56.817Z","origin":{"kind":"task-notification"}}`
 	)
 	const (
@@ -400,13 +428,16 @@ func TestConversationShowsAPrompt(t *testing.T) {
 	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); found || err != nil {
 		t.Fatalf("a conversation without a file: %t, %v", found, err)
 	}
-	keep(t, settings, prompt, "", queued, result, notice, given, during)
+	keep(t, settings, prompt, "", queued, result, notice, given, during, joined)
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
 		want   bool
 	}{
 		"the ID of a prompt":                   {agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}, true},
 		"the ID of a prompt during a turn":     {agentrun.Sought{ID: "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b"}, true},
+		"the last message of a shared row":     {agentrun.Sought{Blocks: blocks("And this."), Since: at(21)}, true},
+		"the first message of a shared row":    {agentrun.Sought{Blocks: blocks("Do this."), Since: at(21)}, true},
+		"a text with a line break too many":    {agentrun.Sought{Blocks: blocks("And this.\n"), Since: at(21)}, false},
 		"another ID":                           {agentrun.Sought{ID: "c639248a-631d-4f02-86d1-184c2225f883"}, false},
 		"the text of a prompt":                 {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(12)}, true},
 		"the text of an older prompt":          {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(13)}, false},
@@ -443,6 +474,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 		during  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
 		notice  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
 	)
+	joined := row("j1", `[{"type":"text","text":"One."},{"type":"text","text":"More of it.\n"},{"type":"text","text":"Two."}]`)
 	at := time.Date(2026, 12, 27, 7, 12, 28, 469_000_000, time.UTC)
 	file := acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/plan.md", Text: "The plan."}})
 	rows := []string{
@@ -457,30 +489,35 @@ func TestPlaceOfAMessage(t *testing.T) {
 		sought agentrun.Sought
 		want   agentrun.Place
 	}{
-		"the newest of two with one text": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r2", Later: 3}},
-		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Row: "r3", Later: 2}},
-		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Row: "r1", Later: 4}},
-		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Row: "r4", Later: 1}},
+		"the newest of two with one text": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Message: "r2", Row: "r2", Later: 3}},
+		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 2}},
+		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Message: "r1", Row: "r1", Later: 4}},
+		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
 		"another picture":                 {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}},
-		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Row: "r5"}},
+		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Message: "r5", Row: "r5"}},
 		"a message in the millisecond of the limit": {
 			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(400 * time.Microsecond)},
 		},
 		"a message a millisecond after the limit": {
-			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(-600 * time.Microsecond)}, want: agentrun.Place{Row: "r2", Later: 3},
+			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(-600 * time.Microsecond)}, want: agentrun.Place{Message: "r2", Row: "r2", Later: 3},
 		},
-		"a message that the plugin gave":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}, want: agentrun.Place{Row: "p1", Later: 1}},
-		"one that it gave during a turn":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("And this.")}}, want: agentrun.Place{Row: "p2"}},
-		"a message before two of the plugin":  {later: []string{given, during, notice}, sought: agentrun.Sought{ID: "r5"}, want: agentrun.Place{Row: "r5", Later: 2}},
+		"a message that the plugin gave":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}, want: agentrun.Place{Message: "p1", Row: "p1", Later: 1}},
+		"one that it gave during a turn":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("And this.")}}, want: agentrun.Place{Message: "s2", Row: "p2"}},
+		"a message before two of the plugin":  {later: []string{given, during, notice}, sought: agentrun.Sought{ID: "r5"}, want: agentrun.Place{Message: "r5", Row: "r5", Later: 2}},
 		"a message before a compaction":       {later: []string{compact}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}},
 		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
-		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r6"}},
+		"the first message of a row":          {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("More of it.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Blocks: 2}},
+		"the last message of a row":           {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Two.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Block: 2, Blocks: 1}},
+		"a message with one line break less":  {later: []string{row("r6", `[{"type":"text","text":"Stop it.\n"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 3}},
+		"parts of two messages of a row":      {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("Two.")}}},
+		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Message: "r6", Row: "r6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			claude, settings := prepare(t)
 			keep(t, settings, append(slices.Clone(rows), tc.later...)...)
-			if place, err := claude.Place(conversation, tc.sought); place != tc.want || err != nil {
+			place, err := claude.Place(conversation, tc.sought)
+			if place != tc.want || err != nil {
 				t.Fatalf("got the place %+v (%v), want %+v", place, err, tc.want)
 			}
 		})
@@ -530,15 +567,38 @@ func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
 	}
 }
 
-func TestUpdateOfASubagentIsNested(t *testing.T) {
+func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	t.Parallel()
-	for raw, want := range map[string]bool{
-		`{"update":{"sessionUpdate":"user_message_chunk","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}}`: true,
-		`{"update":{"sessionUpdate":"user_message_chunk","messageId":"u1"}}`:                                     false,
-		`{"update":{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}}`:                    false,
+	const child = "ac41f0feab8be2990"
+	for name, tc := range map[string]struct {
+		session, kind, update string
+		nested, working       bool
+	}{
+		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, true},
+		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true, false},
+		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true, false},
+		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false, true},
+		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false, true},
+		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false, false},
+		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false, true},
+		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false, false},
+		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false, false},
 	} {
-		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
-			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			update := func(session, kind, text string) acpclient.Update {
+				return acpclient.Update{SessionID: acp.SessionId(session), Kind: kind, Raw: json.RawMessage(`{"sessionId":"` + session + `","update":` + text + `}`)}
+			}
+			claude.Update(update(conversation, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-agent"}}`))
+			claude.Update(update(conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"`+child+`","state":{"state":"running"}}`))
+			u := update(tc.session, tc.kind, tc.update)
+			if nested, working := claude.Nested(u), claude.Update(u).Working; nested != tc.nested || working != tc.working {
+				t.Errorf("nested %t and working %t, want %t and %t", nested, working, tc.nested, tc.working)
+			}
+			if model := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil).Model; model != "claude-of-the-agent" {
+				t.Errorf("the turn has the model %q, want the agent's own", model)
+			}
+		})
 	}
 }
