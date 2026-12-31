@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
 import {
   createAsk,
@@ -67,6 +67,26 @@ export async function sendWithKeys(page: Page, id: string, words: string): Promi
   await expect(composerField(page), "r put no caret in the box").toBeFocused();
   await page.keyboard.type(words);
   await page.keyboard.press("Enter");
+}
+
+export async function holdPostAnswers(
+  page: Page,
+  pattern: string
+): Promise<{ readonly release: () => Promise<void> }> {
+  const { promise: held, resolve } = Promise.withResolvers<void>();
+  const hold = async (route: Route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = await route.fetch();
+    await held;
+    await route.fulfill({ response: answer });
+  };
+  await page.route(pattern, hold);
+  return {
+    release: async () => {
+      resolve();
+      await page.unroute(pattern, hold);
+    },
+  };
 }
 
 export async function clearOfBox(row: Locator): Promise<boolean> {
