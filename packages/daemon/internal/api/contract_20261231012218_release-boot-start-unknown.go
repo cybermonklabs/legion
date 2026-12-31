@@ -41,5 +41,5 @@ func withoutBootStartUnknown(state State) (State, bool) {
 		release.Result.Claims[i].BootStartUnknown = false
 	}
 	state.ProjectRelease = &release
-	return state, true
+	return state, false
 }
