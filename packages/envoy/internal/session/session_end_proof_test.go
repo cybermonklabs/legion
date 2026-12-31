@@ -65,6 +65,14 @@ var endingDeletes = []struct {
 	{"a conditional stop", true, func(ctx context.Context, r *SessionRegistry, sessionID string) (DeleteOutcome, []bool, error) {
 		return stopRecording(ctx, r, sessionID, DeleteConditions{ClientInstanceID: "instance-stopping"})
 	}},
+	{"an admitted stop", true, func(ctx context.Context, r *SessionRegistry, sessionID string) (DeleteOutcome, []bool, error) {
+		var records []bool
+		outcome, err := r.StopWithinAdmitted(ctx, sessionID, DeleteConditions{}, func(SessionEntry) bool { return true }, func(_ context.Context, stopping Stopping) error {
+			records = append(records, stopping.Record)
+			return nil
+		})
+		return outcome, records, err
+	}},
 }
 
 // A writer of the bucket can store, under a session's key, a value that is no registration of
