@@ -233,10 +233,11 @@ func TestThePlannerTakesNoRunWithoutADecisionModel(t *testing.T) {
 	}
 }
 
-// TestTheAgentHasNoToolForFilesOrProcesses: each route that a tool of the agent names, and each
-// fixed read of the planner, is a row of Dispatch's own route table under /api/. So no tool of the
-// agent reads a file or a process. A tool that names no route would pass that loop unseen, so each
-// one is named below with its reason, and any other fails.
+// TestTheAgentHasNoToolForFilesOrProcesses: each route that a write tool of the agent names is a
+// row of Dispatch's own route table under /api/, and every read is a dispatch call the catalogue
+// of that table resolves. So no tool of the agent reads a file or a process. A tool that names no
+// route would pass that loop unseen, so each one is named below with its reason, and any other
+// fails.
 func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	t.Parallel()
 	served := map[string]bool{}
@@ -247,7 +248,7 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	// route from tool.Routes (going_tools_adapter.go, going_plan_caller.go), so a call of one finds none.
 	noRouteYet := map[string]bool{"dispatch_finding": true, "dispatch_risk": true, "dispatch_constraint": true, "dispatch_pointer": true}
 	named := 0
-	tools := append(goingtools.Reads(), goingtools.Writes()...)
+	tools := goingtools.Writes()
 	for name, rows := range goingtools.WritesV2() {
 		tools = append(tools, goingtools.Tool{Routes: rows})
 		tools[len(tools)-1].Spec.Name = name

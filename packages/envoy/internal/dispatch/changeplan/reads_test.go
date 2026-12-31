@@ -160,6 +160,53 @@ func TestAValueTheQuestionDoesNotSettleLeavesTheReadOutAndSaysWhy(t *testing.T) 
 	}
 }
 
+func TestAReadItsWordsCannotFillAsksForTheValueAndNeverSpeaksOfAChange(t *testing.T) {
+	t.Parallel()
+	text, number := json.RawMessage(`{"type":"string","minLength":1}`), json.RawMessage(`{"type":"integer","minimum":1}`)
+	const verification = "GET /api/v2/ci-verification"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: verification, Method: "GET", Pattern: "/api/v2/ci-verification", Group: "checks", Description: "Whether CI verified a pull request's commit.",
+			Query: []goingapi.Parameter{{Name: "issue", Required: true, Schema: text}, {Name: "owner", Required: true, Schema: text},
+				{Name: "repo", Required: true, Schema: text}, {Name: "number", Required: true, Schema: number}, {Name: "sha", Required: true, Schema: text}}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, why, _, err := QuestionReads(catalogue, Request{Words: "did CI verify the pull request of DEMO-1", Issue: "DEMO-1"}).Fill(t.Context(), &readsSource{}, verification, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 || why == "" || strings.Contains(why, "change") || strings.Contains(why, "should") || !strings.HasSuffix(why, "do you mean?") {
+		t.Errorf("a read whose words give no commit answered %v and %q, want no call and a question that asks which value the person means", calls, why)
+	}
+}
+
+func TestARepositoryTheWordsNameAsOwnerAndNameFillsBothPartsOfItsPath(t *testing.T) {
+	t.Parallel()
+	const installation = "GET /api/v2/repositories/{owner}/{repo}/app-installation"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: installation, Method: "GET", Pattern: "/api/v2/repositories/{owner}/{repo}/app-installation", Group: "repositories", Description: "Whether the GitHub app is installed on the repository."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &readsSource{picks: map[string]string{"path:owner": "acme", "path:repo": "widgets"}}
+	calls, why, _, err := QuestionReads(catalogue, Request{Words: "is the GitHub app installed on acme/widgets"}).Fill(t.Context(), source, installation, true)
+	if err != nil || why != "" {
+		t.Fatalf("a read of the repository the words name was filled with %v, %q", err, why)
+	}
+	if got := targets(catalogue, installation, calls); !slices.Equal(got, []string{"/api/v2/repositories/acme/widgets/app-installation"}) {
+		t.Errorf("the read is %v, want the installation of acme/widgets", got)
+	}
+	for id, want := range map[string]string{"path:owner": "acme", "path:repo": "widgets"} {
+		var options map[string]string
+		_ = json.Unmarshal(source.asked[id].Criteria, &options)
+		if _, offered := options[want]; !offered {
+			t.Errorf("%s was offered %v, want %s, which the words name", id, options, want)
+		}
+	}
+}
+
 func TestAListReadTakesTheRoutesOwnLargestPageUpToFifty(t *testing.T) {
 	t.Parallel()
 	catalogue := readsCatalogue(t)

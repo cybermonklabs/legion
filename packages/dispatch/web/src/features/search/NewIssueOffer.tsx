@@ -40,6 +40,7 @@ export function useNewIssueOffer({
   login,
   offered,
   onOpen,
+  onPlan,
   project,
   words,
 }: {
@@ -49,6 +50,7 @@ export function useNewIssueOffer({
   readonly login: string | undefined;
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
+  readonly onPlan?: (run: string) => void;
   readonly project: string | undefined;
   readonly words: string;
 }): Offer | undefined {
@@ -58,6 +60,7 @@ export function useNewIssueOffer({
   const live = useRun(run, login);
   const issue = filedIssue(live.run);
   const undone = live.local.undo !== undefined;
+  const plan = live.run?.state === "waiting" ? live.run.plan : undefined;
   useEffect(() => {
     if (issue === "") return;
     void queryClient.invalidateQueries({ queryKey: ["issues"] });
@@ -67,11 +70,13 @@ export function useNewIssueOffer({
       issue={issue}
       notes={leftOut(live.local.steps)}
       onOpen={onOpen}
+      onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
       onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
       reason={unfiledReason(live.run)}
       state={here}
       title={filedTitle(live.run)}
       undone={undone}
+      waiting={plan?.state === "waiting" ? (plan.rows ?? []).length : undefined}
       working={run !== undefined && !live.ended}
     />
   );
@@ -145,21 +150,25 @@ function FilingSaid({
   issue,
   notes = [],
   onOpen,
+  onPlan,
   onUndo,
   reason,
   state,
   title = "",
   undone = false,
+  waiting,
   working = false,
 }: {
   readonly issue: string;
   readonly notes?: readonly string[];
   readonly onOpen: (key: string) => void;
+  readonly onPlan?: (() => void) | undefined;
   readonly onUndo?: (() => void) | undefined;
   readonly reason?: string | undefined;
   readonly state: OfferState | undefined;
   readonly title?: string;
   readonly undone?: boolean;
+  readonly waiting?: number | undefined;
   readonly working?: boolean;
 }): ReactNode {
   if (state === undefined) {
@@ -178,6 +187,20 @@ function FilingSaid({
         The issue may have been made. Open the project to see whether it was: pressing File as a new
         issue again files another one.
       </p>
+    );
+  }
+  if (state.kind === "filing" && waiting !== undefined) {
+    return (
+      <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
+        <span data-testid="search-new-issue-said" role="status">
+          {`Nothing is filed yet: a plan of ${waiting} ${waiting === 1 ? "change" : "changes"} waits for your approval.`}
+        </span>
+        {onPlan === undefined ? null : (
+          <Button onClick={onPlan} variant="secondary">
+            Open the plan
+          </Button>
+        )}
+      </div>
     );
   }
   if (state.kind === "making" || (working && issue === "")) {

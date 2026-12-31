@@ -754,6 +754,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const [level, setLevel] = useState<RunLevel>("standard");
+  const [levelOf, setLevelOf] = useState<string | undefined>(undefined);
   const [chosenMode, setChosenMode] = useState<ApprovalMode | undefined>(undefined);
   const [conversationOpen, setConversationOpen] = useState(false);
   if (conversationOpen !== (shown !== undefined)) {
@@ -797,6 +798,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest, turnKey]);
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
+  if (run !== undefined && run.id !== levelOf) {
+    setLevelOf(run.id);
+    setLevel(run.level);
+  }
   const controls: RunControlsModel = {
     level,
     mode: chosenMode ?? run?.mode ?? "ask",

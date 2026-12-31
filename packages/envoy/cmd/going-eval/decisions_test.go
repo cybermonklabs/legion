@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTheRecorderWritesEachDecisionCallBesideItsTry(t *testing.T) {
@@ -109,5 +111,79 @@ func TestTheRunsFramesAreWrittenBesideItsTry(t *testing.T) {
 	held, err := readRecords(out)
 	if err != nil || len(held) != 0 {
 		t.Fatalf("the records read %v (%v), want the frames apart from the records", held, err)
+	}
+}
+
+func TestTheLateLineControlsHoldEveryLineOrOnlyATrysFirst(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model": "jev-latest", "answers": {}}`)
+	}))
+	defer upstream.Close()
+	out := t.TempDir()
+	trusted := filepath.Join(out, "upstream.pem")
+	if err := os.WriteFile(trusted, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder, err := startDecisionRecorder(upstream.URL, trusted, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recorder.close()
+	bundle, err := os.ReadFile(recorder.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(bundle)
+	client := &http.Client{Timeout: 300 * time.Millisecond, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+	call := func(try int, words, question string) bool {
+		t.Helper()
+		body := `{"state": {"request": "` + words + `"}, "questions": {"` + question + `": {"type": "choice"}}}`
+		response, err := client.Post(recorder.endpoint("change-01", try)+"/v1/systemone", "application/json", strings.NewReader(body))
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}
+	if !call(1, "close DEMO-3", lineQuestion) {
+		t.Fatal("with no control a line call does not answer in time")
+	}
+	recorder.holdLines(holdEveryLine, 2*time.Second)
+	for _, row := range []struct {
+		words, question string
+		want            bool
+	}{{"close DEMO-3", lineQuestion, false}, {"close DEMO-3", lineQuestion, false}, {warmWords, lineQuestion, true}, {"close DEMO-3", "general", true}} {
+		if got := call(2, row.words, row.question); got != row.want {
+			t.Errorf("holding every line, a call of %q asking %s answers in time %v, want %v", row.words, row.question, got, row.want)
+		}
+	}
+	recorder.holdLines(holdFirstLine, 2*time.Second)
+	if call(3, warmWords, lineQuestion) != true || call(3, "close DEMO-3", lineQuestion) != false || call(3, "close DEMO-3", lineQuestion) != true {
+		t.Error("holding a try's first line, the warming call, the first line and the second do not answer in time, late and in time")
+	}
+	if call(4, "close DEMO-3", lineQuestion) {
+		t.Error("holding each try's first line, another try's first line answers in time")
+	}
+	written, err := os.ReadFile(filepath.Join(out, decisionsName("change-01", 2)))
+	if err != nil || !bytes.Contains(written, []byte("held 2s by the late-line control")) {
+		t.Fatalf("the recorder wrote %s (%v), want each held call marked", written, err)
+	}
+}
+
+func TestEachLineAnswerHoldsTheTimesOfTheDecisionCallsMadeWhileItWaited(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "1.decisions.jsonl")
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	calls := `{"at": "2026-12-31T11:59:59.900Z", "ms": 40}` + "\n" + `{"at": "2026-12-31T12:00:00.100Z", "ms": 480}` + "\n" +
+		`{"at": "2026-12-31T12:00:00.700Z", "ms": 90}` + "\n" + `{"at": "2026-12-31T12:00:05Z", "ms": 70}` + "\n"
+	if err := os.WriteFile(path, []byte(calls), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answers := []lineAnswer{{At: at, RouteMS: 520}, {At: at.Add(600 * time.Millisecond), RouteMS: 200, Decided: true}}
+	lineModelTimes(answers, path)
+	if !slices.Equal(answers[0].ModelMS, []int64{480}) || !slices.Equal(answers[1].ModelMS, []int64{90}) {
+		t.Fatalf("the answers hold the model times %v and %v, want [480] and [90]", answers[0].ModelMS, answers[1].ModelMS)
 	}
 }

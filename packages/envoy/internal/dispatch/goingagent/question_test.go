@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -382,5 +385,78 @@ func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
 	run.CallLimit = 0
 	if _, bounded := NewWork(agent, run).Question().CallsLeft(); bounded {
 		t.Error("a run that names no bound of calls says it has one")
+	}
+}
+
+func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
+	t.Parallel()
+	var paths, labels []string
+	for n := 1; n <= 6; n++ {
+		paths = append(paths, fmt.Sprintf("/api/v2/projects/P%d/access", n))
+		labels = append(labels, fmt.Sprintf("Read who may see P%d", n))
+	}
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	reached, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		select {
+		case <-reached:
+			time.Sleep(200 * time.Millisecond)
+		case <-time.After(2 * time.Second):
+			t.Errorf("the reads were never %d at once", readsAtOnce)
+		}
+		close(release)
+	}()
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		if inFlight == readsAtOnce {
+			select {
+			case <-reached:
+			default:
+				close(reached)
+			}
+		}
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return agentwire.CallAnswer{Status: 200, Body: []byte(`{"read":"` + readOf(request) + `"}`)}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-each", LeaseToken: "lease-each", History: []agentwire.SavedStep{{Step: 4, Kind: agentwire.StepModel}}}
+	reads, err := NewWork(&Agent{Wire: wire}, run).Question().GetEach(t.Context(), labels, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if most != readsAtOnce {
+		t.Errorf("at most %d reads were made at once, want %d", most, readsAtOnce)
+	}
+	const first = 6
+	for at, read := range reads {
+		if read.Step != first+at || read.Status != 200 || string(read.Body) != `{"read":"`+paths[at]+`"}` {
+			t.Errorf("read %d = step %d, %d %s, want step %d with the answer of %s", at, read.Step, read.Status, read.Body, first+at, paths[at])
+		}
+	}
+	var running, saved []string
+	for _, e := range wire.seen() {
+		switch {
+		case e.frames != nil:
+			running = append(running, string(e.frames.Frames[0].Data))
+		case e.step != nil && e.step.Kind == agentwire.StepTool && len(e.step.Frames) == 1:
+			saved = append(saved, fmt.Sprintf("%d %s %s", e.step.Step, e.step.Note, e.step.Frames[0].Data))
+		case e.step != nil && e.step.Kind == agentwire.StepTool:
+			saved = append(saved, fmt.Sprintf("%d %s with %d frames", e.step.Step, e.step.Note, len(e.step.Frames)))
+		}
+	}
+	var wantRunning, wantSaved []string
+	for at, label := range labels {
+		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, label, first+at))
+		wantSaved = append(wantSaved, fmt.Sprintf(`%d %s {"label":%q,"step":%d,"call":1,"state":"done"}`, first+at, label, label, first+at))
+	}
+	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {
+		t.Errorf("the reads showed\n%s\nand saved\n%s\nwant\n%s\nand\n%s", strings.Join(running, "\n"), strings.Join(saved, "\n"), strings.Join(wantRunning, "\n"), strings.Join(wantSaved, "\n"))
 	}
 }

@@ -19,6 +19,7 @@ type eachReads struct {
 	catalogue goingapi.Catalogue
 	keys      []string
 	filled    int
+	listed    bool
 }
 
 func (r *eachReads) Catalogue() goingapi.Catalogue { return r.catalogue }
@@ -34,8 +35,13 @@ func (r *eachReads) Choose(_ context.Context, _ ReadSource, group agentloop.Deci
 	return accessRead, nil
 }
 
-func (r *eachReads) Fill(context.Context, ReadSource, string, bool) ([]goingapi.Call, string, []string, error) {
+func (r *eachReads) Fill(ctx context.Context, source ReadSource, _ string, _ bool) ([]goingapi.Call, string, []string, error) {
 	r.filled++
+	if r.listed {
+		if _, _, err := source.Read(ctx, "/api/v2/projects", nil); err != nil {
+			return nil, "", nil, err
+		}
+	}
 	calls := make([]goingapi.Call, len(r.keys))
 	for at, key := range r.keys {
 		calls[at] = goingapi.Call{Path: "/api/v2/projects/" + key + "/access"}
@@ -47,6 +53,7 @@ func eachCatalogue(t *testing.T) goingapi.Catalogue {
 	t.Helper()
 	catalogue, err := goingapi.New([]goingapi.Operation{
 		{Name: accessRead, Method: "GET", Pattern: "/api/v2/projects/{key}/access", Group: "projects", Description: "Who may see the project and who changes that."},
+		{Name: "list_projects", Method: "GET", Pattern: "/api/v2/projects", Group: "projects", Description: "List the projects you can read."},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -54,42 +61,63 @@ func eachCatalogue(t *testing.T) goingapi.Catalogue {
 	return catalogue
 }
 
-func TestACatalogueReadOfEachRecordKeepsToTheBoundOfItsLevel(t *testing.T) {
+func TestACatalogueReadOfEachRecordReadsEveryRecordSideBySideAtEveryLevel(t *testing.T) {
 	keys := []string{"P1", "P2", "P3", "P4", "P5", "P6"}
-	for _, c := range []struct {
-		level string
-		reads int
-	}{{"fast", 1}, {"standard", 4}, {"deep", 6}, {"", 4}} {
+	for _, level := range []string{"fast", "standard", "deep", ""} {
 		run := ferryRun("The projects are open to their members.")
 		run.picks = map[string]string{pickReadGroup: "projects"}
+		var want []string
 		for _, key := range keys {
 			run.reads["/api/v2/projects/"+key+"/access"] = fmt.Sprintf(`{"project":%q,"visibility":"public","owner":"ana@example.com"}`, key)
+			want = append(want, "/api/v2/projects/"+key+"/access")
 		}
 		reads := &eachReads{catalogue: eachCatalogue(t), keys: keys}
-		if _, err := Answer(t.Context(), run, Request{Words: "who may see each project", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: c.level}); err != nil {
+		if _, err := Answer(t.Context(), run, Request{Words: "who may see each project", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: level}); err != nil {
 			t.Fatal(err)
 		}
+		if len(run.eachReads) != 1 || !slices.Equal(run.eachReads[0], want) {
+			t.Errorf("level %q read side by side %v, want the access of every project in one batch: %v", level, run.eachReads, want)
+		}
 		var made []string
-		for _, path := range run.steps {
-			if strings.HasSuffix(path, "/access") {
+		for _, step := range slices.Sorted(maps.Keys(run.steps)) {
+			if path := run.steps[step]; strings.HasSuffix(path, "/access") {
 				made = append(made, path)
 			}
 		}
-		if len(made) != c.reads {
-			t.Errorf("level %q made %d reads of access %v, want %d", c.level, len(made), made, c.reads)
+		if !slices.Equal(made, want) {
+			t.Errorf("level %q made the reads of access %v, want each once, in order: %v", level, made, want)
 		}
 		facts := factsOf(run)
-		left := keys[c.reads:]
-		said := strings.Contains(facts, fmt.Sprintf("The question asks about each of %d records, and Dispatch made the read for only %d of them", len(keys), c.reads))
-		if len(left) != 0 && (!said || !strings.Contains(facts, "("+left[0]+")")) {
-			t.Errorf("level %q does not say which of the projects it did not read:\n%s", c.level, facts)
+		if strings.Contains(facts, "made the read") {
+			t.Errorf("level %q read every project and says it read only some:\n%s", level, facts)
 		}
-		if len(left) == 0 && said {
-			t.Errorf("level %q read them all and says it did not:\n%s", c.level, facts)
+		for _, key := range keys {
+			if !strings.Contains(facts, key) {
+				t.Errorf("level %q does not give the writer the access of %s:\n%s", level, key, facts)
+			}
 		}
-		if !strings.Contains(facts, `"project":"P1"`) && !strings.Contains(facts, "P1") {
-			t.Errorf("level %q does not give the writer what it read:\n%s", c.level, facts)
-		}
+	}
+}
+
+func TestACatalogueReadOfEachRecordSaysHowManyItReadOfHowManyItsReadsHold(t *testing.T) {
+	run := ferryRun("The projects are open to their members.")
+	run.picks = map[string]string{pickReadGroup: "projects"}
+	var listed []string
+	for n := 1; n <= 8; n++ {
+		listed = append(listed, fmt.Sprintf(`{"key":"P%d","name":"Project %d"}`, n, n))
+	}
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[` + strings.Join(listed, ",") + `],"total":8}`
+	keys := []string{"P1", "P2", "P3", "P4", "P5"}
+	for _, key := range keys {
+		run.reads["/api/v2/projects/"+key+"/access"] = fmt.Sprintf(`{"project":%q,"visibility":"public","owner":"ana@example.com"}`, key)
+	}
+	reads := &eachReads{catalogue: eachCatalogue(t), keys: keys, listed: true}
+	if _, err := Answer(t.Context(), run, Request{Words: "who may see each project", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: "standard"}); err != nil {
+		t.Fatal(err)
+	}
+	facts := factsOf(run)
+	if !strings.Contains(facts, "each of the 8 projects that Dispatch's reads hold") || !strings.Contains(facts, "for 5 of them") {
+		t.Errorf("a read of 5 of the 8 projects the reads hold does not give both numbers:\n%s", facts)
 	}
 }
 
@@ -196,5 +224,61 @@ func TestACatalogueListThatChangesAtEveryReadIsSaidToBePart(t *testing.T) {
 	}
 	if facts := factsOf(run); !strings.Contains(facts, "changed each time Dispatch read it") {
 		t.Errorf("a list that changed at every reading is not said to be part:\n%.2000s", facts)
+	}
+}
+
+type projectsFirstReads struct {
+	catalogue goingapi.Catalogue
+	chosen    []string
+}
+
+func (r *projectsFirstReads) Catalogue() goingapi.Catalogue { return r.catalogue }
+
+func (r *projectsFirstReads) Groups(covered string) map[string]string {
+	return map[string]string{NoRead: covered, "projects": "The projects and who may see them."}
+}
+
+func (r *projectsFirstReads) Choose(_ context.Context, _ ReadSource, _ agentloop.Decision, _ string, left []string) (string, error) {
+	for _, name := range []string{"list_projects", accessRead} {
+		if !slices.Contains(left, name) {
+			r.chosen = append(r.chosen, name)
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+func (r *projectsFirstReads) Fill(_ context.Context, _ ReadSource, name string, _ bool) ([]goingapi.Call, string, []string, error) {
+	if name == accessRead {
+		return []goingapi.Call{{Path: "/api/v2/projects/FERRY/access"}}, "", nil, nil
+	}
+	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]string{"limit": "50"}}}, "", nil, nil
+}
+
+func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {
+	for _, level := range []string{"fast", "standard"} {
+		run := ferryRun("FERRY is owned by ana@example.com.")
+		run.picks = map[string]string{pickReadGroup: "projects"}
+		run.reads["/api/v2/projects?limit=50"] = run.reads["/api/v2/projects?limit=200&offset=0"]
+		run.reads["/api/v2/projects/FERRY/access"] = `{"project":"FERRY","owner":"ana@example.com","visibility":"private","people":["bo@example.com"]}`
+		reads := &projectsFirstReads{catalogue: eachCatalogue(t)}
+		if _, err := Answer(t.Context(), run, Request{Words: "who owns this project and who may see it", Project: "FERRY", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: level}); err != nil {
+			t.Fatal(err)
+		}
+		var projects, access int
+		for _, path := range run.steps {
+			switch {
+			case path == "/api/v2/projects" || strings.HasPrefix(path, "/api/v2/projects?"):
+				projects++
+			case path == "/api/v2/projects/FERRY/access":
+				access++
+			}
+		}
+		if projects != 1 || access != 1 {
+			t.Errorf("level %s read the list of projects %d times and the access of FERRY %d times (choices %v), want each once", level, projects, access, reads.chosen)
+		}
+		if facts := factsOf(run); !strings.Contains(facts, "bo@example.com") {
+			t.Errorf("level %s does not give the writer who may see FERRY:\n%.1500s", level, facts)
+		}
 	}
 }
