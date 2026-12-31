@@ -105,9 +105,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		if r.by.SeesAll {
 			return true
 		}
-		list := r.private(ctx)
-		sure = sure && list.known
-		return list.known && !slices.ContainsFunc(list.projects, func(project string) bool { return !slices.Contains(r.by.Projects, project) })
+		return false
 	}
 	text, err = read.Cut(frameprojects.Reader{
 		Session: r.by.Session,
