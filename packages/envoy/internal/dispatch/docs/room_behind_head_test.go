@@ -942,11 +942,11 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		if !testwait.Holds(roomWait(t), testwait.Poll, func() bool {
+		if err := testwait.InHelper(t.Name(), "the failed room's eviction to queue on the document's advisory lock", func() bool {
 			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
 			return err == nil && waits > 0
-		}) {
-			t.Error("the failed room's eviction never queued on the document's advisory lock")
+		}); err != nil {
+			t.Error(err)
 			return
 		}
 		select {

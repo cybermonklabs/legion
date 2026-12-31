@@ -51,8 +51,8 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 		}
 		setSettleFailures(pair.taskA, artifactID, maxSettleFailures-1)
 		go func() { _ = pair.taskA.srv.closeRoom(context.Background(), artifactID, true) }()
-		if !testwait.Holds(wait, testwait.Poll, func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }) {
-			t.Error("task A's room was never closed")
+		if err := testwait.InHelper(t.Name(), "task A's room to close", func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }); err != nil {
+			t.Error(err)
 		}
 	}
 	pair.taskA.settle = 20 * time.Millisecond
@@ -896,13 +896,11 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	})
 	live := service.srv.GetDoc(artifactID)
 
-	const sweepBudget = 30 * time.Second
 	var holdErr error
 	var heldThrough bool
 	service.afterRoomClosePinned = func(room string) {
 		browser.Close()
-		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return connected() == 0 }) {
-			holdErr = errors.New("the browser's leaving was never torn down")
+		if holdErr = testwait.InHelper(t.Name(), "the browser's leaving to be torn down", func() bool { return connected() == 0 }); holdErr != nil {
 			return
 		}
 		if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
@@ -910,8 +908,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 			return
 		}
 		sweepIdleRoomsNow(service)
-		if !testwait.Holds(sweepBudget, testwait.Poll, func() bool { return service.srv.GetDoc(sentinel) == nil }) {
-			holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
+		if holdErr = testwait.InHelper(t.Name(), "the idle sweep to retire the sentinel room", func() bool { return service.srv.GetDoc(sentinel) == nil }); holdErr != nil {
 			return
 		}
 		heldThrough = service.srv.GetDoc(room) == live

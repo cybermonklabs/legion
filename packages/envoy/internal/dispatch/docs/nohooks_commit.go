@@ -16,6 +16,8 @@ func (*commitHooks) classQueued(string, *roomCursor, uint64, bool, bool) {}
 
 func (*commitHooks) forkPointPosition(string) {}
 
+func (*commitHooks) coldForkDecoded(string) {}
+
 func (*commitHooks) readPointDrain(string) {}
 
 func (*commitHooks) residentBuildPublish(string) {}
