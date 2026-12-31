@@ -430,6 +430,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
+  That cache keeps the question blocks of the versions a process read last, 32 MiB of them at most (`questionBlocksCacheBytes`), and a version it dropped is read and parsed again.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
