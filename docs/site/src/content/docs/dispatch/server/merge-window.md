@@ -59,6 +59,7 @@ A read that begins less than `windowBaseLag` after Dispatch applied a push to th
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and drops the lists.
 A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip and the CODEOWNERS file stored for it, even where it moves the branch away and back to the same commit, so the read marks no rewrite and the next pass compares again.
 Where the rules need that file, the read does not store the file it got at GitHub's older tip and counts as a read without the file, so it does not renew `read_at`.
+A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile or repair pass invalidates the branch's saved file lists for it; each pass tries that before it reads GitHub and again after those reads, so a failed queue read or comparison does not leave the old lists in use.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
 When the worker cannot prove the history, the list stays on the capped REST path.
