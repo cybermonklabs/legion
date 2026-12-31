@@ -161,7 +161,7 @@ func TestARoleSendsRequestIsOneThatTheContractTakes(t *testing.T) {
 			require.True(t, ok)
 			trusted, err := native.RoleServiceDispatchScope(roleMachine)
 			require.NoError(t, err)
-			_, err = native.ValidateRoleAuthority(stated, sent.Authority, &trusted)
+			_, _, err = native.ValidateRoleAuthority(stated, sent.Authority, &trusted)
 			require.NoError(t, err, "the role service checks the authority so")
 			require.Empty(t, roleLines(logged))
 		})
