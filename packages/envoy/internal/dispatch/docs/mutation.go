@@ -273,6 +273,10 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		return writtenOperation{}, startErr
 	}
 	var readTree *pmdoc.Node
+	started := s.renderingBefore(write, before, startSchema, startErr)
+	if opts.refuse != nil {
+		opts.refuse.previous = started
+	}
 	var places *settledPlaces
 	if startErr == nil && len(write.updates) == 0 {
 		readTree = before.Node()
@@ -284,10 +288,6 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}
 	}
 	placed := len(op.updates)
-	started := s.renderingBefore(write, before, startSchema, startErr)
-	if opts.refuse != nil {
-		opts.refuse.previous = started
-	}
 	start := func() error {
 		_, err := started()
 		return err
