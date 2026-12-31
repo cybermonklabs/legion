@@ -24,6 +24,7 @@ import {
 import { hexId } from "../../test/native/hex-id";
 import { change, type Follows, heartbeat, isHostAsked } from "../native/follows";
 import { wholeList } from "../native/list-answer";
+import type { TopicChange } from "../native/session-news";
 
 type Stay = bigint | undefined;
 
@@ -242,7 +243,7 @@ describe("rule 13: a further no_list to the whole list", () => {
     let state = saved(answer(remembered(hostIn(7n)), noList(7n)));
     for (const [stay, topic, add] of [
       [8n, "U", ["U"]],
-      [undefined, "V", ["V", "U"]],
+      [undefined, "V", ["V"]],
     ] as const) {
       state = answer(state, noList(stay, W2));
       expect(state.news).toEqual([]);
@@ -277,6 +278,43 @@ describe("rule 13: a further no_list to the whole list", () => {
     expect(JSON.stringify(saved(answer(whole, stored(inStay(7n, list(11))))), text)).not.toContain(
       W1
     );
+  });
+});
+
+describe("rule 7: a topic that the host names for one stay and leaves out for the next", () => {
+  const names = (state: Follows, stay: bigint, words: readonly TopicChange[]): Follows =>
+    saved(wholeListAfterMark(answer(state, noList(stay)), words));
+  const none = (): Follows => newFollows({ changes: [], isNew: false });
+  const t1 = follow("t1", "T1");
+  const t2 = follow("t2", "T2");
+  const takes = (state: Follows, seq: number, topics: readonly string[]): Follows =>
+    answer(state, stored(inStay(8n, list(seq, topics))));
+
+  test("goes again once the host names it anew under its old id, and is answered once", () => {
+    let state = names(names(none(), 5n, [t1, t2]), 7n, [t2]);
+    expect(nextList(state, 0)?.add).toEqual(["T2"]);
+    state = names(state, 8n, [t1, t2]);
+    expect(nextList(state, 0)?.add).toEqual(["T1", "T2"]);
+    state = saved(takes(state, 11, ["T1", "T2"]));
+    state = takes(change(state, [unfollow("u1", "T1")]), 12, ["T2"]);
+    expect(news(state).answered).toEqual(["u1"]);
+  });
+
+  test("is answered by its end, and by no word after it", () => {
+    let state = names(names(none(), 5n, [t1, t2]), 8n, [t2]);
+    state = saved(takes(change(state, [unfollow("u1", "T1")]), 11, ["T2"]));
+    expect(nextList(state, 0)).toMatchObject({ add: [], remove: ["T1"] });
+    state = takes(state, 12, ["T2"]);
+    expect(news(state).answered).toEqual(["t1", "u1"]);
+    state = takes(change(saved(state), [follow("f1", "T1")]), 13, ["T1", "T2"]);
+    expect(news(state).answered).toEqual(["f1"]);
+  });
+
+  test("keeps an end of it that waits", () => {
+    const asks = change(asked(answer(none(), noList(5n))), [unfollow("u1", "T1")]);
+    const state = names(saved(wholeList(asks, [t1, t2])), 8n, [t2]);
+    expect(nextList(state, 0)?.add).toEqual(["T2"]);
+    expect(nextList(saved(takes(state, 11, ["T2"])), 0)?.remove).toEqual(["T1"]);
   });
 });
 
