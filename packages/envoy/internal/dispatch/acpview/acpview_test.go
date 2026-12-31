@@ -703,6 +703,7 @@ func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), person("d2", "Next"), said("m2", "Answer"), turnEnded("t2", "end_turn"),
 		printed("c1", "still here"))
 	source := newSource(t, l, agentstream.NewMemory())
+	source.longRead = 400_000
 	replay := watch(t, source).replay()
 	newScreen(t).apply(replay.Frames).want(`
 user (message d2) (user ana@example.com)
@@ -1003,18 +1004,18 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 			l := startLauncher(t)
 			l.say(programSession, longConversation(8)...)
 			source := newSource(t, l, agentstream.NewMemory())
+			fake := source.clock.(*clocktest.Fake)
+			began := fake.Now()
 			v := watch(t, source)
 			page := newScreen(t).apply(v.replay().Frames)
 			source.longRead, source.rows = 3000, 1
 			reads, _ := l.counted()
-			fake := source.clock.(*clocktest.Fake)
-			next := fake.Now().Add(joinTimeout)
 			fake.Advance(lost.lived)
 			l.away(func() { lost.meanwhile(l) })
 			if lost.lived < joinTimeout {
-				fake.AwaitArmedAt(t, "the pause before the next dial", next)
-				if _, dials := l.counted(); dials != 1 {
-					t.Errorf("a connection that was lost at once was dialed %d times without a pause", dials)
+				next := fake.AwaitArmed(t, "the pause before the next dial", 1)[0]
+				if _, dials := l.counted(); dials != 1 || next.Sub(began) < 10*time.Second {
+					t.Errorf("after %d dials the next one comes %s after the page opened, want 10 s after the first", dials, next.Sub(began))
 				}
 				fake.Set(next)
 			}

@@ -750,8 +750,8 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	total, err := s.countBroadcasts(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
