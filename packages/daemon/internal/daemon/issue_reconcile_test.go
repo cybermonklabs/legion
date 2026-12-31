@@ -136,24 +136,6 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 	return events, nil
 }
 
-func (d *droppingDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	events, err := d.EventsAfter(ctx, key, after)
-	if err != nil {
-		return dispatch.EventPage{}, err
-	}
-	page := dispatch.EventPage{Events: events, Last: after}
-	if len(events) != 0 {
-		var last struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(events[len(events)-1], &last); err != nil {
-			return dispatch.EventPage{}, err
-		}
-		page.Last = last.Seq
-	}
-	return page, nil
-}
-
 func (d *droppingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
