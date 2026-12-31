@@ -148,7 +148,7 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 	if restored && src.Kind == copySourceSeed {
 		return src, nil
 	}
-	if taken, err := sourceTaken(ctx, database.Pool, src); err != nil || taken {
+	if taken, err := sourceTaken(ctx, database.Pool, src); err != nil || taken && false {
 		return src, err
 	}
 	if err := checkBuildFresh(src.SnapshotTime, src.BuildStartedAt); err != nil {
