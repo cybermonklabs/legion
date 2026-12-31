@@ -357,11 +357,14 @@ type continuationCorpus struct {
 func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorpus {
 	t.Helper()
 	ctx := t.Context()
+	started := time.Now()
 	seeded, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
 	corpus := continuationCorpus{Corpus: seeded, ghRef: "example-org/example-repo#7641"}
+	t.Logf("first-page phase seed-access-tree: %s", time.Since(started))
+	started = time.Now()
 	stored := apitest.LoadStoredIssues(t, database)
 	all := slices.Sorted(maps.Keys(stored))
 	var reopened, live, dead, pins []string
@@ -398,6 +401,7 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 		}
 	}
 	var leaves []string
+	t.Logf("first-page phase read-initial-corpus: %s", time.Since(started))
 	for _, key := range all {
 		if corpus.subtree[key] && !parents[key] && !below[key] && key != stating {
 			leaves = append(leaves, key)
@@ -420,9 +424,11 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 			from unnest($1::text[]) as k`, []any{leaves, prioritystore.KindIssue, prioritystore.RelationAdvances,
 			prioritystore.KindPriority, corpus.advanced, seeded.Owner, prioritystore.NoEvent}},
 	} {
+		started = time.Now()
 		if _, err := database.Pool.Exec(ctx, write.sql, write.args...); err != nil {
 			t.Fatalf("%s: %v", write.what, err)
 		}
+		t.Logf("first-page phase %s: %s", write.what, time.Since(started))
 	}
 	descendants := slices.Sorted(maps.Keys(corpus.subtree))
 	corpus.keySet, corpus.linked = map[string]bool{}, map[string]bool{}
@@ -446,9 +452,12 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 	for _, key := range linked {
 		corpus.linked[key] = true
 	}
+	started = time.Now()
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the corpus: %v", err)
 	}
+	t.Logf("first-page phase analyze: %s", time.Since(started))
+	started = time.Now()
 	corpus.issues = apitest.LoadStoredIssues(t, database)
 	corpus.stated = loadStatedAdvances(t, database)
 	levels := map[int16]int{}
@@ -478,6 +487,7 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the reader's pins: %v", err)
 	}
+	t.Logf("first-page phase read-final-corpus: %s", time.Since(started))
 	return corpus
 }
 
@@ -761,15 +771,19 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // page's length.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	roster := &apitest.FakeRoster{}
 	listenerURL := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
+	t.Logf("first-page phase open-store: %s", time.Since(started))
 	corpus := newContinuationCorpus(t, database)
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	started = time.Now()
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
+	t.Logf("first-page phase build-rig-and-texts: %s", time.Since(started))
 
 	var closes []time.Time
 	for _, m := range corpus.issues {
@@ -934,7 +948,10 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 					}
 				}
 			}
+			started := time.Now()
 			listed, listedTotal := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }, whole, 250)
+			offsetTime := time.Since(started)
+			started = time.Now()
 			if got := v2ItemKeys(listed); !slices.Equal(got, want) || listedTotal != len(want) {
 				t.Fatalf("the list without continuation=true answers %d keys of total %d, want the oracle's %d:\n%v\n%v", len(got), listedTotal, len(want), got, want)
 			}
@@ -943,6 +960,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				opted[key] = values
 			}
 			answer := rig.get(t, reader, r.path+"?"+opted.Encode())
+			firstPageTime := time.Since(started)
+			started = time.Now()
 			if answer.resp.Code != http.StatusOK {
 				t.Fatalf("continuation=true: status=%d body=%s", answer.resp.Code, answer.resp.Body.String())
 			}
@@ -956,6 +975,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 
 			link, token := apitest.NextLinkOf(t, answer.resp)
 			stored := readStoredContinuation(t, database, token.ID)
+			storedTime := time.Since(started)
+			started = time.Now()
 			wantLink := "<" + r.path + "?" + r.query.Encode() + "&page_token=" +
 				continuation.Token{ID: token.ID, Place: uint32(r.limit), Expires: stored.expiresAt}.Encode() + `>; rel="next"`
 			if link != wantLink {
@@ -995,6 +1016,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			inTransaction = append(inTransaction, byKeyText)
 			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus)
 			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
+			keyPlanTime := time.Since(started)
+			started = time.Now()
 			if r.stored && r.query.Has("priority") {
 				sent := slices.IndexFunc(answer.statements, func(s apitest.SpeedStatement) bool { return s.Sent == texts[r.name] })
 				if sent < 0 {
@@ -1003,6 +1026,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				requireStoredPrioritySide(t, database, r.name, answer.statements[sent], corpus.level, r.drops)
 			}
 
+			priorityPlanTime := time.Since(started)
+			started = time.Now()
 			for _, text := range inTransaction {
 				for _, summary := range []string{"subjects_chain", "blockers", "open_asks"} {
 					if text != byKeyText && regexp.MustCompile(`\b`+summary+`\b`).MatchString(text) {
@@ -1017,6 +1042,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				}
 			}
 			rep := analyzeStatementsIssuesScans(t, database, measured, true)
+			t.Logf("first-page phases offset=%s first-page=%s stored=%s key-plan=%s priority-plan=%s scan-plan=%s",
+				offsetTime, firstPageTime, storedTime, keyPlanTime, priorityPlanTime, time.Since(started))
 			for _, kind := range []string{"custom", "generic"} {
 				own, children, blockers, lastEvent := pageItemRows(rep, kind)
 				if own > float64(len(page.Items)) {
