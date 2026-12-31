@@ -17,6 +17,8 @@ const (
 
 const landedRowWait = 200 * time.Millisecond
 
+var landingTables = []string{"ci_workflow_runs", "delivery_runs", "merge_window_repositories", "repository_default_branches"}
+
 var storedColumn = regexp.MustCompile(`\bt\.(\w+)`)
 
 func (l RowSecurityList) columnsAwaitingLanding() map[string][]string {
@@ -92,7 +94,7 @@ func LandedCommitsMigration() (RowSecurityMigration, error) {
 		Up: `-- A row that knows only a commit counts as unread while Dispatch knows neither a pull request of the commit nor that it is on
 -- the default branch. Each way by which a commit gets there leaves a mark, and a worker then stamps the rows of the commit.
 set local lock_timeout = '500ms';
-alter table public.branch_commits add column on_default_branch boolean not null default false;
+` + lockAtOnce("access exclusive", []string{"branch_commits"}) + lockAtOnce("share row exclusive", landingTables) + `alter table public.branch_commits add column on_default_branch boolean not null default false;
 create table public.landed_commits (
     id bigint generated always as identity primary key,
     repo text not null,
@@ -218,7 +220,7 @@ revoke all on function
 from public, dispatch_app, dispatch_row_limited;
 `,
 		Down: `set local lock_timeout = '500ms';
-drop trigger repository_default_branches_landed on public.repository_default_branches;
+` + lockAtOnce("access exclusive", append([]string{"branch_commits", "landed_commits"}, landingTables...)) + `drop trigger repository_default_branches_landed on public.repository_default_branches;
 drop trigger merge_window_repositories_landed on public.merge_window_repositories;
 drop trigger delivery_runs_landed on public.delivery_runs;
 drop trigger ci_workflow_runs_landed on public.ci_workflow_runs;

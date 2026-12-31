@@ -58,11 +58,11 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 		WriteOld: repositoryRowsOldWrites,
 		Verify: func(t *testing.T, database *Store, phase string) {
 			t.Helper()
-			want := "{*,SEEDA} t t"
+			want := "{SEEDA} t t"
 			if phase == "moved" {
 				want = "{SEEDB} f f"
 			}
-			history := "{*,SEEDA,SEEDB} t t"
+			history := "{SEEDA,SEEDB} t t"
 			if phase == "moved" {
 				history = "{SEEDA,SEEDB} f f"
 			}
@@ -412,6 +412,49 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 		}
 		if repositories, scans := read(name, "private", true); !slices.Equal(repositories, want[name]) || scans == 0 {
 			t.Errorf("for an open viewer %s answers %v after %d scans, want %v", name, repositories, scans, want[name])
+		}
+	}
+}
+
+// TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed: an issue of HIDE links acme/default#900, which Dispatch never
+// stored, and VISA opens the repository. A reader who does not see HIDE finds no row about that pull request, whether the
+// row or the link came first. The row about a pull request of the same repository that nobody claims shows that the
+// repository itself is open to them, and a reader who sees both projects finds every row.
+func TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/default", 902, "", false)
+	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at)
+		select 'acme/default', number, 'head', 'push', 'github', now() from unnest(array[900, 901, 902]) given(number)`)
+	changeRow(t, database, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
+		select 'acme/default', number, 'carol', number, 'APPROVED', 'head', now() from unnest(array[900, 901, 902]) given(number)`)
+	changeRow(t, database, `insert into issue_external_links (issue_key, url, kind) values ('HIDE-1', 'https://github.com/acme/default/pull/901', 'url')`)
+	for _, settled := range []bool{false, true} {
+		if settled {
+			settleItems(t, database)
+		}
+		for _, table := range []string{"merge_window_events", "pull_request_reviews"} {
+			predicate, err := RowSecurityPredicate(repositoryEventRegistry, table, "t", requestRowViewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for projects, want := range map[string][]string{"VISA": {"902"}, "HIDE,VISA": {"900", "901", "902"}} {
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(t.Context())
+				if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'true', true)`, projects); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := tx.Query(t.Context(), `select number::text from public.`+table+` t where t.repo = 'acme/default' and `+predicate+` order by number`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if read, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(read, want) {
+					t.Errorf("a reader of %s reads the rows of %s about %q (%v) with the links settled=%t, want %q", projects, table, read, err, settled, want)
+				}
+			}
 		}
 	}
 }
