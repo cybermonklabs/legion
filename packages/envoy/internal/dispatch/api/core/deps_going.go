@@ -1,6 +1,10 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/websearch"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/websearch"
+)
 
 type GoingDeps struct {
 	// Answerer answers one question from what Dispatch holds, for the three going
@@ -27,4 +31,8 @@ type GoingDeps struct {
 	// outbox.WouldDeliverStored). Nil puts every such row back to wait.
 	WouldDeliverStored StoredDeliveryRule
 	GoingRunEvents     *GoingRunEventSignal
+	// GoingRunLease replaces how far ahead the server answering a run renews the run's lease
+	// while the run works (goingRunLease, going.go). Zero keeps thirty seconds; only a test sets
+	// a shorter one, so a row that holds a run past several terms of its lease runs in seconds.
+	GoingRunLease time.Duration
 }

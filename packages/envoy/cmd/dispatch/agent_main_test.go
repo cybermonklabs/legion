@@ -45,7 +45,11 @@ func (w *grantWire) Call(_ context.Context, request agentwire.CallRequest) (agen
 	if request.Kind == agentwire.KindGrant && w.grants.Add(1) > 1 {
 		return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person's session ended", Reason: "SESSION_ENDED"}
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK}, nil
+	answer := agentwire.CallAnswer{Status: http.StatusOK}
+	if request.Prose {
+		answer.Bound = &agentwire.ProseBound{OutputTokens: 8000, Effort: "medium"}
+	}
+	return answer, nil
 }
 
 func (w *grantWire) End(context.Context, agentwire.EndRequest) error { return nil }

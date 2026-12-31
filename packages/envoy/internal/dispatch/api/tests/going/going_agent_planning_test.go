@@ -48,7 +48,7 @@ func TestEveryEndCodeOfTheAgentIsOneTheServerHasWordsFor(t *testing.T) {
 		t.Fatal("the agent names no end codes, so this test checks nothing")
 	}
 	for _, code := range goingagent.EndCodes {
-		if words, known := core.GoingEndReasonForTest(code); !known || words == "" {
+		if words, known := core.GoingEndReasonForTest(code, "standard"); !known || words == "" {
 			t.Errorf("the agent may end a run with %s, but the server has no words for it (%q, known %t), so it refuses that end", code, words, known)
 		}
 	}

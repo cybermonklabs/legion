@@ -10,6 +10,7 @@ go_library(
         "commits.go",
         "conclusion.go",
         "conditional.go",
+        "conditional_held.go",
         "contents_token.go",
         "deliveries.go",
         "file.go",
