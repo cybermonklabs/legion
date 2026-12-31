@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
+func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	tree := valid.Node()
-	budget := pmdoc.NewWriteBudget()
 	at, ok := pmdoc.ContainingTextblock(tree, match.From)
 	if !ok {
 		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
