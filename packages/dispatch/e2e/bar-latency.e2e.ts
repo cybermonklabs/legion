@@ -51,6 +51,7 @@ test.beforeEach(async () => {
   });
 });
 
+// SLOW(>=2s): it holds the card stream for six seconds to show the first-word check fails.
 test("delaying the card stream by six seconds breaks the first-word assertion", async ({
   browser,
 }, info) => {

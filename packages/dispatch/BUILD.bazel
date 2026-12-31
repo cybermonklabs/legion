@@ -1602,9 +1602,11 @@ bun_script_test(
     before = _SEALED_BROWSER_BEFORE,
     command = _BUILT + ["e2e/going-card-ci.sh"],
     data = _BUILT_DATA + [
+        "e2e/bar-latency.e2e.ts",
         "e2e/going-agent-answer.e2e.ts",
         "e2e/going-answer.e2e.ts",
         "e2e/going-card-ci.sh",
+        "e2e/junit-join.py",
         ":e2e_harness_data",
         ":layout_postgres_template",
     ],
