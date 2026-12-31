@@ -1630,6 +1630,8 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 		}
 		switch {
 		case j.standsAt(id, place):
+		case left && (place.slot >= len(changed.days) || changed.days[place.slot] != decided.days[place.slot]):
+			j.limits[limitByChange] = place.String()
 		case wordStandsTwice(decided.days[place.slot], decided, changed):
 			j.limits[limitByWord] = place.String()
 		case withTheOldID > 0:

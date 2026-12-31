@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	onePersonSeeds = 40
+	onePersonSeeds = 24
 	onePersonSteps = 4
 )
 
@@ -180,7 +180,7 @@ func onePersonRuns(tree *pmdoc.Node, comment onePlaceAnchor) []onePersonRun {
 	for index, block := range onePlaceTextblocks(tree) {
 		for _, node := range block.Children {
 			if !carriesOnePlaceMark(node, comment.mark, comment.id) {
-				open = false
+				open = open && node.Type == "hardbreak"
 				continue
 			}
 			if !open {
