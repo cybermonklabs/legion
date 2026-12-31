@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   AgentStreamCommand,
   AgentStreamFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentState,
@@ -1197,6 +1198,25 @@ describe("a row that was being written when the connection went", () => {
     );
   });
 
+  test("is whole once it is loaded and keeps why its reply failed, whenever that was told", () => {
+    const failure = { title: "The reply failed", words: "Network error" };
+    const cut = message(5, "a10", 10, "First words", true);
+    const failed = { ...cut, message: { ...cut.message, failure, streaming: false } };
+    const whole = message(6, "a10", 10, "First words and the rest", false);
+    const held = applyFrames(EMPTY_CONVERSATION, [cut]);
+    const joined = mergeReplay(held, []);
+    for (const [told, state] of Object.entries({
+      "before the connection went": mergeReplay(applyFrames(held, [failed]), []),
+      "by a frame": applyFrames(joined, [failed]),
+      "by a replay": mergeReplay(joined, [failed]),
+      "by the first replay": mergeReplay(held, [failed]),
+    }))
+      expect([told, mergeHistory(state, [whole]).messages]).toEqual([
+        told,
+        [{ ...whole.message, failure }],
+      ]);
+  });
+
   test("keeps what came since, also when the loaded copy is older", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
     const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
@@ -1208,6 +1228,21 @@ describe("a row that was being written when the connection went", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
     expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
   });
+});
+
+test("a loaded row says what became of its message since, and nothing older", () => {
+  const sent = (seq: number, state?: AgentStreamSendState) => {
+    const { message: row, ...frame } = message(seq, "u:1", 1, "Start.", false);
+    const told = { ...row, dispatchMessageId: "d1", role: "user" as const };
+    return { ...frame, message: state === undefined ? told : { ...told, state } };
+  };
+  const waiting = sent(5, { at: 5, name: "waiting" });
+  const page = applyFrames(EMPTY_CONVERSATION, [waiting]);
+  const dropped = sent(9, { at: 9, name: "dropped" });
+  for (const later of [sent(9), dropped])
+    expect(mergeHistory(page, [later]).messages).toEqual([later.message]);
+  expect(mergeHistory(applyFrames(page, [dropped]), [sent(7)]).messages).toEqual([dropped.message]);
+  expect(mergeHistory(page, [waiting])).toBe(page);
 });
 
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {

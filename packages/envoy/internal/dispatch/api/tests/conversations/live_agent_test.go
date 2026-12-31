@@ -382,13 +382,9 @@ func TestAViewThatStillConnectsSaysNothingUntilItKnows(t *testing.T) {
 	again(agentstream.ErrConnecting)
 	again(agentstream.ErrNoResponder)
 	next("responder", `{"v":1,"responding":false}`)
-	if reason := client.EndedAs(t, "agent"); reason != access.LiveEndedBehindForTest {
-		t.Fatalf("the view ended as %q, want %q", reason, access.LiveEndedBehindForTest)
-	}
-
-	source.answers <- agentstream.ErrNoResponder
-	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
-	next("responder", `{"v":1,"responding":false}`)
+	again(agentstream.ErrTooManyViews)
+	next("responder", `{"v":1,"responding":false,"reason":"too_many_views"}`)
+	again(agentstream.ErrConnecting)
 	again(agentstream.ErrConnecting)
 	fake.AwaitArmedAt(t, "the try after it", fake.Now().Add(access.AgentStreamWatchIntervalForTest))
 	source.Publish(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
@@ -651,28 +647,22 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 func TestTheLastFramesOfAnAgentViewComeBeforeItsEnd(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	stream := testserver.NewGatedStream()
-	running := api.ServerStartAgentSubscriptionForTest(served, t.Context(), stream, "agent", apitest.PlannerSessionID)
-	testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.Stop) })
-	apitest.WaitUntil(t, "the view arms the session", func() bool { return source.Watches(apitest.PlannerSessionID) >= 1 })
-
-	for index := range 3 {
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source}, nil)
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	client.AgentFrame(t, "agent", "responder")
+	const last = 60
+	for index := range last {
 		source.Publish(apitest.PlannerSessionID, paddedFrame(index, 64))
 	}
 	source.Drop(apitest.PlannerSessionID)
-	close(stream.Gate)
-	if frame, ok := stream.Next(t, "the responder").(core.LiveAgentFrame); !ok || frame.Event != "responder" {
-		t.Fatalf("first frame = %+v, want the responder", frame)
-	}
-	for index := range 3 {
-		frame, ok := stream.Next(t, "a frame of the agent").(core.LiveAgentFrame)
-		if !ok || frame.Event != "frame" || !strings.HasPrefix(string(frame.Data), fmt.Sprintf(`{"seq":%d,`, index)) {
-			t.Fatalf("frame %d before the end = %+v, want seq %d", index, frame, index)
+	for index := range last {
+		if data := client.AgentFrame(t, "agent", "frame"); !strings.HasPrefix(data, fmt.Sprintf(`{"seq":%d,`, index)) {
+			t.Fatalf("frame %d before the end = %s", index, data)
 		}
 	}
-	if ended, ok := stream.Next(t, "the end of agent").(access.LiveEnded); !ok || ended.Reason != "dropped" {
-		t.Fatalf("after its last frame the view sent %+v, want its end, dropped", ended)
+	if reason := client.EndedAs(t, "agent"); reason != access.LiveEndedDroppedForTest {
+		t.Fatalf("after its last frame the view ended %q, want dropped", reason)
 	}
 }
 
