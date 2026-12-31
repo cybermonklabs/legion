@@ -182,7 +182,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 				calls[row.Call] = made
 			case "function_call_output", "custom_tool_call_output":
 				said := string(row.Output)
-				if cell := runsOn.FindStringSubmatch(said); cell != nil {
+				if cell := runsOn.FindStringSubmatch(said); cell != nil && !calls[row.Call].script.IsZero() {
 					scripts[cell[1]] = calls[row.Call]
 					break
 				}
