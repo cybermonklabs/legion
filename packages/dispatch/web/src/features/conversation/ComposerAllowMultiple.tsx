@@ -4,6 +4,7 @@ import { focusableIn, landFirstInSight, useFocusLossOwner } from "../../componen
 import { heldField } from "../../components/held-press";
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 
 export function ComposerAllowMultiple({
@@ -18,6 +19,7 @@ export function ComposerAllowMultiple({
   readonly sending: boolean;
 }): ReactNode {
   const parts = usePanelParts();
+  const tooltips = useTooltips();
   const place = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState<"first" | "failed" | "again">("first");
   useFocusLossOwner(
@@ -48,7 +50,7 @@ export function ComposerAllowMultiple({
           onKeyDown={(event) => submitOnModifiedEnter(event)}
           onKeyDownCapture={heldField(sending).onKeyDownCapture}
           tabIndex={refusal === undefined ? undefined : -1}
-          title={refusal}
+          title={tooltips ? refusal : undefined}
           weight="medium"
         />
       ) : load === "first" ? null : (

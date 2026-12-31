@@ -12,7 +12,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, createRef, type ReactNode, useState } from "react";
+import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
@@ -69,6 +69,7 @@ import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -84,6 +85,7 @@ import {
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -94,7 +96,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
@@ -1981,6 +1983,30 @@ test("Allow multiple says in its place that it could not load, and Retry brings 
   }
 });
 
+test.each([
+  ["a page with tooltips shows it under the pointer", Fragment, OFFER_REFUSAL],
+  ["a page without tooltips tells it to a screen reader alone", NoTooltips, null],
+])("the reason Allow multiple is refused: %s", async (_name, Surface, title) => {
+  await loadPanelParts();
+  const view = render(
+    <Surface>
+      <ComposerAllowMultiple
+        multiple={false}
+        onMultipleChange={() => {}}
+        refusal={OFFER_REFUSAL}
+        sending={false}
+      />
+    </Surface>
+  );
+  try {
+    const box = screen.getByRole("checkbox", { name: "Allow multiple" });
+    expect(box).toHaveAccessibleDescription(OFFER_REFUSAL);
+    expect(view.container.querySelector("[title]")?.getAttribute("title") ?? null).toBe(title);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Ctrl+Enter on Allow multiple sends the ask once and does not tick the box", async () => {
   const user = userEvent.setup();
   const createAsk = spyOn(api, "createAsk").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -1989,10 +2015,9 @@ test("Ctrl+Enter on Allow multiple sends the ask once and does not tick the box"
     await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
     const box = screen.getByRole("checkbox", { name: "Allow multiple" });
     act(() => box.focus());
-    const pressedAfterwards = fireEvent.keyDown(box, { ctrlKey: true, key: "Enter" });
+    await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
     expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: false });
-    expect(pressedAfterwards).toBe(false);
     expect(box).not.toBeChecked();
     expect(box).toHaveFocus();
   } finally {

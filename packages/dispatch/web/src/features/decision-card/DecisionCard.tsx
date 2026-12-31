@@ -27,6 +27,7 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
@@ -648,7 +649,7 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className="flex flex-wrap gap-2 xl:any-pointer-coarse:gap-y-6">
+      <div className={`flex flex-wrap gap-2 ${pressClearance}`}>
         <div className="flex max-xl:any-pointer-coarse:min-h-11">
           <CardButton
             look="primary"

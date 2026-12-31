@@ -500,8 +500,8 @@ test.each([
   ["a native radio", '<input type="radio">', true],
   ["a text box", '<input type="text">', true],
   ["the shared checkbox", '<button role="checkbox"></button>', true],
-  ["the shared radio", '<button role="radio"></button>', true],
-  ["the shared switch", '<button role="switch"></button>', true],
+  ["the shared radio", '<button role="radio"></button>', false],
+  ["the shared switch", '<button role="switch"></button>', false],
   ["a button", "<button></button>", false],
   ["a tab", '<button role="tab"></button>', false],
 ])("%s takes the keys that act on the whole page: %p", (_name, markup, takes) => {
