@@ -199,6 +199,7 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 	const work = "        block_work: {image: " + helper
 	const issue = ", issues: [LEGSMOKE-9]"
 	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
+	const lattice = "      lattice: {server: 'https://lattice.example', repositories: [acme/widgets]"
 	for _, tc := range []struct {
 		name, sandbox, want string
 	}{
@@ -214,6 +215,14 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
 		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
+		{"lattice issue", microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
+			"block_work selects runtime.kubernetes.sandbox.lattice.issues entry 1, which already uses a Lattice workspace"},
+		{"lattice issue among several", microVM + work + ", issues: [LEGSMOKE-7, LEGSMOKE-9]}\n" + lattice + ", issues: [LEGSMOKE-8, LEGSMOKE-9]}\n",
+			"block_work selects runtime.kubernetes.sandbox.lattice.issues entry 2, which already uses a Lattice workspace"},
+		{"implicit selection includes lattice repositories", microVM + work + "}\n" + lattice + "}\n",
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.lattice.repositories"},
+		{"implicit selection includes lattice issues", microVM + work + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.lattice.repositories"},
 		{"not a mapping", microVM + "        block_work: " + helper + "\n", "block_work must be a mapping"},
 		{"unknown key", microVM + work + ", sidecar: true}\n", "sidecar"},
 		{"worker image not a string", microVM + work + ", worker_image: [registry.example.com/worker]}\n", "block_work.worker_image must be a string"},
@@ -242,6 +251,18 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 	}
 	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, &BlockWorkConfig{Image: helper}) {
 		t.Errorf("block work with omitted issues and worker image = %+v, want just image %q", got, helper)
+	}
+
+	// The same rule as for virtual workspaces: named Block issues that Lattice does not name, and a
+	// Lattice block that selects no repository, are accepted.
+	for _, sandbox := range []string{
+		microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-8]}\n",
+		microVM + work + issue + "}\n" + lattice + "}\n",
+		microVM + work + "}\n      lattice: {server: 'https://lattice.example'}\n",
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+sandbox), noEnv); err != nil {
+			t.Errorf("LoadForValidation of a Block selection that Lattice does not overlap = %v\n%s", err, sandbox)
+		}
 	}
 }
 
