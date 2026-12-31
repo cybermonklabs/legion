@@ -664,12 +664,17 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-			s.CredentialResolved(r)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
