@@ -71,12 +71,7 @@ func TestARepeatIsReadWithTheEarlierQuestionAndItsWholeMaskedAnswer(t *testing.T
 
 func TestARepeatSaysWhomTheNewQuestionWouldGoTo(t *testing.T) {
 	w := newWorld(t)
-	var document string
-	if err := w.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (project_key, slug, name, kind, created_by) values ('DEMO', 'plan', 'The plan', 'doc', '{"kind":"user","id":"dana@example.com"}')
-		returning id::text`).Scan(&document); err != nil {
-		t.Fatal(err)
-	}
+	document := w.document()
 	login := w.answered(earlierAsk{document: document, question: "Please paste the login code.", text: "482913"})
 	w.Finder, w.Judge = finds(login), names(0)
 	for _, test := range []struct {
@@ -164,10 +159,42 @@ func TestARepeatLeavesOutAQuestionThatNoLongerAnswersTheNewOne(t *testing.T) {
 func TestARepeatLeavesOutAQuestionThatItsReaderMayNotSee(t *testing.T) {
 	w := newWorld(t)
 	w.Finder, w.Judge = finds(w.own()), names(0)
-	id := w.compared()
-	reading, err := w.Read(t.Context(), id, session, model.Viewer{Restricted: true, Sees: []string{"OTHER"}})
+	q := newQuestion()
+	q.Project, q.IssueKey = "OTHER", new("OTHER-1")
+	w.start(q)
+	reading, err := w.Read(t.Context(), q.ID, session, model.Viewer{Restricted: true, Sees: []string{"OTHER"}})
 	if err != nil || reading.State != "clear" {
 		t.Errorf("the read gave %+v, %v, want clear", reading, err)
+	}
+}
+
+func TestAReaderWhoLostThePlaceOfTheNewQuestionReadsNothing(t *testing.T) {
+	w := newWorld(t)
+	document := w.document()
+	member := model.Viewer{Restricted: true, Sees: []string{"DEMO"}}
+	for _, test := range []struct {
+		name   string
+		place  func(*New)
+		judge  Judge
+		stands string
+	}{
+		{name: "a repeat on an issue", place: func(*New) {}, judge: names(0), stands: "repeat"},
+		{name: "a repeat on a document", place: func(q *New) { q.IssueKey, q.ArtifactID = nil, &document }, judge: names(0), stands: "repeat"},
+		{name: "no match on an issue", place: func(*New) {}, judge: names(), stands: "clear"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w.Finder, w.Judge = finds(w.own()), test.judge
+			q := newQuestion()
+			test.place(&q)
+			w.start(q)
+			if reading, err := w.Read(t.Context(), q.ID, session, member); err != nil || reading.State != test.stands {
+				t.Fatalf("a member of the project reads %+v, %v, want %s", reading, err, test.stands)
+			}
+			lost := model.Viewer{Restricted: true, Sees: []string{"OTHER"}}
+			if reading, err := w.Read(t.Context(), q.ID, session, lost); !errors.Is(err, ErrNotFound) || reading.WouldGoTo != "" {
+				t.Errorf("once the project is lost the read gave %+v, %v, want ErrNotFound", reading, err)
+			}
+		})
 	}
 }
 

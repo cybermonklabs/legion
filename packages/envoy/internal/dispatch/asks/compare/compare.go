@@ -81,7 +81,7 @@ type Earlier struct {
 }
 
 // Judgment is what a Judge says. Named are the indexes of the earlier questions that settle the new
-// one, each once, the best first. Model and Prompt say what judged, also where the Judge failed.
+// one, each once. Model and Prompt say what judged, also where the Judge failed.
 type Judgment struct {
 	Named         []int
 	Model, Prompt string

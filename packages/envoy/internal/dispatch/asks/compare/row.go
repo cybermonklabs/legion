@@ -107,9 +107,9 @@ const heldRow = `
 	from ask_comparisons
 	where id = $1 and session = $2 and outcome is distinct from '` + outcomeForced + `'`
 
-func readHeld(ctx context.Context, q store.Queryer, statement, id, session string) (held, error) {
+func readHeld(ctx context.Context, q store.Queryer, statement, id, session string, seen ...any) (held, error) {
 	var h held
-	err := q.QueryRow(ctx, statement, id, session).Scan(&h.session, &h.project, &h.issue, &h.artifact, &h.askedOf, &h.created, &h.outcome,
+	err := q.QueryRow(ctx, statement, append([]any{id, session}, seen...)...).Scan(&h.session, &h.project, &h.issue, &h.artifact, &h.askedOf, &h.created, &h.outcome,
 		&h.reason, &h.named, &h.tied, &h.searchMS, &h.modelMS)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held{}, ErrNotFound

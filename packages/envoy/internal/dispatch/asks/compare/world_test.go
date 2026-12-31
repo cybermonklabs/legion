@@ -89,6 +89,17 @@ func (w *world) exec(statement string, args ...any) {
 	}
 }
 
+func (w *world) document() string {
+	w.Helper()
+	var id string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (project_key, slug, name, kind, created_by) values ('DEMO', 'plan', 'The plan', 'doc', '{"kind":"user","id":"dana@example.com"}')
+		returning id::text`).Scan(&id); err != nil {
+		w.Fatal(err)
+	}
+	return id
+}
+
 func (w *world) begin() store.Tx {
 	w.Helper()
 	tx, err := w.database.Pool.Begin(context.Background())

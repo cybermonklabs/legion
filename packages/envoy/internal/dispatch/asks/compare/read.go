@@ -53,13 +53,14 @@ type Answerer struct {
 
 // Read says how the session's comparison stands. It loads each named question again as viewer sees
 // it now, and leaves out one that is gone, open again, or in a project that is private. The
-// person's own answers stand first. For the id of another session it fails with ErrNotFound.
+// person's own answers stand first. For the id of another session, and for a comparison whose own
+// issue or document viewer no longer sees, it fails with ErrNotFound.
 func (c *Comparisons) Read(ctx context.Context, id, session string, viewer model.Viewer) (Reading, error) {
 	id, valid := access.CanonicalID(id)
 	if !valid {
 		return Reading{}, ErrNotFound
 	}
-	held, err := readHeld(ctx, c.Pool, heldRow, id, session)
+	held, err := readHeld(ctx, c.Pool, seenRow, id, session, access.VisibilityArgument(viewer))
 	if err != nil {
 		return Reading{}, err
 	}
@@ -76,6 +77,8 @@ func (c *Comparisons) Read(ctx context.Context, id, session string, viewer model
 	}
 	return Reading{ID: id, State: stateClear}, nil
 }
+
+var seenRow = heldRow + ` and ` + access.ItemOwnerClause("ask_comparisons.issue_key", "ask_comparisons.artifact_id", "$3")
 
 func (c *Comparisons) repeat(ctx context.Context, id string, held held, viewer model.Viewer) (Reading, error) {
 	named, err := readAnswered(ctx, c.Pool, viewer, held.named)
