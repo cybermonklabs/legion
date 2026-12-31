@@ -59,11 +59,21 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// mountedTable tells one table a server mounts from another: a second module list composes another
-// number of routes.
+// mountedTable tells one table a server mounts from another, so each is read once a run: package
+// api's by its registries and its test hooks, and a composition also by the names of its routes.
 type mountedTable struct {
-	testHooks bool
-	composed  int
+	testHooks  bool
+	registries core.RouteRegistries
+	composed   string
+}
+
+func mountedTableOf(served *api.ServerForTest) mountedTable {
+	deps := api.ServerDepsForTest(served)
+	var composed strings.Builder
+	for _, route := range deps.Routes {
+		composed.WriteString(route.Method() + " " + route.Pattern() + "\n")
+	}
+	return mountedTable{testHooks: deps.TestHooks.Enabled, registries: served.Registries(), composed: composed.String()}
 }
 
 type mountedWrite struct{ writesContent, testHook bool }
@@ -77,8 +87,7 @@ var mountedWrites = struct {
 }{tables: map[mountedTable]bool{}, routes: map[string]mountedWrite{}}
 
 func noteMountedWrites(served *api.ServerForTest) {
-	deps := api.ServerDepsForTest(served)
-	table := mountedTable{testHooks: deps.TestHooks.Enabled, composed: len(deps.Routes)}
+	table := mountedTableOf(served)
 	mountedWrites.Lock()
 	defer mountedWrites.Unlock()
 	if mountedWrites.tables[table] {

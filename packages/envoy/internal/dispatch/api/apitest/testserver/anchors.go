@@ -23,6 +23,13 @@ func BrowserDocumentService(t *testing.T) (*docs.Service, http.Handler, *store.S
 	return documentService, handler, database
 }
 
+// BrowserDocumentServiceServing is BrowserDocumentService on a server that register mounts.
+func BrowserDocumentServiceServing(t *testing.T, register RegisterServer) (*docs.Service, http.Handler, *store.Store) {
+	t.Helper()
+	documentService, handler, database, _ := browserDocumentServer(t, register, nil)
+	return documentService, handler, database
+}
+
 func BrowserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.Store, *api.ServerForTest) {
 	t.Helper()
 	return BrowserDocumentServerLoggingTo(t, nil)
@@ -30,8 +37,13 @@ func BrowserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.St
 
 func BrowserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Service, http.Handler, *store.Store, *api.ServerForTest) {
 	t.Helper()
+	return browserDocumentServer(t, api.RegisterForTest, logger)
+}
+
+func browserDocumentServer(t testing.TB, register RegisterServer, logger *slog.Logger) (*docs.Service, http.Handler, *store.Store, *api.ServerForTest) {
+	t.Helper()
 	var documentService *docs.Service
-	handler, database, _, served := NewInteractionServer(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, register, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
 			Identity: apitest.HeaderIdentity(database), Logger: logger,

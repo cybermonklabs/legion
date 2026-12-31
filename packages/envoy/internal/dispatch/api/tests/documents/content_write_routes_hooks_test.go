@@ -31,16 +31,20 @@ type contentWriteProbe struct {
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
 	for _, route := range apptest.Table(false) {
-		if route.Method == http.MethodGet || route.WritesContent {
-			continue
-		}
-		if slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
-			return strings.Contains(route.Pattern, names)
-		}) {
-			routes[route.Method+" "+route.Pattern] = true
+		if undeclaredDocumentRoute(route) {
+			routes[apptest.RouteName(route)] = true
 		}
 	}
 	return routes
+}
+
+func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
+	if route.Method == http.MethodGet || route.WritesContent || route.TestHook {
+		return false
+	}
+	return slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
+		return strings.Contains(route.Pattern, names)
+	})
 }
 
 // The declaration WritesContent is held to what each route's handler does, with no call graph:
@@ -363,7 +367,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
 	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
-		return declared[apptest.RouteName(route)] || undeclared[apptest.RouteName(route)]
+		return route.WritesContent || undeclaredDocumentRoute(route)
 	})
 	probed := map[string]bool{}
 	reached := 0

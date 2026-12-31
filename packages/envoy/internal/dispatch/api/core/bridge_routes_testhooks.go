@@ -231,16 +231,6 @@ type RouteRefFieldsForTest struct {
 	Row    bool
 }
 
-func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
-
-func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
-
-func RouteRefRowForTest(v *RouteRef) bool { return v.Row }
-
-var RouteRegistriesOfForTest = RouteRegistries.Of
-
-var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
-
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery

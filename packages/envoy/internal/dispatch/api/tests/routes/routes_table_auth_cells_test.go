@@ -441,8 +441,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			default:
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, api.CallerKindNameForTest(rule.Kind))
 			}
+			visits.Add(route)
 		})
-		visits.Add(route)
 	}
 }
 

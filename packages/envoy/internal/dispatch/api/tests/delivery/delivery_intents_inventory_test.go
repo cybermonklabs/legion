@@ -63,7 +63,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
 	}
 	selected := deliveryWriteRoutes()
-	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return selected[apptest.RouteName(route)] != "" })
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return len(whyADeliveryWrite(route)) > 0 })
 	covered := map[string][]string{}
 	for _, row := range rows {
 		for _, route := range row.routes {
@@ -87,10 +87,12 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 		visits.AddNamed(route)
 	}
 	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) { rig.Check(t, row) })
-		for _, route := range row.routes {
-			visits.AddNamed(route)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			rig.Check(t, row)
+			for _, route := range row.routes {
+				visits.AddNamed(route)
+			}
+		})
 	}
 	for _, keyed := range rig.keyedRows() {
 		t.Run(keyed.name, func(t *testing.T) { rig.checkRepeat(t, keyed) })
@@ -105,30 +107,33 @@ var deliveryRetryRoutes = []string{
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
 	for _, route := range apptest.Table(false) {
-		if route.Method == http.MethodGet {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		var why []string
-		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
-				why = append(why, "its request is "+request.Name())
-			}
-			for _, member := range deliveryMembersOf(request) {
-				why = append(why, "its request "+request.Name()+" declares "+member)
-			}
-		}
-		if strings.Contains(route.Pattern, "{session_id}") && strings.HasSuffix(route.Pattern, "/messages") {
-			why = append(why, "its path names a session's messages")
-		}
-		if slices.Contains(deliveryRetryRoutes, name) {
-			why = append(why, "it is a Retry")
-		}
-		if len(why) > 0 {
-			selected[name] = strings.Join(why, "; ")
+		if why := whyADeliveryWrite(route); len(why) > 0 {
+			selected[apptest.RouteName(route)] = strings.Join(why, "; ")
 		}
 	}
 	return selected
+}
+
+func whyADeliveryWrite(route core.ApiRouteForTest) []string {
+	if route.Method == http.MethodGet {
+		return nil
+	}
+	var why []string
+	for _, request := range routeRequestTypes(route) {
+		if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
+			why = append(why, "its request is "+request.Name())
+		}
+		for _, member := range deliveryMembersOf(request) {
+			why = append(why, "its request "+request.Name()+" declares "+member)
+		}
+	}
+	if strings.Contains(route.Pattern, "{session_id}") && strings.HasSuffix(route.Pattern, "/messages") {
+		why = append(why, "its path names a session's messages")
+	}
+	if slices.Contains(deliveryRetryRoutes, apptest.RouteName(route)) {
+		why = append(why, "it is a Retry")
+	}
+	return why
 }
 
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
@@ -187,7 +192,7 @@ func newInventoryRig(t *testing.T) *inventoryRig {
 		"s-alpha": {title: "alpha", capabilities: steer},
 		"s-beta":  {title: "beta", capabilities: steer},
 	}, map[string]string{"r-alpha": "s-alpha"})
-	rig := &inventoryRig{intentRig: newIntentRig(t, "INV", listener, nil, testserver.TestServerOptions{})}
+	rig := &inventoryRig{intentRig: newIntentRig(t, "INV", listener, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})}
 	rig.document = testserver.CreateProjectDocument(t, rig.handler, "INV", "Inventory notes", "# Inventory notes\n").ID
 	rig.commits = &deliveryCommits{database: rig.database}
 	(*api.ServerBeforeDeliveryCommitForTest(rig.served)) = rig.commits.beforeCommit

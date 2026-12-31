@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func DeclaredReads(declared []core.RouteDeclForTest) map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
-	for _, route := range declared {
-		if route.Method == http.MethodGet {
-			reads[route.Method+" "+route.Pattern] = route.Read
-		}
-	}
-	for name, route := range v2AnswersRows() {
-		reads[name] = route.Read
-	}
-	return reads
-}
-
 func Declared(name string) core.RouteDeclForTest {
 	if route, found := core.DeclaredRouteForTest(name); found {
 		return route

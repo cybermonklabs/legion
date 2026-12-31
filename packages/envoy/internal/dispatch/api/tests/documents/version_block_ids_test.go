@@ -16,10 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -128,19 +127,10 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 
 func versionRoutePatterns() []string {
 	var patterns []string
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method == http.MethodGet && strings.HasSuffix(declaration.Pattern, "/versions/{number}") {
-			patterns = append(patterns, declaration.Method+" "+declaration.Pattern)
+	for _, route := range apptest.Table(false) {
+		if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}") {
+			patterns = append(patterns, apptest.RouteName(route))
 		}
-	}
-	for _, row := range api.ServerRouteRowsForTest(&api.ServerForTest{Server: &core.Server{}}) {
-		if row.Method != http.MethodGet || !strings.HasSuffix(row.Pattern, "/versions/{number}") {
-			continue
-		}
-		if row.Versions != core.OnlyV2ForTest {
-			patterns = append(patterns, row.Method+" /api/v1"+row.Pattern)
-		}
-		patterns = append(patterns, row.Method+" /api/v2"+row.Pattern)
 	}
 	slices.Sort(patterns)
 	return patterns
@@ -167,7 +157,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		}
 	}
 
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"

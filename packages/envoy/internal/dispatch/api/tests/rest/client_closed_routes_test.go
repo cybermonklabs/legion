@@ -104,6 +104,8 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 			switch {
 			case len(requestLines) != 1:
 				wrong = append(wrong, fmt.Sprintf("wrote %d request lines, want one (answered %d)", len(requestLines), response.Code))
+			case accesslogtest.Field(requestLines[0], "route") != route.Pattern:
+				wrong = append(wrong, "another route answered: "+requestLines[0])
 			case accesslogtest.Field(requestLines[0], "status") == "500":
 				wrong = append(wrong, "its request line reads status 500: "+requestLines[0])
 			}

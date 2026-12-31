@@ -383,8 +383,8 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		t.Run(name, func(t *testing.T) {
 			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			visits.Add(route)
 		})
-		visits.Add(route)
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 	t.Run("workflow_question_trees", func(t *testing.T) {

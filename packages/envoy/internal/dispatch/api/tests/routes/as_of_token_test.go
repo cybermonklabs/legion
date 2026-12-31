@@ -5,7 +5,6 @@ package routes_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,7 +26,7 @@ import (
 )
 
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewAsOfRig(t)
+	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -51,13 +50,12 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
-	answers := 0
-	reads := testserver.DeclaredReads(declarationsOf(routes))
-	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+	visits := apptest.VisitsOf(t, true, testserver.RowAnswersAsOf)
+	for _, route := range routes {
+		if !testserver.RowAnswersAsOf(route) {
 			continue
 		}
-		answers++
+		name := apptest.RouteName(route)
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
@@ -81,10 +79,8 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 					}
 				}
 			}
+			visits.Add(route)
 		})
-	}
-	if answers == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
 	}
 }
 
