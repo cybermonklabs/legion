@@ -1505,6 +1505,14 @@ rendered user of every hub with a `dispatchMachineId` user and replaces such a h
 the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
+The release that adds the ACP relay adds the publishes `envoy.acp.*.open` and `envoy.acp.*.down.*`
+and the subscribe `envoy.acp.*.up.*` to `DispatchPermissions` alone, and to the grant that the auth
+service gives a session (`natsgrant.Session`) the other end for that session; it changes the
+rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
+the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). A session gets its new grant from the
+auth service of that release when it next connects.
+
 The release that grants the listeners their account replies adds the subscribe
 `_INBOX_envoy.listener.<machine id>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`) for each
 store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and
@@ -1681,44 +1689,48 @@ this test decides is checked by a reviewer.
 - The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
   run the nats-server release that production runs, a listed patched build counting as its base
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
-  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
-  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
-  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
-  holds the image that this repository builds to the `replace` of all three modules.
-  `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
-  Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
-  them too. No test holds `testnats.Image`
-  to the module's release, so the reviewer checks that edit. The pull request also ports the
-  hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
-  the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
-  release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
-  NATS release with no `replace`, the moving pull request's reviewer also checks that release by
-  the go-live read's test. The one exception to the module going first is an incident rollback to
+  well as forward.
+  It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
+  `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
+  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
+  `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to the release and commit that all three modules link.
+  No test holds `testnats.Image` to the module's release, so the moving pull request's reviewer checks that one.
+  The fault cases need no edit for the release: their backstop
+  holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
+  `replace` and otherwise the release `go.mod` requires, so a raise that no file names fails there.
+  It also ports the hooks to the release
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
+  expected outcomes, dropping the earlier declarations on the run that links the release, while
+  build (2)'s run (below) keeps them until its window ends.
+  A move to a stock NATS release removes the nats-server `replace` from all three modules together, records the release tag's commit in `NATS_SERVER_RELEASE_COMMITS` in `bazel/go/nats_server_stamp.bzl`, and moves `NATS_SERVER_GIT_COMMIT` to that commit's first seven characters.
+  Where `go.mod` names a NATS release with no `replace`, the moving pull request's reviewer also checks that release by the go-live read's test.
+  The one exception to the module going first is an incident rollback to
   the hub's previous pin, whose release's fault cases already ran: it may go first, with the module
   pull request following, and the gap between the two is a residual risk. Where the rule holds a
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
 - The regression run: the module pull request's `ci` run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), which its change
-  of nats-server reaches through the build graph. The reviewer reads their reports. Approve the pin
-  pull request only after the module pull request merges with a clean regression run. Where the
-  run's linked nats-server is at or above the rule's minimum, or, with no minimum set, at or above
-  a release that a shipped-fix record in
-  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
-  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
-  does not move: the release goes on the rule's refused list instead, and that refused version
-  reaches each service's release from `main` before any later pin move, so a running check
-  refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
-  record naming a release at or below the run's, every release still has the fault, so the
-  regression judge does not apply and the person's answer governs: on "decline a patch" a pin move
-  passes, and on "patch" only a move to a listed patched build passes.
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), those of build
+  (2), named `_without_fix_`, among them, which its change of nats-server reaches through the
+  build graph. The reviewer reads their reports. Approve the pin pull request only after the
+  module pull request merges with a clean regression run. Where the run's linked nats-server is
+  at or above the rule's minimum, or, with no minimum set, at or above the first fixed release
+  (`FirstFixed`) that the shipped-fix record of its own line names in
+  `packages/envoy/internal/lastseqfault/asks`, the judge fails every harm, a declared one and a
+  varying trial's included, since a fixed release has none to declare. A record of another line
+  does not count. On harm there, the pin does not move: the release goes on the rule's refused list
+  instead, and that refused version reaches each service's release from `main` before any later pin
+  move, so a running check refuses it before the hub can run it. Below the minimum, or with none
+  set and the release below its line's first fixed release or on a line with no shipped-fix record,
+  the release still has the fault, so the regression judge does not apply and the person's answer
+  governs: on "decline a patch" a pin move passes, and on "patch" only a move to a listed patched
+  build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
-  module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`) and `testnats.HubImage` with its
-  `ci_nats_hub` pull and loader tag (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  module's `replace` to the cut moves with it the stamp's value (`NATS_SERVER_GIT_COMMIT` in
+  `bazel/go/nats_server_stamp.bzl`, the one value the repository's Go build stamps as the linked
+  nats-server's `gitCommit`) and `testnats.HubImage` with its `ci_nats_hub` pull and loader tag
+  (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
   While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
@@ -1742,6 +1754,12 @@ this test decides is checked by a reviewer.
   The hold stays until `General` or the minimum is set, and no release drops it before then; a
   service whose rows land on `main` later declares its harm on build (2), and its declaring pull
   request adds that service to the record and to the hold.
+- The sequence-0 mapping, merged before the pull request that makes the `replace` name a cut with
+  the fix. A server with the fix refuses a write that expected sequence 0 over a block it cannot
+  read with error 10071 naming sequence 0, which a real conflict never names.
+  The mapping, in `packages/envoy/internal/bus`, answers that refusal as `ErrUnreadableSubject`, never as a conflict.
+  `packages/envoy/cievidence/kvask` needs the same mapping, since its `Ask` reads a conflict as a read that is asked already.
+  Without the mapping in `internal/bus`, the trials of row A2, a claim's handover record, fail on build (1).
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
@@ -1750,12 +1768,21 @@ this test decides is checked by a reviewer.
   the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
   cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
   kept beside the hooks as `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release
-  or a cut on one, NATS's last release without the fix. The pull request that first moves Envoy's
+  or a cut on one, NATS's last release without the fix, or, where the line has none, its first
+  fixed release with the fix's commits reverted. The pull request that first moves Envoy's
   nats-server, or its `replace`, to a release of a line that NATS says carries the fix, or to a cut
   on such a release's base, writes that line's shipped-fix record in `asks` where the line has none:
   `asks.AnswerMinimum`, `Build` (the release's `version` and `git_commit`), the line (its major and
   minor version) and `FirstFixed`, the first published release of the line that carries the fix,
   which the record's reviewer checks by the go-live read's test.
+- The files a build (2) of a NATS release needs, in that same pull request: the module tree of the
+  release it copies, which `go.mod` does not name (`bazel/tools/nats-server-modules/v<release>/`,
+  its `go.mod` and `go.sum` listed in `_PROXY_SRCS["workspace"]` of `bazel/go/module_proxy.bzl`),
+  since the build runs offline; and that release's hook set
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`), with `revert.patch` and
+  `revert.commits` where the build reverts the fix's commits.
+- The member's diff for a new base, `v<base>/loadlastseq-fix.patch`, in each pull request that makes the `replace` name a cut on a base below its line's first fixed release or on a line with no shipped-fix record.
+  The cut needs it even where its record says that it does not carry the member: build (1) reads the cut's source against the record with that diff, and is refused without it.
 - Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
   running check must hold first reaches each service's release before the pin moves. A patched
   build leaves the list only by a reviewed pull request, because the build must not serve again,

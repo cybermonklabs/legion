@@ -146,7 +146,7 @@ else
 fi
 if [ -z "$nats_bin" ]; then
   nats_bin=$work/bin/natsd
-  go -C "$root/packages/envoy" build -o "$nats_bin" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$nats_bin" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
 fi
 pass
