@@ -1,5 +1,20 @@
 import type { UndoField } from "@legion/contracts/dispatch-api-v2";
-import { Button, Checkbox, Field, Input, Textarea } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  ErrorText,
+  Field,
+  Icon,
+  Input,
+  Label,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+} from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -10,6 +25,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { usersQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   badgeHigh,
@@ -34,9 +50,11 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { laneLabel, statusText } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
 import { Sparkle } from "./DoRow";
+import { type Editor, rowEditors } from "./plan-edits";
 import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
 import {
   type DiffLine,
@@ -99,7 +117,7 @@ export interface RunModel {
   readonly words: string;
   readonly worked: number | undefined;
   readonly approve: () => void;
-  readonly edit: (row: number, words: string) => void;
+  readonly edit: (row: number, field: string, words: string) => void;
   readonly reject: () => void;
   readonly toBox: () => void;
   readonly toggle: (row: number, tick: boolean) => void;
@@ -377,7 +395,7 @@ function NewIssueFields({
         <Field label="Title">
           <Input
             aria-label={`Title of the new issue in row ${row + 1}`}
-            onChange={(event) => model.edit(row, event.target.value)}
+            onChange={(event) => model.edit(row, "title", event.target.value)}
             value={fields.title}
           />
         </Field>
@@ -409,6 +427,193 @@ function NewIssueFields({
           </span>
         )}
       </div>
+    </div>
+  );
+}
+
+interface Choice {
+  readonly label: string;
+  readonly value: string;
+}
+
+const NO_VALUE = "none";
+
+const PRIORITY_CHOICES: readonly Choice[] = ([0, 1, 2, 3] as const).map((lane) => ({
+  label: laneLabel(lane),
+  value: String(lane),
+}));
+
+function PickField({
+  choices,
+  editor,
+  onEdit,
+}: {
+  readonly choices: readonly Choice[];
+  readonly editor: Editor;
+  readonly onEdit: (words: string) => void;
+}): ReactNode {
+  const id = useId();
+  const items = choices.map((choice) => ({
+    label: choice.label,
+    value: choice.value === "" ? NO_VALUE : choice.value,
+  }));
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Label htmlFor={id}>{editor.label}</Label>
+      <Select<string>
+        items={items}
+        onValueChange={(next) => {
+          if (next !== null) onEdit(next === NO_VALUE ? "" : next);
+        }}
+        value={editor.value === "" ? NO_VALUE : editor.value}
+      >
+        <SelectTrigger id={id}>
+          <SelectValue />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={editor.label}>
+          {items.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      {editor.refusal === undefined ? null : (
+        <ErrorText id={`${id}-error`}>{editor.refusal}</ErrorText>
+      )}
+    </div>
+  );
+}
+
+function PersonField({
+  editor,
+  onEdit,
+}: {
+  readonly editor: Editor;
+  readonly onEdit: (words: string) => void;
+}): ReactNode {
+  const people = useQuery(usersQuery());
+  const logins = (people.data ?? []).map((person) => person.login);
+  const named = editor.value === "" || logins.includes(editor.value) ? [] : [editor.value];
+  const choices = [
+    ...(editor.clearable ? [{ label: "Unassigned", value: "" }] : []),
+    ...[...named, ...logins].map((login) => ({ label: login, value: login })),
+  ];
+  return <PickField choices={choices} editor={editor} onEdit={onEdit} />;
+}
+
+const CHOICE_WORDS: Readonly<Record<string, string>> = {
+  explicit: "Named components",
+  inherit: "Inherited",
+  none: "None",
+};
+
+function EditorField({
+  editor,
+  onEdit,
+}: {
+  readonly editor: Editor;
+  readonly onEdit: (words: string) => void;
+}): ReactNode {
+  switch (editor.kind) {
+    case "status":
+      return (
+        <PickField
+          choices={editor.choices.map((status) => ({ label: statusText(status), value: status }))}
+          editor={editor}
+          onEdit={onEdit}
+        />
+      );
+    case "priority":
+      return (
+        <PickField
+          choices={[
+            ...(editor.clearable ? [{ label: laneLabel(null), value: "" }] : []),
+            ...PRIORITY_CHOICES,
+          ]}
+          editor={editor}
+          onEdit={onEdit}
+        />
+      );
+    case "assignee":
+      return <PersonField editor={editor} onEdit={onEdit} />;
+    case "choice":
+      return (
+        <PickField
+          choices={editor.choices.map((value) => ({ label: CHOICE_WORDS[value] ?? value, value }))}
+          editor={editor}
+          onEdit={onEdit}
+        />
+      );
+    case "check":
+      return (
+        <Checkbox
+          checked={editor.value === "true"}
+          label={editor.label}
+          onCheckedChange={(checked) => onEdit(String(checked))}
+        />
+      );
+    case "words":
+      return (
+        <Field error={editor.refusal} label={editor.label}>
+          <Textarea onChange={(event) => onEdit(event.target.value)} value={editor.value} />
+        </Field>
+      );
+    default:
+      return (
+        <Field
+          description={editor.kind === "list" ? "Separate them with commas." : undefined}
+          error={editor.refusal}
+          label={editor.label}
+        >
+          <Input
+            onChange={(event) => onEdit(event.target.value)}
+            type={editor.kind === "date" ? "date" : "text"}
+            value={editor.value}
+          />
+        </Field>
+      );
+  }
+}
+
+function RowEditors({
+  model,
+  row,
+}: {
+  readonly model: RunModel;
+  readonly row: PlanRow;
+}): ReactNode {
+  const edits = model.edits[row.row];
+  const editors = rowEditors(row, edits).filter(
+    (editor) =>
+      editor.field !== "body" && (row.class !== "create_plain" || editor.field !== "title")
+  );
+  const [open, setOpen] = useState(() =>
+    editors.some((editor) => edits?.[editor.field] !== undefined)
+  );
+  if (editors.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2" data-plan-editors={row.row}>
+      <Button
+        aria-expanded={open}
+        aria-label={`Edit the values of row ${row.row + 1}`}
+        onClick={() => setOpen(!open)}
+        variant="link"
+      >
+        Edit
+      </Button>
+      {open ? (
+        <div className="grid w-full min-w-0 gap-2 md:grid-cols-2">
+          {editors.map((editor) => (
+            <EditorField
+              editor={editor}
+              key={editor.field}
+              onEdit={(words) => model.edit(row.row, editor.field, words)}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -709,6 +914,7 @@ function PlanRowItem({
           </span>
         )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
+        {reviewing ? <RowEditors model={model} row={row} /> : null}
         {view.quote === undefined ? null : (
           <p
             className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}
@@ -720,7 +926,7 @@ function PlanRowItem({
           <BodyBlock
             body={view.body}
             editable={reviewing}
-            onEdit={(words) => model.edit(row.row, words)}
+            onEdit={(words) => model.edit(row.row, "body", words)}
           />
         )}
         {view.summary === undefined && view.diff.length === 0 ? null : (

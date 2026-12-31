@@ -2,7 +2,10 @@ import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { inheritedPriorityWords } from "../../issue/issue-priority";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
+import { type RowEdits, shownAfter } from "./plan-edits";
 import type { ChangePlan, PlanRow } from "./run-api";
+
+export type { RowEdits } from "./plan-edits";
 
 export type Part =
   | { readonly kind: "text"; readonly text: string }
@@ -49,11 +52,14 @@ export interface RowView {
   readonly summary: string | undefined;
 }
 
-export type RowEdits = Readonly<Record<number, string>>;
-
 type Values = Readonly<Record<string, unknown>>;
 
 const NEW_ISSUE = /^\$(\d+)$/u;
+
+const COMPONENT_MODES: Readonly<Record<string, string>> = {
+  inherit: "Inherited",
+  none: "None",
+};
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   advances: PROPERTY_LABELS.advances,
@@ -66,6 +72,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   labels: PROPERTY_LABELS.labels,
   parent: PROPERTY_LABELS.parent,
   priority: PROPERTY_LABELS.priority,
+  rank: "Order",
   repo: PROPERTY_LABELS.repository,
   route: PROPERTY_LABELS.route,
   status: PROPERTY_LABELS.status,
@@ -88,10 +95,11 @@ const NEW_ISSUE_FIELDS = [
   "advances",
 ] as const;
 
-const LIST_FIELDS: Readonly<Record<string, "issue" | "label">> = {
+const LIST_FIELDS: Readonly<Record<string, "issue" | "label" | "link">> = {
   advances: "label",
   blocked_by: "issue",
   components: "label",
+  external_links: "link",
   labels: "label",
 };
 
@@ -102,9 +110,18 @@ function valuesOf(value: unknown): Values {
 }
 
 function words(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
+  const items: unknown = Array.isArray(value) ? value : valuesOf(value).ids;
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item: unknown) => (typeof item === "string" ? item : valuesOf(item).url))
+    .filter((item): item is string => typeof item === "string");
+}
+
+function listed(field: string, before: Values | null, after: Values): boolean {
+  if (field !== "components") return true;
+  return [before?.[field], after[field]].every(
+    (side) => side === undefined || side === null || valuesOf(side).mode === "explicit"
+  );
 }
 
 function partText(part: Part): string {
@@ -145,13 +162,15 @@ class RowReader {
   ) {}
 
   newTitle(row: PlanRow): string {
-    const title = valuesOf(row.after).title;
-    return this.edits[row.row] ?? (typeof title === "string" ? title : "");
+    const title = this.edits[row.row]?.title ?? valuesOf(row.after).title;
+    return typeof title === "string" ? title : "";
   }
 
   body(row: PlanRow, label: string): RowBody | undefined {
     const body = valuesOf(row.after).body;
-    return typeof body === "string" ? { label, text: this.edits[row.row] ?? body } : undefined;
+    return typeof body === "string"
+      ? { label, text: this.edits[row.row]?.body ?? body }
+      : undefined;
   }
 
   issue(reference: string): Part {
@@ -186,6 +205,28 @@ class RowReader {
         const holder = typeof value === "string" ? value : valuesOf(value).id;
         return typeof holder === "string" ? [{ kind: "text", text: holder }] : [];
       }
+      case "components": {
+        const { mode, reason } = valuesOf(value);
+        const ids = words(value);
+        if (mode === "explicit" && ids.length > 0) return [{ kind: "text", text: ids.join(", ") }];
+        if (typeof mode !== "string" || !(mode in COMPONENT_MODES)) return [];
+        const named = COMPONENT_MODES[mode] ?? mode;
+        return [
+          {
+            kind: "text",
+            text:
+              mode === "none" && typeof reason === "string" && reason !== ""
+                ? `${named} — ${reason}`
+                : named,
+          },
+        ];
+      }
+      case "rank": {
+        const { after: below, before: above } = valuesOf(value);
+        const over = typeof above === "string" ? [text("Above"), this.issue(above)] : [];
+        if (typeof below !== "string") return over;
+        return [...over, text(over.length === 0 ? "Below" : "and below"), this.issue(below)];
+      }
       default:
         return typeof value === "string" ? [{ kind: "text", text: value }] : [];
     }
@@ -207,15 +248,20 @@ class RowReader {
   }
 
   listParts(field: string, items: readonly string[]): readonly Part[] {
-    return LIST_FIELDS[field] === "issue"
-      ? items.map((item) => this.issue(item))
-      : items.map((name) => ({ kind: "label", name }));
+    switch (LIST_FIELDS[field]) {
+      case "issue":
+        return items.map((item) => this.issue(item));
+      case "link":
+        return items.map((url) => ({ kind: "text", text: url }));
+      default:
+        return items.map((name) => ({ kind: "label", name }));
+    }
   }
 
   change(field: string, before: Values | null, after: Values): ValueChange | undefined {
     const label = FIELD_LABELS[field];
     if (label === undefined) return undefined;
-    if (LIST_FIELDS[field] !== undefined) {
+    if (LIST_FIELDS[field] !== undefined && listed(field, before, after)) {
       const was = words(before?.[field]);
       const now = words(after[field]);
       return {
@@ -268,6 +314,10 @@ function fieldVerb(change: ValueChange): string {
       return "Rename";
     case "route":
       return "Change where messages go for";
+    case "rank":
+      return "Reorder";
+    case "external_links":
+      return adds ? "Link" : "Remove links from";
     default:
       return `Change the ${change.label.toLowerCase()} of`;
   }
@@ -354,7 +404,7 @@ function classView(
   edits: RowEdits
 ): RowView {
   const reader = new RowReader(plan, edits);
-  const after = valuesOf(row.after);
+  const after = shownAfter(row, edits[row.row]);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
     body: undefined,

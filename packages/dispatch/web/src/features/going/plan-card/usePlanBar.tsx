@@ -26,6 +26,7 @@ import {
   TurnView,
   undoneWords,
 } from "./PlanCard";
+import { rowEditors } from "./plan-edits";
 import { approveHeld, type Choices, type NotKept, rowsAnew } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
 import { type Asked, heardOf, NO_FACTS, runOf, type TurnFacts } from "./plan-turns";
@@ -43,6 +44,7 @@ import {
   keepChoices,
   keepDraft,
   keepRun,
+  keptChoices,
   keptRun,
   keptRuns,
   markGone,
@@ -265,14 +267,25 @@ function choiceName({ on, row }: NotKept): string {
         .replaceAll("”", "’")}”`;
 }
 
+function editedWords(one: NotKept, name: string): string {
+  const fields = Object.keys(one.edit ?? {});
+  const title = one.edit?.title;
+  if (one.row.class === "create_plain" && fields.length === 1 && title !== undefined) {
+    return `you had changed the title of ${name} to “${title}”`;
+  }
+  const labels = rowEditors(one.row, undefined)
+    .filter((editor) => fields.includes(editor.field))
+    .map((editor) => (editor.field === "body" ? "words" : editor.label.toLowerCase()));
+  return labels.length === 0
+    ? `you had changed ${name}`
+    : `you had changed the ${labels.join(" and the ")} of ${name}`;
+}
+
 function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   if (notKept.length === 0) return undefined;
   const said = notKept.map((one) => {
     const name = choiceName(one);
-    if (one.untick) return `you had unticked ${name}`;
-    return one.row.class === "create_plain"
-      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
-      : `you had changed the words of ${name}`;
+    return one.untick ? `you had unticked ${name}` : editedWords(one, name);
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -829,9 +842,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         onRefused();
         return;
       }
+      const choices =
+        request.choices === undefined || ending === undefined
+          ? request.choices
+          : (keptChoices(ending) ?? request.choices);
       if (ending !== undefined && !keep) forgetRun(ending);
       start({
         ...request,
+        choices,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
         typed: ticket.typed,

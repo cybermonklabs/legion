@@ -1,10 +1,11 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect } from "react";
 
-import { newIssueSettingsQuery } from "../../api/queries";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites, type Writes } from "../writes/write-store";
-import { type FiledIssue, fileNewIssue, type NewIssueWrite } from "./new-issue";
+import { newSendKey } from "../../lib/send-key";
+import type { RunContext } from "../going/plan-card/run-api";
+import { useRun } from "../going/plan-card/useRun";
+import { filedIssue, filedTitle, fileNewIssue, leftOut } from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -19,62 +20,70 @@ export const NEW_ISSUE_OPTION_ID = "search-option-new-issue";
 
 type OfferState =
   | { readonly kind: "making"; readonly words: string }
-  | { readonly filed: FiledIssue | undefined; readonly kind: "made"; readonly words: string }
+  | { readonly kind: "filing"; readonly run: string; readonly words: string }
   | UnconfirmedPress;
 
-export type FileNewIssue = (
-  writes: Writes,
-  write: NewIssueWrite
-) => Promise<FiledIssue | undefined>;
+export type FileNewIssue = typeof fileNewIssue;
 
 export function useNewIssueOffer({
+  context,
   file = fileNewIssue,
+  login,
   offered,
   onOpen,
   project,
   words,
 }: {
+  readonly context: RunContext;
   readonly file?: FileNewIssue;
+  readonly login: string | undefined;
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
   readonly project: string | undefined;
   readonly words: string;
 }): Offer | undefined {
   const queryClient = useQueryClient();
-  const writes = useWrites();
-  const settings = useQuery({
-    ...newIssueSettingsQuery(),
-    enabled: offered && project !== undefined,
-  });
   const [here, setState] = useWordsState<OfferState>(words);
-  if (!offered || project === undefined || settings.data === undefined) {
-    return here === undefined ? undefined : { row: undefined, said: <NewIssueSaid state={here} /> };
+  const run = here?.kind === "filing" ? here.run : undefined;
+  const live = useRun(run, login);
+  const issue = filedIssue(live.run, live.local.filed);
+  const undone = live.local.undo !== undefined;
+  useEffect(() => {
+    if (issue === "") return;
+    void queryClient.invalidateQueries({ queryKey: ["issues"] });
+  }, [issue, queryClient]);
+  const said = (
+    <FilingSaid
+      issue={issue}
+      notes={leftOut(live.local.steps)}
+      onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
+      reason={live.run?.stop_reason ?? undefined}
+      state={here}
+      title={filedTitle(live.run)}
+      undone={undone}
+      working={run !== undefined && !live.ended}
+    />
+  );
+  if (!offered || project === undefined) {
+    return here === undefined ? undefined : { row: undefined, said };
   }
-  const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
-    const settled = settings.data;
     setState({ kind: "making", words });
-    file(writes, { project, settings: settled, words }).then(
-      (made) => {
-        void queryClient.invalidateQueries({ queryKey: ["issues"] });
-        setState({ filed: made, kind: "made", words });
-        if (made !== undefined && made.session !== "" && made.refused === undefined) {
-          onOpen(made.issue.key);
-        }
-      },
+    file({ context, key: newSendKey(), login, words }).then(
+      (started) => setState({ kind: "filing", run: started.id, words }),
       (error: unknown) => {
-        setState(unconfirmedPress(error, words, "the write did not reach Dispatch."));
+        setState(unconfirmedPress(error, words, "the request did not reach Dispatch."));
       }
     );
   };
   const openRow: OfferRow | undefined =
-    filed === undefined
+    issue === "" || undone
       ? undefined
       : {
           id: NEW_ISSUE_OPTION_ID,
           kind: "offer",
-          label: `Open ${filed.issue.key}`,
-          select: () => onOpen(filed.issue.key),
+          label: `Open ${issue}`,
+          select: () => onOpen(issue),
         };
   return {
     row:
@@ -87,20 +96,31 @@ export function useNewIssueOffer({
             step: { verb: `File as a new issue in ${project}`, words },
           }
         : openRow,
-    said: <NewIssueSaid state={here} />,
+    said,
   };
 }
 
-function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): ReactNode {
+function FilingSaid({
+  issue,
+  notes = [],
+  onUndo,
+  reason,
+  state,
+  title = "",
+  undone = false,
+  working = false,
+}: {
+  readonly issue: string;
+  readonly notes?: readonly string[];
+  readonly onUndo?: (() => void) | undefined;
+  readonly reason?: string | undefined;
+  readonly state: OfferState | undefined;
+  readonly title?: string;
+  readonly undone?: boolean;
+  readonly working?: boolean;
+}): ReactNode {
   if (state === undefined) {
     return null;
-  }
-  if (state.kind === "making") {
-    return (
-      <p className={barNoteClassName} role="status">
-        Making the issue…
-      </p>
-    );
   }
   if (state.kind === "refused") {
     return (
@@ -112,37 +132,47 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
   if (state.kind === "stopped") {
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        {stoppedWriteNote("the new issue", "made", {
-          anew: "Pressing File as a new issue again sends it as a new create.",
-        })}
+        The issue may have been made. Open the project to see whether it was: pressing File as a new
+        issue again files another one.
       </p>
     );
   }
-  const filed = state.filed;
-  if (filed === undefined) {
+  if (state.kind === "making" || (working && issue === "")) {
     return (
-      <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
-        The issue is made, and Dispatch had no answer naming it.
+      <p className={barNoteClassName} role="status">
+        Making the issue…
       </p>
     );
   }
-  if (filed.refused !== undefined) {
-    const { refused } = filed;
+  if (working) {
+    return (
+      <p className={barNoteClassName} role="status">
+        Filing {title === "" ? issue : `“${title}” ${issue}`}…
+      </p>
+    );
+  }
+  if (issue === "") {
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        {refused.kind === "stopped"
-          ? `${filed.issue.key} is made. ${stoppedWriteNote(refused.what, "made", {
-              anew: `Nothing here makes it again: open ${filed.issue.key} to see whether it was.`,
-            })}`
-          : `${filed.issue.key} is made; ${refused.what} was refused: ${refused.refusal}`}
+        {reason === undefined || reason === ""
+          ? "Dispatch filed no issue."
+          : `Dispatch filed no issue: ${reason}`}
       </p>
     );
   }
   return (
-    <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
-      {filed.session === ""
-        ? `${filed.issue.key} is made. No conversation was started: this Dispatch names no session for a new issue.`
-        : `${filed.issue.key} is made and routed to the session ${filed.session}.`}
-    </p>
+    <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
+      <span data-testid="search-new-issue-said" role="status">
+        {undone
+          ? `Filed ${issue} and closed it again.`
+          : `Filed ${title === "" ? issue : `“${title}” ${issue}`}.`}
+        {notes.map((note) => ` ${note}`).join("")}
+      </span>
+      {onUndo === undefined ? null : (
+        <Button onClick={onUndo} variant="secondary">
+          Undo
+        </Button>
+      )}
+    </div>
   );
 }

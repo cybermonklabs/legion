@@ -82,6 +82,7 @@ export interface Bar {
   readonly user: UserEvent;
   readonly reopen: (reopening?: Reopening) => void;
   readonly restore: () => void;
+  readonly searchAgain: (hits: readonly SearchResult[]) => Promise<void>;
 }
 
 export const ASKER = "ana@example.com";
@@ -160,8 +161,9 @@ export function openBar({
   } = {
     current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
   };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([...hits]));
   const spies = [
-    spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
+    search,
     spyOn(api, "getGoingCapability").mockImplementation(() =>
       capabilityAfter === undefined
         ? Promise.resolve(capability)
@@ -243,6 +245,13 @@ export function openBar({
       queryClient.clear();
     },
     runs,
+    searchAgain: async (found) => {
+      search.mockResolvedValue(searchAnswer([...found]));
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["search"] });
+      });
+      await flush();
+    },
     sent,
     streams: held.reads,
     user: userOnFakeClock(),

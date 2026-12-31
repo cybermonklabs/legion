@@ -51,7 +51,8 @@ export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
   readonly key: string;
-  readonly line: "ask" | "do";
+  readonly kind?: "new_issue";
+  readonly line: "ask" | "do" | "file";
   readonly words: string;
 }
 
@@ -62,7 +63,12 @@ export type RunEvent =
   | { readonly kind: "replace"; readonly blocks: boolean }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
-  | { readonly kind: "end"; readonly reason: string; readonly state: string };
+  | {
+      readonly kind: "end";
+      readonly issue: string;
+      readonly reason: string;
+      readonly state: string;
+    };
 
 const REPLY_BEFORE_PLAN = "plan";
 
@@ -79,7 +85,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, key, line, words }: NewRun,
+  { context, continues, key, kind, line, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -92,6 +98,7 @@ export function startChangeRun(
         line,
         words,
         ...(continues === undefined ? {} : { continues }),
+        ...(kind === undefined ? {} : { kind }),
       }
     ),
     { ...goingBounds(login), key }
@@ -231,7 +238,12 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
     case "row":
       return { kind: "row" };
     case "end":
-      return { kind: "end", reason: textOf(data, "reason"), state: textOf(data, "state") };
+      return {
+        issue: textOf(data, "issue"),
+        kind: "end",
+        reason: textOf(data, "reason"),
+        state: textOf(data, "state"),
+      };
     default:
       return undefined;
   }
