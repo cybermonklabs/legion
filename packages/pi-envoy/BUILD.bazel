@@ -506,3 +506,131 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_ends_open_session",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'stay with their session when a claim of the session left before'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "ends_open_session"},
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "control_restored_by_claim",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a claim that waits for its save in another session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "restored_by_claim"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_restored_by_pass",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a pass that hands a role back in another session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "restored_by_pass"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_closes_newer",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a claim that its deadline cut off and that ends after the next request'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "closes_newer"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_owed_dropped",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a claim that its deadline cut off and that ends after the next request'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "owed_dropped"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_abandoned_not_owed",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a claim that its deadline cut off and that ends after the next request'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "abandoned_not_owed"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_newer_end_drops",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a role whose claim its deadline cut off is handed back at each pass'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "newer_end_drops"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_record_unchecked",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a role that another process got is not recorded in the session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "record_unchecked"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_launch_unasked",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'that the launch gives to another session is not claimed'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "launch_unasked"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_launch_role_kept",
+    size = "small",
+    srcs = ["extensions/asked-role.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'that the launch gives to another session is not claimed'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "launch_role_kept"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)

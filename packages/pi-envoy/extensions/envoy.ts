@@ -8999,6 +8999,8 @@ function installReconcile(
   };
 
   const closeRoleNote = (host: string, ended: EndedRoleNote, owed: readonly LeftRole[]): void => {
+    if (process.env["LEGION_CONTROL"] === "restored_by_claim") restoredRole = undefined;
+    if (process.env["LEGION_CONTROL"] === "ends_open_session") endAskedFollows();
     if (vars.shuttingDown || !later.sessionOpen(host)) return;
     const saved = lastRoleNote(branchOrWholeJournal(vars.activeSessionContext));
     const { asked, left } = roleNoteAfterEnd(saved, ended, owed);
@@ -9107,7 +9109,10 @@ function installReconcile(
         });
       }
       const claimed = await handle.claimRole(role, options).catch((error: unknown) => {
-        if (roleClaimMayLand(error) || taskWasAbandoned(error)) {
+        if (
+          roleClaimMayLand(error) ||
+          (process.env["LEGION_CONTROL"] !== "abandoned_not_owed" && taskWasAbandoned(error))
+        ) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
             {
@@ -9178,8 +9183,13 @@ function installReconcile(
         });
       }
     };
-    if (sessionRoleRefusal(host, role) !== undefined) {
-      const isOwed = left.some((each) => listenerRoleKey(each.role) === listenerRoleKey(role));
+    if (
+      process.env["LEGION_CONTROL"] !== "launch_unasked" &&
+      sessionRoleRefusal(host, role) !== undefined
+    ) {
+      const isOwed =
+        process.env["LEGION_CONTROL"] === "launch_role_kept" ||
+        left.some((each) => listenerRoleKey(each.role) === listenerRoleKey(role));
       endRefused(
         `the launch gives it to ${sessionRoleSession ?? "no session"}`,
         isOwed ? left : [...left, { role, session_id: sessionID }]
@@ -9214,7 +9224,7 @@ function installReconcile(
       await followRoleTopics(handle, host, since);
     } else {
       await handle.handBackHeldRole(false);
-      handle.check();
+      if (process.env["LEGION_CONTROL"] !== "record_unchecked") handle.check();
       if (!recordsRole(context, host, role)) {
         appendRoleClaimEntry({ role, sessionID: host, clientInstanceID: askedBy });
       }
@@ -9264,7 +9274,7 @@ function installReconcile(
       settled = first ?? (await settleRecordedRole(context, host, cause, registered, handle));
       if (!asksFirst) settled = (await claimAsked()) ?? settled;
     } finally {
-      if (later.sessionOpen(host)) {
+      if (later.sessionOpen(host) || process.env["LEGION_CONTROL"] === "restored_by_pass") {
         const isOpen =
           note !== undefined &&
           lastRoleNote(branchOrWholeJournal(context))?.client_instance_id !==

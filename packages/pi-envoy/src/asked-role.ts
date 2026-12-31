@@ -105,8 +105,12 @@ export function roleNoteAfterEnd(
 ): Pick<RoleAsked, "asked" | "left"> {
   const asked = saved?.asked ?? null;
   const isNewer =
-    asked !== null && (asked.role !== ended.asked?.role || asked.since !== ended.asked?.since);
+    process.env["LEGION_CONTROL"] !== "closes_newer" &&
+    asked !== null &&
+    (asked.role !== ended.asked?.role || asked.since !== ended.asked?.since);
   const settled = new Set([...ended.left, ...owed].map(({ role }) => listenerRoleKey(role)));
   const added = (saved?.left ?? []).filter(({ role }) => !settled.has(listenerRoleKey(role)));
+  if (isNewer && process.env["LEGION_CONTROL"] === "owed_dropped") return { asked, left: [...(saved?.left ?? [])] };
+  if (process.env["LEGION_CONTROL"] === "newer_end_drops") return { asked: isNewer ? asked : null, left: [...owed] };
   return { asked: isNewer ? asked : null, left: [...added, ...owed] };
 }
