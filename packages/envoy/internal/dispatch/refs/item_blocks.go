@@ -1470,6 +1470,13 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 	if err != nil {
 		return false, err
 	}
+	if item.Kind == ItemComment {
+		if _, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'comment', c.id::text, 'comment', 'public', 'open', c.created_at, c.author, 0
+			from comments c where c.id = $1::uuid and c.node_kind is null on conflict do nothing`, item.ID); err != nil {
+			return false, err
+		}
+	}
 	return indexed, tx.Commit(ctx)
 }
 

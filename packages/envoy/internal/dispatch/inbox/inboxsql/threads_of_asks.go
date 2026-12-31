@@ -18,7 +18,7 @@ const AskReplyChains = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + CommentThreadColumns + `
 			from comments c
-			where c.ask_id = any($1::uuid[])
+			where c.ask_id = any($1::uuid[]) and c.node_kind is not null
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
 			from replies r

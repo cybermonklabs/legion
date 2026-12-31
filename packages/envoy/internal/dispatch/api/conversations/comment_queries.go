@@ -224,7 +224,7 @@ const commentThreadRepliesQuery = `
 			select ` + inboxsql.CommentThreadColumns + `
 			from head h
 			join lateral (
-				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = $1 offset 0)
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = $1 and c.node_kind is not null offset 0)
 				union all
 				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.answers = $1 and not h.whole offset 0)
 			) c on true
