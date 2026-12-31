@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -59,7 +60,7 @@ func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWait
 			return
 		}
 		wait = waits.idle
-		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, dispatchversions.DefaultPassLimits, logger)
+		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)
 		switch {
 		case ctx.Err() != nil:
 			return

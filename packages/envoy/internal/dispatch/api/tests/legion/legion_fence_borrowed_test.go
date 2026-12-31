@@ -222,13 +222,13 @@ func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string
 	return state
 }
 
-func borrowedUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before map[string]string, tieMayStay bool) {
+func borrowedUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before map[string]string, mayStay ...string) {
 	t.Helper()
 	after := borrowedSnapshot(t, rig)
-	if tieMayStay {
-		before = maps.Clone(before)
-		delete(before, "session_owners")
-		delete(after, "session_owners")
+	before = maps.Clone(before)
+	for _, table := range mayStay {
+		delete(before, table)
+		delete(after, table)
 	}
 	for table, prior := range before {
 		if after[table] != prior {
@@ -258,7 +258,7 @@ func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig
 		before = maps.Clone(before)
 		delete(before, "request_keys")
 	}
-	borrowedUnchanged(t, rig, before, true)
+	borrowedUnchanged(t, rig, before, "agent_sessions", "session_owners")
 }
 
 func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
@@ -286,7 +286,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 							borrowedTie(t, rig, false)
 							before := borrowedSnapshot(t, rig)
 							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
-							borrowedUnchanged(t, rig, before, false)
+							borrowedUnchanged(t, rig, before)
 							borrowedTie(t, rig, false)
 							requireFenceRefusal(t, operation.Name, response, http.StatusConflict, row.code, "")
 						})
@@ -409,7 +409,7 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(before, after) {
 					t.Errorf("borrowed raise changed the fence: before=%+v after=%+v error=%v", before, after, err)
 				}
-				borrowedUnchanged(t, rig, state, false)
+				borrowedUnchanged(t, rig, state)
 				borrowedTie(t, rig, false)
 				if gate == "an outer permission layer" {
 					requireDelegationRefusal(t, "a borrowed token's raise", response)
@@ -441,7 +441,7 @@ func TestABorrowedWriteRefusedOutsideTheFenceLeavesNoTie(t *testing.T) {
 				before := borrowedSnapshot(t, rig)
 				response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", "borrowed-outer"))
 				requireDelegationRefusal(t, gate+" refusal", response)
-				borrowedUnchanged(t, rig, before, false)
+				borrowedUnchanged(t, rig, before)
 				borrowedTie(t, rig, false)
 			})
 		}
@@ -484,6 +484,9 @@ func TestABorrowedTokensFirstWriteWaitsForItsTurnWithinTheLimit(t *testing.T) {
 				t.Errorf("the borrowed write past its limit = %d %s, want 429 EDIT_QUEUE_FULL", response.Code, response.Body)
 			}
 			borrowedTie(t, rig, true)
+			if person := core.Deref(testserver.ReadSessionUse(t, rig.Database, rig.Subject).Person); person != rig.Person {
+				t.Errorf("the session's row names the person %q after its first admitted write, want %q", person, rig.Person)
+			}
 			hold.Release()
 			borrowedOperationAnswer(t, rig, operation, rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", "borrowed-in-turn")))
 		})
@@ -492,20 +495,45 @@ func TestABorrowedTokensFirstWriteWaitsForItsTurnWithinTheLimit(t *testing.T) {
 
 func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 	t.Parallel()
+	const (
+		beforeUse      = "before the use commits"
+		usePersonKnown = "before the use of a session whose person is known commits"
+		gateHeld       = "while the raise holds the gate past the short wait"
+		queuedBetween  = "queued behind the use"
+		beforeTie      = "before the tie commits"
+		afterTie       = "after the tie commits"
+	)
 	for _, version := range []string{"v1", "v2"} {
-		for _, point := range []string{"before the tie commits", "after the tie commits"} {
-			t.Run(version+"/"+point, func(t *testing.T) {
+		for _, point := range []struct {
+			name             string
+			tied, tiedBefore bool
+			mayStay          []string
+		}{
+			{name: beforeUse},
+			{name: usePersonKnown, tied: true, tiedBefore: true},
+			{name: gateHeld},
+			{name: queuedBetween, mayStay: []string{"agent_sessions"}},
+			{name: beforeTie, mayStay: []string{"agent_sessions"}},
+			{name: afterTie, tied: true, mayStay: []string{"agent_sessions", "session_owners"}},
+		} {
+			t.Run(version+"/"+point.name, func(t *testing.T) {
 				t.Parallel()
 				rig := testserver.NewDelegationAPIRig(t)
+				if point.tiedBefore {
+					beforeItsProject := apitest.DelegationOperation{Method: http.MethodGet, Path: "/api/" + version + "/issues/ACME-1"}
+					apitest.RequireDelegationStatus(t, "a read before the project exists",
+						rig.Serve(borrowedRequest(t, rig, beforeItsProject, "", "")), http.StatusNotFound)
+				}
 				project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed commit race")
 				scene := rig.Scene(t, project)
 				operation := delegationOperations("/api/"+version, scene)[0]
 				borrowedRaise(t, rig, version, 2)
-				borrowedTie(t, rig, false)
+				borrowedTie(t, rig, point.tiedBefore)
+				apitest.SeedExec(t, rig.Database, "a session whose use has no row", `delete from agent_sessions where id = $1`, rig.Subject)
 				before := borrowedSnapshot(t, rig)
 				delete(before, "legion_fences")
-				check, gate := &fenceBarrier{}, &fenceBarrier{}
-				rig.Served.AfterFenceCheck = check.pass
+				check, gate, raiseGate := &fenceBarrier{}, &fenceBarrier{}, &fenceBarrier{}
+				rig.Served.AfterFenceCheck, rig.Served.AfterFenceGate, rig.Served.AfterRaiseGate = check.pass, gate.pass, raiseGate.pass
 				hold, err := rig.Database.Pool.Begin(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -515,44 +543,89 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 					t.Fatal(err)
 				}
-				if err := rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue}); err != nil {
+				if point.name == beforeTie {
+					_, err = hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`, store.SessionOwnerLock, rig.Person)
+				} else {
+					err = rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue})
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
-				var tieReached <-chan struct{}
-				var releaseTie func()
-				if point == "after the tie commits" {
-					tieReached, releaseTie = gate.arm(t)
-					rig.Served.AfterFenceGate = gate.pass
+				write := func() <-chan *httptest.ResponseRecorder {
+					return sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-race"))
 				}
-				reached, release := check.arm(t)
-				answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-race"))
-				testwait.Receive(t, "the borrowed write's first fence check", reached)
-				if point == "before the tie commits" {
+				raise := func() <-chan *httptest.ResponseRecorder {
+					return sentThrough(rig.Handler, rig.Caller.Presenting(t, http.MethodPut, "/api/"+version+"/projects/ACME/legion/fence",
+						rig.BrokerFixture.Daemon.AccessToken, map[string]any{"epoch": 3}))
+				}
+				var answered <-chan *httptest.ResponseRecorder
+				switch point.name {
+				case beforeUse, usePersonKnown:
+					reached, release := check.arm(t)
+					answered = write()
+					testwait.Receive(t, "the borrowed write's first fence check", reached)
 					borrowedRaise(t, rig, version, 3)
 					release()
-				} else {
+				case gateHeld:
+					reached, release := raiseGate.arm(t)
+					raised := raise()
+					testwait.Receive(t, "the raise to 3 to hold the gate", reached)
+					answered = write()
+					borrowedWaitForGate(t, hold, "the borrowed write", answered, 250*time.Millisecond)
 					release()
-					testwait.Receive(t, "the tie's fenced transaction", tieReached)
-					releaseTie()
+					requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raised), "ACME", 3)
+				case queuedBetween:
+					reached, release := gate.arm(t)
+					answered = write()
+					testwait.Receive(t, "the fenced transaction of the session's use", reached)
+					raised := raise()
+					borrowedWaitForGate(t, hold, "the raise to 3", raised, 0)
+					release()
+					requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raised), "ACME", 3)
+				case beforeTie:
+					answered = write()
+					borrowedWaitForLock(t, rig, hold, holder, answered)
+					borrowedRaise(t, rig, version, 3)
+					if err := hold.Rollback(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				case afterTie:
+					answered = write()
 					borrowedWaitForLock(t, rig, hold, holder, answered)
 					borrowedTie(t, rig, true)
 					borrowedRaise(t, rig, version, 3)
-				}
-				if err := hold.Rollback(t.Context()); err != nil {
-					t.Fatal(err)
+					if err := hold.Rollback(t.Context()); err != nil {
+						t.Fatal(err)
+					}
 				}
 				response := testwait.Receive(t, "the borrowed write", answered)
-				requireFenceRefusal(t, point, response, http.StatusConflict, contracts.StaleEpochCode, "")
-				borrowedUnchanged(t, rig, before, point == "after the tie commits")
-				borrowedTie(t, rig, point == "after the tie commits")
-				if point == "before the tie commits" {
-					retry := rig.Serve(borrowedRequest(t, rig, operation, "ACME/3", "borrowed-race"))
-					borrowedOperationAnswer(t, rig, operation, retry)
-					borrowedTie(t, rig, true)
+				if point.name != beforeTie && point.name != afterTie {
+					if err := hold.Rollback(t.Context()); err != nil {
+						t.Fatalf("the borrowed write waited for its issue's lock before it was refused, until the database ended the holder: %v", err)
+					}
 				}
+				requireFenceRefusal(t, point.name, response, http.StatusConflict, contracts.StaleEpochCode, "")
+				borrowedUnchanged(t, rig, before, point.mayStay...)
+				borrowedTie(t, rig, point.tied)
+				retry := rig.Serve(borrowedRequest(t, rig, operation, "ACME/3", "borrowed-race"))
+				borrowedOperationAnswer(t, rig, operation, retry)
+				borrowedTie(t, rig, true)
 			})
 		}
 	}
+}
+
+func borrowedWaitForGate(t *testing.T, observer pgx.Tx, what string, answered <-chan *httptest.ResponseRecorder, longerThan time.Duration) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what+" to wait for the fence's gate", what, answered, func() (bool, bool) {
+		var waits bool
+		err := observer.QueryRow(t.Context(), `select exists (
+			select from pg_locks where locktype = 'advisory' and not granted and classid = $1::bigint::oid
+				and database = (select oid from pg_database where datname = current_database())
+				and waitstart < clock_timestamp() - make_interval(secs => $2)
+		)`, int64(legion.FenceGateNamespace), longerThan.Seconds()).Scan(&waits)
+		return waits, err == nil && waits
+	})
 }
 
 func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
@@ -658,7 +731,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					t.Errorf("the ownership wait cost %d introspections, want the initial answer and its refresh", count)
 				}
 				if change != "unchanged" {
-					borrowedUnchanged(t, rig, before, true)
+					borrowedUnchanged(t, rig, before, "agent_sessions", "session_owners")
 				}
 				borrowedTie(t, rig, true)
 				switch change {
