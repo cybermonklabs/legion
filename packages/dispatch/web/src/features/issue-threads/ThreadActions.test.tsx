@@ -282,6 +282,42 @@ test("Discard of a refused act whose thread offers no act any more focuses the p
   expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 });
 
+function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
+  const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
+  return (
+    <section data-testid="inbox-pane-scroller" tabIndex={-1}>
+      <div key={root.id}>{actions?.(turnOf(root))}</div>
+    </section>
+  );
+}
+
+test("Discard of a Reject refused while a Resolve of another thread waited behind it focuses the refused thread's own Reject", async () => {
+  const user = userEvent.setup();
+  const other = { ...ROOT, id: "comment-other" } as Comment;
+  const client = seeded(ANCHORED);
+  client.setQueryData(commentQuery(other.id).queryKey, { ...READ, comment: other });
+  const refused = Promise.withResolvers<Comment>();
+  spyOn(api, "rejectComment").mockReturnValue(refused.promise);
+  spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
+  const drawn = (root: Comment) => (
+    <QueryClientProvider client={client}>
+      <SwitchedActions root={root} />
+    </QueryClientProvider>
+  );
+  const view = render(drawn(ANCHORED));
+  await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
+  view.rerender(drawn(other));
+  await user.click(screen.getByRole("button", { name: "Resolve" }));
+  await act(async () => refused.reject(new ApiError(409, { error: "The comment changed." })));
+  view.rerender(drawn(ANCHORED));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  const discard = screen.getByRole("button", { name: "Discard" });
+  act(() => discard.focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Reject suggestion" })).toHaveFocus();
+});
+
 test("a failed Resolve says why beside the button and Retry sends it again", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);
