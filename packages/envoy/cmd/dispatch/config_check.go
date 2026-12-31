@@ -138,7 +138,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.Place == embed.PlaceAzure) {
 			continue
 		}
-		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
+		if (row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" || row.Name == "DISPATCH_CLICKHOUSE_PROJECTS_PASSWORD") && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {

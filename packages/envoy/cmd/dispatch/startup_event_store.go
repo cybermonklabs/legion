@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -75,10 +76,13 @@ const (
 
 func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {
 	refresh := &projectsRefresh{
-		read: projectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg),
+		read: projectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg), projectsOnly: cfg.ProjectsOnly,
 		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
 	}
 	keepProjects(ctx, refresh, wake, func(ctx context.Context) bool {
+		if cfg.ProjectsOnly {
+			return false
+		}
 		return telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), telemetry.RetryInterval)
 	})
 }
@@ -115,15 +119,16 @@ type projectsStore interface {
 }
 
 type projectsRefresh struct {
-	read     func(context.Context) ([]telemetry.Visibility, error)
-	store    projectsStore
-	timeout  time.Duration
-	migrated atomic.Bool
-	current  time.Time
-	failed   error
-	late     bool
-	answered bool
-	booted   bool
+	read         func(context.Context) ([]telemetry.Visibility, error)
+	store        projectsStore
+	timeout      time.Duration
+	projectsOnly bool
+	migrated     atomic.Bool
+	current      time.Time
+	failed       error
+	late         bool
+	answered     bool
+	booted       bool
 }
 
 func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
@@ -134,9 +139,14 @@ func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
 	if ctx.Err() != nil {
 		return stored, err
 	}
-	if !migrated && !r.answered && telemetry.IsUnmigrated(err) {
-		r.current = time.Now()
-		return stored, err
+	if !r.projectsOnly {
+		if errors.Is(err, telemetry.ErrNoSnapshot) {
+			err = nil
+		}
+		if !migrated && !r.answered && telemetry.IsUnmigrated(err) {
+			r.current = time.Now()
+			return stored, err
+		}
 	}
 	if err != nil {
 		if r.failed == nil {
@@ -156,7 +166,7 @@ func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
 	}
 	r.current, r.failed, r.late, r.answered = time.Now(), nil, false, true
 	switch {
-	case migrated && !r.booted:
+	case (migrated || r.projectsOnly) && !r.booted:
 		slog.Info(eventStoreProjectsBootLine, "stored", stored)
 		r.booted = true
 	case stored > 0:

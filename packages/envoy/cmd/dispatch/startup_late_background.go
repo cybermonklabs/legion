@@ -76,6 +76,10 @@ func (state *startupState) startEventStoreMigrations() {
 	if !state.runner.allows(jobEventStoreMigrations) {
 		return
 	}
-	slog.Info("dispatch: starting the event store migrations")
+	if state.boot.ClickHouse.ProjectsOnly {
+		slog.Info("dispatch: keeping the event store's list of projects; this process applies no migration of the store")
+	} else {
+		slog.Info("dispatch: starting the event store migrations")
+	}
 	state.runner.startJob(jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
 }

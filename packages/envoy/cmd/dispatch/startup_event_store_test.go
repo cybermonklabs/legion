@@ -3,7 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
@@ -132,6 +138,103 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 		}
 	}
 	t.Logf("the snapshot's repositories: %v", read)
+}
+
+type listStore struct {
+	URL        string
+	mu         sync.Mutex
+	statements []string
+}
+
+func (s *listStore) sent(holds func(statement string) bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matched []string
+	for _, statement := range s.statements {
+		if holds(statement) {
+			matched = append(matched, statement)
+		}
+	}
+	return matched
+}
+
+func readsTheList(statement string) bool {
+	return strings.HasPrefix(statement, "SELECT") && strings.Contains(statement, "FROM events.project_visibility")
+}
+
+func storesTheList(statement string) bool {
+	return strings.HasPrefix(statement, "INSERT INTO events.project_visibility")
+}
+
+func migratesTheStore(statement string) bool {
+	return strings.HasPrefix(statement, "CREATE") || strings.Contains(statement, "legion_schema_versions")
+}
+
+func startListStore(t *testing.T) *listStore {
+	t.Helper()
+	recorded := &listStore{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "cannot read the statement", http.StatusBadRequest)
+			return
+		}
+		statement := string(body)
+		recorded.mu.Lock()
+		recorded.statements = append(recorded.statements, statement)
+		recorded.mu.Unlock()
+		switch {
+		case readsTheList(statement):
+			_, _ = io.WriteString(w, `{"project":"PP","held_visibility":"private","newest_event_id":1,"held_repositories":["acme/before"],"has_snapshot":1}`+"\n")
+		case migratesTheStore(statement):
+			http.Error(w, "the test's store applies no migration", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(server.Close)
+	recorded.URL = server.URL
+	return recorded
+}
+
+func TestAWorkerThatKeepsTheListAloneSendsNoMigration(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner) values ('PP', 'P', 'olga@example.com', 'olga@example.com');
+	`); err != nil {
+		t.Fatalf("seed a project: %v", err)
+	}
+	for _, row := range []struct {
+		name         string
+		projectsOnly bool
+	}{
+		{"the list alone", true},
+		{"control: the migrations too", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clickHouse := startListStore(t)
+			ctx, stop := context.WithCancel(t.Context())
+			var worker sync.WaitGroup
+			defer worker.Wait()
+			defer stop()
+			worker.Go(func() {
+				runEventStore(ctx, telemetry.Config{URL: clickHouse.URL, Schema: telemetry.Login{User: "legion_projects"}, ProjectsOnly: row.projectsOnly}, database, nil)
+			})
+			testwait.Until(t, "the worker's second read of the list the store holds", func() (int, bool) {
+				reads := len(clickHouse.sent(readsTheList))
+				return reads, reads >= 2
+			})
+			if len(clickHouse.sent(storesTheList)) == 0 {
+				t.Error("the worker stored no list, want PP's")
+			}
+			switch migrations := clickHouse.sent(migratesTheStore); {
+			case row.projectsOnly && len(migrations) != 0:
+				t.Errorf("the worker that keeps the list alone sent the migrations' statements %q, want none", migrations)
+			case !row.projectsOnly && !slices.ContainsFunc(migrations, func(statement string) bool { return strings.Contains(statement, "legion_schema_versions") }):
+				t.Errorf("control: the worker that migrates sent %q, none of which names legion_schema_versions, so the check cannot fail", migrations)
+			}
+		})
+	}
 }
 
 func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {

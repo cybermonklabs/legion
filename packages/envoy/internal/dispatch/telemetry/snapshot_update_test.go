@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,36 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 				if len(sent) != 1 {
 					t.Errorf("second pass after snapshot sent %q, want the held read alone", sent)
 				}
+			}
+		})
+	}
+}
+
+func TestAStoreInWhichNoProjectHasASnapshotTakesOneOnlyOnceItMayOpen(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, held string
+	}{
+		{"no project", ""},
+		{"a project held by a stream row alone", `{"project":"PS","held_visibility":"public","newest_event_id":11,"held_repositories":[],"has_snapshot":0}` + "\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeClickHouse{projects: row.held}
+			stored := &Snapshot{client: startFake(t, fake)}
+			reads := 0
+			read := func(context.Context) ([]Visibility, error) {
+				reads++
+				return []Visibility{{Project: "PS", Visibility: "public", EventID: 11}}, nil
+			}
+			if n, err := stored.Update(t.Context(), read, false); n != 0 || !errors.Is(err, ErrNoSnapshot) {
+				t.Errorf("Update while migrations wait = %d, %v; want 0 and ErrNoSnapshot", n, err)
+			}
+			if reads != 0 || !slices.Equal(fake.statements, []string{heldVisibilitiesStatement}) {
+				t.Errorf("Update while migrations wait read Dispatch's database %d times and sent %q, want the read of the store alone", reads, fake.statements)
+			}
+			if n, err := stored.Update(t.Context(), read, true); n != 1 || err != nil {
+				t.Errorf("Update once every migration has applied = %d, %v; want 1", n, err)
 			}
 		})
 	}

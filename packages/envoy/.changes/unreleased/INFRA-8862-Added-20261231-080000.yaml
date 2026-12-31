@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A Dispatch worker can keep the event store's list of projects and apply none of the store's migrations. Set `DISPATCH_CLICKHOUSE_PROJECTS_USER`, and `DISPATCH_CLICKHOUSE_PROJECTS_PASSWORD` or its `_FILE` form, in the place of `DISPATCH_CLICKHOUSE_SCHEMA_USER` and its password. The public views then go on hiding each repository that a private project names, while the store's migrations wait. Such a worker logs that the store holds each project's visibility after its first pass that succeeds, and logs an error on a store without the list's table or without a first list. Both users together refuse startup.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: INFRA-8862

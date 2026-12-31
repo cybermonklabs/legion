@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -163,13 +164,13 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 		t.Fatalf("insert the rows: %v", err)
 	}
 	snapshot := telemetry.NewSnapshot(telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema})
-	pass := func(when string, open bool, want int) {
+	pass := func(when string, open bool, want int, wantErr error) {
 		t.Helper()
 		stored, err := snapshot.Update(ctx, func(context.Context) ([]telemetry.Visibility, error) {
 			return []telemetry.Visibility{{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}}}, nil
 		}, open)
-		if err != nil || stored != want {
-			t.Fatalf("a pass %s stored %d projects, %v; want %d", when, stored, err, want)
+		if !errors.Is(err, wantErr) || stored != want {
+			t.Fatalf("a pass %s stored %d projects, %v; want %d, %v", when, stored, err, want, wantErr)
 		}
 	}
 	seen := func() string {
@@ -177,16 +178,16 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
 	}
 
-	pass("while the second migration waits", false, 0)
+	pass("while the second migration waits", false, 0, telemetry.ErrNoSnapshot)
 	if got := seen(); got != "[]" {
 		t.Errorf("after a pass while the second migration waits, legion_reader reads %s, want no row", got)
 	}
-	pass("that opens the views in their first form", true, 1)
+	pass("that opens the views in their first form", true, 1, nil)
 	if got := seen(); !strings.Contains(got, "'private-copy'") || !strings.Contains(got, "'private-marker'") {
 		t.Errorf("control: with the views open in their first form legion_reader reads %s, without the private repository's CI copies, so the check cannot fail", got)
 	}
 	store.Migrate(t)
-	pass("on a store that holds a snapshot", false, 0)
+	pass("on a store that holds a snapshot", false, 0, nil)
 	if got := seen(); got != "['public-pr']" {
 		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
 	}

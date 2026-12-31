@@ -179,6 +179,20 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		"DISPATCH_CLICKHOUSE_PROJECTS_PASSWORD": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(clickHouseProjectsSettings, o))
+			},
+			outOfMode:      signInEnvironment,
+			validFileValue: "file-clickhouse-projects-password",
+			validBareValue: "bare-clickhouse-projects-password",
+			checkFileWins: func(t *testing.T, boot bootConfig) {
+				t.Helper()
+				if boot.ClickHouse.Schema.Password != "file-clickhouse-projects-password" {
+					t.Fatalf("ClickHouse.Schema.Password = %q, want file value to win over bare", boot.ClickHouse.Schema.Password)
+				}
+			},
+		},
 		"DISPATCH_CLICKHOUSE_READ_USER": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(clickHouseSettings, o))

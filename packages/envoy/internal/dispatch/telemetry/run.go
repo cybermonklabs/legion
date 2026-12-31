@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,11 +22,14 @@ const RetryInterval = 5 * time.Minute
 
 // Config is ClickHouse as Dispatch's server reaches it (DISPATCH_CLICKHOUSE_*): for the schema, and
 // for the reads of the numbers it shows. A Config with no URL is a deployment without ClickHouse.
+// Schema is the login that writes the store: the migrations and the list of projects. ProjectsOnly
+// says that the worker keeps that list and applies no migration: Run does not read it, and a caller
+// with this flag does not call Run.
 type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
-	URL string
-	// Schema is the login the migrations run as.
-	Schema Login
+	URL          string
+	Schema       Login
+	ProjectsOnly bool
 	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
 	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
 	Read Login
@@ -87,11 +91,15 @@ func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time
 	}
 }
 
+// ErrNoSnapshot is Update's answer where open is false and the store holds no snapshot row.
+var ErrNoSnapshot = errors.New("the event store holds no snapshot row, and its migrations have not all applied")
+
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
 type Snapshot struct{ client *Client }
 
 // NewSnapshot answers the snapshot rows of cfg's ClickHouse. Its Update works beside Run's
-// migrations, so a run that waits for a silent replica leaves the rows current.
+// migrations, so a run that waits for a silent replica leaves the rows current. It needs no Run: on
+// a store that holds a snapshot row, a caller of Update alone keeps the rows current too.
 func NewSnapshot(cfg Config) *Snapshot { return &Snapshot{client: NewClient(cfg.URL, cfg.Schema)} }
 
 // IsUnmigrated reports whether err is ClickHouse's answer about a store whose first migrations have
@@ -106,7 +114,8 @@ func IsUnmigrated(err error) bool { return IsCode(err, 81) || IsCode(err, 60) }
 // later than the read behind every row it saw. On error, Update returns zero.
 // The first snapshot row of a store opens the GitHub and CI public views, and a view in a form that
 // a later migration closes shows a private repository's rows. So on a store that holds no snapshot
-// row, Update stores nothing unless open says that every migration has applied.
+// row, Update stores nothing and answers ErrNoSnapshot unless open says that every migration has
+// applied.
 // Two processes can store a project's snapshot at one event id in one millisecond. Where such rows
 // are the project's newest and list different repositories, Update stores the project again even
 // when the list it read of them is right: the views can take the other row, and a merge can keep it.
@@ -116,7 +125,7 @@ func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Vis
 		return 0, err
 	}
 	if !open && !slices.ContainsFunc(slices.Collect(maps.Values(held)), func(row heldVisibility) bool { return row.HasSnapshot != 0 }) {
-		return 0, nil
+		return 0, ErrNoSnapshot
 	}
 	current, err := read(ctx)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -268,19 +269,23 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
-func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	ctx := t.Context()
-	database := openEventStorePostgres(t)
-	databaseURL := database.Pool.Config().ConnString()
-	booted := uniqueProjectKey(t, "PB")
+func seedProjectBeforeBoot(t *testing.T, database *store.Store) string {
+	t.Helper()
+	ctx, booted := t.Context(), uniqueProjectKey(t, "PB")
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`); err != nil {
 		t.Fatalf("seed a person before Dispatch boots: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility) values ($1, 'At boot', 'olga@example.com', 'olga@example.com', 'public')`, booted); err != nil {
 		t.Fatalf("seed a project before Dispatch boots: %v", err)
 	}
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
+	return booted
+}
+
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	database := openEventStorePostgres(t)
+	booted := seedProjectBeforeBoot(t, database)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             eventStore.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
@@ -290,6 +295,45 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
 		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
 	}
+	requireARepositoryNamedAfterBootIsHidden(t, eventStore, database, process)
+}
+
+const oldestWaitingMigration = "20261227063300"
+
+// A worker that keeps the list alone leaves a store's waiting migrations alone, and the list it
+// keeps hides a repository a private project names later.
+// Control: a worker that runs the migrations in spite of the login records the versions that wait.
+func TestAWorkerThatKeepsTheListAloneHidesARepositoryNamedLater(t *testing.T) {
+	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	database := openEventStorePostgres(t)
+	booted := seedProjectBeforeBoot(t, database)
+	held := recordedVersions(t, eventStore)
+	if len(held) == 0 || slices.ContainsFunc(held, func(version string) bool { return version >= oldestWaitingMigration }) {
+		t.Fatalf("the store records the versions %v, want some and none from %s on, so that a worker has migrations to leave alone", held, oldestWaitingMigration)
+	}
+	first := telemetry.NewSnapshot(telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema})
+	if stored, err := first.Update(t.Context(), projectVisibilities(database.Pool), true); err != nil || stored == 0 {
+		t.Fatalf("the first list stored %d projects, %v; want %s", stored, err, booted)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
+		"DISPATCH_CLICKHOUSE_URL":               eventStore.URL,
+		"DISPATCH_CLICKHOUSE_PROJECTS_USER":     telemetrytest.Schema.User,
+		"DISPATCH_CLICKHOUSE_PROJECTS_PASSWORD": telemetrytest.Schema.Password,
+	}})
+	process.waitHealthy(t)
+	process.awaitLoggedLine(t, logLine(eventStoreProjectsBootLine))
+	requireARepositoryNamedAfterBootIsHidden(t, eventStore, database, process)
+	if after := recordedVersions(t, eventStore); !slices.Equal(after, held) {
+		t.Errorf("a worker that keeps the list alone left the store with the versions %v, want the %d it held before: %v", after, len(held), held)
+	}
+	if process.loggedLine(eventStoreStartLine) {
+		t.Errorf("a worker that keeps the list alone logged %s:\n%s", eventStoreStartLine, process.Output)
+	}
+}
+
+func requireARepositoryNamedAfterBootIsHidden(t *testing.T, eventStore *telemetrytest.Store, database *store.Store, process *dispatchProcess) {
+	t.Helper()
+	ctx := t.Context()
 	eventStore.GrantReaders(t)
 
 	tag := strings.ToLower(uniqueProjectKey(t, ""))

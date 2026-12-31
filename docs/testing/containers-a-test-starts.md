@@ -18,8 +18,9 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   a test of a published release itself runs that release's nats-server as a process of one helper per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which starts no container and refuses, by name, a release whose `TESTNATS_SERVER_<release>` names no binary ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
   The test starts Redpanda Connect from a declared binary after migrating the store.
-  Dispatch's `event_store_containers_test` suite runs the boot, the delivery and the two repository checks with separate services.
-  Each starts from the current ClickHouse state built by Bazel, and the boot test first removes the newest migration's record, so that the boot applies that migration again.
+  Dispatch's `event_store_containers_test` suite runs each of its checks with services of its own.
+  Each starts from the current ClickHouse state built by Bazel, but the check of a worker that applies no migration starts from an older state, so that migrations wait.
+  The boot test first removes the newest migration's record, so that the boot applies that migration again.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Control: a start that does not ask for an address begins the job in the first row.
@@ -41,6 +42,37 @@ func TestAWorkerStartsTheEventStoresJobOnlyWithAStoreAddress(t *testing.T) {
 			state.startEventStoreMigrations()
 			if !slices.Equal(state.runner.started, tc.want) {
 				t.Fatalf("the worker started %q, want %q", state.runner.started, tc.want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it reads the start's line through the process's default logger.
+func TestAWorkerSaysWhetherItMigratesTheEventStore(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		projectsOnly bool
+		want         string
+	}{
+		{"the migrations", false, "dispatch: starting the event store migrations"},
+		{"the list alone", true, "dispatch: keeping the event store's list of projects; this process applies no migration of the store"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged logtest.Recorder
+			logtest.SetDefault(t, &logged)
+			stopped, stop := context.WithCancel(t.Context())
+			stop()
+			state := &startupState{
+				ctx: stopped, runner: jobRunner{roles: workerRole}, database: &store.Store{},
+				boot: bootConfig{ClickHouse: telemetry.Config{URL: "http://clickhouse.example.test", ProjectsOnly: row.projectsOnly}},
+			}
+			state.startEventStoreMigrations()
+			var got []string
+			for _, record := range logged.Records() {
+				got = append(got, record.Message)
+			}
+			if !slices.Equal(got, []string{row.want}) {
+				t.Errorf("the worker logged %q, want %q", got, row.want)
 			}
 		})
 	}

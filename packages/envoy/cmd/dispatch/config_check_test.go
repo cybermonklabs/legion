@@ -124,6 +124,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
+	"DISPATCH_CLICKHOUSE_PROJECTS_USER":          {"invalid-secret", nil},
 	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
 	"DISPATCH_POD_VIEW_PROJECT":                  {"invalid_secret", nil},
 	"DISPATCH_POD_VIEW_LOCATIONS":                {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
@@ -355,8 +356,6 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL", gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting},
 		map[string]string{"DISPATCH_AGENT_SECRETS_URL": "", gitHubReadProfileSetting: "", gitHubReadRepositorySetting: "", gitHubReadServiceSetting: ""},
 		"unset, it is needed only beside a broker URL"},
-	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
-		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"DISPATCH_CLICKHOUSE_READ_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
@@ -955,6 +954,10 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
 				requireConfigCheck(t, env, 0, "OK")
 			}
+			env["DISPATCH_CLICKHOUSE_PROJECTS_USER"] = "legion_projects"
+			requireConfigCheck(t, env, 0, "OK")
+			env["DISPATCH_CLICKHOUSE_SCHEMA_USER"] = "legion_schema"
+			requireReleaseCommandRefusal(t, env, "DISPATCH_CLICKHOUSE_PROJECTS_USER: conflict\nDISPATCH_CLICKHOUSE_SCHEMA_USER: conflict\n")
 		})
 	}
 	if n := calls.Load(); n != 0 {

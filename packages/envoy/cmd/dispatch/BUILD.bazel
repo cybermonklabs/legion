@@ -62,6 +62,12 @@ _EVENT_STORE_PARTS = [
         {"tags": ["resources:memory:1500"]},
     ),
     (
+        "event_store_list_alone_test",
+        "TestAWorkerThatKeepsTheListAloneHidesARepositoryNamedLater",
+        "clickhouse_before_phase_session_end",
+        {"tags": ["resources:memory:1500"]},
+    ),
+    (
         "event_store_reader_filter_test",
         "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
         "clickhouse_migrated",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"sync"
 	"testing"
@@ -45,7 +46,10 @@ func (p *listedProjects) Update(ctx context.Context, read func(context.Context) 
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !open && p.held == nil || reflect.DeepEqual(p.held, current) {
+	if !open && p.held == nil {
+		return 0, telemetry.ErrNoSnapshot
+	}
+	if reflect.DeepEqual(p.held, current) {
 		return 0, nil
 	}
 	p.held = current
@@ -74,10 +78,14 @@ func (p *listedProjects) wantHeld(t *testing.T, when string, want []telemetry.Vi
 
 func keepInBubble(t *testing.T, projects *listedProjects, wake <-chan struct{}, migrate func(context.Context) bool) {
 	t.Helper()
+	keepRefreshInBubble(t, &projectsRefresh{read: projects.read, store: projects, timeout: eventStoreProjectsPassTimeout, current: time.Now()}, wake, migrate)
+}
+
+func keepRefreshInBubble(t *testing.T, refresh *projectsRefresh, wake <-chan struct{}, migrate func(context.Context) bool) {
+	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	var kept sync.WaitGroup
 	t.Cleanup(func() { stop(); kept.Wait() })
-	refresh := &projectsRefresh{read: projects.read, store: projects, timeout: eventStoreProjectsPassTimeout, current: time.Now()}
 	kept.Go(func() { keepProjects(ctx, refresh, wake, migrate) })
 }
 
@@ -211,5 +219,60 @@ func TestAWorkerReportsAStoreThatStaysBehindOnceAndItsRecovery(t *testing.T) {
 					errorsSeen[eventStoreProjectsLateLine], got[eventStoreProjectsCaughtUp], row.failed, row.late, row.recovered, got)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it reads the pass's lines through the process's default logger.
+func TestAWorkerThatKeepsTheListAloneReportsAStoreThatNobodyMigrates(t *testing.T) {
+	unmigrated := &telemetry.Error{Status: 404, Code: 60, Detail: "Unknown table expression identifier 'events.project_visibility'"}
+	for _, row := range []struct {
+		name           string
+		held           []telemetry.Visibility
+		refusal        error
+		until          time.Duration
+		alone, waiting map[string]int
+	}{
+		{name: "a store with a snapshot", held: listing(),
+			alone: map[string]int{eventStoreProjectsBootLine: 1}, waiting: map[string]int{eventStoreProjectsLine: 1}},
+		{name: "a store with no table", refusal: unmigrated, until: time.Hour,
+			alone: map[string]int{eventStoreProjectsFailedLine: 1}},
+		{name: "a store with no snapshot row",
+			alone: map[string]int{eventStoreProjectsFailedLine: 1}},
+		{name: "a store that refuses for a minute", held: listing(), refusal: errors.New("the test's store refuses"), until: time.Minute,
+			alone:   map[string]int{eventStoreProjectsFailedLine: 1, eventStoreProjectsCaughtUp: 1, eventStoreProjectsBootLine: 1},
+			waiting: map[string]int{eventStoreProjectsFailedLine: 1, eventStoreProjectsCaughtUp: 1, eventStoreProjectsLine: 1}},
+	} {
+		for _, worker := range []struct {
+			name  string
+			alone bool
+			want  map[string]int
+		}{
+			{"keeps the list alone", true, row.alone},
+			{"waits for its migrations", false, row.waiting},
+		} {
+			t.Run(row.name+", a worker that "+worker.name, func(t *testing.T) {
+				var logged logtest.Recorder
+				logtest.SetDefault(t, &logged)
+				synctest.Test(t, func(t *testing.T) {
+					began := time.Now()
+					projects := &listedProjects{named: []string{"acme/a"}, held: row.held, answer: func(context.Context) error {
+						if time.Since(began) < row.until {
+							return row.refusal
+						}
+						return nil
+					}}
+					keepRefreshInBubble(t, &projectsRefresh{read: projects.read, store: projects, projectsOnly: worker.alone,
+						timeout: eventStoreProjectsPassTimeout, current: time.Now()}, nil, untilStopped)
+					time.Sleep(4 * time.Minute)
+				})
+				got := map[string]int{}
+				for _, record := range logged.Records() {
+					got[record.Message]++
+				}
+				if !maps.Equal(got, worker.want) {
+					t.Errorf("the worker logged %v, want %v", got, worker.want)
+				}
+			})
+		}
 	}
 }

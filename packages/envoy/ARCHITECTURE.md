@@ -1042,9 +1042,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
+  With `DISPATCH_CLICKHOUSE_PROJECTS_USER` in the place of the schema login, such a process applies no migration and only keeps the store's list of projects, so a deployment can hold migrations back while that list stays right.
+  Only `worker` needs one of the two logins and writes each project's visibility and repositories, which the public views use to hide private projects' rows; with the schema login it writes migration versions too.
   It writes that visibility from its start and does not wait for the migrations: a migration can wait without end for a replica that does not answer, and a private project's new repository would stay readable for that time.
   On a store that holds no snapshot of the projects yet, it does wait for them: the first snapshot opens the public views, and an earlier form of a view can show a private repository's rows.
+  With the projects' login no migration comes, so on such a store it stores nothing and logs an error.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
   For a private project's Legion board it asks the store for nothing: the store is not promised a private project's events, and a stage whose end is missing there counts as open.
   A public project's board can hold a card of a private project: it asks for nothing about that card, shows no time for it, and says so in its telemetry note.
