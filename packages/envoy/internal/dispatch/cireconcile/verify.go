@@ -706,7 +706,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			if ctx.Err() != nil {
 				return requestedRead{stopped: true}
 			}
-			return requestedRead{what: "the pull request's head was not read under its lock", err: err}
+			return requestedRead{what: "the pull request's head was not read under its lock, or the lock ended before the write did", err: err}
 		}
 		if !wrote {
 			return requestedRead{changed: true, standing: standing}
