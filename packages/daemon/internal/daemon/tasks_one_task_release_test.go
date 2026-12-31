@@ -98,7 +98,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.resumedInItsSession(tc.left.role())
 			_, step := r.nextStep("the first resumed step of " + r.key)
 			if tc.left.role() == claim.RoleReviewer &&
-				(strings.Contains(step.text, "\n\nAssigned pull request:") || strings.Contains(step.text, "#0")) {
+				(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
 				t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
 			}
 			r.wentOnFromItsStep()

@@ -62,6 +62,17 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			edit: func(s *legacyTaskWorkflow) { s.Runs[0].PRRepo, s.Runs[0].PRNumber = "acme/widgets", 9 }},
 		{name: "a review that names its pull request gives the attested input", attests: true,
 			edit: func(s *legacyTaskWorkflow) { s.Runs[0].PRRepo, s.Runs[0].PRNumber = "acme/widgets", 7 }},
+		{name: "an owner-hosted review also needs pull request evidence",
+			edit: func(s *legacyTaskWorkflow) {
+				s.Runs[0].Role, s.Runs[0].Record.Type = "architect", "review"
+				s.Runs[0].Claim = "legion-p-legion-72-architect"
+				s.PullRequests[0].HeadUpdatedAt = new(entered.Add(time.Minute))
+			}},
+		{name: "a recorded start proves the input even if the pull request later closed", attests: true,
+			edit: func(s *legacyTaskWorkflow) {
+				s.Runs[0].StartCommit = head
+				s.PullRequests[0].State = "closed"
+			}},
 		{name: "a counted review with no start commit gives no attested input",
 			edit: func(s *legacyTaskWorkflow) {
 				s.Runs[0].Uncounted, s.Runs[0].Starts = false, 1
@@ -83,7 +94,17 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			if tc.edit != nil {
 				tc.edit(&source)
 			}
-			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			staged := stage
+			var err error
+			staged.Legacy, err = json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err = decodeTaskImportSource(issue, staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, staged, stage.ID, source, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

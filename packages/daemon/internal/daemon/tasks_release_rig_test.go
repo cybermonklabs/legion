@@ -276,20 +276,17 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
 }
 
-// nextStep takes the first step a resumed agent of the issue is given, as tasksRig.nextStep does, and
-// reads the task engine's brief (importedStepOf) as well as the release before's positional one.
+// nextStep takes the imported task brief the daemon sent to the resumed agent.
+// A positional brief from the predecessor carries no Dispatch attempt or launch identity.
 func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	for {
 		c, prompt := r.nextPrompt(what)
-		step, ok := taskStepOf(prompt)
-		if ok && !r.left.held {
+		if _, ok := taskStepOf(prompt); ok {
 			// The import carried the issue's running step over to Dispatch; the task engine briefs it.
 			r.t.Fatalf("the resumed agent of %s took the release before's positional brief, want the task engine's: %q", r.key, prompt.Message)
 		}
-		if !ok {
-			step, ok = r.importedStepOf(prompt)
-		}
+		step, ok := r.importedStepOf(prompt)
 		if !ok {
 			r.passOver(c, prompt)
 			continue
@@ -430,11 +427,12 @@ func (r *leftIssueRig) queued() []string {
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+	wait := testwait.Bounded(r.t, stepRecordsWait, testwait.Margin())
+	if !testwait.Holds(wait, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, wait.Round(time.Millisecond))
 	}
 	return r.claims[token]
 }

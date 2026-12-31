@@ -352,6 +352,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	}
+	newAttempt := !found && queued.ID == ""
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
@@ -390,13 +391,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+			if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+				if held := (unprovedEnd{}); errors.As(err, &held) {
+					return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, held.launch, err))
+				}
 				return err
 			}
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 			c = m.View().Claim
 			if found && !isOutsideTaskLaunch(launch) && c.Locator == nil && launch.ProcessLocator == nil && launch.Session == "" {
 				launch.ProcessGeneration = 0
 			}
+		}
+		if launch.ProcessGeneration == c.Generation && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+			// The claim runs the start, so an earlier look that had no answer says nothing more.
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
@@ -577,6 +586,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return nil
 			}
 			number = last.Number + 1
+		}
+		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
+		// repeats the old failure.
+		if exists && newAttempt {
+			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+				return err
+			}
 		}
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
 			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
@@ -781,6 +797,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
+	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
+		launch.Session == heldSession && c.HoldsSession(heldSession)
+	if resumeHeldSession {
+		binding.Session = heldSession
+	}
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
@@ -828,7 +850,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	if binding.Session != "" || awaitingProcessSession {
+	attachToProcess := binding.Session != "" && !resumeHeldSession
+	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
@@ -869,7 +892,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		adopted = ""
 		c = m.View().Claim
 	}
-	if binding.Session != "" {
+	if attachToProcess {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
@@ -1199,6 +1222,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
+		role := taskRuntimeRole(launch.Definition.Role)
+		if launch.usesRepositoryRole(role) {
+			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, placement.RepositoryID, role)
+			return launch, err
+		}
 		read, err := w.defaultBranches.Named(ctx, repo)
 		if err != nil {
 			return taskLaunchSpec{}, err
@@ -1480,12 +1508,11 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 			strings.EqualFold(live.Repository, repository)
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		issueOwnPlace(want, snapshot.Issue) && (c.WorkingRepository != nil || repository == "")
+		(issueOwnPlace(want, snapshot.Issue) || want.Workspace == "issue" && attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
+		(c.WorkingRepository != nil || repository == "")
 }
 
-// issueOwnPlace answers whether a placement names its issue's own working copy. Dispatch keys a task
-// it places in the issue workspace by the issue; the import keys a run of the release before by the
-// issue's branch, which is where that run worked (legacyTaskWorkflow.placement). Both are the one copy.
+// issueOwnPlace reports whether the placement names the issue workspace by its issue key or branch.
 func issueOwnPlace(place report.Placement, issue string) bool {
 	return place.Workspace == "issue" && (place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue))
 }
@@ -1884,7 +1911,7 @@ func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.
 		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
 			return nil
 		}
-		return errors.Join(err, readErr)
+		return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
 	}
 	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
 	if observed != nil {
@@ -1977,7 +2004,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	}
 	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
 			return err
 		}
 		if m.View().Claim.Locator == nil {

@@ -47,8 +47,10 @@ func TestAnImportedLaunchOfTheReleaseBeforeMatchesItsResumedSession(t *testing.T
 		{name: "the import's place held by this generation matches the native place of the issue", place: placeOf(""), held: true, match: true},
 		{name: "a run in its own worktree does not match the issue's session", place: placeOf("legion/LEGION-72.a")},
 		{name: "another issue's branch does not match", place: placeOf("legion/LEGION-71")},
-		{name: "a key naming the task, not a copy, does not match",
+		{name: "a persisted issue-workspace placement at its exact task key matches", match: true,
 			place: &report.Placement{Workspace: "issue", PlaceKey: identity.Task, Repository: repository.String()}},
+		{name: "a placement at a sibling task key does not match",
+			place: &report.Placement{Workspace: "issue", PlaceKey: "default/b", Repository: repository.String()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
