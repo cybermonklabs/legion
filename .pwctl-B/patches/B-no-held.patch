@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -88,7 +88,7 @@
+ 	if label == labelValue(issue) && !read.OwnTreeLive {
+ 		return read.Tree, "", nil
+ 	}
+-	return read.Tree, read.RunsElsewhere, nil
++	return read.Tree, "", nil
+ }
+ 
+ func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {

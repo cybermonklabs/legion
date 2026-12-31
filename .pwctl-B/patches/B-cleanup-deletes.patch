@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -67,7 +67,7 @@
+ 		return false, err
+ 	}
+ 	switch {
+-	case home == "" || labelValue(home) == s.Labels[labelTree]:
++	case true:
+ 		return false, r.deleteSandbox(ctx, object)
+ 	case held != "":
+ 		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
