@@ -177,7 +177,7 @@ func writeProjectionParserTrace(t *testing.T) {
 	}
 }
 
-const projectionSQLControlReplacement = `"relname":"comments"`
+const projectionSQLControlReplacement = `"relname":"block_refs"`
 
 func checkProjectionSQLComparison(t *testing.T) {
 	t.Helper()
