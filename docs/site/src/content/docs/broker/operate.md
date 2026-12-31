@@ -448,89 +448,6 @@ can say too early that the old path has ended.
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
 
-The list also keeps which projects the program asked for, apart from those that the session may see. So a
-person who loses a project, or gets it back, still asks for the same: the session keeps its place, and the
-list gets a new id. A login at an auth process of an older release is kept without that part.
-
-**Before a broker leaves projects out of a token and says so in it,** each auth process has to run this
-release or a later one, and none may go back below it while such tokens are in use. No broker does that
-yet.
-
-Set `BROKER_NATS_ACCESS_LIST_KEYS` to require Dispatch's applied signed access list at session sign-in.
-Each entry is standard base64 of a P-256 public key's PKIX DER bytes, separated by commas or whitespace.
-A value that names no key, such as a comma alone, is refused at the start.
-During key rotation, list both public keys until every stored record verifies under the replacement.
-The setting requires `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
-A broker without `BROKER_NATS_URLS` takes it too, and needs it where a listener asks that broker before it serves a session on `legacy`.
-Such a broker judges the listener's question by the list that the auth processes at the hub apply, and without the keys it lets the listener serve somebody whom that list refuses.
-Leaving it unset means this stack uses no signed access list; an outage never changes that choice.
-
-The login reads `dispatch_access_state` beside its existing path statement, on legacy, native and an old program's two-subscribe path.
-A lost project is refused as `access_lost`, a current hold as `membership_held`, and an unread applied list as `access_list_unread`.
-A changed list during native admission is judged again within the same connection's existing budget.
-It counts as `project_list,changed`, not a refusal.
-
-A person's member kind is classified from Dispatch's existing person answer.
-`full` is full; `restricted` is limited; `none` is full only for a valid address on exactly the domain of `BROKER_SIGNIN_DOMAIN` or one of `BROKER_SIGNIN_WORKSPACE_DOMAINS`.
-The address's domain counts as the setting has it, by its name or its `xn--` form, with capitals from A to Z or without.
-In any other spelling the person is limited, since Dispatch may know them under the usual one.
-While Dispatch cannot be asked, the sign-in is judged by the kind that Dispatch last answered about that person, `full`, `restricted` or `none` alike, for less than an hour.
-Without such an answer, or with an unknown kind, it is refused as `path_try_again`, and never judged as a limited member's.
-The broker logs one WARN line a minute for each person whom it judges so, with the kind and the time of the answer.
-The young answer and the kept answer use the same cache as the hold gate, without another Dispatch question in the ordinary case.
-A person whom the applied list limits counts as limited at once, whatever the kept answer says.
-The way back to full waits for the next answer about the person, at most 30 seconds.
-Each successful person's connection carries its own keyed member label on either path; personless sessions carry none.
-
-Private or preparing projects, and limited members, depend on contact with Dispatch.
-Their login ends no later than ten minutes after the database's last usable request-send time, less the two-second server margin, on the hub's request clock.
-A lost contact refuses them as `access_contact_lost`.
-Full-member public-only sessions and project-free platform services retain their existing rules.
-
-With `BROKER_NATS_ACCESS_LIST_KEYS` set, each broker process at the hub asks Dispatch for the list itself, by `POST /api/v2/access/list`.
-It waits up to 2 seconds between two questions, as the signed answer says, and gives up a question after 3 seconds.
-The processes share the one applied list in the login's database, so an answer to any of them counts for all.
-A process without `BROKER_NATS_URLS` never asks for the list, and reads the one that the others applied.
-Where the broker cuts connections (`BROKER_NATS_SERVER_NAMES`), a process that applies a new list has the cut begin at once for each right that the list takes away.
-Such a connection ends within ten seconds of the change in Dispatch, while Dispatch, the login's database and the hub's servers answer.
-That holds from ten minutes after the last auth pod without `BROKER_NATS_ACCESS_LIST_KEYS` has ended, since such a pod lets sessions in without the list, each for up to ten minutes.
-Without that cut, the connection stays until its login ends, and the stored cuts begin once the cut is set up.
-The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=false`, with `state=read` in a process without `BROKER_NATS_URLS`, and with `state=off` where the setting is unset.
-
-**While Dispatch gives no usable answer,** the last applied list goes on counting:
-
-- Full members whose projects are all public, and platform services that name no project, stay connected.
-  They also sign in again, a person for one hour after Dispatch's last answer about that person.
-
-- Sessions with a private or preparing project, and sessions of limited members, stay until ten minutes after the last usable question.
-  From then on they are refused as `access_contact_lost`.
-
-- A hold, or a right that somebody loses in Dispatch in that time, is not known to the auth service.
-  It takes effect with Dispatch's next usable answer.
-
-While all of Dispatch is away, a new token depends on what the broker would have to ask Dispatch for it:
-
-| Who trades for a token | Result |
-| --- | --- |
-| Any trade that names a project for a person | Refused as `temporarily_unavailable`, unless each answer that it needs is at most 30 seconds old |
-| A restricted member's machine login | Refused in the same way |
-| A full member's machine login or pod that names no project | Gets a new token while Dispatch's last answer about the person is `full` and less than an hour old, and can sign in with it in that hour. But see below for a new session |
-| Any other trade that names no project | Gets a token as usual, by the rules of `BROKER_PROJECT_ACCESS_URL` in [What it depends on](#what-it-depends-on) |
-
-**A session that Dispatch has not confirmed yet** can wait or be refused in that hour, once Dispatch's row rules are on ([When a session waits for Dispatch](#when-a-session-waits-for-dispatch)):
-
-- It waits two seconds for its token, and two seconds again at each renewal, until Dispatch is back.
-- A broker process that started during the outage refuses it with `503 temporarily_unavailable` and "Dispatch has not confirmed this session's new use; try again." That ends when Dispatch is back.
-
-A session that Dispatch confirmed before the outage gets its tokens at once, also from such a process.
-So do not restart the brokers without need while Dispatch is away.
-
-A session whose token names public projects alone signs in again until that token ends, about 15 minutes later by default.
-A session with a private project ends after the ten minutes above, however long its token lasts.
-A restricted member who signed in with `agent-secrets login` is out after the ten minutes above.
-
-[What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
-
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
@@ -2611,7 +2528,7 @@ sign-in, and every one of them is required unless `BROKER_SIGNIN=off`:
 | `BROKER_SIGNIN_ISSUER` | The provider's issuer, whose discovery document the broker reads at startup and every hour after, in a check of its own ([What the sign-in is doing](#what-the-sign-in-is-doing)), and for the page at the first sign-in each process serves, which it keeps once a read succeeds; until then a sign-in reads it again at most every 5 seconds. A read that fails stops neither the boot nor the machines the broker serves, so a provider outage never stops it serving them. `https://accounts.google.com` for Google. An absolute `https` URL, or `http` only to a loopback host, for a run on one machine. |
 | `BROKER_SIGNIN_CLIENT_ID` | The broker's own OAuth client at that provider. Not Dispatch's: a token or code made for Dispatch's client signs no one in to the broker. |
 | `BROKER_SIGNIN_CLIENT_SECRET_FILE` | A file holding that client's secret, read at startup and trimmed; mount it from a Kubernetes Secret. The broker refuses to start while `BROKER_SIGNIN_CLIENT_SECRET` is set, so the secret is never in its environment. |
-| `BROKER_SIGNIN_DOMAIN` | The Google Workspace domain a person must belong to: the ID token's `hd` claim must name it, and its email must be verified. A person's login is their lowercased email, the form a secret's `owner` tag names. A value that is no domain name, such as `xn--a.example`, refuses the start. |
+| `BROKER_SIGNIN_DOMAIN` | The Google Workspace domain a person must belong to: the ID token's `hd` claim must name it, and its email must be verified. A person's login is their lowercased email, the form a secret's `owner` tag names. |
 | `BROKER_SIGNIN_SESSION_SECONDS` | Optional. How long a sign-in lasts, counted from the moment it is made and never extended: 86400 (24 hours), the default, at most. Signing out ends it at once. A person whose Workspace account is suspended keeps approving until their session's expiry, which `broker end-sessions` ends sooner ([Ending a person's sessions](#ending-a-persons-sessions)). |
 
 A broker missing any of the four refuses to start, naming the ones it is missing: `broker: fatal
@@ -3401,7 +3318,7 @@ launcher credential the approval mints works as any other.
 | `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR`, `BROKER_AIRLOCK_LISTEN_ADDR` or `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
 | `BROKER_EDGE_URL` | The broker's address as the edge's callers reach it, an absolute URL with no path, whose origin is not `BROKER_PUBLIC_URL`'s. The two are compared as a DPoP proof's `htu` is, the scheme and the host in any case and the scheme's default port the same as none, so `https://secrets.example:443` is refused beside `https://secrets.example`. A login made at the edge signs its request object for this audience, and every DPoP proof sent there names this URL and the path, so a proof or request object made for one port is refused at the other. |
 | `BROKER_EDGE_MACHINE_LOGIN_URL` | The page the person types the code into, which a device authorization at the edge answers as its `verification_uri` in place of `BROKER_MACHINE_LOGIN_URL`: a page the person can reach from outside. |
-| `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. With `BROKER_NATS_ACCESS_LIST_KEYS` set, the hub's sign-in reads them too, to tell who is a full member. |
+| `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. |
 
 The first three are set together or not at all. The edge also needs `BROKER_MACHINE_LOGIN_URL`,
 since the device grant is what it serves, and `BROKER_SIGNIN_DOMAIN`, so `BROKER_SIGNIN=off`
@@ -5022,14 +4939,11 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator and the `connection-cut` login is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
 | `broker_nats_callout_login_level` | gauge | | The login level at which this pod's NATS auth service answers its hub, or -1 while it answers at none: before the hub's first answer, while it has no connection to the hub, and while the hub refuses it. |
 | `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
-| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing), `bad_row` (the row came, and it does not read or does not pass its check), or `changed` for a `project_list` read whose applied access hash changed before authority could be stored. A changed read is judged again within the same connection's budget, not counted as a failed read. `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
-| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection), `list_unread` (Dispatch's applied list could not be read, so the connections of a lost project or person stay until it can) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
+| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
+| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
-| `broker_nats_access_list_answers_total` | counter | `outcome` | Each verified answer of Dispatch to this pod's question for its access list, on a broker with `BROKER_NATS_ACCESS_LIST_KEYS`. `outcome` is `current` (the applied list is the newest), `renumbered` (the same list under a new number), `new_list` (another list, which the pod applied), `late` or `list_missing` (another pod applied a newer answer meanwhile, and the pod asks again), `unknown` (Dispatch cannot say which list is the newest) or `contradicts` (Dispatch answered an older list than it did before, or another one under the same number, and the applied one stays). |
-| `broker_nats_access_list_failures_total` | counter | `cause` | Each round of that question that failed, once by its cause. `cause` is `locked` (Dispatch does not answer while a change of its access data is open), `unavailable` (Dispatch refused in another way, also a release of it without that route), `no_answer` (no whole answer in 3 seconds, or one that came too late to count), `bad_answer` (the answer does not read, or no key of the setting signed it for this question), `identity_refused` (Dispatch refused the broker's own token, or its file cannot be read), `database` (the login's database was not read or written) or `cuts_not_begun` (the list is stored, and the cut has not begun with the connections that it takes a right from). |
-| `broker_nats_access_list_contact_timestamp_seconds` | gauge | | When the question was sent that Dispatch's newest usable answer is to, by the clock of the login's database, as this pod last read it there. An answer to another pod counts too. Where the broker cuts connections, an answer that brought cuts counts once they have begun. 0 until the pod has read one. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
@@ -5089,38 +5003,6 @@ the broker.
 - **Connections without a label:** an increase of `broker_nats_cut_unlabelled_total` by more than 10 in
   a minute. The auth service labels each connection that it admits, so one release or one server lets
   them in without it, and each cut then also ends good ones.
-
-- **Dispatch's access list does not arrive:** `time() - max(broker_nats_access_list_contact_timestamp_seconds) > 60`, on a broker with `BROKER_NATS_ACCESS_LIST_KEYS`.
-  The gauge is 0 where there never was a usable answer, so the expression holds then too.
-  Each pod shows what the login's database holds, so take the largest value across pods: a pod that has just started shows 0 until its first read.
-  With no pod up there is no series and the expression is silent, so have the alert also fire on a missing series.
-  Nine minutes after the alarm the sessions that depend on the contact are refused, so this alert is a page.
-  The broker supplies the metric alone: your monitoring evaluates the expression and delivers the alert.
-  The WARN line `people: Dispatch's access list is not confirmed, …` comes once at the start of such a time and names the first error.
-  The cause that rises in `broker_nats_access_list_failures_total` says where to look:
-
-  - `locked`: a change of Dispatch's access data is open.
-    Find out in Dispatch why it does not finish.
-
-  - `unavailable`: Dispatch runs and refuses.
-    Read its log, and check that its release answers the question.
-
-  - `no_answer`: check that Dispatch runs, and that the broker reaches `BROKER_PROJECT_ACCESS_URL`.
-
-  - `bad_answer`: compare the keys of `BROKER_NATS_ACCESS_LIST_KEYS` with the key that Dispatch signs with, above all after a rotation.
-
-  - `identity_refused`: check the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`, and that Dispatch lets its account ask.
-
-  - `database`: check the login's own database.
-    No session signs in while it is away.
-
-  - `cuts_not_begun`: Dispatch answers, and the auth service cannot start the cuts.
-    Look at the hub and at the `broker_nats_cut_*` metrics, not at Dispatch.
-
-  Where no cause rises, `broker_nats_access_list_answers_total` does, under `unknown` or `contradicts`.
-  Both are for whoever runs Dispatch: it may have been restored from an older backup.
-  The ERROR line `people: Dispatch's answer contradicts the applied access list, …` comes with `contradicts`.
-
 - **A hub that refuses the auth service:** `broker_nats_callout_login_refused`, 1 while the hub refuses
   each login level that the pod's auth service offers, or its key. That pod answers no NATS client.
   While each pod reports 1, no client that signs in through the auth service gets in anew, so alert as a page. The log line
@@ -5200,18 +5082,6 @@ in the warning
 `the NATS login's database: connections without the statements of a login`.
 With the name in `ignore_startup_parameters` sessions get in, but a sign-in can read whole tables by a
 plan from the time when they were nearly empty.
-
-**Processors for the login's database.**
-After a restart of the hub every session signs in again at once.
-A sign-in costs that database about 0.4 ms of processor time with Dispatch's list and a stored list of projects, and about 0.2 ms on the mail path `legacy` without them.
-So 21,700 sign-ins within three seconds, at two auth pods, took up to 4 processors.
-A database with 8 let every one of them in.
-With 2, the auth service refused thousands, since more than 1,024 waited at a pod, and those clients had to try again.
-A larger `BROKER_NATS_PATH_POOL_SIZE` does not help there: 32 connections refused more than 8.
-
-An auth pod far from that database is the other case, since each sign-in keeps its connection for whole round trips.
-With 50 ms to the database, set `BROKER_NATS_PATH_POOL_SIZE` and `BROKER_NATS_HOLD_POOL_SIZE` to 64 there.
-21,700 sessions at two pods, one of them that far away, were then all in after 25 to 27 seconds in the median, and with the defaults after 33.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it

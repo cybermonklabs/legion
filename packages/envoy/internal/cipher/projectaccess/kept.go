@@ -17,20 +17,17 @@ import (
 const (
 	keepTimeout     = time.Second
 	keptReadTimeout = time.Second
-	keptReadShare   = 100 * time.Millisecond
 )
 
 const keptLogEvery = time.Minute
 
 const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
 
-const KeptKindMessage = "broker: Dispatch could not be asked what kind of member a person is; judging their sign-in at the NATS hub by the kind Dispatch last answered"
-
 const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
-const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them; the NATS hub judges their sign-in by this one"
+const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
 
 var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
 
@@ -52,14 +49,12 @@ type keeping struct {
 	kindUnchecked    *metrics.Counter
 	projectUnchecked *metrics.Counter
 	unkept           map[string]unkeptKind
-	unkeptLast       map[string]unkeptKind
 	unkeptHeld       map[string]cachedPerson
 	unkeptProjects   map[accessKey]time.Time
 	unkeptMissing    map[string]time.Time
 	unkeptExists     map[string]time.Time
 	unkeptPrivate    map[string]time.Time
 	kindNoted        map[string]keptNote
-	hubNoted         map[string]keptNote
 	projectNoted     map[accessKey]keptNote
 }
 
@@ -83,14 +78,12 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		turns:          semaphore.NewWeighted(writesAtOnce),
 		log:            log,
 		unkept:         map[string]unkeptKind{},
-		unkeptLast:     map[string]unkeptKind{},
 		unkeptHeld:     map[string]cachedPerson{},
 		unkeptProjects: map[accessKey]time.Time{},
 		unkeptMissing:  map[string]time.Time{},
 		unkeptExists:   map[string]time.Time{},
 		unkeptPrivate:  map[string]time.Time{},
 		kindNoted:      map[string]keptNote{},
-		hubNoted:       map[string]keptNote{},
 		projectNoted:   map[accessKey]keptNote{},
 	}
 	if registry != nil {
@@ -132,41 +125,17 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
-func (c *Client) readKeptKind(ctx context.Context, person string, unkept map[string]unkeptKind) (store.MemberKind, bool, error) {
-	readCtx, cancel := context.WithTimeout(ctx, keptReadTimeout)
-	member, found, err := c.kept.keeper.KeptMemberKind(readCtx, person)
+func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
-	last, remembered := unkept[person]
+	unkept, remembered := c.kept.unkept[person]
 	c.mu.Unlock()
-	if remembered && (err != nil || !found || !last.asOf.Before(member.AsOf)) {
-		return store.MemberKind{Kind: last.kind, AsOf: last.asOf}, true, nil
-	}
-	return member, found, err
-}
-
-func (c *Client) keptOfEachKind(ctx context.Context, person string, cause error) (string, error) {
-	member, found, err := c.readKeptKind(ctx, person, c.kept.unkeptLast)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, err)
-	case !found:
-		return "", fmt.Errorf("%w; no member kind is kept for %s", cause, person)
-	case c.keptAnswerExpired(member.AsOf):
-		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
-	case !knownKind(member.Kind):
-		return "", fmt.Errorf("%w; the member kind kept for %s is %q, which names no membership", cause, person, member.Kind)
-	}
-	if noted(c, c.kept.hubNoted, person, member.Kind) {
-		c.kept.log.Warn(KeptKindMessage, "person", person, "member_kind", member.Kind, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano), "error", cause)
-	}
-	return member.Kind, nil
-}
-
-func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	member, found, readErr := c.readKeptKind(context.WithoutCancel(ctx), person, c.kept.unkept)
 	var kept string
 	switch {
+	case remembered && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
+		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.asOf}, keptLabel(unkept.kind)
 	case readErr != nil:
 		kept = keptUnreadable
 	case !found:
@@ -302,8 +271,12 @@ func deadline(answer cachedPerson) *time.Time {
 }
 
 func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
-	settleKind(k.unkept, person, answer, err, answer.kind != MemberFull)
-	settleKind(k.unkeptLast, person, answer, err, true)
+	switch remembered, ok := k.unkept[person]; {
+	case err == nil && ok && !remembered.asOf.After(answer.asOf):
+		delete(k.unkept, person)
+	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):
+		k.unkept[person] = unkeptKind{kind: answer.kind, asOf: answer.asOf}
+	}
 	if answer.held == nil {
 		return
 	}
@@ -312,15 +285,6 @@ func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
 		k.unkeptHeld[person] = answer
 	case ok && (answer.asOf.After(remembered.asOf) || err == nil && answer.asOf.Equal(remembered.asOf)):
 		delete(k.unkeptHeld, person)
-	}
-}
-
-func settleKind(unkept map[string]unkeptKind, person string, answer cachedPerson, err error, remembers bool) {
-	switch remembered, ok := unkept[person]; {
-	case err == nil && ok && !remembered.asOf.After(answer.asOf):
-		delete(unkept, person)
-	case err != nil && remembers && (!ok || answer.asOf.After(remembered.asOf)):
-		unkept[person] = unkeptKind{kind: answer.kind, asOf: answer.asOf}
 	}
 }
 

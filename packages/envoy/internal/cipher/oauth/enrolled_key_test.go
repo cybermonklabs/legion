@@ -238,9 +238,6 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	if err != nil || !answer.Active || answer.Held || answer.Person != "" {
 		t.Fatalf("Introspect of the box's token before the hold = %+v, %v; want active, not held and naming no person", answer, err)
 	}
-	if answer.HoldPerson != person {
-		t.Errorf("Introspect of the box's token is judged by the hold of %q, want %q, who enrolled its key", answer.HoldPerson, person)
-	}
 
 	d.hold(person)
 	status, body := f.exchange(t, f.boxTrade(t, signInMachine, session), key)

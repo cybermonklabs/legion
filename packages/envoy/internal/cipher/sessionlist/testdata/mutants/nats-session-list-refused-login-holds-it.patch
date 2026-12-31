@@ -3,15 +3,15 @@
 # must fail: TestALoginThatIsRefusedForItsLabelsStoresNoList
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -46,6 +46,11 @@
- 		var err error
- 		decision.Expires, err = withinContact(deps, valid, admission.Access, asked, decision.Expires)
- 		if err != nil {
-+			return Decision{}, err
+@@ -31,6 +31,11 @@
+ 		}
+ 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+ 			return Decision{}, refused
 +		}
 +	}
 +	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
-+		if _, _, _, err := holdList(ctx, deps, valid, admission.Access, decision.Expires); err != nil {
- 			return Decision{}, err
++		if _, err := holdList(ctx, deps, valid.answer, decision.Expires); err != nil {
++			return Decision{}, err
  		}
  	}
+ 	labels, err := deps.labels(sessionRecords(valid.answer, admission.Link)...)

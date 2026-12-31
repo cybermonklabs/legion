@@ -736,9 +736,7 @@ in the broker's own database, and rows that are there stay.
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:
 
-1. Set the address on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens.
-   Wait until the last of them without it has ended.
-   A copy without it reads the broker's own database, also a copy that only gives out tokens.
+1. Set the address on every auth pod, and wait until the last pod without it has ended.
 2. Write the first `released` row of the writer hold ([Restoring a lost hold
    row](../README.md#restoring-a-lost-hold-row)).
 3. Set `BROKER_NATS_HOLD_READ=true`.
@@ -797,10 +795,6 @@ Four settings of the broker, all of them optional:
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
 Each copy that gives out tokens needs the same four values, the same `BROKER_NATS_LOGIN_DATABASE_URL` and the same entries in `BROKER_EXCHANGE_INTROSPECTORS`, the word `nats` in them included.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
-A copy without `BROKER_NATS_URLS` that a listener asks also needs `BROKER_NATS_ACCESS_LIST_KEYS`, with the two `BROKER_PROJECT_ACCESS_*` settings.
-Without them it lets a listener serve somebody whom Dispatch's list refuses.
-It also needs the same `BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` as the copies at the hub: by them the broker tells whether somebody without a row in Dispatch is a colleague.
-Set the keys there after the copies at the hub have applied a list: until then such a copy, like one at the hub, stores no path for a person's new session.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
@@ -881,25 +875,25 @@ and for secrets.
 
 1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
-2. The release that stores the paths has run on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens for at least one token's life (`BROKER_ACCESS_TOKEN_SECONDS`).
-   Offer `native` in a later deploy than the one that brings it.
-   A copy without `BROKER_NATS_URLS` needs the release that takes the four settings there: an older one refuses to start with them.
-3. The address of the login's own database is set on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens, where the stack has one.
-   Then every session that the listener knows has a path: send the `"from": "none"` request for each, at the earliest 10 minutes after the last older auth pod has ended.
-   An offer that names its sessions does not wait for this.
-   The offer to every session does.
+2. The release that stores the paths has run on every auth pod for at least one token's life
+   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+3. The address of the login's own database is set, where the stack has one, and then every session
+   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
+   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
+   wait for this. The offer to every session does.
 4. The release has the rights for `native`.
 5. The broker is never rolled back below the release that stores the paths. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.
-6. Before the first agent that is not a test session, the release that stores the lists of projects runs on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens.
-   From then on the broker is never rolled back below it: an older one lets a second list in.
-   Each program that says it can run `native` then has the client of that release.
-   An older client ends its own running connection when its token names `another_list`.
-7. Before the first agent that is not a test session, and before new sessions get `native`, the release that takes a listener's word runs on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens or that a listener asks.
-   Every replica of each listener then says which session it serves.
-   Then point 3's request has been sent once more for each session without a path.
-   From then on the broker is never rolled back below that release, and no listener below the one that says it.
-   Else a session that only a listener serves has no path, and an update of its program takes it to `native` without a move, away from its unread mail.
+6. Before the first agent that is not a test session, the release that stores the lists of projects runs
+   on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
+   second list in. Each program that says it can run `native` then has the client of that release. An
+   older client ends its own running connection when its token names `another_list`.
+7. Before the first agent that is not a test session, and before new sessions get `native`, the release
+   that takes a listener's word runs on every auth pod and every copy that gives out tokens, and every
+   replica of each listener says which session it serves. Then point 3's request has been sent once more for each session without a path.
+   From then on the broker is never rolled back below that release, and no listener below the one that
+   says it. Else a session that only a listener serves has no path, and an update of its program takes
+   it to `native` without a move, away from its unread mail.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
@@ -910,17 +904,13 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
    auth pod before you restore the database, also while the old database still serves.
-   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too.
-   No session is let in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
+   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
+   in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub or gives out tokens gets the new address together with `restore`, never before it.
-   Once the restored database serves, one of these copies marks it and logs
-   `people: the login's database counts as restored, so no access list in it counts until Dispatch has answered again`.
-   Wait for that line, with a time after the restore.
-   If none comes within a minute, restart one of them, still with `restore`: a copy also marks the database at its start.
-   Then set the row of the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
+   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way
    ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
@@ -941,10 +931,8 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    the tool's open record of it, as the `after` of its next request. A path that was set again has
    another `link` than before the restore, and a request that names the old one is refused with
    `other_path` for good.
-5. Do this step only after the line of step 2 is there: without the mark, the restored access list lets in
-   whom Dispatch has removed since the backup.
-   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on every auth pod and on each copy without `BROKER_NATS_URLS` that gives out tokens.
-   The programs ask every 30 seconds in that time and come back by themselves.
+5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
+   30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
 clock is compared. A request whose `place` is not above the stored one changes nothing and answers
@@ -959,13 +947,10 @@ under the change that it made before.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
-`token`, `credential`, `signin`, `registration`, `binding`, `person`, `hold`, `service`, `pod`, `path`,
-`member` and `list`. A `hold` is the person by whose Dispatch hold a token that names no person is
-judged, such as the one under whose session name a machine works. A `member` is a person's kind, full or
-limited. A `list` is the list of projects that the session's connections on the new path hold, or the
-word that a connection holds none, where its program is too old for the new path. A
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path` and
+`list`, the list of projects that the session's connections on the new path hold. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
-are a keyed hash of the record's id, for a `person` and a `hold` the address in lower case. The key belongs to
+are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
 A connection of the operator, a session or a service without a label is cut with the first right that ends, whoever's it is, since nothing tells whose the connection is.

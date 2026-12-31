@@ -1,11 +1,10 @@
 // Package ends holds the records that have ended and whose connections at the NATS hub have to go, in the
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
-// The transaction that ends a record writes a row with Write or WriteAll. The row is open until each
-// server of the hub has answered that it holds none of the record's connections, however long that takes.
-// Each end is a row of its own, also of a record whose last row is still open, since a connection can
-// begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
-// here asks the hub.
+// The transaction that ends a record writes a row with Write. The row is open until each server of the hub
+// has answered that it holds none of the record's connections, however long that takes. Each end is a
+// row of its own, also of a record whose last row is still open, since a connection can begin between two
+// ends. A kind is spelled as natscallout spells it on a connection's label, and nothing here asks the hub.
 package ends
 
 import (
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
@@ -44,9 +42,6 @@ type Row struct {
 	Age                 time.Duration
 }
 
-// End is one record that ends, as WriteAll takes it: what Write takes for each.
-type End struct{ Kind, Record, Cause string }
-
 // Ended is one end that the operator asked for: the time that it counts from, by the database's clock, and
 // the number of the row that has its connections cut.
 type Ended struct {
@@ -60,25 +55,6 @@ func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}
 // alone.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
-}
-
-// WriteAll writes the row of each of ends in tx with one statement, however many there are. It answers the
-// numbers of the rows, and no order says which one is whose.
-func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) ([]int64, error) {
-	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
-	for i, end := range ends {
-		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
-	}
-	rows, err := tx.Query(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause) returning number`, kinds, records, causes)
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
-	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
-	}
-	return numbers, nil
 }
 
 // WritePath is Write for a link of session's path that is replaced. The row names the session for
@@ -131,18 +107,7 @@ func (s Store) Open(ctx context.Context) ([]Row, error) {
 
 // Finish closes those of the rows that are open.
 func (s Store) Finish(ctx context.Context, numbers []int64) error {
-	return s.finish(ctx, s.Pool, numbers)
-}
-
-// FinishIn is Finish in the transaction that has judged that the rows may close.
-func (s Store) FinishIn(ctx context.Context, tx pgx.Tx, numbers []int64) error {
-	return s.finish(ctx, tx, numbers)
-}
-
-func (s Store) finish(ctx context.Context, on interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}, numbers []int64) error {
-	if _, err := on.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
 		where number = any($1) and finished_at is null`, numbers); err != nil {
 		return fmt.Errorf("ends: finish the rows without a connection: %w", err)
 	}

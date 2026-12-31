@@ -17,26 +17,9 @@ func IsDomainName(name string) bool {
 	return len(name) <= maxDomainLength && domainShape.MatchString(name)
 }
 
-// DomainALabels is domain as its A-labels, and whether it is a domain name. It converts domain as it was
-// given, since Go's lower case makes a plain i of U+0130 and so names another domain.
-func DomainALabels(domain string) (string, bool) {
-	ascii, err := idna.Lookup.ToASCII(domain)
-	return ascii, err == nil && IsDomainName(ascii)
-}
-
-// DomainInLetters is ascii, a domain name as its A-labels, in its own letters, or as it stands where an A-label
-// has none.
-func DomainInLetters(ascii string) string {
-	letters, err := idna.Lookup.ToUnicode(ascii)
-	if err != nil {
-		return ascii
-	}
-	return letters
-}
-
 func WorkspaceDomainALabel(entry string) (string, bool) {
-	ascii, ok := DomainALabels(entry)
-	return ascii, ok && entry == strings.ToLower(entry)
+	ascii, err := idna.Lookup.ToASCII(entry)
+	return ascii, err == nil && entry == strings.ToLower(entry) && IsDomainName(ascii)
 }
 
 func DomainNameRefusal(setting, value string) error {

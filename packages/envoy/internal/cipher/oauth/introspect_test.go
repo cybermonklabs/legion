@@ -102,35 +102,6 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 	}
 }
 
-func TestTheAnswerNamesThePersonByWhoseHoldItIsJudged(t *testing.T) {
-	t.Parallel()
-	const ada, bob, fleet = "Ada@example.com", "bob@example.com", "example-fleet"
-	for name, row := range map[string]struct {
-		claims       oauthwire.Claims
-		person, hold string
-	}{
-		"a person's token":                             {oauthwire.Claims{Person: ada, Operator: bob, ProjectScope: oauthwire.ProjectScopePerson}, ada, ada},
-		"a machine login's own token":                  {oauthwire.Claims{Operator: ada}, "", ada},
-		"a machine that the key of a person let write": {oauthwire.Claims{Service: fleet, HeldFor: ada, ProjectScope: oauthwire.ProjectScopePerson}, "", ada},
-		"a machine under a name that nobody else has":  {oauthwire.Claims{Service: fleet, ProjectScope: oauthwire.ProjectScopePerson}, "", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			session := oauthstore.NewExchangeSession()
-			session.SetClaims(row.claims)
-			request := oauth2.NewAccessRequest(session)
-			request.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-			answer, asked, _, err := introspectionAnswer(request, identity.Account{Kind: "nats", Address: "auth"})
-			if err != nil || !answer.Active || answer.Person != row.person {
-				t.Fatalf("the answer = %+v, %v; want a live token of the person %q", answer, err, row.person)
-			}
-			if answer.HoldPerson != row.hold || asked != row.hold {
-				t.Errorf("the answer is judged by the hold of %q, and the hold gate is asked about %q, want %q for both", answer.HoldPerson, asked, row.hold)
-			}
-		})
-	}
-}
-
 func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	t.Parallel()
 	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}

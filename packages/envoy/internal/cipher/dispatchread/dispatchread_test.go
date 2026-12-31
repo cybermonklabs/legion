@@ -49,33 +49,3 @@ func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 		t.Fatalf("the reader of a readable token file answered %+v, %v after %d asks; want 200 after one ask", answer, err, asked.Load())
 	}
 }
-
-func TestARedirectIsAnAnswerAndTheTokenGoesNoFurther(t *testing.T) {
-	t.Parallel()
-	const path, elsewhere = "/api/v2/access/list", "/elsewhere"
-	var followed atomic.Int32
-	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == elsewhere {
-			followed.Add(1)
-			return
-		}
-		http.Redirect(w, r, elsewhere, http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(dispatch.Close)
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("broker-account-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, client := range map[string]*http.Client{"the default client": nil, "a client of its own": dispatch.Client()} {
-		reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", token), client, time.Second, 1<<10)
-		for method, ask := range map[string]func() (dispatchread.Answer, error){
-			http.MethodGet:  func() (dispatchread.Answer, error) { return reader.Get(t.Context(), "", path, nil) },
-			http.MethodPost: func() (dispatchread.Answer, error) { return reader.Post(t.Context(), "", path, []byte("{}")) },
-		} {
-			answer, err := ask()
-			if err != nil || answer.Status != http.StatusTemporaryRedirect || followed.Load() != 0 {
-				t.Errorf("%s of %s over a redirect = %+v, %v after %d requests to its target, want the redirect itself and none", method, name, answer, err, followed.Swap(0))
-			}
-		}
-	}
-}

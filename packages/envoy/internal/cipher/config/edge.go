@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/idna"
+
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -101,22 +103,13 @@ func parseWorkspaceDomains(raw string) ([]string, error) {
 	return domains, nil
 }
 
-func signInDomainOK(domain string) bool {
-	name := strings.TrimSuffix(domain, ".")
-	if !strings.Contains(name, ".") {
-		name = "a." + name
-	}
-	_, ok := oidc.DomainALabels(name)
-	return ok
-}
-
 func (c *Config) WorkspaceDomains() []string {
 	if c.SignIn.Domain == "" {
 		return nil
 	}
-	domain, ok := oidc.DomainALabels(c.SignIn.Domain)
-	if !ok {
-		domain = c.SignIn.Domain
+	domain := strings.ToLower(c.SignIn.Domain)
+	if ascii, err := idna.Lookup.ToASCII(domain); err == nil {
+		domain = ascii
 	}
 	return append([]string{domain}, c.SignInWorkspaceDomains...)
 }

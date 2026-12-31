@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,14 +151,6 @@ func (s *pathStand) listLabel(t *testing.T, conn *nats.Conn) string {
 
 func (s *pathStand) requireLabelLeadsTo(t *testing.T, db *pgx.Conn, conn *nats.Conn, stored *storedList) {
 	t.Helper()
-	if stored == nil {
-		t.Fatal("no list is stored for a connected session")
-	}
-	s.requireListLabel(t, db, conn, stored.id)
-}
-
-func (s *pathStand) requireListLabel(t *testing.T, db *pgx.Conn, conn *nats.Conn, id string) {
-	t.Helper()
 	var key []byte
 	if err := db.QueryRow(t.Context(), `select key from connection_label_key`).Scan(&key); err != nil {
 		t.Fatal(err)
@@ -168,8 +159,11 @@ func (s *pathStand) requireListLabel(t *testing.T, db *pgx.Conn, conn *nats.Conn
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := s.listLabel(t, conn), label("list", id); got != want {
-		t.Errorf("the hub lists the connection with %s, and the label of the list %s is %s", got, id, want)
+	if stored == nil {
+		t.Fatal("no list is stored for a connected session")
+	}
+	if got, want := s.listLabel(t, conn), label("list", stored.id); got != want {
+		t.Errorf("the hub lists the connection with %s, and the label of the stored list is %s", got, want)
 	}
 }
 
@@ -429,15 +423,17 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 		if _, err := db.Exec(t.Context(), `delete from session_lists where session = $1`, p.name); err != nil {
 			t.Fatal(err)
 		}
-		requireTwoSubscribes := func() {
+		requireTwoSubscribes := func(when string) {
 			t.Helper()
 			old := p.admitted(t, p.releasedToken(t, s.brokers[1]), "legacy")
-			s.requireListLabel(t, db, old, people.NoList)
+			if label := s.labels(t, old)["envoy-list"]; label != "" {
+				t.Errorf("%s the program that is too old has the label %s of a list, want none", when, label)
+			}
 		}
-		requireTwoSubscribes()
+		requireTwoSubscribes("before the good program")
 		good := p.admittedOn(t, s.brokers[0], "native")
 		held := storedListOf(t, db, p.name)
-		requireTwoSubscribes()
+		requireTwoSubscribes("beside the good program")
 		requireRunning(t, good, "the good program")
 		if after := storedListOf(t, db, p.name); !reflect.DeepEqual(after, held) {
 			t.Errorf("the list is %+v beside the program that is too old, want the good one's, %+v", after, held)
