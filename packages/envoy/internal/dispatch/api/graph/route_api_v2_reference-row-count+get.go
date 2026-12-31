@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightFilteredForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
