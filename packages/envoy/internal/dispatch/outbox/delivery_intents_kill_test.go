@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -40,10 +42,10 @@ const (
 	// write's commit, before the relay's first act on the intent.
 	killAtFirstRelay = "the relay's first call"
 	// killAfterSend: the listener has answered the relay's send, and its settle has not run
-	// (Outbox.afterIntentSend).
+	// (depsHooks.afterIntentSend).
 	killAfterSend = "afterIntentSend"
 	// killAfterSettle: the relay's settle has committed, and the batch's record has not run
-	// (Outbox.afterIntentSettle).
+	// (depsHooks.afterIntentSettle).
 	killAfterSettle = "afterIntentSettle"
 )
 
@@ -214,9 +216,9 @@ func relayUntilKilled(t *testing.T, encoded string) {
 	})
 	switch marker.Point {
 	case killAfterSend:
-		outbox.afterIntentSend = kill
+		outbox.deps.afterIntentSend = kill
 	case killAfterSettle:
-		outbox.afterIntentSettle = kill
+		outbox.deps.afterIntentSettle = kill
 	}
 	t.Cleanup(runOn(t, outbox))
 	testwait.Receive(t, "the copy's relay to reach its kill point, "+marker.Point, make(chan struct{}))

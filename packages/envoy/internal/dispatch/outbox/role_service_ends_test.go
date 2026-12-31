@@ -525,7 +525,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		event = rig.event(t)
 		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('"', $2))) where id = $1`, event.ID, quotes)
 		event.Payload = map[string]any{"title": strings.Repeat(`"`, quotes)}
-		whole, _, err := Envelope(event, "")
+		whole, err := envelope(event, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

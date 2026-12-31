@@ -281,7 +281,9 @@ func readDeliveryIntents(ctx context.Context, database *store.Store, where strin
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanIntentRow)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
+		return scanIntent(row)
+	})
 }
 
 // intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
