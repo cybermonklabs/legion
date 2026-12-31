@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -114,7 +115,8 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // holds keep the evidence order, as the daemon's launch record and Envoy's holder show; work that a merging tester
 // needs but does not attest keeps its implementer; delegated work that names no merge choice is delivered by the
 // reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once; and
-// only a merger with a session on this pull request holds the notice back.
+// only a merger with a live session on this pull request holds the notice back, also after a release closed its task,
+// until its launch has a recorded end.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -283,6 +285,10 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, Retired: retired,
 					Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
 		}
+		closed := merger(reloadFailurePull, "session-merger", false)
+		closed.Attempts[0].Current = false
+		ended := merger(reloadFailurePull, "session-merger", false)
+		ended.Attempts[0].Launches[0].EndedAt = new(time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC))
 		for _, c := range []struct {
 			name    string
 			snap    dispatch.WorkflowSnapshot
@@ -293,6 +299,8 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{"with no session", merger(reloadFailurePull, "", false), false},
 			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
 			{"with no placement", merger(0, "session-merger", false), true},
+			{"whose task a release closed while its launch is live", closed, true},
+			{"whose launch has a recorded end", ended, false},
 		} {
 			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)
