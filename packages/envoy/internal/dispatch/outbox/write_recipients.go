@@ -43,7 +43,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 			return nil, err
 		}
 		item.event.Payload = storedPayload(deps, item.event, payload)
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
+		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
@@ -60,21 +60,21 @@ func storedPayload(deps Deps, event model.Event, stored []byte) any {
 
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role.
+// within ctx. It asks for that context only when an event goes to a role. An event whose payload does not
+// decode gives an error beside the destinations that are known, its own and those of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range items {
-		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
-			return nil, fmt.Errorf("the payload of event %d (%s) does not decode, so whom it reaches is unknown", item.event.ID, item.event.Type)
-		}
-	}
 	if len(items) != len(ids) {
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
+	var failures []error
 	for _, item := range items {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
+			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -94,7 +94,6 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		return nil, err
 	}
 	selected := make([][]destination, len(items))
-	var failures []error
 	var routed []string
 	for index, item := range items {
 		if item.owner == "" {
