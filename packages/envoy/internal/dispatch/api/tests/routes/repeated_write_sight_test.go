@@ -82,6 +82,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
@@ -681,6 +682,10 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: core.SightFilteredForTest, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route, recovers}); !slices.Equal(refused, []string{"POST /api/v2/issues"}) {
 		t.Errorf("the start refuses %v, want the write that names an issue and answers from a record too", refused)
+	}
+	carries := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries", Version: core.ApiV2, Sight: core.SightPathForTest, Resumes: true}
+	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{carries}); !slices.Equal(refused, []string{"POST /api/v2/issues/{key}/result-carries"}) {
+		t.Errorf("the start refuses %v, want the result that names its check's issue and answers from a record too", refused)
 	}
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {

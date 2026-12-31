@@ -218,7 +218,10 @@ An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-The document writer accepts `role`, `agent`, `model` and same-document `attests`.
+By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
+A document that holds one keeps it, and takes it on its other tasks too.
+Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+The next release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -506,6 +509,10 @@ The handoff is available through `dispatch handoff-read` where the task records 
 
 An agent can report when the daemon is unavailable.
 When Dispatch is unavailable, the worker keeps the report pending until it can be delivered.
+A report that needs a pull request observation stays pending until Dispatch records the matching event.
+Dispatch can follow a rename when the launch, earlier evidence, or the project's saved record identifies the repository.
+If none establishes the repository ID, Dispatch uses a complete observation of the pull under the launch's repository name. A newer complete observation under that name from another repository keeps the report pending.
+After a rename, a new launch that names the current repository can report from the events under that name.
 Retrying an accepted report with the same identity returns its receipt.
 A report for a stopped or superseded attempt can remain readable as history without progressing the current work.
 
@@ -591,16 +598,18 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. Where the base requires
-Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
-newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. A successful verdict lets the merge proceed.
+Dispatch's merge window, `Legion merge order` or `merge-window`, the merger reads it before it
+merges or enqueues: the latest `Legion merge order` run of the App the base's rules require for it,
+or of any App while the rules name no App for it, and the latest `merge-window` run the same way
+only where that read succeeds and finds no `Legion merge order` run. A successful verdict lets the
+merge proceed, and a head with no run of either name waits.
 Where the base leaves the check advisory, the merger does not wait for it.
 `action_required` means Dispatch could not judge the pull request with the facts it could read.
 When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
 `Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
 A pull request already in the merge queue stays there.
-To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
-With `check_name=merge-window` alone, GitHub returns the latest result.
+To see every settlement of `Legion merge order` or `merge-window` at the head commit through GitHub's REST API, add `filter=all` to the read: `check_name=Legion%20merge%20order&filter=all` or `check_name=merge-window&filter=all`.
+With the check's name alone, GitHub returns the latest result by `completed_at`, which is the run the merger reads; the highest run id is not always the newest verdict.
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
@@ -934,7 +943,7 @@ Dispatch-routed human comment or answer reaches the live session.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree prevents the start, Legion logs that the look ended without a report and tells nobody: no architect runs on the issue then, and the controller gets no notice of it.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.

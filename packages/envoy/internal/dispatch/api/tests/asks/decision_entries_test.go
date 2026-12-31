@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -47,6 +48,52 @@ func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, ta
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
 	return model.DecisionLink{}
+}
+
+func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
+	t.Helper()
+	read := func(target string) map[string]any {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[map[string]any](t, response)
+	}
+	v1, v2 := "/api/v1/issues/"+key+"/decisions", "/api/v2/issues/"+key+"/decisions"
+	old := read(v1)
+	entries, decisions := old["entries"].([]any), old["decisions"].([]any)
+	marks := read(v1 + "?view=spec-marks")["entries"].([]any)
+	marked := []any{}
+	for _, decision := range decisions {
+		if slices.ContainsFunc(marks, func(entry any) bool { return entry.(map[string]any)["ref"] == decision.(map[string]any)["ref"] }) {
+			marked = append(marked, decision)
+		}
+	}
+	for _, row := range []struct {
+		query          string
+		entries, items []any
+		total          int
+	}{
+		{"", nil, decisions, len(decisions)},
+		{"?include=entries", entries, decisions, len(decisions)},
+		{"?include=entries&limit=1", entries, decisions[:min(1, len(decisions))], len(decisions)},
+		{"?include=entries&offset=100", entries, []any{}, len(decisions)},
+		{"?view=spec-marks", nil, marked, len(marked)},
+		{"?view=spec-marks&include=entries&limit=1", marks, marked[:min(1, len(marked))], len(marked)},
+	} {
+		answer := read(v2 + row.query)
+		held, _ := answer["entries"].([]any)
+		if _, answered := answer["entries"]; answered != (row.entries != nil) || !reflect.DeepEqual(held, row.entries) {
+			t.Errorf("GET %s%s answers the entries %s, want those of GET %s: %s", v2, row.query, apitest.AsJSON(t, held), v1, apitest.AsJSON(t, row.entries))
+		}
+		if answer["total"] != float64(row.total) || !reflect.DeepEqual(answer["items"], row.items) {
+			t.Errorf("GET %s%s answers %v items %s, want %d in all and %s", v2, row.query, answer["total"], apitest.AsJSON(t, answer["items"]), row.total, apitest.AsJSON(t, row.items))
+		}
+		if !reflect.DeepEqual(answer["document"], old["document"]) {
+			t.Errorf("GET %s%s answers the document %v, want %v", v2, row.query, answer["document"], old["document"])
+		}
+	}
 }
 
 func versionCreatedAt(t *testing.T, database *store.Store, artifactID string, number int) time.Time {
@@ -171,6 +218,9 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
 	}
 
+	requireV2ReadsTheSameDecisions(t, handler, issue.Key)
+	requireV2ReadsTheSameDecisions(t, handler, apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key)
+
 	entries := testserver.ReadEntries(t, handler, issue.Key)
 	byNode := testserver.EntriesByNode(entries)
 	t.Logf("the Decisions read answers %d entries, keyed by node id: %v", len(entries), slices.Collect(func(yield func(string) bool) {
@@ -211,7 +261,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, answered).Scan(&question); err != nil {
 		t.Fatalf("read the answered ask's row: %v", err)
 	}
-	storedAnswer, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, answered, graphstore.TupleAnswer)
+	storedAnswer, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, answered, graphstore.TupleAnswer)
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
@@ -438,6 +488,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		!strings.Contains(heavyEntries[0].Text, "The heavy spec decides once.") || heavyEntries[0].ChangedVersion != 1 {
 		t.Fatalf("the heavy spec's Decisions read answers %s, want its one decision %s, its words, at version 1", apitest.AsJSON(t, heavyEntries), heavySpec.Address("h1"))
 	}
+	requireV2ReadsTheSameDecisions(t, handler, heavyIssue.Key)
 }
 
 func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
@@ -1159,6 +1210,13 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 	if link := testserver.ShapedLink(t, view.Entries[0], fixture.Spec.Address("r1")); !link.Stale {
 		t.Fatalf("Spec lost the stale indication: %+v", link)
 	}
+	requireV2ReadsTheSameDecisions(t, fixture.Handler, fixture.Issue.Key)
+	for _, query := range []string{"view=all", "view=spec-marks&view=spec-marks", "include=answers"} {
+		refused := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, "/api/v2/issues/"+fixture.Issue.Key+"/decisions?"+query, nil, "alice")
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("a read with %s: status=%d body=%s, want 400 INVALID_QUERY", query, refused.Code, refused.Body.String())
+		}
+	}
 }
 
 func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
@@ -1183,6 +1241,7 @@ func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
 	if !reflect.DeepEqual(scoped.Shaped, full.Shaped) {
 		t.Fatalf("the shared decision lost links in the Spec response: got %v want %v", testserver.ShapedTargets(scoped), want)
 	}
+	requireV2ReadsTheSameDecisions(t, fixture.Handler, key)
 }
 
 func TestALinkOfADecisionWhoseWordsChangedAndChangedBackIsNotStale(t *testing.T) {
