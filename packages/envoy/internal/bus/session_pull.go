@@ -275,7 +275,7 @@ func (p *SessionPull) restartRead(ctx context.Context, start SessionConsumerStar
 	}
 	reading, cancel := context.WithTimeout(ctx, SessionConsumerCallTimeout)
 	defer cancel()
-	info, err := p.consumers.info(reading, p.name)
+	info, err := p.consumers.standing(reading, p.name)
 	if err != nil || !info.Created.Equal(start.CreatedAt) {
 		return 0, 0, nil
 	}

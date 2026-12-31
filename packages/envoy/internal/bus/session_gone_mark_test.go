@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -36,6 +37,20 @@ func TestAReadThatFindsNoConsumerKeepsTheMarkOfALaterUnansweredUpdate(t *testing
 		{"info", "ses_gone_mark_info", func(ctx context.Context, _ *testing.T, consumers *SessionConsumers, session string) func() error {
 			return func() error {
 				_, err := consumers.Info(ctx, session)
+				return err
+			}
+		}},
+		{"an adoption's read of the consumer its restart read", "ses_gone_mark_adopt", func(ctx context.Context, t *testing.T, consumers *SessionConsumers, session string) func() error {
+			pull := pullSession(t, consumers, session, PullDeferred())
+			delivered := &nats.Msg{Subject: pull.inbox, Reply: fmt.Sprintf("$JS.ACK.%s.%s.1.1.1.%d.0", Stream, fixedName(t, session), time.Now().UnixNano()), Sub: pull.sub}
+			pull.mu.Lock()
+			pull.queue = append(pull.queue, delivered)
+			pull.mu.Unlock()
+			return func() error {
+				read, _, err := pull.restartRead(ctx, SessionConsumerStart{ReadDelivered: 1, CreatedAt: time.Now()})
+				if err == nil && read == 0 {
+					err = fmt.Errorf("%w: the adoption dropped none of what its restart read", ErrSessionConsumerNotFound)
+				}
 				return err
 			}
 		}},
