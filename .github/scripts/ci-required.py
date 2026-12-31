@@ -134,7 +134,8 @@ def selector_module(commit):
 
 def quarantined(base, head):
     """KNOWN_FAILURES of the tested merge when the change only adds to that list, else nothing."""
-    if git('diff', '--name-only', '--no-renames', '-z', base, head, '--') != SELECTOR + '\0':
+    changed = git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if changed != SELECTOR + '\0':
         return set()
     old, new = selector_module(base), selector_module(head)
     if old is None or new is None:
@@ -432,6 +433,16 @@ def check_demotions(missing, packages):
                  'and add larger coverage at another label.')
 
 
+def check_kept(omitted, packages):
+    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'rules')
+    gone = sorted(omitted - present)
+    for label in gone:
+        print(f'Removed or renamed a check that every pull request runs: {label}', file=sys.stderr)
+    if gone:
+        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone. '
+                 'For an intentional change, first merge a selector that no longer adds it to every pull request.')
+
+
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
 
 
@@ -501,6 +512,7 @@ def select(base, head, mode='required'):
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
+        check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
         listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
