@@ -116,7 +116,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		}
 		if started.Before(kept.expires) {
 			r.mu.Unlock()
-			return kept.commit, kept.err
+			return kept.commit, nil
 		}
 	}
 	event := r.pushes[key]
@@ -138,14 +138,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
 	if err != nil && r.heads[key] == loading {
-		if _, wait, limited := defaultBranchLimit(err); limited {
-			loading.expires = now.Add(wait)
-			err = fmt.Errorf("%w; the daemon reads it again after %s, when GitHub's rate limit ends, or sooner after a push notice for the branch",
-				err, loading.expires.UTC().Format(time.RFC3339))
-			loading.err = err
-		} else {
-			delete(r.heads, key)
-		}
+		delete(r.heads, key)
 	}
 	close(loading.done)
 	r.mu.Unlock()
