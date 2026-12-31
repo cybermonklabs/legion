@@ -839,7 +839,7 @@ test("header kept Approve refused after the reader moved: body keeps the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
-      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+      path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
@@ -878,7 +878,7 @@ test("header kept Approve refused as the reader stays: Approve takes the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
-      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+      path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");

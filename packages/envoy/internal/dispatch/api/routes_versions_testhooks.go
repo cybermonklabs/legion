@@ -11,7 +11,7 @@ import (
 
 func (s *server) servedDeclarations() []core.RegisteredDecl {
 	return slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
-		return declaration.Decl.TestHook && !s.Deps.TestHooks.Enabled
+		return declaration.Decl.TestHook.Marked() && !s.Deps.TestHooks.Enabled
 	})
 }
 

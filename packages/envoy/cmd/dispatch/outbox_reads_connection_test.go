@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,7 +36,7 @@ type outboxReadsPair struct {
 	broker        *events.Broker
 	outbox        *testnats.Proxy
 	shared        *testnats.Proxy
-	sharedClient  *bus.Client
+	sharedClient  *envoybustest.Client
 	first, second *startupState
 }
 
@@ -43,8 +44,8 @@ func startOutboxReadsPair(t *testing.T, machine string, options ...bus.ConnectOp
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener))})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
-	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
+	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream()
 	if err != nil {
@@ -63,7 +64,7 @@ func startOutboxReadsPair(t *testing.T, machine string, options ...bus.ConnectOp
 		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+readsRole+`', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 
-	options = append(options, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	options = append(options, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, options...)
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
@@ -94,7 +95,7 @@ func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 
 func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testnats.Withheld) {
 	t.Helper()
-	keep := p.outbox.Withhold(bus.KeptRoleSubject(readsRole), "")
+	keep := p.outbox.Withhold(envoybustest.KeptRoleSubject(readsRole), "")
 	t.Cleanup(keep.Drop)
 	kept := p.write(t, "first")
 	testwait.Receive(t, "the event's keep for the unclaimed role held on its way to the stream", keep.Held())
@@ -104,7 +105,7 @@ func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testn
 
 func (p *outboxReadsPair) withholdRead(t *testing.T, named string) *testnats.Withheld {
 	t.Helper()
-	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, named)
+	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+testnatsstream.NotificationsStream, named)
 	t.Cleanup(read.Drop)
 	return read
 }
@@ -134,8 +135,8 @@ func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	lane, otherLane := bus.KeptRoleSubject(readsRole), bus.KeptRoleSubject("another-role")
-	copied, err := js.GetLastMsg(bus.Stream, lane)
+	lane, otherLane := envoybustest.KeptRoleSubject(readsRole), envoybustest.KeptRoleSubject("another-role")
+	copied, err := js.GetLastMsg(testnatsstream.NotificationsStream, lane)
 	if err != nil {
 		t.Fatalf("read the copy the outbox kept on %s: %v", lane, err)
 	}
@@ -154,11 +155,11 @@ func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, 
 	put(otherLane, copied.Data)
 	removed = put(lane, copied.Data)
 	put(otherLane, copied.Data)
-	if err := js.DeleteMsg(bus.Stream, removed); err != nil {
+	if err := js.DeleteMsg(testnatsstream.NotificationsStream, removed); err != nil {
 		t.Fatalf("remove the copy at %d: %v", removed, err)
 	}
 	for _, seq := range []uint64{removed, copied.Sequence} {
-		notice, err := json.Marshal(bus.KeptCopyExpiry{
+		notice, err := json.Marshal(envoybustest.KeptCopyExpiry{
 			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: readsRole, Attempt: 1, DedupeKey: item.DedupeKey,
 			Sequence: seq, KeptAt: copied.Time.UnixMilli(), DroppedAt: copied.Time.Add(time.Hour).UnixMilli(),
 		})
@@ -254,7 +255,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				kept, keep := pair.claimUnderAHeldKeep(t)
-				read := pair.withholdRead(t, bus.KeptRoleSubject(readsRole))
+				read := pair.withholdRead(t, envoybustest.KeptRoleSubject(readsRole))
 				keep.Release()
 				return kept, read
 			},

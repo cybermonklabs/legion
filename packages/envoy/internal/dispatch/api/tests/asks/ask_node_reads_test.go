@@ -81,14 +81,18 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		t.Errorf("%s hold no ask %s", workflow, askID)
 	}
 
-	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
-	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
+	const questions = "the spec's open questions (GET /api/v2/issues/{key}/decisions?include=open_questions, openIssueAsksV2)"
+	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions", nil, "alice")
 	if decided.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", questions, decided.Code, decided.Body.String())
 	}
-	for _, question := range apitest.DecodeBody[struct {
-		OpenQuestions []model.Ask `json:"open_questions"`
-	}](t, decided).OpenQuestions {
+	open := apitest.DecodeBody[struct {
+		OpenQuestions *[]model.Ask `json:"open_questions"`
+	}](t, decided).OpenQuestions
+	if open == nil {
+		t.Fatalf("%s: body=%s, want the open_questions that include names", questions, decided.Body.String())
+	}
+	for _, question := range *open {
 		if question.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", questions, askID, question.State)
 		}
