@@ -485,11 +485,7 @@ func (r *projectReleaser) takePods(ctx context.Context, run *releaseRun, pods []
 }
 
 func (r *projectReleaser) takeUnlisted(ctx context.Context, run *releaseRun, listed []runtime.ProjectSandbox) ([]int, error) {
-	again, err := r.list(ctx, run, r.pods.ProjectSandboxesFromAPI,
-		"project release: list the project's Sandboxes again from the API server; trying the list once more")
-	if err != nil {
-		return nil, err
-	}
+	again := listed
 	seen := make(map[string]bool, len(listed))
 	for _, s := range listed {
 		seen[s.Name] = true
