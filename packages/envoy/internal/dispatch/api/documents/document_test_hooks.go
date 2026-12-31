@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -102,8 +103,14 @@ func (s *Server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
+	if plantSchemaRechecksCalls.Add(1) > 1 { // PLANT answer-undecodable-after-first
+		core.WriteJSON(w, http.StatusOK, map[string]any{"passes": counts.Passes, "closed": counts.Closed, "live_window_ms": "planted"})
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, counts)
 }
+
+var plantSchemaRechecksCalls atomic.Int64
 
 func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.RequireDocumentTestHooks(w, r)
