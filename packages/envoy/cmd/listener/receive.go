@@ -49,6 +49,8 @@ type receiveConfig struct {
 	settleCap       time.Duration
 	durablePoll     time.Duration
 	moveRetry       time.Duration
+	moveAgain       time.Duration
+	unnamedEvery    time.Duration
 	alarmAfter      time.Duration
 	alarmEvery      time.Duration
 	inProgressEvery time.Duration
@@ -62,6 +64,8 @@ func productionReceiveConfig() receiveConfig {
 		settleCap:       consumerAckWait + settleMargin,
 		durablePoll:     durablePoll,
 		moveRetry:       10 * time.Second,
+		moveAgain:       time.Minute,
+		unnamedEvery:    10 * time.Minute,
 		alarmAfter:      listenerDurableTakeoverAlarmAfter,
 		alarmEvery:      durableTakeoverAlarmEvery,
 		inProgressEvery: inProgressEvery,
@@ -141,6 +145,8 @@ type durableReceiver struct {
 	failingRefused bool
 	failAlarm      alarmThrottle
 	taking         *durableTake
+	unnamedReason  string
+	unnamedAt      time.Time
 }
 
 func newDurableReceiver(options durableReceiverOptions) *durableReceiver {
@@ -424,11 +430,17 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		if errors.Is(err, errDurableHeld) {
 			var held *durableClaimHeld
-			if errors.As(err, &held) && held.unbound {
+			claimed := errors.As(err, &held)
+			switch {
+			case claimed && held.unheard:
+				take.refused = time.Time{}
+				r.unnamed(held.subject, durableUnheard)
+				r.failed(attempt, err)
+			case claimed && held.unbound:
 				if take.refused.IsZero() {
 					take.refused = time.Now()
 				}
-			} else {
+			default:
 				take.bound()
 			}
 			r.overdue(take, err.Error())
@@ -472,6 +484,9 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		slog.Int64("waited_ms", time.Since(start).Milliseconds()),
 		slog.Bool("settle", settle),
 	)
+	if !take.refused.IsZero() && !r.client.OwnReply(subject) {
+		r.unnamed(subject, durableHeardByAnother)
+	}
 	return r.receive(ctx, termCtx), false
 }
 
@@ -602,6 +617,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	t := &receiveTerm{
 		receiver:  r,
 		subject:   subject,
+		moveTried: time.Now(),
 		bindCtx:   termCtx,
 		queue:     make(chan *nats.Msg, receiveQueueCapacity),
 		unsettled: map[*nats.Msg]struct{}{},
@@ -845,8 +861,10 @@ func (r *durableReceiver) probe(ctx context.Context) error {
 			return nil
 		}
 		if report.SubscriptionValid && report.deliversHere(info) {
-			err = r.correctReceived(ctx, t, conn, reconnects, info)
-			return err
+			if err := r.correctReceived(ctx, t, conn, reconnects, info); err != nil {
+				return err
+			}
+			return r.moveAgain(ctx, t)
 		}
 	}
 	return errDurableUnbound
