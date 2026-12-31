@@ -1083,7 +1083,7 @@ test("another person's rename and delete of a priority redraw an open page with 
 
 for (const width of [1280, 390]) {
   // SLOW(>=2s): two priorities of its own, and the page of each opened on a touch screen.
-  test(`by touch at ${width} px, a priority's Owner takes a 44 px press that covers no words, shows every word of a long owner, and moves nothing when it opens`, async ({
+  test(`by touch at ${width} px, a priority's Owner takes a 44 px press that covers no words, shows every word of a long owner, and keeps the header's height when a short one opens`, async ({
     browser,
   }) => {
     const long =
