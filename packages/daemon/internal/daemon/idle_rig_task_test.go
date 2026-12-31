@@ -357,8 +357,7 @@ func (w *idleRigTaskWork) take(key, task string, take dispatch.TaskTake) (dispat
 	at := slices.IndexFunc(w.held[key], func(given idleRigTaskGiven) bool { return given.key == task })
 	given, slot := w.held[key][at], w.slots[key+"/"+task]
 	if took, taken := w.takes[key+"/"+take.RequestID]; taken {
-		if slot.closed || took.attempt != given.attempt || took.revision != take.ReadinessRevision || took.team != take.TeamRun ||
-			!slices.Equal(took.dependencies, take.DependencyInputs) {
+		if slot.closed || took.attempt != given.attempt || took.revision != take.ReadinessRevision || took.team != take.TeamRun {
 			return dispatch.TaskGrant{}, fmt.Sprintf("the take %s of the %s task is no repeat of the take that granted the attempt %s while the task holds it", take.RequestID, task, took.attempt), nil
 		}
 		return dispatch.TaskGrant{Task: task, Attempt: took.attempt, TeamRun: took.team}, "", func() {}
