@@ -1715,6 +1715,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A stored event keeps the names that its write gave it, and each reader gets a copy without the agents that it may not see (`EventPayloadShown`, `internal/dispatch/api/core/event_agents.go`): the recipient of a post, the agent whose subscription ends and the holder of a claim.
   `ProjectEventRelationships` calls it for each event of the logs, of an issue's history, of the live page and of its replay, and again for an event that waited on a socket while its reader changed.
+  A document's event names no agent in `artifact.session_id`, because a file of an agent's conversation writes no event and a document of an issue or a project has no session.
   An event from which nothing is hidden goes out with its stored bytes.
   One statement asks for all agents of a page of events, and a caller who sees every row costs none.
   A kept event list has in its key what its reader may be told of the agents on its page.

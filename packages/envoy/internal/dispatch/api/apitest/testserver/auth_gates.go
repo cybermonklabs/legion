@@ -57,6 +57,7 @@ var unmarkedGates = []string{
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 	"select d.target, d.session_id, d.error, d.resolve_error",
 	"select id::text, coalesce(target, '') from messages where id = any($1::uuid[])",
+	"select claimed_by from issues where key = any($1)",
 }
 
 func isGateRead(sql string) bool {
@@ -194,6 +195,11 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 	CreateTestIssue(t, w.Bob, "HIDE", "Out of alice's sight")
 	apitest.SeedExec(t, w.Db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, apitest.CommandWitnessBob)
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
+	apitest.SeedExec(t, w.Db, "an agent of the run's project claims the issue", `
+		with stored as (insert into agent_sessions (id, project_key) values ('ses-of-the-chart', $2)),
+		placed as (insert into session_projects (session_id, project_key) values ('ses-of-the-chart', $2)),
+		filled as (insert into session_projects_filled default values on conflict do nothing)
+		update issues set claimed_at = now(), claimed_by = '{"kind":"session","id":"ses-of-the-chart"}' where key = $1`, issue, apitest.CommandWitnessProject)
 	ask := apitest.DecodeBody[struct{ ID string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Which chart is next?"}, "")).ID
 	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"),
@@ -226,6 +232,9 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			response := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 			plan = apitest.DecodeBody[goingplan.Plan](t, response)
 			return response
+		}},
+		{What: "who holds the issues of a run's plan", Gate: "core.readClaimHolders", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 		}},
 		{What: "a person's approval of a plan's rows", Gate: "core.(*PlanBackend).project", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := approve()

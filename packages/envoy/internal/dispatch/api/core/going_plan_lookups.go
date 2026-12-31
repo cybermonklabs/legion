@@ -421,11 +421,7 @@ func (b *PlanBackend) hideRowHolders(ctx context.Context, rows []goingplan.Row) 
 	for index := range rows {
 		issues[index] = rows[index].Issue
 	}
-	claims, err := b.Q.Query(ctx, `select claimed_by from issues where key = any($1) and claimed_by is not null`, issues)
-	if err != nil {
-		return fmt.Errorf("read who holds the issues of a plan: %w", err)
-	}
-	held, err := pgx.CollectRows(claims, pgx.RowTo[model.Actor])
+	held, err := readClaimHolders(ctx, b.Q, issues)
 	if err != nil {
 		return fmt.Errorf("read who holds the issues of a plan: %w", err)
 	}
@@ -448,6 +444,15 @@ func (b *PlanBackend) hideRowHolders(ctx context.Context, rows []goingplan.Row) 
 		}
 		return holder
 	})
+}
+
+func readClaimHolders(ctx context.Context, q Queryer, issues []string) ([]model.Actor, error) {
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `select claimed_by from issues where key = any($1) and claimed_by is not null`, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[model.Actor])
 }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {

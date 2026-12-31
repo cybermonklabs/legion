@@ -71,7 +71,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 	}
-	if ViewerHidesRows(r.Context()) {
+	if _, hides := viewerHidingAgents(r.Context()); hides {
 		held := make([]HeldClaim, len(page.Items))
 		for index := range page.Items {
 			held[index] = HeldClaim{Claim: &page.Items[index].Claim, Liveness: page.Items[index].ClaimLiveness}

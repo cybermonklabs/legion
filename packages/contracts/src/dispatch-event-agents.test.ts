@@ -82,7 +82,10 @@ const AS_STORED: Readonly<Record<string, readonly string[]>> = {
     ...named(COMMENT_EVENTS, "ask_sessions"),
     ...named(FOLLOWER_EVENTS, "session_id"),
   ],
-  "whose document it is": named(DOCUMENT_EVENTS, "artifact.session_id"),
+  "the agent of a conversation's file, which writes no event": named(
+    DOCUMENT_EVENTS,
+    "artifact.session_id"
+  ),
   "who works for a project or on an issue": [
     ...named(["issue.role_holders_changed"], "holders[].session", "previous_holders[].session"),
     ...named(["project.controller_changed"], "previous_session", "session"),

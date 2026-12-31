@@ -97,6 +97,31 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	}
 }
 
+func TestAFileOfAnAgentsConversationWritesNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	since := apitest.EventHead(t, database)
+	var file string
+	for _, words := range []string{"first", "second"} {
+		response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte(words), "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload the %s version: %d %s", words, response.Code, response.Body)
+		}
+		file = apitest.DecodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response).Artifact.ID
+	}
+	if renamed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+file, map[string]any{"name": "other.txt"}, "alice"); renamed.Code != http.StatusBadRequest {
+		t.Errorf("a new name for the file: %d %s, want 400", renamed.Code, renamed.Body)
+	}
+	if removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file, nil, "alice"); removed.Code != http.StatusConflict {
+		t.Errorf("the removal of the file: %d %s, want 409", removed.Code, removed.Body)
+	}
+	if head := apitest.EventHead(t, database); head != since {
+		t.Errorf("the file of an agent's conversation moved the event log from %d to %d, want no event", since, head)
+	}
+}
+
 func TestEveryArtifactSlugReadsBackAsItsArtifact(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{

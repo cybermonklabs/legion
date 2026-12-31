@@ -162,23 +162,28 @@ const eventPageAgentsSelect = `select p.type, jsonb_build_object('target', p.pay
 // EventPageAgents is EventAgentSight for the request's viewer and the events that page selects, the
 // text that EventPage and OwnerEventsPage answer, before the events themselves are read.
 func (s *Server) EventPageAgents(ctx context.Context, page string, arguments []any) (*AgentSight, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, eventPageAgentsSelect+page+`) p`, arguments...)
-	if err != nil {
-		return nil, fmt.Errorf("read the agents of a page of events: %w", err)
-	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
-		var event model.Event
-		var payload []byte
-		err := row.Scan(&event.Type, &payload)
-		event.Payload = json.RawMessage(payload)
-		return event, err
-	})
+	events, err := readEventPageAgents(ctx, s.Deps.Store.Pool, page, arguments)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of a page of events: %w", err)
 	}
 	viewer, _ := ViewerFrom(ctx)
 	sight, err := s.EventAgentSight(ctx, viewer, slices.Values(events))
 	return &sight, err
+}
+
+func readEventPageAgents(ctx context.Context, q Queryer, page string, arguments []any) ([]model.Event, error) {
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, eventPageAgentsSelect+page+`) p`, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
+		var event model.Event
+		var payload []byte
+		err := row.Scan(&event.Type, &payload)
+		event.Payload = json.RawMessage(payload)
+		return event, err
+	})
 }
 
 // OfAgents is key for a list answer that also depends on what its reader may be told of agents.

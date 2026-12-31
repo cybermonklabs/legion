@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -15,10 +16,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -246,6 +249,37 @@ func TestAnIssuesHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnAnswerJudgesItsHoldersByTheNewestAccessThatItsRequestRead(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	w := newTracedAgentWorld(t, hook, func(w *agentWorld) {
+		w.claimedBy(t, w.Seen.Issue, secretAgent)
+		testserver.SeededID(t, w.Rig, "ask", "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Which way?", "asked_of": apitest.SightControl})
+	})
+	hook.Act = func() {
+		apitest.AccessWrite(t, w.Rig.Database, "take "+apitest.SightHidden+" from the reader", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(context.Background(), tx, w.Rig.Deps.Events, apitest.SightHidden, access.PrincipalPerson, apitest.SightControl, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	for _, path := range []string{
+		"/api/v2/issues/" + w.Seen.Issue + "?include=reach,legion", "/api/v2/issues?include=steps&project=" + apitest.SightSeen,
+		"/api/v2/asks?include=thread", "/api/v2/me/inbox",
+	} {
+		testserver.SeedMember(t, w.Rig.Database, w.Rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
+		if told := w.read(t, apitest.SightControl, path); !strings.Contains(told, secretAgent) {
+			t.Fatalf("GET %s as who sees the agent: %s, want the agent that claimed the issue", path, told)
+		}
+		hook.Ran.Store(false)
+		hook.Armed.Store(true)
+		told := w.read(t, apitest.SightControl, path)
+		if !hook.Ran.Load() {
+			t.Fatalf("GET %s read no access of its caller, so none ended", path)
+		}
+		requireNamesNone(t, "GET "+path+" whose caller lost the agent's project after the first read of its access", told, secretAgent, secretTitle)
 	}
 }
 

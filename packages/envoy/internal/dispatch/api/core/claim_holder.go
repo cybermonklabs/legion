@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -25,7 +26,8 @@ type HeldClaim struct {
 // their holders, with one question for all of them. Where that is not read, it hides every holder and
 // returns the error.
 func HideClaimHolders(ctx context.Context, q Queryer, now time.Time, held ...HeldClaim) error {
-	if !ViewerHidesRows(ctx) {
+	viewer, hides := viewerHidingAgents(ctx)
+	if !hides {
 		return nil
 	}
 	var agents []string
@@ -36,7 +38,6 @@ func HideClaimHolders(ctx context.Context, q Queryer, now time.Time, held ...Hel
 		return nil
 	}
 	slices.Sort(agents)
-	viewer, _ := ViewerFrom(ctx)
 	sight, err := ReadAgentSight(asof.WithoutCut(ctx), q, viewer, slices.Compact(agents))
 	for _, place := range held {
 		claim := *place.Claim
@@ -53,7 +54,7 @@ func HideClaimHolders(ctx context.Context, q Queryer, now time.Time, held ...Hel
 
 // HideListedClaimHolders is HideClaimHolders for the rows of an issue list.
 func HideListedClaimHolders(ctx context.Context, q Queryer, now time.Time, issues []displaymodel.IssueSummary) error {
-	if !ViewerHidesRows(ctx) {
+	if _, hides := viewerHidingAgents(ctx); !hides {
 		return nil
 	}
 	held := make([]HeldClaim, len(issues))
@@ -74,7 +75,8 @@ func HideWrittenClaimHolders(ctx context.Context, q Queryer, held ...HeldClaim) 
 // HideClaimants takes from the reaches of asks each session that claimed an issue and that the
 // request's viewer may not be told of, with one question for all of them.
 func HideClaimants(ctx context.Context, q Queryer, reaches ...*asks.Reach) error {
-	if !ViewerHidesRows(ctx) {
+	viewer, hides := viewerHidingAgents(ctx)
+	if !hides {
 		return nil
 	}
 	var agents []string
@@ -87,7 +89,6 @@ func HideClaimants(ctx context.Context, q Queryer, reaches ...*asks.Reach) error
 		return nil
 	}
 	slices.Sort(agents)
-	viewer, _ := ViewerFrom(ctx)
 	sight, err := ReadAgentSight(asof.WithoutCut(ctx), q, viewer, slices.Compact(agents))
 	if err != nil {
 		return err
@@ -98,6 +99,14 @@ func HideClaimants(ctx context.Context, q Queryer, reaches ...*asks.Reach) error
 		}
 	}
 	return nil
+}
+
+func viewerHidingAgents(ctx context.Context) (model.Viewer, bool) {
+	viewer, read := newestViewer(ctx)
+	if !read {
+		viewer, read = ViewerFrom(ctx)
+	}
+	return viewer, read && !access.SeesEveryRow(viewer)
 }
 
 func claimAgents(claim *model.IssueClaim) []string {

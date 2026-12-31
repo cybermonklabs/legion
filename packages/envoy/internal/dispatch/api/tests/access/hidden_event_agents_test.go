@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // agentEvent is an event that names an agent: its payload as it is stored, as it reaches a reader who
@@ -149,16 +148,18 @@ type agentLog struct {
 func (w *agentWorld) logged(t *testing.T, agent string) agentLog {
 	t.Helper()
 	log := agentLog{agent: agent}
-	apitest.AccessWrite(t, w.Rig.Database, "append the events", func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, w.Rig.Database, "store the events", func(tx pgx.Tx) error {
 		for _, event := range deliveryEvents() {
 			event = event.of(agent)
-			written, err := w.Rig.Deps.Events.Append(context.Background(), tx, model.Event{
-				IssueKey: &w.Seen.Issue, Type: event.kind, Actor: model.Actor{Kind: "user", ID: apitest.SightControl}, Payload: json.RawMessage(event.stored),
-			})
-			if err != nil {
+			var id int64
+			if err := tx.QueryRow(context.Background(), `
+				with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select $1, next.last_seq, $2, jsonb_build_object('kind', 'user', 'id', $3::text), $4::text::jsonb, false from next returning id
+			`, w.Seen.Issue, event.kind, apitest.SightControl, event.stored).Scan(&id); err != nil {
 				return err
 			}
-			log.ids, log.events = append(log.ids, written.ID), append(log.events, event)
+			log.ids, log.events = append(log.ids, id), append(log.events, event)
 		}
 		return nil
 	})

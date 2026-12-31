@@ -410,7 +410,7 @@ func TestAQueuedEventNamesItsAgentAsItsReaderNowSeesIt(t *testing.T) {
 	for login, named := range map[string]bool{bob: true, carol: false} {
 		t.Run(login, func(t *testing.T) {
 			t.Parallel()
-			rig := newPrivacyRig(t, nil)
+			rig := newPrivacyRig(t, nil, false)
 			page := rig.open(t, login)
 			page.subscribe(t, nil)
 			page.forget()
@@ -419,7 +419,7 @@ func TestAQueuedEventNamesItsAgentAsItsReaderNowSeesIt(t *testing.T) {
 			want = append(want, rig.append(t, model.Event{IssueKey: &rig.public, Type: "message.withdrawn", Payload: model.MessageWithdrawnEventPayload{
 				MessageID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a12", Attempt: 1, SessionID: openAgent, Target: "role:reviewer", TurnID: "turn-1",
 			}}))
-			rig.awaitOneQueued(t)
+			rig.awaitQueued(t, 1)
 			rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) })
 			rig.held.Release()
 			want = append(want, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
