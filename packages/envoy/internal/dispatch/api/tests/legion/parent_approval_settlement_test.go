@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -32,7 +33,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	if err != nil {
 		t.Fatalf("reserve settlement lease: %v", err)
 	}
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	published := func(wantVersion int, wantState, wantReason string) {
 		t.Helper()
@@ -66,7 +67,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 		}
 	}
 
-	api.CheckStatesSettlerPassForTest(settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(1, "no", "no_result")
 
 	apitest.RequireTaken(t, "approve the ungated child's Verification", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
@@ -74,19 +75,19 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	f.RequireReview(t, verification.Artifact.ID, 1)
 	repairOwed(true, false)
 	drainOlderBuildMarks()
-	api.CheckStatesSettlerPassForTest(settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(1, "no", "no_result")
 	repairOwed(false, false)
 
 	testserver.EachHeadResult(t, handler, child.Key, "read", "tester", "pass", apitest.EachHeadH1)
-	api.CheckStatesSettlerPassForTest(settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(1, "yes", "")
 
 	draft := f.Verification(t, child.Key, apitest.CheckStatesBlock("read", apitest.CiCheckOrdinary, parentApprovalDraftCheck))
 	if draft.Version.Number != 2 {
 		t.Fatalf("draft version = %d, want 2", draft.Version.Number)
 	}
-	api.CheckStatesSettlerPassForTest(settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(1, "yes", "")
 
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": f.Parent.Project, "title": "Own the reparented child"})
@@ -94,7 +95,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 		"/api/v1/issues/"+child.Key, map[string]any{"parent": other.Key}, "alice"), http.StatusOK)
 	repairOwed(false, true)
 	drainOlderBuildMarks()
-	api.CheckStatesSettlerPassForTest(settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(2, "no", "no_result")
 	repairOwed(false, false)
 }

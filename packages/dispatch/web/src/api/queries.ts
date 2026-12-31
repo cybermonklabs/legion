@@ -388,6 +388,12 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+export const artifactReviewsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact-reviews", id],
+    queryFn: () => api.listArtifactReviews(id),
+  });
+
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
   let batch: string[] = [];
@@ -434,6 +440,12 @@ export const userAgentStateQuery = () =>
   });
 
 export const myRepliesKey = ["me", "replies"] as const;
+
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
