@@ -22,7 +22,7 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	js := client.JS()
-	for _, config := range []natsgo.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), jobConsumerConfig(tuningFor(t))} {
+	for _, config := range []natsgo.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), olderBuildsJobConsumer()} {
 		if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 			t.Fatalf("create durable %s: %v", config.Durable, err)
 		}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,27 +41,26 @@ const readRecordedStatement = "SELECT version, name, checksum, applied_checksum 
 // can hold it.
 type Lock func(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error
 
-func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
-	return MigrateBefore(ctx, client, lock, math.MaxInt)
-}
-
-// MigrateBefore applies the embedded migrations older than version, as the store of the release
-// before that migration holds them.
-func MigrateBefore(ctx context.Context, client *Client, lock Lock, version int) ([]int, error) {
+// EmbeddedSchema is the event store's migrations that this build holds, in version order.
+func EmbeddedSchema() ([]pgmigrate.Migration, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
-	var before []pgmigrate.Migration
-	for _, migration := range migrations {
-		if migration.Version < version {
-			before = append(before, migration)
-		}
-	}
-	return migrate(ctx, client, lock, before)
+	return migrations, nil
 }
 
-func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
+func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
+	migrations, err := EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	return MigrateWith(ctx, client, lock, migrations)
+}
+
+// MigrateWith applies those of migrations that the store does not record, in their order, while lock
+// holds the key.
+func MigrateWith(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)

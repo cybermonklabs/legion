@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -373,17 +376,58 @@ func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context
 // store that records version or a later one. A test then stores rows as the release before version
 // would and applies the rest with telemetry.Migrate.
 func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
-	applied, err := telemetry.MigrateBefore(ctx, client, Unlocked, version)
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
+}
+
+// baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
+// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
+const baseLacks = 2
+
+// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
+// no key held: the store that the change's own migrations meet (cmd/storestate). A file
+// renamed since then keeps its version, and a store that recorded the version skips it. Where the
+// change adds a file, the store holds every version of base, so that a file older than base's newest
+// runs after it, as a running store applies it. Where base has every version, or names no file, the
+// baseLacks newest stay out.
+func MigrateBase(ctx context.Context, client *telemetry.Client, base []string) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[int]bool, len(migrations))
+	added := false
+	for _, migration := range migrations {
+		held[migration.Version] = slices.ContainsFunc(base, func(name string) bool {
+			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
+		})
+		added = added || !held[migration.Version]
+	}
+	if len(base) == 0 || !added {
+		for index, migration := range migrations {
+			held[migration.Version] = index < len(migrations)-baseLacks
+		}
+	}
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
+}
+
+func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	release := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool { return !holds(migration) })
+	applied, err := telemetry.MigrateWith(ctx, client, Unlocked, release)
 	if err != nil {
 		return applied, err
 	}
-	later, err := client.Query(ctx, fmt.Sprintf(
-		"SELECT version FROM events.legion_schema_versions FINAL WHERE version >= %d ORDER BY version LIMIT 1 FORMAT TabSeparated", version))
+	recorded, err := client.Query(ctx, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version FORMAT TabSeparated")
 	if err != nil {
 		return applied, fmt.Errorf("read the migrations the store records: %w", err)
 	}
-	if later = strings.TrimSpace(later); later != "" {
-		return applied, fmt.Errorf("the store records clickhouse migration %s, so it holds a later schema than the release before %d", later, version)
+	for version := range strings.FieldsSeq(recorded) {
+		if !slices.ContainsFunc(release, func(migration pgmigrate.Migration) bool { return strconv.Itoa(migration.Version) == version }) {
+			return applied, fmt.Errorf("the store records clickhouse migration %s, which the release asked for does not hold", version)
+		}
 	}
 	return applied, nil
 }
