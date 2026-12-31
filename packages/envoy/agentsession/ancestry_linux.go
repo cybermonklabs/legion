@@ -6,7 +6,8 @@ import "os"
 // /proc/<pid>/stat and its executable from /proc/<pid>/exe. The walk starts at the parent that
 // /proc/self/stat names, not at os.Getppid: a process in a PID namespace of its own under the /proc
 // of an outer namespace, as in Codex's Linux sandbox, gets from os.Getppid its parent's id in its
-// own namespace, which that /proc does not hold or holds for another process.
+// own namespace, which that /proc does not hold or holds for another process. Such a process gets
+// the chain the walk read with ErrNestedPIDNamespace.
 func ProcessAncestry() ([]Process, error) {
 	return procAncestry(osProc{})
 }

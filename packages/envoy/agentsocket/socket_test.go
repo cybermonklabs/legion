@@ -56,7 +56,7 @@ func TestSocketStartupAndReconnect(t *testing.T) {
 			_, err := c.Session(t.Context())
 			code(t, err, "not_connected")
 			fixture.Start()
-			if s, err := c.Session(t.Context()); err != nil || s.Session != "A" {
+			if s, err := c.Session(t.Context()); err != nil || s.Session != agentsessiontest.SessionA {
 				t.Fatalf("first session = %+v, %v", s, err)
 			}
 			fixture.Stop()
@@ -245,7 +245,7 @@ func TestTurnOverAndGrant(t *testing.T) {
 	}
 	for range 2 {
 		allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
-		if err != nil || allowed.Key != g.Key || allowed.Session.Session != "A" {
+		if err != nil || allowed.Key != g.Key || allowed.Session.Session != agentsessiontest.SessionA {
 			t.Fatalf("prepared write = %+v, %v", allowed, err)
 		}
 		g.Server.Stop()
@@ -285,12 +285,13 @@ func TestGoHarnessWritesNothingWithoutAGrant(t *testing.T) {
 }
 
 func TestReplyAddressPreservesNull(t *testing.T) {
-	for _, tc := range agentsockettest.ReplyAddressCases("A", "subagent~QQ~task") {
+	const session = agentsessiontest.SessionA
+	for _, tc := range agentsockettest.ReplyAddressCases(session, "subagent~QQ~task") {
 		fixture := agentsockettest.New(t)
-		fixture.Script("GET", "/session", agentsockettest.Session("A", `,"title":"test","machine_id":"pod","dir":"/work","role":"helper","connected":true,"topics":[{"topic":"notifications.team.test","source":"both"}],"refused":[{"topic":"notifications.other","reason":"repository_not_in_project"}],"registration_error":"pending"`+tc.Member))
+		fixture.Script("GET", "/session", agentsockettest.Session(session, `,"title":"test","machine_id":"pod","dir":"/work","role":"helper","connected":true,"topics":[{"topic":"notifications.team.test","source":"both"}],"refused":[{"topic":"notifications.other","reason":"repository_not_in_project"}],"registration_error":"pending"`+tc.Member))
 		c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
 		s, err := c.Session(t.Context())
-		if err != nil || s.Session != "A" || s.DirectSource() != tc.Direct || s.ReplyAddress.Present != (tc.Member != "") || s.RegistrationError != "pending" || len(s.Refused) != 1 || len(s.Topics) != 1 {
+		if err != nil || s.Session != session || s.DirectSource() != tc.Direct || s.ReplyAddress.Present != (tc.Member != "") || s.RegistrationError != "pending" || len(s.Refused) != 1 || len(s.Topics) != 1 {
 			t.Fatalf("%s: session = %+v, %v", tc.Name, s, err)
 		}
 	}

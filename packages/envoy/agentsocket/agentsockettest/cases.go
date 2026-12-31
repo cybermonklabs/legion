@@ -7,6 +7,12 @@ import (
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
+// The sessions of the cases: A is agentsessiontest.SessionA and B is agentsessiontest.SessionB.
+const (
+	sessionA = agentsessiontest.SessionA
+	sessionB = agentsessiontest.SessionB
+)
+
 // Session is a GET /session answer naming session, with extra JSON members (",\"k\":v" form)
 // appended.
 func Session(session, extra string) Answer {
@@ -20,8 +26,8 @@ func NewReconnectCase(t testing.TB) *Server {
 	t.Helper()
 	s := New(t)
 	turn := `,"turn_mode":"assigned"`
-	s.Script(http.MethodGet, "/session", Session("A", turn), Session("B", turn), Session("A", turn))
-	s.Script(http.MethodGet, "/inbox", Answer{Body: `{"messages":[{"id":"m-1","from":"agent:B","text":"for B"}]}`})
+	s.Script(http.MethodGet, "/session", Session(sessionA, turn), Session(sessionB, turn), Session(sessionA, turn))
+	s.Script(http.MethodGet, "/inbox", Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
 	return s
 }
 
@@ -75,21 +81,21 @@ type InvalidSubscription struct {
 }
 
 // InvalidSubscriptions are draft 11's invalid answers for a role's topic, whose mail goes to the
-// role's holder, and for another agent's inbox, agentsessiontest.SessionB's.
+// role's holder, and for another agent's inbox, B's.
 func InvalidSubscriptions() []InvalidSubscription {
-	role, inbox := "notifications.role.example-lead", "notifications.agent."+agentsessiontest.SessionB
+	role, inbox := "notifications.role.example-lead", "notifications.agent."+sessionB
 	return []InvalidSubscription{
 		{"a role's topic", role, role + " is a role's topic: its mail goes to who has the role, so take the role"},
 		{"another agent's inbox", inbox, inbox + " is another agent's inbox: its mail goes to that agent only"},
 	}
 }
 
-// NewInvalidSubscriptionCase starts a socket whose GET /session answers agentsessiontest.SessionA
-// and whose POST /subscribe answers c's invalid refusal.
+// NewInvalidSubscriptionCase starts a socket whose GET /session answers A and whose POST
+// /subscribe answers c's invalid refusal.
 func NewInvalidSubscriptionCase(t testing.TB, c InvalidSubscription) *Server {
 	t.Helper()
 	s := New(t)
-	s.Script(http.MethodGet, "/session", Session(agentsessiontest.SessionA, ""))
+	s.Script(http.MethodGet, "/session", Session(sessionA, ""))
 	s.Script(http.MethodPost, "/subscribe", Answer{Status: http.StatusBadRequest, Body: `{"code":"invalid","error":"` + c.Detail + `"}`})
 	return s
 }
@@ -100,7 +106,7 @@ func NewInvalidSubscriptionCase(t testing.TB, c InvalidSubscription) *Server {
 func NewFirstBindingCase(t testing.TB, start Answer) *Server {
 	t.Helper()
 	s := New(t)
-	s.Script(http.MethodGet, "/session", start, Session("A", ""), Session("B", ""))
+	s.Script(http.MethodGet, "/session", start, Session(sessionA, ""), Session(sessionB, ""))
 	s.Script(http.MethodPost, "/subscribe", Answer{Body: `{"added":["notifications.team.test"],"already":[],"refused":[],"warnings":[]}`})
 	return s
 }
@@ -114,16 +120,16 @@ var LocalWrites = []string{"/subscribe", "/unsubscribe", "/role"}
 func NewLostWriteCase(t testing.TB, route string) *Server {
 	t.Helper()
 	s := New(t)
-	s.Script(http.MethodGet, "/session", Session("A", ""))
+	s.Script(http.MethodGet, "/session", Session(sessionA, ""))
 	s.Script(http.MethodPost, route, Answer{Drop: true}, Answer{Body: `{}`})
 	return s
 }
 
-// NewLostBeforeWriteCase is ruling 3 for a local write to route: the socket closes the connection
-// after each of the first drops GET /session reads, before it answers, and then answers
-// agentsessiontest.SessionA. No byte of the write goes out on a closed connection, so the client
-// tries the write once more, and no more: with one drop it writes once on its second connection;
-// with two it writes nothing and reports not_connected, after which a second try can help.
+// NewLostBeforeWriteCase is the retry rule for a local write to route: the socket closes the
+// connection after each of the first drops GET /session reads, before it answers, and then answers
+// A. No byte of the write goes out on a closed connection, so the client tries the write once
+// more, and no more: with one drop it writes once on its second connection; with two it writes
+// nothing and reports not_connected, after which a second try can help.
 func NewLostBeforeWriteCase(t testing.TB, route string, drops int) *Server {
 	t.Helper()
 	s := New(t)
@@ -131,7 +137,7 @@ func NewLostBeforeWriteCase(t testing.TB, route string, drops int) *Server {
 	for range drops {
 		answers = append(answers, Answer{Drop: true})
 	}
-	s.Script(http.MethodGet, "/session", append(answers, Session(agentsessiontest.SessionA, ""))...)
+	s.Script(http.MethodGet, "/session", append(answers, Session(sessionA, ""))...)
 	s.Script(http.MethodPost, route, Answer{Body: `{}`})
 	return s
 }
@@ -153,7 +159,7 @@ func NewGrantCase(t testing.TB) GrantCase {
 	c := GrantCase{Server: New(t), Recipient: "recipient<&>", Delivery: "delivery\u2028one", Route: "envoy.send", Destination: "session-42", Key: "6041bc1025cc00a518507a9545f61e00"}
 	c.Server.Script(http.MethodGet, "/session",
 		Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}`))
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}`))
 	return c
 }
 
@@ -162,11 +168,11 @@ func NewGrantCase(t testing.TB) GrantCase {
 // a field or names a route that is no Envoy write.
 func UngrantedSessions() []Answer {
 	return []Answer{
-		Session("A", ""),
-		Session("A", `,"turn_mode":"message"`),
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.send"}`),
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.role","destination":"peer"}`),
-		Session("A", `,"turn_mode":"elsewhere"`),
+		Session(sessionA, ""),
+		Session(sessionA, `,"turn_mode":"message"`),
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.send"}`),
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.role","destination":"peer"}`),
+		Session(sessionA, `,"turn_mode":"elsewhere"`),
 	}
 }
 

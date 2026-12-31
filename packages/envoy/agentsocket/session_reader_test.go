@@ -17,10 +17,13 @@ import (
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 )
 
-var _ agentsession.SocketSessionReader = agentsocket.ReadSession
+var (
+	_ agentsession.SocketSessionReader = agentsocket.ReadSession
+	_ agentsession.SocketSessionReader = agentsocket.New(agentsocket.Options{}).ReadSession
+)
 
 func TestReadSessionGivesTheReplyForm(t *testing.T) {
-	const session, alias = "A", "subagent~QQ~task"
+	const session, alias = agentsessiontest.SessionA, "subagent~QQ~task"
 	want := map[string]agentsession.SocketSession{
 		"absent": {Session: session, Reply: agentsession.ReplyAbsent},
 		"alias":  {Session: session, Reply: agentsession.ReplyGiven, ReplyAddress: alias},
@@ -60,6 +63,38 @@ func TestReadSessionPassesTheSocketsErrorThrough(t *testing.T) {
 			t.Fatalf("error = %#v, want *agentsocket.Error not_connected", err)
 		}
 	})
+}
+
+// A caller that holds one Client resolves its session through it, so the Client binds the session
+// the caller uses: a later answer for another session is SESSION_CHANGED. ReadSession builds a new
+// Client, which binds nothing before its read.
+func TestAClientReadsTheSessionThroughItsBinding(t *testing.T) {
+	t.Parallel()
+	const alias = "subagent~QQ~task"
+	fixture := agentsockettest.New(t)
+	fixture.Script("GET", "/session", agentsockettest.Session(agentsessiontest.SessionA, `,"reply_address":"`+alias+`"`), agentsockettest.Session(agentsessiontest.SessionB, ""))
+	c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
+	env := agentsessiontest.Case{Env: map[string]string{"ENVOY_AGENT_SOCKET": fixture.Path}}
+	d, err := agentsession.Resolve(t.Context(), env.Lookup(), nil, c.ReadSession)
+	if err != nil || d.Session != agentsessiontest.SessionA || d.ReplyAddress != alias {
+		t.Fatalf("Resolve through the client = session %q, reply address %q, %v; want %s and %s", d.Session, d.ReplyAddress, err, agentsessiontest.SessionA, alias)
+	}
+	if _, err := c.ReadSession(t.Context(), fixture.Path); !isCode(err, "SESSION_CHANGED") {
+		t.Fatalf("the client's next read, which the socket answers for B = %v; want SESSION_CHANGED", err)
+	}
+	if got, err := agentsocket.ReadSession(t.Context(), fixture.Path); err != nil || got.Session != agentsessiontest.SessionB {
+		t.Fatalf("ReadSession = %+v, %v; want B, read through a new client", got, err)
+	}
+	before := len(fixture.Requests())
+	other := filepath.Join(t.TempDir(), "other.sock")
+	if _, err := c.ReadSession(t.Context(), other); !isCode(err, "invalid") || len(fixture.Requests()) != before {
+		t.Fatalf("the client's read of %s = %v with %d new requests; want invalid and none", other, err, len(fixture.Requests())-before)
+	}
+}
+
+func isCode(err error, code string) bool {
+	var e *agentsocket.Error
+	return errors.As(err, &e) && e.Code == code && e.Applied == "no"
 }
 
 func TestResolveRefusesOnDraft11SessionRefusals(t *testing.T) {

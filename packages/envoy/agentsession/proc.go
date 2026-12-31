@@ -17,7 +17,7 @@ func procAncestry(fs procfs) ([]Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	return walk(parent, func(pid int) (Process, int, error) {
+	chain, err := walk(parent, func(pid int) (Process, int, error) {
 		p, parent, err := readStat(fs, strconv.Itoa(pid))
 		if err != nil {
 			return Process{}, 0, err
@@ -26,6 +26,32 @@ func procAncestry(fs procfs) ([]Process, error) {
 		p.Exe, _ = fs.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 		return p, parent, nil
 	})
+	if nested := nestedNamespace(fs); nested != nil {
+		if err != nil {
+			return chain, fmt.Errorf("%w; %w", nested, err)
+		}
+		return chain, nested
+	}
+	return chain, err
+}
+
+// nestedNamespace reads NSpid in /proc/self/status, which names this process's id in each PID
+// namespace from the one /proc shows down to its own. A status with no NSpid line, as before Linux
+// 4.1 and under gVisor, shows no nesting.
+func nestedNamespace(fs procfs) error {
+	status, err := fs.ReadFile("/proc/self/status")
+	if err != nil {
+		return fmt.Errorf("/proc/self/status, which says whether this process runs in a nested PID namespace, could not be read: %w", err)
+	}
+	for line := range strings.Lines(string(status)) {
+		if ids, ok := strings.CutPrefix(line, "NSpid:"); ok {
+			if ids := strings.Fields(ids); len(ids) > 1 {
+				return fmt.Errorf("%w: /proc/self/status gives NSpid %s", ErrNestedPIDNamespace, strings.Join(ids, " "))
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func readStat(fs procfs, name string) (Process, int, error) {

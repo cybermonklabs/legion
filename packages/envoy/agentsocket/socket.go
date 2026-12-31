@@ -94,7 +94,7 @@ func (c *Client) Role(ctx context.Context, role string) (RoleAnswer, error) {
 
 func (c *Client) perform(parent context.Context, method, path string, input, output any) (Session, error) {
 	if c.options.Path == "" {
-		return Session{}, notConnected()
+		return Session{}, &Error{Code: "not_connected", Applied: "no", Detail: "no Envoy socket is configured"}
 	}
 	ctx, cancel := context.WithTimeout(parent, c.options.Timeout)
 	defer cancel()
@@ -115,10 +115,14 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 			return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "cannot encode the socket request"}
 		}
 	}
-	for {
+	for tries := 1; ; tries++ {
 		session, err := c.try(ctx, method, path, payload, output)
 		if !errors.Is(err, errConnectionLost) {
 			return session, err
+		}
+		// A write whose connection failed before any of its bytes went out is tried once more, and no more.
+		if method == http.MethodPost && tries == 2 {
+			return Session{}, &Error{Code: "not_connected", Applied: "no", Retryable: true, Detail: "the connection to the configured Envoy socket failed twice before the write was sent, so nothing was written"}
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
 		select {
@@ -133,7 +137,7 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 var errConnectionLost = errors.New("socket connection interrupted")
 
 func notConnected() *Error {
-	return &Error{Code: "not_connected", Applied: "no", Detail: "the configured Envoy socket did not answer"}
+	return &Error{Code: "not_connected", Applied: "no", Retryable: true, Detail: "the configured Envoy socket did not answer"}
 }
 func changedSession() *Error {
 	return &Error{Code: "SESSION_CHANGED", Applied: "no", Detail: "the Envoy socket answered for a different session"}
@@ -226,7 +230,7 @@ func exchange(conn *countedConn, reader *bufio.Reader, method, path string, payl
 		if refusal.Detail == "" {
 			refusal.Detail = "the socket refused the request"
 		}
-		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no"}
+		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no", Retryable: refusal.Code == "not_connected"}
 	}
 	if err := json.Unmarshal(data, output); err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		if method == http.MethodPost {

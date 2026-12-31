@@ -84,9 +84,9 @@ var markers = []string{OhMyPiMarker, ClaudeMarker}
 
 // Detection is what the predicate decided for one process.
 //
-// Agent is true when the process runs in an agent session: a socket is set, or a harness is an
-// ancestor and a session variable or marker is set. An agent refuses a message body on the
-// command line.
+// Agent is true when the process runs in an agent session: a socket is set, a harness is an
+// ancestor, or the ancestry could not be read whole while a session variable holds a session id.
+// An agent refuses a message body on the command line.
 //
 // Session is the owner session: the session whose login a credential proves and that a broker
 // trade names; empty when the process names no session. ReplyAddress is what a direct message
@@ -95,17 +95,17 @@ var markers = []string{OhMyPiMarker, ClaudeMarker}
 // WithSocketSession sets them from the socket's answer.
 //
 // Socket is ENVOY_AGENT_SOCKET and GoHarness is ENVOY_AGENT_SOCKET_KIND=go-harness. Harness and
-// HarnessPID name the nearest harness ancestor. AncestryErr is why the ancestry could not be read
-// before any harness was found; the session variables are then trusted without a harness, in the
-// order ENVOY_SESSION_ID, OMP_SESSION_ID, CLAUDE_CODE_SESSION_ID, AGENT_SESSION_OMP_ID,
-// CODEX_THREAD_ID, DISPATCH_SESSION_ID. Reason says in one line what decided, naming variables but
-// no value other than a session id.
+// HarnessPID name the nearest harness ancestor, which decides also when the ancestry above it
+// could not be read whole. AncestryErr is why the ancestry could not be read whole (a failed read,
+// or ErrNestedPIDNamespace) when no harness was found in what was read. Reason says in one line
+// what decided, naming variables but no value other than a session id.
 //
-// UnknownIdentity is true for an agent session whose identity cannot be read: a live harness
-// ancestor with no session variable and no registered thread, or an ancestry that cannot be read
-// whole while a session variable is set. Agent is then true and Session empty. A command that
-// needs the identity exits 1 with the reason and points to the socket; nothing is sent as a
-// process with no session.
+// UnknownIdentity is true for an agent session whose identity cannot be read: a harness ancestor
+// with no variable of its order that holds a session id, or AncestryErr while one of
+// ENVOY_SESSION_ID, OMP_SESSION_ID, CLAUDE_CODE_SESSION_ID, AGENT_SESSION_OMP_ID, CODEX_THREAD_ID
+// and DISPATCH_SESSION_ID holds one. Agent is then true and Session empty. A command that needs
+// the identity exits 1 with the reason and points to the socket; nothing is sent as a process
+// with no session.
 type Detection struct {
 	Agent           bool
 	Session         string
@@ -119,11 +119,17 @@ type Detection struct {
 	Reason          string
 }
 
-// Detect decides from the caller's environment and ancestry. Under a harness the session is the
-// first of ENVOY_SESSION_ID, the harness's own variables (Oh My Pi: OMP_SESSION_ID; Claude Code:
-// CLAUDE_CODE_SESSION_ID; Codex: AGENT_SESSION_OMP_ID, then CODEX_THREAD_ID) and
-// DISPATCH_SESSION_ID that has the form of a session id. With SocketVar set it reads no variable
-// other than SocketKindVar and no ancestry.
+// Detect decides from the caller's environment and ancestry. With SocketVar set it reads no
+// variable other than SocketKindVar and no ancestry: the socket's answer names the session.
+// Without it:
+//   - under a harness, the session is the first of ENVOY_SESSION_ID, the harness's own variables
+//     (Oh My Pi: OMP_SESSION_ID; Claude Code: CLAUDE_CODE_SESSION_ID; Codex: AGENT_SESSION_OMP_ID,
+//     then CODEX_THREAD_ID) and DISPATCH_SESSION_ID that has the form of a session id; with none,
+//     the identity is unknown;
+//   - with no harness in an ancestry read whole, there is no session, and no variable counts;
+//   - with no harness in what was read of an ancestry that could not be read whole, a session
+//     variable that holds a session id makes an agent session of unknown identity, and with none
+//     there is no session.
 func Detect(lookup Lookup, ancestry Ancestry) Detection {
 	var d Detection
 	d.Socket = value(lookup, SocketVar)
@@ -150,27 +156,44 @@ func Detect(lookup Lookup, ancestry Ancestry) Detection {
 	} else {
 		processes, err = ancestry()
 	}
-	order := unreadOrder
-	switch harness, pid := nearest(processes); {
+	harness, pid := nearest(processes)
+	switch {
 	case harness != "":
-		d.Harness, d.HarnessPID = harness, pid
-		order = append(append([]string{EnvoySessionVar}, ownVariables[harness]...), DispatchVar)
+		d.Harness, d.HarnessPID, d.Agent = harness, pid, true
 		d.Reason = fmt.Sprintf("%s (pid %d) is the nearest harness ancestor", harness, pid)
+		name, id, passed := firstSession(lookup, append(append([]string{EnvoySessionVar}, ownVariables[harness]...), DispatchVar))
+		if id != "" {
+			d.Session, d.ReplyAddress = id, id
+			d.Reason += "; the session is " + name + " " + id
+		}
+		d.Reason += notSessions(passed)
+		if id == "" {
+			d.UnknownIdentity = true
+			d.Reason += noSession(set) + ": an agent session of unknown identity"
+		}
 	case err != nil:
 		d.AncestryErr = err
-		d.Reason = fmt.Sprintf("the ancestry of this process could not be read (%v), so the session variables are trusted", err)
+		d.Reason = fmt.Sprintf("the ancestry of this process could not be read whole (%v)", err)
+		name, id, passed := firstSession(lookup, unreadOrder)
+		d.Reason += notSessions(passed)
+		if id != "" {
+			d.Agent, d.UnknownIdentity = true, true
+			d.Reason += "; " + name + " holds a session id, but with no harness found it names no session: an agent session of unknown identity"
+		} else {
+			d.Reason += noSession(set) + ": no session"
+		}
 	default:
 		d.Reason = "no agent harness (omp, claude, codex) is an ancestor of this process"
 		if len(set) > 0 {
 			d.Reason += "; " + strings.Join(set, ", ") + " not trusted"
 		}
-		return d
 	}
-	d.Agent = len(set) > 0
-	if !d.Agent {
-		d.Reason += "; no session variable or marker is set"
-		return d
-	}
+	return d
+}
+
+// firstSession returns the first variable of order whose value has the form of a session id, with
+// the session id, and the variables before it that are set and do not.
+func firstSession(lookup Lookup, order []string) (string, string, []string) {
 	var passed []string
 	for _, name := range order {
 		v := value(lookup, name)
@@ -178,19 +201,25 @@ func Detect(lookup Lookup, ancestry Ancestry) Detection {
 			continue
 		}
 		if id, ok := SessionID(v); ok {
-			d.Session, d.ReplyAddress = id, id
-			d.Reason += "; the session is " + name + " " + id
-			break
+			return name, id, passed
 		}
 		passed = append(passed, name)
 	}
-	if len(passed) > 0 {
-		d.Reason += "; " + strings.Join(passed, ", ") + " not a session id"
+	return "", "", passed
+}
+
+func notSessions(passed []string) string {
+	if len(passed) == 0 {
+		return ""
 	}
-	if d.Session == "" {
-		d.Reason += "; " + strings.Join(set, ", ") + " set, and no variable names a session"
+	return "; " + strings.Join(passed, ", ") + " not a session id"
+}
+
+func noSession(set []string) string {
+	if len(set) == 0 {
+		return "; no session variable or marker is set"
 	}
-	return d
+	return "; " + strings.Join(set, ", ") + " set, and no variable names a session"
 }
 
 func value(lookup Lookup, name string) string {
