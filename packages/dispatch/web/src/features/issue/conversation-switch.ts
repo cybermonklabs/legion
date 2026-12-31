@@ -32,6 +32,7 @@ export interface ConversationPage {
   readonly threads: boolean | undefined;
   readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
+  readonly works: boolean;
   readonly written: boolean;
 }
 
@@ -71,6 +72,7 @@ export function useConversationPage(
     threads: threadsShown(search, answered),
     tree: answered,
     views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),
+    works,
     written,
   };
 }

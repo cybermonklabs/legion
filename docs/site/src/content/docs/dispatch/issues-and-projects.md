@@ -609,9 +609,9 @@ Where the Conversation draws the conversation tree, **Spec**, **Verification** a
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
 
-The Plan view of an issue with no plan document shows the `dispatch artifact` command that makes
-one. So does the Verification view of an issue with no Verification document, except where the
-Conversation draws the tree: the checks are written there, under their requirements.
+An issue with no Verification document, or no plan document, shows in that view the
+`dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
+Verification view shows the tree instead: the checks are written there, under their requirements.
 
 ### Writing in the Conversation
 

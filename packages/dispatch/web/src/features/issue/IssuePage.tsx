@@ -594,6 +594,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const besideTree = treeViews === "both";
   const documentDrawn = (artifact: Artifact | undefined) =>
     treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
+  const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
   const treeView = (view: TreeViewName) =>
     activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
@@ -726,7 +727,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         </KeptView>
         <RoleDocumentPanel
           Tab={VerificationTab}
-          activated={activatedTabs.verification && documentDrawn(drawn.verification)}
+          activated={
+            activatedTabs.verification &&
+            (verificationWithoutTree || documentDrawn(drawn.verification))
+          }
           active={activeTab === "verification"}
           artifact={drawn.verification}
           isClosed={isClosed}
@@ -734,7 +738,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           onVersionChange={selectDocumentVersion}
           tab="verification"
         >
-          {treeView("verification")}
+          {verificationWithoutTree ? null : treeView("verification")}
         </RoleDocumentPanel>
         <RoleDocumentPanel
           Tab={PlanTab}

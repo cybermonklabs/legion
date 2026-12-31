@@ -256,6 +256,24 @@ test("views-open-questions: the Decisions view of an issue with nothing written 
   await expectQuestion();
 });
 
+// SLOW(>=2s): one issue, a requirement in its tree, and three page loads.
+test("views-unwritten-verification: the Verification view of an issue with nothing written shows the command for its document until the tree holds a requirement", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const panel = viewPanel(page, "Verification");
+  const command = panel.getByText(`dispatch artifact --issue ${key} --name verification.md`);
+  for (const search of ["", "?conversation=tree"]) {
+    await page.goto(`/issues/${key}/verification${search}`);
+    await expectView(page, "Verification");
+    await expect(command).toBeVisible();
+  }
+  await requirementIn(key, "The log keeps every photo.");
+  await page.goto(`/issues/${key}/verification`);
+  await expect(panel).toContainText("The log keeps every photo.");
+  await expect(command).toHaveCount(0);
+});
+
 // SLOW(>=2s): one issue with a plan of 142 table rows and a typed step, and a page load.
 test("views-plan: the Plan view holds the whole written plan, its tables and its typed step with what the step serves", async ({
   page,

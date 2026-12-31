@@ -2153,6 +2153,31 @@ test("with a tree and nothing written, the Decisions view draws the open questio
   }
 });
 
+test("the Verification view of an issue with nothing written shows the command for its document until the tree holds a requirement", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const command = "dispatch artifact --issue CORE-1 --name verification.md";
+  const words = "The log keeps every photo.";
+  for (const [search, nodes] of [
+    ["", []],
+    ["?conversation=tree", []],
+    ["", [treeNode({ id: IDS.r1, kind: "requirement", text: words })]],
+  ] as const) {
+    answerTree(nodes);
+    const restore = stubIssuePage({ ...issue, conversation_nodes: nodes.length > 0 });
+    const view = renderIssuePage(`/issues/CORE-1/verification${search}`);
+    try {
+      await findView("Verification");
+      const panel = within(document.getElementById("issue-verification-panel") as HTMLElement);
+      const [drawn, missing] = nodes.length > 0 ? [words, command] : [command, words];
+      expect(await panel.findByText(drawn)).toBeVisible();
+      expect(panel.queryByText(missing)).toBeNull();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
 test("t s and t d open the Spec and Decisions views from another tab", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
