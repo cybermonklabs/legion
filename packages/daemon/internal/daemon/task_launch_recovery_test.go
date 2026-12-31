@@ -428,6 +428,42 @@ func TestTheArchitectHearsOnceOfAStartWhoseProcessCannotBeLookedUp(t *testing.T)
 	}
 }
 
+// A worker that failed for good and was retried without a stop waits in the queue, with its start still
+// open. Nobody asks for the end of that start while its launcher does not say that it is over.
+func TestTheArchitectHearsOnceOfARetriedStartThatIsNotOver(t *testing.T) {
+	t.Parallel()
+	for name, kind := range map[string]runtime.ObservationKind{"its launcher is not connected": runtime.Uncertain, "its process runs": runtime.Alive} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, supervise.StateQueued, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: kind, Detail: "the state of the start"})
+			}
+			told, last := r.passesOver(time.Now().UTC(), func(w *workflowRuntime, source dispatch.WorkflowSnapshot) error {
+				if err := taskPass(ctx)(w, source); err != nil {
+					t.Fatal(err)
+				}
+				if launch, _ := r.saved(); launch.EndedAt != nil || launch.ScopeEnd != nil {
+					t.Fatalf("control: the look recorded an end of the start: %+v", launch)
+				}
+				return errors.New("the start still waits")
+			})
+			if want := []int{0, 1, 1}; !slices.Equal(told, want) {
+				t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v", told, want)
+			}
+			for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, "UID team-pod", "the state of the start"} {
+				if !strings.Contains(last, want) {
+					t.Errorf("the notice does not say %q: %s", want, last)
+				}
+			}
+		})
+	}
+}
+
 func TestTheTimeOfAnUnprovedEndStartsAgainAfterTheAgentRan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

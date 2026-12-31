@@ -278,6 +278,28 @@ func TestRealTmuxTheLauncherOfAPaneRunsInTheWorkspaceOfItsTask(t *testing.T) {
 	}
 }
 
+// The launcher follows no symlink on the way to the agent's files, and a state_dir may lie behind one.
+func TestRealTmuxTheLauncherStartsAnAgentWhoseStateDirectoryLiesBehindASymlink(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	link := filepath.Join(l.dir, "state-link")
+	if err := os.Symlink(l.rt.stateDir, link); err != nil {
+		t.Fatal(err)
+	}
+	l.rt.stateDir = link
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-29")
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, lines := l.writer(t, spec)
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+	l.wantNoWork(t, loc, job, lines)
+}
+
 // The two agents work in one working copy.
 func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	t.Parallel()
