@@ -265,10 +265,11 @@ func TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo(t *te
 // trial holds Dispatch's issue notifications, has the person edit the child's title, makes the park,
 // and delivers only the two copies of the edit's event. No delivered event applies the park: the edit
 // is no lifecycle event, and the daemon's read of the child for it shows the park in Dispatch's
-// current facts, which the daemon takes there. The trial prints the daemon's lines for the child that
-// show which route took the park, and fails as inconclusive where a read of the child's log took the
-// park at its own event first. The controller's park keeps the child in verification at backlog,
-// stopped by itself and with its wait.
+// current facts. That read takes a park the child's log shows at the park's own event, and takes it
+// from the current facts only where the log shows none (recoverTaskStop, which walks the log first
+// since main's #17735). The trial prints the daemon's lines for the child that show which of the two
+// took the park, and fails as inconclusive where neither did. The controller's park keeps the child
+// in verification at backlog, stopped by itself and with its wait.
 func TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark(t *testing.T) {
 	t.Parallel()
 	p := newProtectedParkRig(t, "verifying")
@@ -288,7 +289,7 @@ func TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark
 // a fresh one-tree project with both of Dispatch's gates off, where Dispatch accepts an ordinary
 // session's park. The trial seeds the child's daemon record into verifying and routes the park to the
 // daemon's read of Dispatch's current facts, as the protected project's controller trial does, and
-// fails as inconclusive where a read of the child's log took the park at its own event first. The
+// fails as inconclusive where neither the read nor the log walk it makes first took the park. The
 // ordinary session's park ends the verification: the child leaves it at done and backlog.
 func TestACompatibilityProjectEndsAVerificationOnAnOrdinarySessionsPark(t *testing.T) {
 	t.Parallel()
@@ -738,7 +739,7 @@ func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark i
 	case protectedParkReadLine:
 		t.Logf("route: the daemon took %s's park at sequence %d from its read of Dispatch's current facts, before any route took it at its own event; no delivered event applied it", key, seq)
 	case protectedParkLogLine:
-		t.Fatalf("inconclusive: the daemon took %s's park at its own event at sequence %d from Dispatch's log before its read of Dispatch's current facts; this trial does not test the read", key, seq)
+		t.Logf("route: the daemon took %s's park at its own event at sequence %d from Dispatch's log, which its read of the child walks first (recoverTaskStop); no delivered event applied it", key, seq)
 	default:
 		t.Fatalf("inconclusive: no daemon line %q or %q names %s at sequence %d, though the daemon took the park", protectedParkReadLine, protectedParkLogLine, key, seq)
 	}
