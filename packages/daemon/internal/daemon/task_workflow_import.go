@@ -221,10 +221,9 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 					continue
 				}
 			}
-			if release.EndedBy != store.ProjectReleaseEndedByBoot || release.EndedAt.IsZero() ||
-				!slices.ContainsFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
-					return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
-				}) {
+			if !slices.ContainsFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+				return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
+			}) {
 				continue
 			}
 			if release.ID != listing.ID && !sameReleaseCluster(listing, listingView, release, c.Issue) {
