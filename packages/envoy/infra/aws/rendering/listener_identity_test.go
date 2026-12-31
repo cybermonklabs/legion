@@ -2,6 +2,7 @@ package rendering_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,4 +42,26 @@ func TestListenerChecksIdentityConfiguration(t *testing.T) {
 			require.Equal(t, tc.refused, input.Input)
 		})
 	}
+}
+
+func TestListenerRendersRoleARNsWithLiteralCommas(t *testing.T) {
+	const role = "arn:aws:iam::123456789012:role/work=loads,example/dispatch=blue,green"
+	const other = "arn:aws:iam::123456789012:role/other"
+	env := listenerEnv()
+	env.NatsUrls = []string{"nats://hub.example:4222"}
+	env.AwsOidcIssuer = "https://issuer.aws.example"
+	env.AwsOidcAudience = "envoy"
+	env.AwsOidcRoles = []string{role, other}
+	env.DispatchPrincipal = role
+	require.NoError(t, env.Check())
+	variables, err := env.Variables()
+	require.NoError(t, err)
+	var roles []string
+	for _, variable := range variables {
+		if value, ok := strings.CutPrefix(variable, "ENVOY_OIDC_AWS_ROLES="); ok {
+			require.NoError(t, json.Unmarshal([]byte(value), &roles))
+		}
+	}
+	require.Equal(t, []string{role, other}, roles)
+	require.Contains(t, variables, "ENVOY_DISPATCH_PRINCIPAL="+role)
 }

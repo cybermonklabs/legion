@@ -21,6 +21,7 @@ type BrokerSettings struct {
 	ApiAccounts             map[string]string           `pulumi:"apiAccounts,optional"`
 	ApiAccountBindings      []BrokerAccountBindingArgs  `pulumi:"apiAccountBindings,optional"`
 	Services                map[string]string           `pulumi:"services,optional"`
+	ServiceBindings         []BrokerServiceBindingArgs  `pulumi:"serviceBindings,optional"`
 	ServiceLogins           map[string]string           `pulumi:"serviceLogins,optional"`
 	Exchange                *BrokerExchangeArgs         `pulumi:"exchange,optional"`
 	PodRegistrars           []BrokerPodRegistrarArgs    `pulumi:"podRegistrars,optional"`
@@ -39,6 +40,16 @@ type BrokerAccountBindingArgs struct {
 
 func (*BrokerAccountBindingArgs) Annotate(a infer.Annotator) {
 	a.SetToken("core", "BrokerAccountBinding")
+}
+
+// BrokerServiceBindingArgs binds the pods of a Kubernetes account to a registered service.
+type BrokerServiceBindingArgs struct {
+	Service string `pulumi:"service"`
+	Account string `pulumi:"account"`
+}
+
+func (*BrokerServiceBindingArgs) Annotate(a infer.Annotator) {
+	a.SetToken("core", "BrokerServiceBinding")
 }
 
 // BrokerExchangeArgs configures the Kubernetes exchange and its three kinds of accounts.
@@ -118,6 +129,7 @@ type BrokerRuntime struct {
 	AirlockCACertFile, AirlockCAKeyFile      string
 	ProjectAccessURL, ProjectAccessTokenFile string
 	EnvoyURL, EnvoyTokenFile                 string
+	ExchangeAccountsFromFile                 bool
 }
 
 var brokerServiceName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -183,24 +195,43 @@ func (s BrokerSettings) apiEntries(hasKubernetes, hasGoogle, hasAWS bool) ([]str
 	return entries, nil
 }
 
-func brokerServiceEntries(name string, values map[string]string, subjectKeys, hasIssuer bool) ([]string, error) {
-	if len(values) != 0 && !hasIssuer {
-		return nil, InputErrorf(name, "%s needs a Kubernetes issuer", name)
-	}
+func brokerServiceEntries(name string, values map[string]string, bindings []BrokerServiceBindingArgs, logins, hasIssuer bool) ([]string, error) {
 	var entries []string
-	for _, k := range slices.Sorted(maps.Keys(values)) {
-		label, subject := k, values[k]
-		if subjectKeys {
-			label, subject = subject, label
+	seen := map[string]bool{}
+	add := func(input, service, subject string) error {
+		if !hasIssuer {
+			return InputErrorf(input, "%s needs a Kubernetes issuer", input)
 		}
-		account, names, suffix := strings.Cut(subject, "=")
-		if !brokerServiceName.MatchString(label) || !brokerWord(subject) || suffix && (names == "" || strings.Contains(names, "=")) {
-			return nil, InputErrorf(name, "%s needs a service name and a Kubernetes subject with an optional issuer suffix", name)
+		account, issuers, suffix := strings.Cut(subject, "=")
+		if !brokerServiceName.MatchString(service) || !brokerWord(subject) {
+			return InputErrorf(input, "%s needs a service name and a Kubernetes subject", input)
 		}
-		if _, err := boot.ParseServiceAccount(name, subject, account); err != nil {
-			return nil, InputErrorf(name, "%v", err)
+		if suffix && (!logins || issuers == "" || strings.Contains(issuers, "=")) {
+			return InputErrorf(input, "%s accepts issuer names only on service logins with a nonempty issuer suffix", input)
 		}
-		entries = append(entries, label+"="+subject)
+		if _, err := boot.ParseServiceAccount(input, subject, account); err != nil {
+			return InputErrorf(input, "%v", err)
+		}
+		if seen[account] {
+			return InputErrorf(input, "%s lists account %q twice", input, account)
+		}
+		seen[account] = true
+		entries = append(entries, service+"="+subject)
+		return nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		service, subject := key, values[key]
+		if logins {
+			service, subject = subject, service
+		}
+		if err := add(name, service, subject); err != nil {
+			return nil, err
+		}
+	}
+	for i, binding := range bindings {
+		if err := add(fmt.Sprintf("serviceBindings[%d]", i), binding.Service, binding.Account); err != nil {
+			return nil, err
+		}
 	}
 	return entries, nil
 }
@@ -234,24 +265,28 @@ func brokerURL(input, value string) error {
 
 // CheckAccounts validates the plain inputs while the cloud's actual issuer URLs may still be unknown.
 func (s BrokerSettings) CheckAccounts(hasKubernetes, hasGoogle, hasAWS bool) error {
-	_, err := s.accountSettings(hasKubernetes, hasGoogle, hasAWS)
+	_, err := s.accountSettings(hasKubernetes, hasGoogle, hasAWS, false)
 	return err
 }
 
-func (s BrokerSettings) accountSettings(hasKubernetes, hasGoogle, hasAWS bool) (map[string][]string, error) {
+func (s BrokerSettings) accountSettings(hasKubernetes, hasGoogle, hasAWS, exchangeAccountsFromFile bool) (map[string][]string, error) {
 	callers, err := s.apiEntries(hasKubernetes, hasGoogle, hasAWS)
 	if err != nil {
 		return nil, err
 	}
-	services, err := brokerServiceEntries("services", s.Services, false, hasKubernetes)
+	services, err := brokerServiceEntries("services", s.Services, s.ServiceBindings, false, hasKubernetes)
 	if err != nil {
 		return nil, err
 	}
-	logins, err := brokerServiceEntries("serviceLogins", s.ServiceLogins, true, hasKubernetes)
+	logins, err := brokerServiceEntries("serviceLogins", s.ServiceLogins, nil, true, hasKubernetes)
 	if err != nil {
 		return nil, err
 	}
-	if s.Exchange != nil && (!hasKubernetes || s.Exchange.Audience == "" || len(s.Exchange.Accounts)+len(s.Exchange.ReadAccounts)+len(s.Exchange.JobAccounts) == 0) {
+	if exchangeAccountsFromFile && (s.Exchange == nil || len(s.Exchange.Accounts) != 0) {
+		return nil, InputErrorf("exchange", "exchange accounts from a file need exchange settings without inline accounts")
+	}
+	if s.Exchange != nil && (!hasKubernetes || s.Exchange.Audience == "" ||
+		!exchangeAccountsFromFile && len(s.Exchange.Accounts)+len(s.Exchange.ReadAccounts)+len(s.Exchange.JobAccounts) == 0) {
 		return nil, InputErrorf("exchange", "exchange needs a Kubernetes issuer, an audience and at least one exchange account")
 	}
 	if !hasKubernetes && (len(s.PodRegistrars) != 0 || s.PodRegistrationAudience != "") {
@@ -262,7 +297,7 @@ func (s BrokerSettings) accountSettings(hasKubernetes, hasGoogle, hasAWS bool) (
 
 // Environment renders the broker's settings from its shared inputs and resolved runtime files.
 func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) {
-	accounts, err := s.accountSettings(r.KubernetesIssuer != "", r.GoogleAudience != "", r.AWSIssuer != "" && r.AWSAudience != "")
+	accounts, err := s.accountSettings(r.KubernetesIssuer != "", r.GoogleAudience != "", r.AWSIssuer != "" && r.AWSAudience != "", r.ExchangeAccountsFromFile)
 	if err != nil {
 		return nil, err
 	}

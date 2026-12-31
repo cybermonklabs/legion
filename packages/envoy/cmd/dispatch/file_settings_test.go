@@ -59,6 +59,7 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 	t.Parallel()
 	seedA, _ := testnats.User(t)
 	seedB, _ := testnats.User(t)
+	brokerCA := writeTestAuthority(t, t.TempDir())
 
 	cases := map[string]fileSettingCase{
 		"NATS_NKEY_SEED": {
@@ -137,6 +138,17 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			},
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset",
+		},
+		"DISPATCH_BROKER_AWS_TOKEN_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{
+					"DISPATCH_BROKER_URL":       "https://secrets.internal.example",
+					"DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128",
+					"DISPATCH_BROKER_CA_FILE":   brokerCA,
+				}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "requires DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE",
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {
 			inMode: func(o map[string]string) map[string]string {

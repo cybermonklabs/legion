@@ -2,7 +2,6 @@ package aws
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -20,22 +19,17 @@ func (b *brokerBuild) newAirlock() (ecs.ServiceLoadBalancerArgs, pulumi.Resource
 	if err != nil {
 		return attachment, nil, err
 	}
-	group := security.ID().ToStringOutput()
+	b.airlockGroup = security.ID().ToStringOutput()
 	for i, caller := range a.ClientSecurityGroupIds {
-		if err := b.groupRule(s.logical(fmt.Sprintf("airlock-ingress-%d", i)), "ingress", group, caller, brokerProxyPort); err != nil {
+		if err := b.groupRule(s.logical(fmt.Sprintf("airlock-ingress-%d", i)), "ingress", b.airlockGroup, caller, brokerProxyPort); err != nil {
 			return attachment, nil, err
 		}
 	}
-	for _, endpoint := range []struct {
-		name string
-		port int
-	}{{"proxy", brokerProxyPort}, {"readiness", brokerPort}} {
-		if err := b.groupRule(s.logical("airlock-egress-"+endpoint.name), "egress", group, b.taskGroup, endpoint.port); err != nil {
-			return attachment, nil, err
-		}
-		if err := b.groupRule(s.logical("task-ingress-airlock-"+endpoint.name), "ingress", b.taskGroup, group, endpoint.port); err != nil {
-			return attachment, nil, err
-		}
+	if err := b.groupRule(s.logical("airlock-egress-proxy"), "egress", b.airlockGroup, b.taskGroup, brokerProxyPort); err != nil {
+		return attachment, nil, err
+	}
+	if err := b.groupRule(s.logical("task-ingress-airlock-proxy"), "ingress", b.taskGroup, b.airlockGroup, brokerProxyPort); err != nil {
+		return attachment, nil, err
 	}
 	balancer, err := lb.NewLoadBalancer(b.ctx, s.logical("airlock-nlb"), &lb.LoadBalancerArgs{
 		LoadBalancerType: pulumi.String("network"), Internal: pulumi.Bool(true),
@@ -49,8 +43,7 @@ func (b *brokerBuild) newAirlock() (ecs.ServiceLoadBalancerArgs, pulumi.Resource
 		TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerProxyPort), Protocol: pulumi.String("TCP"), VpcId: b.vpcId,
 		DeregistrationDelay: pulumi.Int(brokerStopSeconds), ConnectionTermination: pulumi.Bool(true),
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
-			Enabled: pulumi.Bool(true), Protocol: pulumi.String("HTTP"), Port: pulumi.String(strconv.Itoa(brokerPort)),
-			Path: pulumi.String("/healthz"), Matcher: pulumi.String("200"),
+			Enabled: pulumi.Bool(true), Protocol: pulumi.String("TCP"), Port: pulumi.String("traffic-port"),
 		},
 		Tags: b.tags(""),
 	}, b.child...)

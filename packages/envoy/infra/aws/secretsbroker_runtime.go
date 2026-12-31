@@ -53,7 +53,7 @@ type SecretsBrokerAirlockArgs struct {
 	CertificateArn         pulumi.StringInput   `pulumi:"certificateArn"`
 	CaCertificateSecretArn pulumi.StringInput   `pulumi:"caCertificateSecretArn"`
 	CaKeySecretArn         pulumi.StringInput   `pulumi:"caKeySecretArn"`
-	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds"`
+	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds,optional"`
 }
 
 func (*SecretsBrokerAirlockArgs) Annotate(a infer.Annotator) {
@@ -82,7 +82,7 @@ func (*SecretsBrokerNatsArgs) Annotate(a infer.Annotator) { a.SetToken("aws", "S
 func (a *SecretsBrokerArgs) sharedSettings() core.BrokerSettings {
 	return core.BrokerSettings{
 		ApiAccounts: a.ApiAccounts, ApiAccountBindings: a.ApiAccountBindings,
-		Services: a.Services, ServiceLogins: a.ServiceLogins, Exchange: a.Exchange,
+		Services: a.Services, ServiceBindings: a.ServiceBindings, ServiceLogins: a.ServiceLogins, Exchange: a.Exchange,
 		PodRegistrars: a.PodRegistrars, PodRegistrationAudience: a.PodRegistrationAudience,
 		ServiceEnrollers: a.ServiceEnrollers, DispatchSignIn: a.DispatchSignIn,
 	}
@@ -137,7 +137,6 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 			{"hostname", !strings.Contains(proxy.Hostname, ".")},
 			{"privateZoneId", proxy.PrivateZoneId == nil}, {"certificateArn", proxy.CertificateArn == nil},
 			{"caCertificateSecretArn", proxy.CaCertificateSecretArn == nil}, {"caKeySecretArn", proxy.CaKeySecretArn == nil},
-			{"clientSecurityGroupIds", len(proxy.ClientSecurityGroupIds) == 0},
 		} {
 			if field.missing {
 				return core.InputErrorf("airlock."+field.name, "airlock requires %s", field.name)

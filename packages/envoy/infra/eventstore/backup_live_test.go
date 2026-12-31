@@ -217,6 +217,9 @@ func TestLifecycleBackupReadsBackFromAnIsolatedKeeper(t *testing.T) {
 	source.exec(t, "default", "", "CREATE TABLE events.backup_fixture (n UInt64) ENGINE=ReplicatedMergeTree ORDER BY n")
 	source.exec(t, "default", "", "INSERT INTO events.backup_fixture VALUES (7056)")
 	source.exec(t, "default", "", "CREATE ROLE aws_backup_trial")
+	require.Equal(t, "0", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON system.users"))
+	require.Equal(t, "1", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON system.roles"))
+	require.Equal(t, "1", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON events.backup_fixture"))
 
 	dir := t.TempDir()
 	script, client := filepath.Join(dir, "backup.sh"), filepath.Join(dir, "client.xml")

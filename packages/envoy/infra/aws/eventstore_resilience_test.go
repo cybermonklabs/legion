@@ -1,10 +1,12 @@
 package aws_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,34 +17,92 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-func eventStoreHostFiles(t *testing.T, cloudConfig string) (map[string]string, []string) {
+func eventStoreHostFiles(t *testing.T, children map[string]pulumitest.Registration, machine string) (map[string]string, string) {
 	t.Helper()
-	var config struct {
-		Files []struct {
-			Path    string `yaml:"path"`
-			Content string `yaml:"content"`
-		} `yaml:"write_files"`
-		Commands []string `yaml:"runcmd"`
+	command := eventStoreCommand(t, children, machine)
+	files := map[string]string{}
+	var enabled string
+	for line := range strings.SplitSeq(command, "\n") {
+		if strings.HasPrefix(line, "put ") {
+			parts := strings.Fields(line)
+			require.Len(t, parts, 4)
+			contents, err := base64.StdEncoding.DecodeString(parts[3])
+			require.NoError(t, err)
+			files[parts[1]] = string(contents)
+		}
+		if strings.HasPrefix(line, "systemctl enable ") && !strings.HasPrefix(line, "systemctl enable --now ") {
+			enabled = line
+		}
 	}
-	require.NoError(t, yaml.Unmarshal([]byte(cloudConfig), &config))
-	files := make(map[string]string, len(config.Files))
-	for _, f := range config.Files {
-		files[f.Path] = f.Content
+	require.NotEmpty(t, files)
+	require.NotEmpty(t, enabled)
+	return files, enabled
+}
+
+func eventStoreCommand(t *testing.T, children map[string]pulumitest.Registration, machine string) string {
+	t.Helper()
+	var document struct {
+		MainSteps []struct {
+			Action string
+			Inputs struct {
+				RunCommand []string
+			}
+		}
 	}
-	return files, config.Commands
+	require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, machine+"-config")["content"].(string)), &document))
+	require.Len(t, document.MainSteps, 1)
+	step := document.MainSteps[0]
+	require.Equal(t, "aws:runShellScript", step.Action)
+	require.Len(t, step.Inputs.RunCommand, 1)
+	return step.Inputs.RunCommand[0]
+}
+
+func requireEventStoreGrant(t *testing.T, policy, action, arn string, allowed bool) {
+	t.Helper()
+	var document struct{ Statement []map[string]any }
+	require.NoError(t, json.Unmarshal([]byte(policy), &document))
+	require.NotEmpty(t, document.Statement)
+	matches := func(patterns any, value string) bool {
+		pattern, single := patterns.(string)
+		if single {
+			patterns = []any{pattern}
+		}
+		list, valid := patterns.([]any)
+		require.True(t, valid, "expected an IAM action or resource list")
+		for _, raw := range list {
+			pattern := strings.NewReplacer(`\*`, `.*`, `\?`, `.`).Replace(regexp.QuoteMeta(raw.(string)))
+			if regexp.MustCompile("^" + pattern + "$").MatchString(value) {
+				return true
+			}
+		}
+		return false
+	}
+	got := false
+	for _, statement := range document.Statement {
+		require.NotContains(t, statement, "Condition")
+		require.NotContains(t, statement, "NotAction")
+		require.NotContains(t, statement, "NotResource")
+		if matches(statement["Action"], action) && matches(statement["Resource"], arn) {
+			if statement["Effect"] == "Deny" {
+				got = false
+				break
+			}
+			got = got || statement["Effect"] == "Allow"
+		}
+	}
+	require.Equal(t, allowed, got, "%s %s", action, arn)
 }
 
 func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	bucket := children["example-store-backups"]
 	require.Equal(t, "aws:s3/bucket:Bucket", bucket.Type, "the backup has a separate object store")
-	require.True(t, bucket.RPC.GetProtect())
-	require.True(t, bucket.RPC.GetRetainOnDelete())
+	require.True(t, bucket.RPC.GetProtect(), "removing or replacing the only archive bucket requires unprotecting it")
+	require.True(t, bucket.RPC.GetRetainOnDelete(), "removing the unprotected bucket from the stack keeps its archives")
 	block := inputsOf(t, children, "example-store-backups-public-access-block")
 	for _, setting := range []string{"blockPublicAcls", "blockPublicPolicy", "ignorePublicAcls", "restrictPublicBuckets"} {
 		require.Equal(t, true, block[setting], setting)
@@ -55,16 +115,30 @@ func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
 	require.Equal(t, "Enabled", rule["status"])
 	require.Equal(t, "events/", rule["filter"].(map[string]any)["prefix"])
 	require.Positive(t, rule["expiration"].(map[string]any)["days"].(float64))
-	var rolePolicy map[string]any
-	require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, "example-store-instance-backups")["policy"].(string)), &rolePolicy))
-	require.Equal(t, []any{
-		map[string]any{"Effect": "Allow", "Action": []any{"s3:ListBucket"}, "Resource": "arn:aws:s3:::example-event-archives"},
-		map[string]any{"Effect": "Allow", "Action": []any{"s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"}, "Resource": "arn:aws:s3:::example-event-archives/events/*"},
-		map[string]any{"Effect": "Allow", "Action": []any{"s3:DeleteObject"}, "Resource": "arn:aws:s3:::example-event-archives/events/*.lock"},
-	}, rolePolicy["Statement"])
+	policy := inputsOf(t, children, "example-store-instance-backups")["policy"].(string)
+	const bucketArn = "arn:aws:s3:::example-event-archives"
+	const archive = bucketArn + "/events/fixture.tar"
+	for _, attempt := range []struct {
+		action, arn string
+		allowed     bool
+	}{
+		{"s3:ListBucket", bucketArn, true},
+		{"s3:ListBucket", bucketArn + "-other", false},
+		{"s3:GetObject", archive, true},
+		{"s3:PutObject", archive, true},
+		{"s3:AbortMultipartUpload", archive, true},
+		{"s3:ListMultipartUploadParts", archive, true},
+		{"s3:PutObject", bucketArn + "/events-old/fixture.tar", false},
+		{"s3:GetObject", bucketArn + "-other/events/fixture.tar", false},
+		{"s3:DeleteObject", archive + ".lock", true},
+		{"s3:DeleteObject", archive, false},
+		{"s3:DeleteBucket", bucketArn, false},
+	} {
+		requireEventStoreGrant(t, policy, attempt.action, attempt.arn, attempt.allowed)
+	}
 
-	files, commands := eventStoreHostFiles(t, storeCloudConfig(t, children))
-	require.Contains(t, strings.Join(commands, "\n"), "event-store-backup.timer")
+	files, enabled := eventStoreHostFiles(t, children, "example-store")
+	require.Contains(t, strings.Fields(enabled), "event-store-backup.timer")
 	require.Contains(t, files["/etc/systemd/system/event-store-backup.timer"], "OnCalendar=")
 	require.Contains(t, files["/etc/systemd/system/event-store-backup.service"], "backup.sh")
 	require.Contains(t, files["/etc/systemd/system/event-store-backup.service"], "BACKUP_URL=https://example-event-archives.s3.example-region-1.amazonaws.com/events/")
@@ -88,9 +162,9 @@ func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
 
 func TestEventStoreLivenessRestartsOnlyTheStalledService(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
-	files, commands := eventStoreHostFiles(t, storeCloudConfig(t, children))
+	files, enabled := eventStoreHostFiles(t, children, "example-store")
 	probe := files["/etc/event-store/check-liveness"]
-	require.NotEmpty(t, probe, "cloud-init installs the executable invoked by the liveness services")
+	require.NotEmpty(t, probe, "the host update installs the executable invoked by the liveness services")
 	bin := t.TempDir()
 	write := func(name, content string) string {
 		path := filepath.Join(bin, name)
@@ -116,7 +190,7 @@ exit 92
 	for unit, port := range map[string]int{"clickhouse.service": 8123, "event-store-reader.service": 4195} {
 		const prefix = "/etc/systemd/system/event-store-liveness-"
 		name := strings.TrimSuffix(unit, ".service")
-		require.Contains(t, strings.Join(commands, "\n"), "event-store-liveness-"+name+".timer")
+		require.Contains(t, strings.Fields(enabled), "event-store-liveness-"+name+".timer")
 		require.Contains(t, files[prefix+name+".timer"], "OnUnitInactiveSec=")
 		require.Contains(t, files[prefix+name+".service"], "TimeoutStartSec=")
 		require.Contains(t, files[prefix+name+".service"], "/etc/event-store/check-liveness "+unit+" "+strconv.Itoa(port))
@@ -166,20 +240,57 @@ func TestEventStorePlacesItsReplicaAndKeeperInThreeZones(t *testing.T) {
 	for index, subnet := range []string{"example-subnet-a", "example-subnet-b", "example-subnet-c"} {
 		name := "example-store-keeper-" + strconv.Itoa(index+1)
 		require.Equal(t, subnet, inputsOf(t, children, name+"-eni")["subnetId"])
-		require.NotContains(t, inputsOf(t, children, name+"-instance"), "iamInstanceProfile")
-		files, commands := eventStoreHostFiles(t, storeCloudConfigFor(t, children, name+"-instance"))
-		require.Contains(t, strings.Join(commands, "\n"), "event-store-keeper.service")
+		require.NotEmpty(t, inputsOf(t, children, name+"-instance")["iamInstanceProfile"])
+		files, enabled := eventStoreHostFiles(t, children, name)
+		require.Contains(t, strings.Fields(enabled), "event-store-keeper.service")
 		require.Contains(t, files["/etc/systemd/system/event-store-keeper.service"], "KEEPER_SERVER_ID="+strconv.Itoa(index+1))
 		require.Contains(t, files["/etc/event-store/keeper.xml"], "<hostname>10.0.0.23</hostname>")
 		require.Contains(t, files["/etc/event-store/keeper.xml"], "<hostname>10.0.0.24</hostname>")
 		require.Contains(t, files["/etc/event-store/keeper.xml"], "<hostname>10.0.0.25</hostname>")
 	}
-	files, commands := eventStoreHostFiles(t, storeCloudConfigFor(t, children, "example-store-replica-instance"))
+	files, enabled := eventStoreHostFiles(t, children, "example-store-replica")
 	require.Contains(t, files["/etc/systemd/system/clickhouse.service"], "CLICKHOUSE_INTERSERVER_HOST=10.0.0.22")
 	require.Contains(t, files["/etc/event-store/config.d/legion.xml"], "<zookeeper>")
 	require.NotContains(t, files["/etc/event-store/config.d/legion.xml"], "<keeper_server>")
-	require.NotContains(t, strings.Join(commands, "\n"), " event-store-reader.service")
-	require.NotContains(t, strings.Join(commands, "\n"), " event-store-backup.timer")
+	require.NotContains(t, strings.Fields(enabled), "event-store-reader.service")
+	require.NotContains(t, strings.Fields(enabled), "event-store-backup.timer")
+}
+
+func TestEventStoreChangesRuntimeOnTheSameHost(t *testing.T) {
+	args := exampleStoreArgs()
+	before, _ := mustRunStore(t, args)
+	args.Image = "example.registry/clickhouse-next@sha256:" + strings.Repeat("3", 64)
+	args.ReaderImage = "example.registry/reader-next@sha256:" + strings.Repeat("4", 64)
+	after, _ := mustRunStore(t, args)
+	for _, name := range []string{"example-store-instance", "example-store-data", "example-store-eni", "example-store-data-attachment"} {
+		require.Equal(t, inputsOf(t, before, name), inputsOf(t, after, name), name)
+	}
+	require.Contains(t, after["example-store-instance"].RPC.GetIgnoreChanges(), "userDataBase64",
+		"the first upgrade inherits the instance's previously applied launch data")
+	association := inputsOf(t, after, "example-store-config-apply")
+	require.Equal(t, []any{map[string]any{"key": "InstanceIds", "values": []any{"example-store-instance-id"}}}, association["targets"])
+	require.Equal(t, "7", association["documentVersion"], "the association uses the provider's concrete document version")
+	require.NotEmpty(t, association["waitForSuccessTimeoutSeconds"])
+	require.NotEqual(t, inputsOf(t, before, "example-store-config")["content"], inputsOf(t, after, "example-store-config")["content"])
+	files, _ := eventStoreHostFiles(t, after, "example-store")
+	require.Contains(t, files["/etc/systemd/system/clickhouse.service"], args.Image)
+	require.Contains(t, files["/etc/systemd/system/event-store-reader.service"], args.ReaderImage)
+	require.Contains(t, strings.Join(after["example-store-config-apply"].RPC.GetDependencies(), " "), "::example-store-data-attachment")
+}
+
+func TestEventStorePreservesPlacementWhenReplicaSubnetsAreReordered(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	before, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	args.ReplicaSubnetIds[0], args.ReplicaSubnetIds[1] = args.ReplicaSubnetIds[1], args.ReplicaSubnetIds[0]
+	after, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	for _, name := range []string{"example-store-replica", "example-store-keeper-1", "example-store-keeper-2", "example-store-keeper-3"} {
+		for _, suffix := range []string{"-eni", "-data", "-instance", "-data-attachment", "-config", "-config-apply"} {
+			require.Equal(t, inputsOf(t, before, name+suffix), inputsOf(t, after, name+suffix), name+suffix)
+		}
+	}
 }
 
 func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.T) {
@@ -190,7 +301,7 @@ func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.
 	require.NoError(t, err)
 	require.NotContains(t, recovering, "example-store-replica-instance")
 	require.Contains(t, recovering, "example-store-keeper-3-instance")
-	files, _ := eventStoreHostFiles(t, storeCloudConfig(t, recovering))
+	files, _ := eventStoreHostFiles(t, recovering, "example-store")
 	for _, service := range []string{"event-store-reader.service", "event-store-backup.service"} {
 		require.Contains(t, files["/etc/systemd/system/"+service], "/var/lib/event-store/clickhouse/.ensemble-recovered")
 	}
@@ -199,7 +310,7 @@ func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.
 	replicated, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	require.Contains(t, replicated, "example-store-replica-instance")
-	for _, name := range []string{"example-store-instance", "example-store-data", "example-store-eni", "example-store-data-attachment"} {
+	for _, name := range []string{"example-store-instance", "example-store-data", "example-store-eni", "example-store-data-attachment", "example-store-config", "example-store-config-apply"} {
 		require.Equal(t, inputsOf(t, recovering, name), inputsOf(t, replicated, name), name)
 	}
 }

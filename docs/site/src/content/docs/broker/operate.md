@@ -200,10 +200,10 @@ way, so `<service account>==<person>==first,second` names no project, no session
 `first` and `second`.
 
 `BROKER_API_ACCOUNTS` lists the callers of the broker's named-caller routes, here Dispatch's
-server as the caller `dispatch`, each by its own account. An account is written in one of two
-forms, and the entry's own text says which: a Kubernetes ServiceAccount subject, as above, or
-`google:` and a Google service account's address
-(`listener=google:example-listener@example-project.iam.gserviceaccount.com`). A Kubernetes caller
+server as the caller `dispatch`, each by its own account. Use a Kubernetes ServiceAccount
+subject, `google:` followed by a Google service account's address
+(`listener=google:example-listener@example-project.iam.gserviceaccount.com`), or the full AWS IAM
+role ARN (`listener=arn:aws:iam::123456789012:role/workloads/listener`). A Kubernetes caller
 presents its projected token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists, verified against
 the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, and is looked up by the token's
 `sub`, so such an entry needs that pair. A ServiceAccount of one name can exist in two clusters,

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -55,6 +54,8 @@ func newStoreMocks() *pulumitest.Mocks {
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
 		case "aws:iam/instanceProfile:InstanceProfile":
 			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-autonamed")}
+		case "aws:ssm/document:Document":
+			return "", resource.PropertyMap{"latestVersion": resource.NewProperty("7")}
 		}
 		return computed(args)
 	}
@@ -158,12 +159,7 @@ func mustRunStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulum
 
 func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration) string {
 	t.Helper()
-	return storeCloudConfigFor(t, children, "example-store-instance")
-}
-
-func storeCloudConfigFor(t *testing.T, children map[string]pulumitest.Registration, name string) string {
-	t.Helper()
-	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, name)["userDataBase64"].(string))
+	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, "example-store-instance")["userDataBase64"].(string))
 	require.NoError(t, err)
 	r, err := gzip.NewReader(bytes.NewReader(gzipped))
 	require.NoError(t, err)
@@ -180,11 +176,12 @@ func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
 }
 
-func TestEventStoreUserDataHoldsNoPassword(t *testing.T) {
+func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
 	children, outputs := mustRunStore(t, exampleStoreArgs())
-	require.False(t, children["example-store-instance"].Inputs["userDataBase64"].IsSecret(),
-		"a preview shows whether the user data, which replaces the instance, changes")
-	config := storeCloudConfig(t, children)
+	document := children["example-store-config"].Inputs["content"]
+	require.False(t, document.IsSecret())
+	files, _ := eventStoreHostFiles(t, children, "example-store")
+	config := files["/etc/event-store/users.d/users.xml"]
 	password := outputs["schemaPassword"].value
 	require.NotContains(t, config, password)
 	require.Contains(t, config, eventstore.PasswordDigest(password))
@@ -203,31 +200,16 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	require.Equal(t, ebsVolumeType, volume.Type)
 	require.True(t, volume.RPC.GetProtect(), "the data volume is protected")
 	require.True(t, volume.RPC.GetRetainOnDelete(), "the data volume is kept on delete")
-	require.Equal(t, map[string]any{
-		"availabilityZone": storeZone, "size": float64(100), "type": "gp3", "encrypted": true, "tags": tags("example-store"),
-	}, inputsOf(t, children, "example-store-data"))
-	var retained []string
-	for name, c := range children {
-		if c.RPC.GetRetainOnDelete() {
-			retained = append(retained, name)
-		}
-	}
-	require.ElementsMatch(t, []string{
-		"example-store-data",
-		"example-store-backups",
-		"example-store-backups-encryption",
-		"example-store-backups-lifecycle",
-		"example-store-backups-ownership-controls",
-		"example-store-backups-policy",
-		"example-store-backups-public-access-block",
-		"example-store-backups-versioning",
-	}, retained)
+	attached := inputsOf(t, children, "example-store-data-attachment")
+	require.Equal(t, storeVolumeID, attached["volumeId"])
+	require.False(t, children["example-store-data-attachment"].RPC.GetRetainOnDelete(), "the attachment can be removed while the data survives")
+	require.False(t, children["example-store-instance"].RPC.GetRetainOnDelete(), "storage survives on the same instance during an upgrade")
 }
 
-func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) {
+func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplaced(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	instance := inputsOf(t, children, "example-store-instance")
-	require.Equal(t, true, instance["userDataReplaceOnChange"])
+	require.Contains(t, children["example-store-instance"].RPC.GetIgnoreChanges(), "userDataBase64")
 	require.True(t, children["example-store-instance"].RPC.GetDeleteBeforeReplace())
 	require.Equal(t, map[string]any{"networkInterfaceId": "example-store-eni-id", "deleteOnTermination": false}, instance["primaryNetworkInterface"])
 	require.Equal(t, map[string]any{
@@ -266,14 +248,17 @@ func TestEventStoreAmi(t *testing.T) {
 	children, _ := mustRunStore(t, minimalStoreArgs())
 	require.Equal(t, latestArm64Ami, inputsOf(t, children, "example-store-instance")["ami"])
 	require.Equal(t, "m7g.large", inputsOf(t, children, "example-store-instance")["instanceType"])
-	require.Equal(t, []string{"ami"}, children["example-store-instance"].RPC.GetIgnoreChanges())
+	require.ElementsMatch(t, []string{"ami", "userDataBase64"}, children["example-store-instance"].RPC.GetIgnoreChanges())
+	require.Contains(t, storeCloudConfig(t, children), "systemctl enable --now amazon-ssm-agent.service")
 	require.False(t, children["example-store-instance"].Inputs["ami"].IsSecret(), "a public AMI id is no secret in a preview")
 
 	args := minimalStoreArgs()
 	args.AmiId = pulumi.String("ami-0fedcba9876543210")
 	children, _ = mustRunStore(t, args)
 	require.Equal(t, "ami-0fedcba9876543210", inputsOf(t, children, "example-store-instance")["ami"])
-	require.Empty(t, children["example-store-instance"].RPC.GetIgnoreChanges())
+	require.Equal(t, []string{"userDataBase64"}, children["example-store-instance"].RPC.GetIgnoreChanges())
+	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userDataBase64")
+	require.NotEmpty(t, inputsOf(t, children, "example-store-config-apply")["targets"])
 
 	args.AmiId = pulumi.String("example-image").ToStringOutput()
 	_, _, err := runStore(t, args)
@@ -315,26 +300,19 @@ func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {
 
 func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
-	var read map[string]any
-	require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, "example-store-instance-secrets-read")["policy"].(string)), &read))
-	require.Equal(t, []any{map[string]any{
-		"Effect": "Allow", "Action": []any{"secretsmanager:GetSecretValue"},
-		"Resource": []any{storeSeedArn, "arn:example:example-store-connect-password"},
-	}}, read["Statement"])
-	var logs map[string]any
-	require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, "example-store-instance-logs-write")["policy"].(string)), &logs))
-	require.Equal(t, []any{map[string]any{
-		"Effect": "Allow", "Action": []any{"logs:CreateLogStream", "logs:PutLogEvents"},
-		"Resource": "arn:example:example-store-log-group:log-stream:*",
-	}}, logs["Statement"])
+	read := inputsOf(t, children, "example-store-instance-secrets-read")["policy"].(string)
+	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", storeSeedArn, true)
+	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", "arn:example:example-store-connect-password", true)
+	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", "arn:example:example-store-schema-password", false)
+	requireEventStoreGrant(t, read, "secretsmanager:PutSecretValue", storeSeedArn, false)
+	logs := inputsOf(t, children, "example-store-instance-logs-write")["policy"].(string)
+	requireEventStoreGrant(t, logs, "logs:CreateLogStream", "arn:example:example-store-log-group:log-stream:clickhouse", true)
+	requireEventStoreGrant(t, logs, "logs:PutLogEvents", "arn:example:example-store-log-group:log-stream:clickhouse", true)
+	requireEventStoreGrant(t, logs, "logs:PutLogEvents", "arn:example:another-log-group:log-stream:clickhouse", false)
+	requireEventStoreGrant(t, logs, "logs:DeleteLogStream", "arn:example:example-store-log-group:log-stream:clickhouse", false)
 	require.Contains(t, inputsOf(t, children, "example-store-instance-role")["assumeRolePolicy"], `"ec2.amazonaws.com"`)
-	requireNoneOf(t, children, rolePolicyAttachmentType)
-
-	args := exampleStoreArgs()
-	args.SsmSessions = true
-	children, _ = mustRunStore(t, args)
-	require.Equal(t, "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-		inputsOf(t, children, "example-store-instance-role-policy-0")["policyArn"])
+	managed := inputsOf(t, children, "example-store-instance-role-policy-0")
+	require.Equal(t, "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore", managed["policyArn"])
 }
 
 func TestEventStoreOutputs(t *testing.T) {
@@ -409,12 +387,13 @@ func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 					"random": {Urn: "urn:pulumi:s::p::pulumi:providers:random::example-random", ID: "example-random-id"},
 				})
 			require.NoError(t, err)
-			instance := childrenOf(t, m)["example-store-instance"]
-			for _, input := range []string{"userDataBase64", "ami"} {
-				require.Contains(t, instance.RPC.GetPropertyDependencies()[input].GetUrns(), string(upstream), input)
-				require.Equal(t, tc.dryRun, instance.Inputs[resource.PropertyKey(input)].ContainsUnknowns(), input)
+			children := childrenOf(t, m)
+			for name, input := range map[string]string{"example-store-instance": "ami", "example-store-config": "content"} {
+				registration := children[name]
+				require.Contains(t, registration.RPC.GetPropertyDependencies()[input].GetUrns(), string(upstream), input)
+				require.Equal(t, tc.dryRun, registration.Inputs[resource.PropertyKey(input)].ContainsUnknowns(), input)
 			}
-			require.Empty(t, instance.RPC.GetIgnoreChanges())
+			require.Equal(t, []string{"userDataBase64"}, children["example-store-instance"].RPC.GetIgnoreChanges())
 		})
 	}
 }

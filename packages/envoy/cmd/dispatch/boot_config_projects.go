@@ -68,18 +68,22 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
 	}
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
-	var accessAccounts []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
-		if subject := strings.TrimSpace(entry); subject != "" {
-			accessAccounts = append(accessAccounts, subject)
+	const accessSetting = "DISPATCH_ACCESS_ACCOUNTS"
+	rawAccounts, err := commaDelimitedServiceEntries(accessSetting, env.get(accessSetting))
+	if err == nil {
+		var accessAccounts []string
+		for _, text := range rawAccounts {
+			if subject := strings.TrimSpace(text); subject != "" {
+				accessAccounts = append(accessAccounts, subject)
+			}
+		}
+		if issuersJudged {
+			boot.AccessAccounts, err = serviceSubjects(accessSetting, accessAccounts, boot.OIDCIssuers, awsConfigured)
+		} else {
+			err = serviceSubjectShapes(accessSetting, accessAccounts)
 		}
 	}
-	if issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, awsConfigured)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
-	}
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
+	problems.invalid(accessSetting, err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged, awsConfigured)
 	problems.invalid(privacyStoresSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))

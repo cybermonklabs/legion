@@ -20,13 +20,14 @@ type TradeFixture struct {
 }
 
 type Fixture struct {
-	New      func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
-	Kind     identity.Kind
-	Audience string
-	Subject  string
-	Claims   map[string]any
-	Want     identity.Account
-	Trades   []TradeFixture
+	New            func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
+	Kind           identity.Kind
+	Audience       string
+	Subject        string
+	Claims         map[string]any
+	CallerLifetime time.Duration
+	Want           identity.Account
+	Trades         []TradeFixture
 }
 
 type callerProvider interface {
@@ -53,6 +54,14 @@ func Contract(t *testing.T, f Fixture) {
 		maps.Copy(merged, f.Claims)
 		return issuer.Mint(t, key, merged)
 	}
+	callerClaims := func(i *oidctest.Issuer, audience string) map[string]any {
+		claims := i.Claims(f.Subject, audience)
+		if f.CallerLifetime > 0 {
+			issuedAt := time.Unix(claims["iat"].(int64), 0)
+			claims["exp"] = issuedAt.Add(f.CallerLifetime).Unix()
+		}
+		return claims
+	}
 	callers, verifiesCallers := p.(callerProvider)
 	if wanted := f.Want != (identity.Account{}); verifiesCallers != wanted {
 		t.Fatalf("identitytest: the provider has a CallerVerifier = %v and the fixture names an account to verify to = %v; a provider that verifies the broker's own callers names one, and a provider that verifies none names none", verifiesCallers, wanted)
@@ -74,7 +83,7 @@ func Contract(t *testing.T, f Fixture) {
 		return
 	}
 	t.Run("a valid token verifies to its account and subject", func(t *testing.T) {
-		caller, err := verify(token(issuer.Claims(f.Subject, f.Audience)))
+		caller, err := verify(token(callerClaims(issuer, f.Audience)))
 		if err != nil {
 			t.Fatalf("VerifyCaller(a valid token) = %v", err)
 		}
@@ -83,7 +92,7 @@ func Contract(t *testing.T, f Fixture) {
 		}
 	})
 	t.Run("a token for another audience is refused", func(t *testing.T) {
-		claims := issuer.Claims(f.Subject, "https://elsewhere.example")
+		claims := callerClaims(issuer, "https://elsewhere.example")
 		if _, err := verify(token(claims)); !errors.Is(err, oidc.ErrAudience) {
 			t.Errorf("VerifyCaller(another audience's token) = %v, want oidc.ErrAudience", err)
 		}
@@ -91,7 +100,7 @@ func Contract(t *testing.T, f Fixture) {
 	t.Run("a token of another issuer is refused", func(t *testing.T) {
 		other := oidctest.New(t)
 		otherKey := other.PublishKey(t, "contract-key")
-		merged := other.Claims(f.Subject, f.Audience)
+		merged := callerClaims(other, f.Audience)
 		maps.Copy(merged, f.Claims)
 		if _, err := verify(other.Mint(t, otherKey, merged)); !errors.Is(err, oidc.ErrIssuer) {
 			t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)

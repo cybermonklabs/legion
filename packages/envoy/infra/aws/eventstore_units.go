@@ -2,6 +2,7 @@ package aws
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
@@ -94,18 +95,19 @@ if ! curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-ti
 fi
 `
 
-func keeperUserData(volumeID, image string, id int, hosts []string) (string, error) {
+func keeperCommandDocument(volumeID, image string, id int, hosts []string) (string, error) {
 	files := []hostFile{
 		{Path: eventStoreKeeperFile, Permissions: "0644", Content: eventstore.KeeperConfigXML(hosts)},
 		{Path: eventStoreMountData, Permissions: "0755", Content: mountDataScript},
 	}
 	data := eventStoreHost{volumeID: volumeID, diskSizeGb: eventStoreKeeperDiskGb}
 	units := []unitFile{{eventStoreDataService, data.dataUnit()}, {eventStoreKeeperService, keeperUnit(image, id)}}
-	cloudConfig, err := renderEventStoreCloudConfig(files, units, []string{eventStoreDataService, eventStoreKeeperService})
-	if err != nil {
-		return "", err
+	probe := []string{"timeout", "5"}
+	for _, arg := range eventstore.KeeperReadyCommand() {
+		probe = append(probe, eventStoreShellWord(arg))
 	}
-	return eventStoreUserData(cloudConfig)
+	return renderEventStoreCommand(files, units, eventStoreKeeperService, nil, []string{eventStoreKeeperService},
+		[]string{image}, `[ "$previous" = no ] || `+strings.Join(probe, " "))
 }
 
 func keeperUnit(image string, id int) string {

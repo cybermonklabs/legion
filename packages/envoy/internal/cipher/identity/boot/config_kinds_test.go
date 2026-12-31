@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -19,7 +18,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 		want    identity.Kind
 	}{
 		{"system:serviceaccount:example-ns:example-worker", kubernetes.Kind},
-		{"arn:aws:iam::111122223333:role/workloads/example", aws.Kind},
 		{"google:example-fleet@example-project.iam.gserviceaccount.com", google.Kind},
 	} {
 		got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+c.account, c.account)

@@ -58,12 +58,13 @@ Keep each deployment's AWS issuer and audience distinct from its Kubernetes and 
 | `exchange.readAccounts` | Entries with `account`, `service`, `session` and optional `issuers`. They issue a read-only token. |
 | `exchange.jobAccounts` | Entries with `account`, `projects`, optional `session` and `issuers`. They issue a token scoped to the job's projects. |
 | `podRegistrars`, `podRegistrationAudience` | `{registrar, pod}` pairs and the audience of the pod token the registrar presents. Use exact Kubernetes service-account subjects. |
-| `services`, `serviceLogins`, `serviceEnrollers` | The service-to-account map, the account-to-service login map and `{enroller, service}` pairs that give one service login permission to enroll pods for another service. |
+| `services`, `serviceBindings`, `serviceLogins`, `serviceEnrollers` | Keep the service-to-account map in `services`. Add `{service, account}` bindings when a service has several Kubernetes accounts. Each account can appear once across the map and array. Use `serviceLogins` for login identities and `serviceEnrollers` for `{enroller, service}` pairs that can enroll pods for another service. |
 | `machineLoginUrl`, `dispatchSignIn` | The browser page that completes device login. Set `dispatchSignIn` and supply the page URL to offer the Dispatch sign-in scope. |
 | `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | The broker's browser sign-in client, externally stored client secret and allowed domain. The approval sign-in is off when the first three are unset. |
 
 The caller passes its own projected token to the broker, and the role that calls Dispatch as the broker needs a different token.
 Set `projectAccessUrl` to Dispatch's HTTPS URL and `projectAccessAudience` to the audience Dispatch verifies.
+Configure both inputs for a broker that serves Dispatch sign-in or checks holds for Dispatch users.
 Dispatch must admit the broker's `taskRoleArn` for its project-access routes.
 The task refreshes the file `BROKER_PROJECT_ACCESS_TOKEN_FILE` names, and the broker rereads it for its project-access checks.
 For listener notices, set `envoyUrl` and a separate `envoyAudience` and allow the same role on the listener.
@@ -86,24 +87,129 @@ Optional `nats.account`, `nats.clickHouseIssuer` and `nats.streamsOperatorMade` 
 
 ## Private Airlock proxy
 
-Set `profilesSecretArn` to the full Secrets Manager ARN of the profiles JSON.
-To serve the proxy, choose load-balanced mode and supply `airlock` with `hostname`, `privateZoneId`, an ACM `certificateArn`, `clientSecurityGroupIds`, `caCertificateSecretArn` and `caKeySecretArn`.
-Use a private Route 53 zone and security groups attached only to authorized clients.
-The component makes a separate internal Network Load Balancer for TLS on port 13381, so the CONNECT method reaches the broker's proxy socket.
-The API continues to use its Application Load Balancer.
-The Airlock files are read into a task-local volume and mounted read-only.
-Place the file secrets in the broker's AWS region.
-Add `fileKmsKeyArns` when these files or NATS seeds use customer-managed keys, and grant the broker's task role use of those keys in the key policies.
+Use load-balanced mode and give the broker `profilesSecretArn` plus `airlock.hostname`, `privateZoneId`, `certificateArn`, `caCertificateSecretArn` and `caKeySecretArn`.
+Keep the signing chain and its matching private key in separate Secrets Manager entries in the broker's region.
+The profiles file must declare a proxy kind or a proof-of-possession (`dpop`) proxy block for the broker to open the socket.
+The internal Network Load Balancer (NLB) terminates TLS and checks the broker task's actual TCP socket on 13381.
+The broker API's Application Load Balancer (ALB) checks `/healthz` separately on 13380.
 
-On `aws:Dispatch`, set `airlock.brokerUrl` from the broker's `brokerUrl`, `airlock.proxyUrl` from `airlockProxyUrl`, and `airlock.caCertificateSecretArn` from `airlockCaCertificateSecretArn`.
-Set `airlock.audience` to the broker's AWS exchange audience and bind Dispatch's task role in the broker's `awsMachineRoles` as `dispatch-writer`.
-Include Dispatch's task security group in `airlock.clientSecurityGroupIds` on the broker and permit Dispatch's egress to the proxy on TCP 13381.
-Keep the Airlock private key separate in Secrets Manager.
-Dispatch's trust file must cover both the proxy's TLS endpoint certificate and the certificates the Airlock presents for the upstream hosts.
-Supply an ACM port-13381 certificate chaining to that trust bundle.
-The certificate ARN output points to its Secrets Manager entry.
-A new task loads the configured Secrets Manager versions on startup.
-Rotate mounted files by rolling replacement tasks after changing the stored versions. [Airlock configuration and profile policies](../../../../docs/site/src/content/docs/broker/operate.md#network-and-trust)
+Dispatch verifies the NLB hostname against its AWS Certificate Manager (ACM) endpoint certificate before sending CONNECT.
+Inside the tunnel it verifies the leaf that the broker signs for the upstream hostname.
+For a sandbox, use a trial CA to sign the NLB's endpoint certificate, import that endpoint certificate into ACM, and give the CA's certificate to both components.
+If the two chains have different roots, give Dispatch a separate certificate-only Secrets Manager entry containing both roots and use its ARN as `airlock.caCertificateSecretArn`.
+The broker's own certificate entry holds its signing chain in order, ending at its root.
+Use a certificate trusted by Dispatch's system trust store for the broker API ALB.
+After rotating a stored file, replace the tasks that load it at startup. [Airlock configuration and profile policies](../../../../docs/site/src/content/docs/broker/operate.md#network-and-trust)
+
+### One stack in a shared VPC
+
+Start with the sandbox's Dispatch and broker inputs, including the same VPC and private subnets in at least two Availability Zones, the workload role path and permissions boundary, and explicit AWS, Command and Random providers.
+Associate the Route 53 zone for the proxy and the Cloud Map private namespace for the broker API with that VPC.
+Use separate DNS suffixes for the two namespaces.
+Give the tasks outbound HTTPS for their AWS endpoints, and give the broker outbound HTTPS to the trial upstream.
+Enable [AWS outbound identity federation](../README.md#aws-role-identity) and use the issuer returned for that sandbox account.
+The example below adds Airlock to those inputs in a Go Pulumi program that imports `github.com/sjawhar/envoy/infra/aws` as `envoyaws` and `github.com/pulumi/pulumi/sdk/v3/go/pulumi`.
+Set the arguments `accountID` and `issuer` from the sandbox account and set `bundleKeyArn` to the exact customer-managed key ARN that encrypts the broker's public certificate secret.
+The example assumes the certificate, profile and signing-key secret versions already exist and the key policy delegates use to IAM in the sandbox account.
+
+```go
+func addTrialAirlock(
+	ctx *pulumi.Context, dispatchArgs envoyaws.DispatchArgs, brokerArgs envoyaws.SecretsBrokerArgs,
+	accountID, issuer, bundleKeyArn, proxyHostname, proxyZoneID, proxyAcmArn, caSecretArn, caKeySecretArn string,
+	opts ...pulumi.ResourceOption,
+) error {
+	const dispatchName, audience = "dispatch", "sandbox-airlock"
+	dispatchArgs.NamePrefix = "trial-"
+	if dispatchArgs.IamPath == "" {
+		dispatchArgs.IamPath = "/" + dispatchName + "/"
+	}
+	dispatchRole := "arn:aws:iam::" + accountID + ":role" + dispatchArgs.IamPath +
+		dispatchArgs.NamePrefix + dispatchName + "-task-role"
+	brokerArgs.VpcId, brokerArgs.SubnetIds = dispatchArgs.VpcId, dispatchArgs.SubnetIds
+	brokerArgs.AwsOidcIssuer, brokerArgs.AwsOidcAudience = pulumi.String(issuer), audience
+	brokerArgs.AwsMachineRoles = append(brokerArgs.AwsMachineRoles, envoyaws.SecretsBrokerMachineRoleArgs{
+		Service: "dispatch-writer",
+		RoleArn: dispatchRole,
+	})
+	brokerArgs.FileKmsKeyArns = append(brokerArgs.FileKmsKeyArns, pulumi.String(bundleKeyArn))
+	brokerArgs.Airlock = &envoyaws.SecretsBrokerAirlockArgs{
+		Hostname:               proxyHostname,
+		PrivateZoneId:          pulumi.String(proxyZoneID),
+		CertificateArn:         pulumi.String(proxyAcmArn),
+		CaCertificateSecretArn: pulumi.String(caSecretArn),
+		CaKeySecretArn:         pulumi.String(caKeySecretArn),
+	}
+	broker, err := envoyaws.NewSecretsBroker(ctx, "secrets-broker", &brokerArgs, opts...)
+	if err != nil {
+		return err
+	}
+	dispatchArgs.Airlock = &envoyaws.DispatchAirlockArgs{
+		BrokerUrl:              broker.BrokerUrl,
+		ProxyUrl:               broker.AirlockProxyUrl,
+		ProxySecurityGroupId:   broker.AirlockSecurityGroupId,
+		CaCertificateSecretArn: broker.AirlockCaCertificateSecretArn,
+		CaCertificateKmsKeyArn: pulumi.String(bundleKeyArn),
+		Audience:               audience,
+	}
+	dispatch, err := envoyaws.NewDispatch(ctx, dispatchName, &dispatchArgs, opts...)
+	if err != nil {
+		return err
+	}
+	ctx.Export("dispatchTaskRoleArn", dispatch.TaskRoleArn)
+	ctx.Export("dispatchExecutionRoleArn", dispatch.ExecutionRoleArn)
+	ctx.Export("dispatchTaskSecurityGroupId", dispatch.TaskSecurityGroupId)
+	ctx.Export("airlockSecurityGroupId", broker.AirlockSecurityGroupId)
+	ctx.Export("airlockProxyUrl", broker.AirlockProxyUrl)
+	return nil
+}
+```
+
+Set `brokerArgs.Hostname`, `CertificateArn`, `PrivateDns` and `ProfilesSecretArn` before calling the example.
+Use distinct component names and IAM paths for each disposable trial.
+The Dispatch task role is named `<namePrefix><component name>-task-role` under `iamPath`, which defaults to `/<component name>/`.
+The broker compares the exact ARN from that formula and can create its proxy before the task role exists.
+If the broker also calls Dispatch for project access, configure its HTTPS URL from the chosen DNS name.
+Dispatch then consumes the broker's outputs, and its ECS service waits for both rules between the task and NLB groups.
+For other clients, the broker's optional `airlock.clientSecurityGroupIds` adds ingress on 13381.
+For the same Dispatch task group, let a single component manage that ingress rule.
+
+| Resource | Permission |
+| --- | --- |
+| Dispatch task security group | TCP egress on 13381 to the Airlock NLB group. |
+| Airlock NLB security group | TCP ingress on 13381 from Dispatch's group and TCP egress on 13381 to the broker task group. |
+| Broker task security group | TCP ingress on 13381 from the NLB group. API ingress on 13380 comes from the ALB group. |
+| Dispatch ECS task role | Mints the AWS identity token for the broker's configured audience. The broker binds that exact role to `dispatch-writer`, and each profile determines the granted upstream requests. |
+| Dispatch ECS execution role | Reads the certificate-only secret. With `airlock.caCertificateKmsKeyArn` it can call `kms:Decrypt` on that key through `secretsmanager.<region>.amazonaws.com` with `kms:EncryptionContext:SecretARN` equal to the exact certificate secret ARN. Omit the key input for `aws/secretsmanager`. |
+| Broker ECS task role | Reads the profiles and signing files. `fileKmsKeyArns` authorizes their decrypt through regional Secrets Manager with the file secret ARNs as the allowed encryption contexts. |
+
+The customer-managed key's policy and the relevant workload boundaries must permit these identity policies.
+Keep the signing key and profiles outside Dispatch's secret grants. [AWS Secrets Manager encryption contexts](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-encryption-context)
+
+### Sandbox controls
+
+1. Run `pulumi preview --diff` and apply the sandbox stack.
+   Compare `pulumi stack output dispatchTaskRoleArn` with the broker's `dispatch-writer` binding.
+   From a task with the Dispatch security group, set `AIRLOCK_PROXY_URL` to `pulumi stack output airlockProxyUrl` and `AIRLOCK_CA_FILE` to the path to the trial CA certificate. Run this probe.
+
+   ```sh
+   curl --silent --show-error --noproxy '' --max-time 5 \
+     --proxy "$AIRLOCK_PROXY_URL" --proxy-cacert "$AIRLOCK_CA_FILE" \
+     --output /dev/null --write-out '%{http_connect}\n' https://api.github.com/
+   ```
+
+   Expect HTTP 407 at CONNECT.
+   From a task with a different, unlisted security group in the same VPC, repeat the request and expect a connection failure with no HTTP response.
+2. Use Dispatch's Airlock client to request a profile for a trial-only upstream and check that the upstream receives the substituted credential.
+   Repeat with a route outside the profile and with a different AWS role on the same network.
+   Record the success and refusals without logging credential values.
+3. For the certificate key, test decrypt through Secrets Manager for the exact certificate ARN.
+   Repeat with another secret under that key and with the `kms:ViaService` context omitted, using AWS Identity and Access Management (IAM) policy simulation for those two cases.
+   In the disposable stack, withdraw only Dispatch's execution-role decrypt permission and start a new Dispatch task.
+   The task must fail to load the certificate secret. Restore the permission and observe a new task load it.
+4. Start a fresh broker task in a disposable deployment whose profiles file is `{"profiles":[]}`.
+   Run `aws elbv2 describe-target-health --target-group-arn "$API_TARGET_GROUP_ARN"` and repeat with the Airlock target group's ARN.
+   Compare entries for the same task IP. Its API target must become healthy and its Airlock target must fail the TCP probe.
+   Restore the proxy profiles and confirm both targets become healthy. [NLB health checks](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-health-checks.html)
 
 ## Rollout and alarms
 
@@ -130,9 +236,16 @@ The `metricNamespace` and `environment` identify the new time series.
 | `stale-policy` | In the trial, deny the full secret namespace refresh while PostgreSQL still answers. Keep reading until every replica's policy age reaches 600 seconds, then hold the condition for three periods. Restore the grant and observe a fresh policy on at least one replica. Missing samples also alert. |
 | `broker-unavailable` | Scale the trial service to zero for 15 minutes and observe the alarm and its recovery after restoring the desired count. In Tailnet mode the existing `no-running-task` alarm should also fire when enabled. |
 | Existing `broker-unhealthy-targets` and `broker-no-healthy-targets` | Take readiness away from a registered trial target and observe the first alarm. Take away every healthy target, or remove all registrations, and observe the second. Returning a ready task should clear both. |
-| Existing `broker-5xx` | Make a request that reaches a registered broker and returns a 5xx during a controlled trial dependency failure. Check target 5xx metrics before the target is removed. |
+| `broker-5xx` | During a controlled dependency failure, make a request return 5xx while `/healthz` still answers. In load-balanced mode observe the target group's 5xx alarm. In Tailnet mode observe the broker's `FailedRequests` alarm. Restore the dependency and confirm the alarm clears. |
 | Existing `backup-dump-absent` | Verify one backup object can be restored to an isolated PostgreSQL database. To drive the alarm, suppress dump uploads for a full alarm window and then restore the schedule. The Aurora capacity alarm measures database use independently of the backup. |
 | Existing Aurora `acu-saturated` | On the disposable Aurora cluster, run a sustained test workload until the AWS/RDS `ACUUtilization` metric is at or above 90 percent for three of four 15-minute periods. Stop the workload and confirm the capacity alarm clears. |
 
 For the database outage trial, ECS may replace targets judged unhealthy by its load balancer even when the container liveness probe still answers.
 Read ECS service events and the separate readiness and liveness results when diagnosing a replacement.
+
+## Remove a trial
+
+Set `disposable: true` when creating a separate trial stack. Keep the normal database and backup protections on stacks with data to retain.
+Read back the trial backups and preserve the receipts before teardown.
+Run `pulumi destroy --stack <trial-stack> --preview-only --diff`, verify that the deletion list contains only trial resources, then run `pulumi destroy --stack <trial-stack>`.
+Remove any certificates, secret versions, and DNS entries you made separately for the trial by their recorded identifiers.

@@ -1,3 +1,5 @@
+//go:build !cipher_no_aws
+
 package boot
 
 import (

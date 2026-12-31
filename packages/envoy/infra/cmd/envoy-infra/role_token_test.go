@@ -22,7 +22,9 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 	const firstToken = "fixture.initial.role-token"
 	const nextToken = "fixture.renewed.role-token"
 	const errorToken = "fixture.error.must-stay-private"
+	const audience = "https://receiver.example.test/auth?purpose=deployment&source=task"
 	var calls atomic.Int32
+	firstExpiration := make(chan time.Time, 1)
 	thirdRequest := make(chan struct{})
 	publishNext := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +36,7 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 		want := url.Values{
 			"Action":            {"GetWebIdentityToken"},
 			"Version":           {"2011-06-15"},
-			"Audience.member.1": {"https://receiver.example.test/auth?purpose=deployment&source=task"},
+			"Audience.member.1": {audience},
 			"SigningAlgorithm":  {"RS256"},
 			"DurationSeconds":   {"300"},
 		}
@@ -50,7 +52,9 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 		w.Header().Set("Content-Type", "text/xml")
 		switch calls.Add(1) {
 		case 1:
-			writeRoleTokenFixture(w, firstToken, time.Now().Add(3*time.Second))
+			expiration := time.Now().Add(3 * time.Second)
+			firstExpiration <- expiration
+			writeRoleTokenFixture(w, firstToken, expiration)
 		case 2:
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = fmt.Fprint(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>`+errorToken+`</Message></Error><RequestId>fixture-denied</RequestId></ErrorResponse>`)
@@ -76,7 +80,12 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
 	done := make(chan int, 1)
+	checkAWSRoleTokenReadiness(t, ctx, path, 1)
+	if calls.Load() != 0 {
+		t.Fatal("checking a missing token contacted STS")
+	}
 	defer func() {
 		cancel()
 		select {
@@ -86,7 +95,7 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 		}
 	}()
 	go func() {
-		code := run(ctx, []string{"aws-role-token", "--audience", "https://receiver.example.test/auth?purpose=deployment&source=task", "--file", path, "--owner", owner.Username}, &stdout, &stderr, nil, nil, nil)
+		code := run(ctx, []string{"aws-role-token", "--audience", audience, "--file", path, "--owner", owner.Username}, &stdout, &stderr, nil, nil, nil)
 		done <- code
 		close(done)
 	}()
@@ -111,12 +120,21 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 		t.Fatal("no retry after STS refused the first refresh")
 	}
 	retainedInfo, err := os.Stat(path)
-	if err != nil || !os.SameFile(retainedInfo, originalInfo) {
-		t.Fatalf("the refused refresh replaced the token file: %v", err)
+	if err != nil || !os.SameFile(retainedInfo, originalInfo) || retainedInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("the refused refresh did not retain the private token file: %v", err)
 	}
 	waitForRoleTokenFile(t, ctx, done, path, "", firstToken)
+	expiryTimer := time.NewTimer(time.Until(<-firstExpiration))
+	defer expiryTimer.Stop()
+	select {
+	case <-expiryTimer.C:
+	case <-ctx.Done():
+		t.Fatal("the observation ended before the original STS token expired")
+	}
+	checkAWSRoleTokenReadiness(t, ctx, path, 1)
 	close(publishNext)
 	waitForRoleTokenFile(t, ctx, done, path, firstToken, nextToken)
+	checkAWSRoleTokenReadiness(t, ctx, path, 0)
 
 	currentInfo, err := os.Stat(path)
 	if err != nil {
@@ -136,9 +154,24 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Fatalf("exit %d after cancellation, want 0", code)
 	}
+	if !strings.Contains(stderr.String(), "HTTP status 403") {
+		t.Error("the command did not report the failed STS refresh")
+	}
 	if stdout.Len() != 0 || strings.Contains(stderr.String(), firstToken) ||
 		strings.Contains(stderr.String(), nextToken) || strings.Contains(stderr.String(), errorToken) {
 		t.Error("the command exposed token data in its output")
+	}
+}
+
+func checkAWSRoleTokenReadiness(t *testing.T, ctx context.Context, path string, want int) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(ctx, []string{"aws-role-token", "--check", "--file", path}, &stdout, &stderr, nil, nil, nil)
+	if code != want {
+		t.Errorf("role token readiness exited %d, want %d", code, want)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Error("role token readiness produced output")
 	}
 }
 
@@ -160,6 +193,7 @@ func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
 		{"missing audience", []string{"--file", path}, "--audience"},
 		{"relative file", []string{"--audience", "fixture-aud", "--file", "token"}, "--file"},
 		{"unknown owner", []string{"--audience", "fixture-aud", "--file", path, "--owner", "no/such/envoy-user"}, "--owner"},
+		{"check with mint arguments", []string{"--check", "--file", path, "--audience", "fixture-aud"}, "--check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

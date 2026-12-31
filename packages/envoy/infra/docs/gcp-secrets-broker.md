@@ -1,16 +1,82 @@
 # Google Cloud Secrets Broker
 
-`envoy-infra:gcp:SecretsBroker` runs `envoy-broker` on Google Kubernetes Engine (GKE). It uses PostgreSQL for enrollment and grant state and Google Cloud Secret Manager for secret values. Install the component into a GKE cluster with Workload Identity Federation, network policy enforcement, workload logging, and managed Prometheus collection. Enable the GKE Secret Manager add-on if the broker uses an OpenID Connect (OIDC) client secret.
+`envoy-infra:gcp:SecretsBroker` runs `envoy-broker` on Google Kubernetes Engine (GKE). It uses PostgreSQL for enrollment and grant state and Google Cloud Secret Manager for secret values. Install the component into a GKE cluster with Workload Identity Federation, network policy enforcement, workload logging and managed Prometheus collection.
 
 ## Prepare the cluster and providers
 
-Supply explicit `gcp` and `kubernetes` Pulumi providers, and a `random` provider when the component creates the database login. Aim the Kubernetes provider at the intended cluster. The component creates namespaced workload resources and grants the Kubernetes ServiceAccount direct GKE Workload Identity Federation access, without a service account key. Enable the Cloud SQL Admin, Secret Manager, Cloud Key Management Service (KMS), Cloud Logging and Cloud Monitoring APIs in the projects that use them. Use a virtual private cloud with Private Services Access for a component-owned Cloud SQL instance. Match `database.network` to the network the GKE pods can reach. Network policy allows the Cloud SQL Auth Proxy to use the Cloud SQL private address on TCP 3307 and the Google APIs on HTTPS.
+Supply explicit `gcp` and `kubernetes` Pulumi providers, and a `random` provider when the component creates the database login.
+For the isolated trial below, use a billed Google Cloud project, a delegated DNS zone and a hostname with a TLS certificate and private key.
+Use `gcloud`, `gke-gcloud-auth-plugin`, `kubectl`, Helm, Pulumi, `jq` and `agent-secrets` with Application Default Credentials where required.
+Choose a current Traefik chart version and record it in `traefik_version`.
+Set `trial_project`, `broker_host`, `trial_dns_project`, `trial_dns_zone`, `trial_email`, `broker_tls_cert` and `broker_tls_key` for the trial.
+The TLS certificate must cover `broker_host` and be trusted by the trial clients and the HTTPS health probe.
 
-Use a release digest of the public Envoy image and a digest of the Cloud SQL Auth Proxy v2 image. For an Ingress-controlled address, configure an Ingress class, a private or public DNS record appropriate to the callers, and a TLS Secret in the broker namespace. The certificate must cover the broker hostname. Install or identify the ingress controller first and give the component the controller namespace. For a front door that already forwards TLS to the broker Service, supply the pod TLS image and allow the front door's source namespaces or IP ranges.
+```sh
+trial_region=us-central1
+trial_location="$trial_region"
+trial_cluster=broker-trial
+trial_vpc=broker-trial
+trial_subnet=broker-trial
+trial_sql_range=broker-trial-sql
+trial_node_account=broker-trial-nodes
+trial_node_email="$trial_node_account@$trial_project.iam.gserviceaccount.com"
+broker_ns=trial-broker
+broker_deployment=broker-deployment
+
+gcloud services enable --project "$trial_project" \
+  compute.googleapis.com container.googleapis.com servicenetworking.googleapis.com \
+  sqladmin.googleapis.com secretmanager.googleapis.com cloudkms.googleapis.com \
+  iamcredentials.googleapis.com logging.googleapis.com monitoring.googleapis.com
+gcloud iam service-accounts create "$trial_node_account" --project "$trial_project"
+gcloud projects add-iam-policy-binding "$trial_project" \
+  --member "serviceAccount:$trial_node_email" --role roles/container.defaultNodeServiceAccount
+gcloud compute networks create "$trial_vpc" --subnet-mode custom --project "$trial_project"
+gcloud compute networks subnets create "$trial_subnet" --network "$trial_vpc" \
+  --region "$trial_region" --range 10.100.0.0/24 --project "$trial_project"
+gcloud compute addresses create "$trial_sql_range" --global --purpose VPC_PEERING \
+  --prefix-length 24 --network "$trial_vpc" --project "$trial_project"
+gcloud services vpc-peerings connect --service servicenetworking.googleapis.com \
+  --ranges "$trial_sql_range" --network "$trial_vpc" --project "$trial_project"
+gcloud container clusters create "$trial_cluster" --location "$trial_location" \
+  --network "$trial_vpc" --subnetwork "$trial_subnet" --enable-ip-alias \
+  --enable-dataplane-v2 --logging SYSTEM,WORKLOAD --enable-managed-prometheus \
+  --workload-pool "$trial_project.svc.id.goog" --workload-metadata GKE_METADATA \
+  --service-account "$trial_node_email" --num-nodes 1 --enable-secret-manager \
+  --project "$trial_project"
+gcloud container clusters get-credentials "$trial_cluster" --location "$trial_location" --project "$trial_project"
+kubectl get podmonitorings.monitoring.googleapis.com -A
+kubectl create namespace "$broker_ns"
+kubectl -n "$broker_ns" create secret tls trial-broker-tls --cert "$broker_tls_cert" --key "$broker_tls_key"
+helm repo add traefik https://traefik.github.io/charts
+helm repo update traefik
+helm upgrade --install traefik traefik/traefik --version "$traefik_version" \
+  --namespace traefik --create-namespace --wait \
+  --set ingressClass.name=traefik --set ingressClass.enabled=true \
+  --set providers.kubernetesIngress.ingressClass=traefik \
+  --set providers.kubernetesIngress.publishedService.enabled=true \
+  --set service.spec.externalTrafficPolicy=Local
+broker_ip=$(kubectl -n traefik get service traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+test -n "$broker_ip" && gcloud dns record-sets create "$broker_host." --zone "$trial_dns_zone" \
+  --type A --ttl 60 --rrdatas "$broker_ip" --project "$trial_dns_project"
+trial_channel=$(gcloud beta monitoring channels create --project "$trial_project" \
+  --display-name "Broker trial email" --type email --channel-labels "email_address=$trial_email" --format 'value(name)')
+test -n "$trial_channel"
+```
+
+The cluster configuration enables Workload Identity Federation, network policy enforcement, workload logging and managed Prometheus collection.
+For an existing cluster, enable these features and ensure the Kubernetes provider points at that cluster.
+Use the GKE Secret Manager add-on if the broker mounts an OpenID Connect (OIDC) client secret or a numbered version of the exchange accounts file.
+For a component-owned Cloud SQL instance, use a VPC with Private Services Access reachable from the cluster.
+The pod can reach the Cloud SQL private address on TCP 3307 and the Google APIs on TCP 443.
+
+For pod TLS, set `podTlsImage` to an NGINX image pinned by digest and allow only the intended front-door sources in `ingressNamespace` or `ingressCidrs`.
+The TLS sidecar replaces `X-Forwarded-For` with its observed source address.
+Use a front door that preserves TCP source addresses if the sidecar must see the original client's address.
+In Ingress mode, set `runtimeEnvironment.BROKER_TRUSTED_PROXY_HEADER` only when the ingress controller overwrites the header or appends its trusted source as the last entry, and restrict access to the broker's HTTP port to that controller.
 
 A fresh secret store gets a global KMS key. The component grants the Secret Manager service agent the right to encrypt and decrypt with it. The broker gets metadata viewer for discovery and payload access only under `secretPrefix`. Agent secrets use automatic replication with the component's `keyName` and the metadata described in [Operating the broker](../../../../docs/site/src/content/docs/broker/operate.md). For a referenced key, preserve its grant to the Secret Manager service agent.
 
-Configure `signIn` with an OpenID Connect (OIDC) issuer, OAuth client ID, Workspace domain and a numbered Secret Manager version. Register `https://<hostname>/signin/callback` with the identity provider. Cipher reads the client secret from the mount at startup. To retain device sign-in, set `runtimeEnvironment.BROKER_SIGNIN_DEVICE_AUDIENCE` and configure the Google machine identity settings for the existing clients. A workload-only deployment can omit `signIn`. If pods enroll themselves, set their token issuer and audience and list their ServiceAccount under the service and service-login settings. [Broker operations guide](../../../../docs/site/src/content/docs/broker/operate.md)
+Configure `signIn` with an OpenID Connect issuer, OAuth client ID, Workspace domain and a numbered Secret Manager version. Register `https://<hostname>/signin/callback` with the identity provider. Cipher reads the client secret from the mount at startup. A workload-only deployment can omit `signIn`. If pods enroll themselves, set their token issuer and audience and list their ServiceAccount under the service and service-login settings. [Broker operations guide](../../../../docs/site/src/content/docs/broker/operate.md)
 
 ## Declare the broker
 
@@ -23,6 +89,8 @@ config:
   project: {type: string}
   projectNumber: {type: string}
   clusterName: {type: string}
+  location: {type: string}
+  region: {type: string}
   kubeconfig: {type: string, secret: true}
   network: {type: string}
   hostname: {type: string}
@@ -51,7 +119,8 @@ resources:
     properties:
       project: ${project}
       projectNumber: ${projectNumber}
-      region: us-central1
+      region: ${region}
+      clusterLocation: ${location}
       clusterName: ${clusterName}
       namespace: trial-broker
       existingNamespace: true
@@ -60,8 +129,10 @@ resources:
       cloudSqlProxyImage: ${cloudSqlProxyImage}
       secretPrefix: trial-agent-
       tlsSecretName: trial-broker-tls
-      ingressClassName: nginx
-      ingressNamespace: ingress-nginx
+      ingressClassName: traefik
+      ingressNamespace: traefik
+      ingressAnnotations:
+        traefik.ingress.kubernetes.io/router.tls: "true"
       database:
         instanceName: trial-broker-postgres
         network: ${network}
@@ -70,8 +141,9 @@ resources:
       kubernetesIssuer: ${podIssuer}
       kubernetesAudience: trial-broker
       settings:
-        services:
-          trial-reader: system:serviceaccount:trial-broker:trial-reader
+        serviceBindings:
+          - service: trial-reader
+            account: system:serviceaccount:trial-broker:trial-reader
         serviceLogins:
           system:serviceaccount:trial-broker:trial-reader: trial-reader
 outputs:
@@ -88,7 +160,68 @@ go build -ldflags '-X main.version=0.0.1' -o "$trial_bin/pulumi-resource-envoy-i
 pulumi plugin install resource envoy-infra 0.0.1 --file "$trial_bin/pulumi-resource-envoy-infra"
 ```
 
-Set `version: 0.0.1` in the `broker` resource's `options` when using that binary. Use a private Pulumi backend and configure `kubeconfig` with `pulumi config set --secret kubeconfig`. The `network` value is the VPC's resource path. The `notificationChannel` value is `projects/<project>/notificationChannels/<id>`. Set `region` and, for a zonal cluster, `clusterLocation` to the trial values.
+Set `version: 0.0.1` in the `broker` resource's `options` when using that binary.
+For a published provider, put its version there and install it from the release server.
+
+```sh
+pulumi plugin install resource envoy-infra "$envoy_infra_version" \
+  --server "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v$envoy_infra_version"
+```
+
+From the trial project directory containing `Pulumi.yaml`, select a private Pulumi backend and initialize the stack.
+Set `broker_image` and `cloud_sql_proxy_image` to image references pinned by digest before running the commands.
+
+```sh
+pulumi stack init broker-trial
+pulumi config set project "$trial_project"
+pulumi config set projectNumber "$(gcloud projects describe "$trial_project" --format 'value(projectNumber)')"
+pulumi config set clusterName "$trial_cluster"
+pulumi config set region "$trial_region"
+pulumi config set location "$trial_location"
+pulumi config set network "projects/$trial_project/global/networks/$trial_vpc"
+pulumi config set hostname "$broker_host"
+pulumi config set brokerImage "$broker_image"
+pulumi config set cloudSqlProxyImage "$cloud_sql_proxy_image"
+pulumi config set podIssuer "$(kubectl get --raw /.well-known/openid-configuration | jq -er .issuer)"
+pulumi config set notificationChannel "$trial_channel"
+kubectl config view --raw --minify --flatten | pulumi config set --secret kubeconfig
+pulumi preview --diff
+pulumi up
+```
+
+Use one `settings.serviceBindings` entry per Kubernetes account that may enroll pods for the service.
+Existing `settings.services` maps still work and can appear alongside the list.
+Each account may appear once across those two inputs.
+Use `settings.serviceLogins` to let an account log in as a service and to select which named issuers it trusts.
+
+### Browser sign-in
+
+For the browser trial, create a web OAuth client in Google Cloud and register `https://<hostname>/signin/callback` as its redirect URI.
+Set `trial_signin_file` to the downloaded client JSON file and `trial_workspace_domain` to the domain that the trial user's Google Workspace account belongs to.
+Run this before `pulumi up` to put the client secret in a numbered Secret Manager version.
+
+```sh
+trial_signin_secret=trial-broker-oauth
+trial_signin_client_id=$(jq -er .web.client_id "$trial_signin_file")
+jq -er .web.client_secret "$trial_signin_file" | \
+  gcloud secrets create "$trial_signin_secret" --replication-policy automatic --data-file=- --project "$trial_project"
+trial_signin_version=$(gcloud secrets versions describe latest --secret "$trial_signin_secret" \
+  --project "$trial_project" --format 'value(name)')
+test -n "$trial_signin_version"
+```
+
+Add the following block under the resource's `properties` and substitute the client ID, domain and version.
+
+```yaml
+      signIn:
+        issuer: https://accounts.google.com
+        clientId: TRIAL_WEB_CLIENT_ID
+        domain: TRIAL_WORKSPACE_DOMAIN
+        secretVersion: projects/PROJECT_NUMBER/secrets/trial-broker-oauth/versions/1
+```
+
+For Dispatch-integrated sign-in, enable `settings.dispatchSignIn`, set `machineLoginUrl` to the Dispatch machine-login page, and provide `projectAccessUrl` and `projectAccessAudience` for the Dispatch endpoint that checks who may sign in.
+Configure Dispatch to accept the broker's projected ServiceAccount token for that audience.
 
 ### Airlock
 
@@ -96,11 +229,16 @@ Set `airlock.profiles` to a Cipher profiles document and `airlock.proxyUrl` to t
 
 Supply `airlock.caCertificate` and the name of a Kubernetes TLS Secret in `airlock.existingCaSecret`, or supply `airlock.caPrivateKey` as a Pulumi secret to make the TLS Secret. The broker mounts its certificate and key. The `caConfigMapName` output identifies a ConfigMap containing `ca.crt` for Dispatch. Set `airlock.caConfigNamespace` to Dispatch's namespace when it differs. Configure Dispatch's `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` from the same hostname, proxy address and ConfigMap name, and have the Dispatch resource depend on the broker in a shared stack. `caCertificate` is the public trust root.
 
-Use `runtimeEnvironment` for documented extra Cipher settings and `secretMounts` for files in existing Kubernetes Secrets. Give the latter a volume `name`, `secretName` and `path` under `/var/run/secrets/`. Put private values in Secret volumes. Set `probeCaConfigMap` to a ConfigMap containing `ca.crt` in the broker namespace when the HTTPS probe needs a private trust root.
+Use `runtimeEnvironment` for `BROKER_SECRETS_SECOND_PREFIX`, `BROKER_TRUSTED_PROXY_HEADER` in Ingress mode, and `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` when `signIn` is configured.
+An additional secret prefix still needs a corresponding Secret Manager grant.
+Configure callers, services, issuers and Dispatch project access through the component's typed inputs.
+Use `secretMounts` to mount a file from an existing Kubernetes Secret and give its volume `name`, `secretName` and `path` under `/var/run/secrets/`.
+Set `probeCaConfigMap` to the name of a ConfigMap containing `ca.crt` in the broker namespace when the HTTPS probe needs a private trust root.
 
 ## Exercise the deployment
 
-Run these steps only on an isolated trial stack. Configure one named notification channel in the trial project before applying. Check `pulumi preview --diff`, then run `pulumi up` from the trial stack. Use the deployed values for `trial_project`, `trial_cluster`, `trial_location`, `trial_region`, `broker_ns`, `broker_deployment` and `broker_host` in the commands below. Use the cluster's zone or region for `trial_location` and the Cloud SQL region for `trial_region`.
+Run these steps only on the isolated trial stack.
+Confirm that the notification channel receives alerts and use the same cluster, region and broker names as in the setup above.
 
 ```sh
 gcloud container clusters get-credentials "$trial_cluster" --location "$trial_location" --project "$trial_project"
@@ -169,7 +307,10 @@ printf '%s' trial-approval-value | env AGENT_SECRETS_URL="https://$broker_host" 
   agent-secrets secret create TRIAL_APPROVAL --owner shared --tier human --requesters trial-reader
 ```
 
-From the enrolled pod, request it with `env AGENT_SECRETS_KEY_DIR="$trial_key_dir" agent-secrets request TRIAL_APPROVAL --reason 'Trial approval' --json`. Expect exit 75 and a pending request. Open `https://<hostname>/approve/<request-id>` in a browser, sign in as a member of the configured Workspace and confirm the page displays the trial request.
+From the enrolled pod, request it with `env AGENT_SECRETS_KEY_DIR="$trial_key_dir" agent-secrets request TRIAL_APPROVAL --reason 'Trial approval' --json`.
+Expect exit 75 and a pending request.
+Open the response's `approve_url` in a browser and sign in as a member of the configured Workspace.
+Confirm that the page displays the trial request.
 
 Once the health probe has logged successful requests, record the replica count and scale the broker Deployment to zero for 15 minutes. The incident should show failed HTTPS probes from the trial project and notification channel delivery. Scale it back to the recorded count, wait for the rollout, and read `/healthz` again. Check that the incident closes after recovery. Leave the probe running during the stop.
 
@@ -187,9 +328,34 @@ The Cloud Logging and Monitoring policies track the independent HTTPS probe, the
 
 ## Read a backup back
 
-Use a trial source instance and a separate empty restore target in the same project. Before the next automated backup starts, create a broker enrollment and record the UUID printed by the trial client. Configure the target with a compatible PostgreSQL version and private connectivity.
+Use a trial source instance and a separate empty restore target in the same project.
+Before the next automated backup starts, create a broker enrollment and record the UUID printed by the trial client as `trial_enrollment`.
 
-Cloud SQL reports the outcome of the scheduled backup window in its System Event audit log. For a component-owned instance, the backup alert watches failed and skipped windows for that instance. When `database.project` differs from `project`, add the database project to the broker project's Cloud Monitoring metrics scope before deploying. The owner of a referenced instance supplies its backup policy and monitoring. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
+```sh
+source_instance=$(pulumi stack output databaseInstanceName)
+restore_instance=trial-broker-restore
+gcloud sql instances create "$restore_instance" --project "$trial_project" --region "$trial_region" \
+  --database-version POSTGRES_18 --edition enterprise --tier db-custom-2-7680 \
+  --network "projects/$trial_project/global/networks/$trial_vpc" --no-assign-ip \
+  --no-backup --no-deletion-protection
+```
+
+Cloud SQL reports the outcome of the scheduled backup window in its System Event audit log.
+For a component-owned instance, one alert watches failed or skipped windows.
+A second alert checks for a successful automated backup in the last 24 hours, starting five hours after `database.backupStartTime` and ending at the next window's start.
+It treats even a previously empty success series as missing.
+For the live control, disable automated backups on the disposable source instance after recording a successful window.
+Check that the next window triggers the missing-backup policy and check the audit log for failed or skipped events during that window.
+Reenable backups and observe the next successful window.
+
+```sh
+gcloud sql instances patch "$source_instance" --project "$trial_project" \
+  --no-enable-point-in-time-recovery --no-backup
+```
+
+After the expected incident, reapply the trial's Pulumi configuration with `pulumi up --refresh` to restore its original backup schedule and point-in-time recovery.
+When `database.project` differs from `project`, add the database project to the broker project's Cloud Monitoring metrics scope before deploying.
+The owner of a referenced instance supplies its backup policy and monitoring. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
 
 After the backup window, look for `STATUS_SUCCEEDED` and a backup start time after the enrollment. Match the start time and instance to an automated backup in the list. [Cloud SQL automated backup audit logs](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/view-audit-logs-for-automated-backups)
 
@@ -221,15 +387,134 @@ SELECT count(*) AS applied_migrations FROM broker_schema_migrations;
 SQL
 ```
 
-Require one matching enrollment and the same nonzero migration count on the source and target. The count alone could come from a freshly initialized database. Record the source backup ID, the target instance name and both readings. Follow the trial stack's cleanup procedure for protected resources, and list what remains after cleanup.
+Require one matching enrollment and the same nonzero migration count on the source and target.
+The count alone could come from a freshly initialized database.
+Record the source backup ID, the target instance name and both readings.
+
+## Remove the trial
+
+Run cleanup only against the isolated trial stack and record the protected resources and their cloud IDs before changing protection.
+In the trial program set `database.deletionPolicy` to `DELETE` and `database.deletionProtection` to `false`.
+Check that the preview updates only the deletion settings before applying it.
+
+```sh
+pulumi stack --show-urns
+trial_key_resource=$(pulumi stack output keyName)
+trial_kms_key=${trial_key_resource##*/}
+trial_keyring_path=${trial_key_resource%/cryptoKeys/*}
+trial_keyring=${trial_keyring_path##*/}
+pulumi preview --diff
+pulumi up
+```
+
+Delete the synthetic Secret Manager entries and the separate restore target before deleting the trial source instance or its encryption grants.
+Use the exact IDs from `agent-secrets secret show` for the entries you created.
+
+```sh
+demo_secret_resource=$(env AGENT_SECRETS_URL="https://$broker_host" \
+  agent-secrets secret show DEMO_TOKEN --json | jq -er .secret_name)
+demo_secret_id=${demo_secret_resource##*/}
+gcloud secrets delete "$demo_secret_id" --project "$trial_project"
+gcloud sql instances delete "$restore_instance" --project "$trial_project"
+```
+
+If you created a human-approval fixture or a sign-in Secret Manager entry for this trial, delete each by its exact ID as well.
+Delete the trial web OAuth client in Google Cloud and remove its local downloaded credential file.
+For each protected child of the trial broker, use its exact URN from `pulumi stack --show-urns` in `pulumi state unprotect "$trial_resource_urn"`.
+That list includes the Cloud SQL instance, database, login, generated password, Kubernetes ServiceAccount, KMS key and key ring, and the Airlock CA Secret if the component created it.
+Preview the destroy and confirm it targets only the trial.
+Delete the namespace after the stack so the provider can still read and remove namespaced children.
+
+```sh
+pulumi destroy --preview-only
+pulumi destroy
+pulumi stack rm broker-trial
+gcloud beta monitoring channels delete "$trial_channel" --project "$trial_project"
+gcloud dns record-sets delete "$broker_host." --zone "$trial_dns_zone" \
+  --type A --project "$trial_dns_project"
+kubectl delete namespace "$broker_ns" --wait
+helm uninstall traefik --namespace traefik --wait
+gcloud container clusters delete "$trial_cluster" --location "$trial_location" --project "$trial_project"
+gcloud services vpc-peerings delete --service servicenetworking.googleapis.com \
+  --network "$trial_vpc" --project "$trial_project"
+gcloud compute addresses delete "$trial_sql_range" --global --project "$trial_project"
+gcloud compute networks subnets delete "$trial_subnet" --region "$trial_region" --project "$trial_project"
+gcloud compute networks delete "$trial_vpc" --project "$trial_project"
+gcloud projects remove-iam-policy-binding "$trial_project" \
+  --member "serviceAccount:$trial_node_email" --role roles/container.defaultNodeServiceAccount
+gcloud iam service-accounts delete "$trial_node_email" --project "$trial_project"
+```
+
+Service Networking can retain the producer-side connection for a period after Cloud SQL deletion.
+If the peering deletion reports resources still in use, verify that both SQL instances are gone and wait for Google to release the connection before deleting the network.
+Record what remains using the IDs and names saved before the destroy.
+The component retains the Cloud KMS key and key ring.
+List their versions and, when retiring a key used only for this trial, schedule destruction of those versions by exact ID.
+
+```sh
+gcloud sql instances list --project "$trial_project"
+gcloud container clusters list --project "$trial_project"
+gcloud compute forwarding-rules list --project "$trial_project"
+gcloud compute networks list --project "$trial_project"
+gcloud secrets list --project "$trial_project" --filter 'name:trial-agent-'
+gcloud kms keys versions list --location global --keyring "$trial_keyring" \
+  --key "$trial_kms_key" --project "$trial_project"
+# Run once for each trial version you are retiring.
+gcloud kms keys versions destroy "$trial_key_version" --location global --keyring "$trial_keyring" \
+  --key "$trial_kms_key" --project "$trial_project"
+```
 
 ## Preview an existing installation
 
 Export the source checkpoint without revealing secrets. Keep the source Pulumi project, stack and providers when testing the change in a copy of that checkpoint. For each child the component will own, supply its previous root-level logical name or full Pulumi URN in `adopt`. Use the full URN when the old resource had a component parent. Separately set the existing physical names and the settings that identify the resource at the cloud provider. Keep external Cloud SQL instances, certificate publishers, ingress routes and bootstrap grants in their owning programs.
 
-Use `names` for physical Kubernetes names. The keys include `serviceAccount`, `deployment`, `service`, `ingressPolicy`, `egressPolicy`, `availabilityBudget`, `certificate`, `tlsConfig`, `databaseSecret`, `signInClass`, `airlockProfiles`, `airlockCA`, `airlockPublicCA` and `podMonitoring`. The same keys identify child aliases. Other child alias keys include `namespace`, `databaseInstance`, `database`, `databaseUser`, `databasePassword`, `keyRing`, `key`, `secretManagerAgent`, `secretManagerKeyGrant`, `secretViewer`, `secretAccessor`, `signInGrant` and `sqlClient`. Deployments whose IAM grants stay with their bootstrap program can set `existingWorkloadGrants`. Use `workloadPrincipalByUid` when the grants identify a Kubernetes ServiceAccount by UID.
+Use `names` for physical Kubernetes names.
+The keys include `serviceAccount`, `deployment`, `service`, `ingress`, `ingressPolicy`, `egressPolicy`, `availabilityBudget`, `certificate`, `tlsConfig`, `databaseSecret`, `signInClass`, `exchangeAccountsClass`, `airlockProfiles`, `airlockCA`, `airlockPublicCA`, `probe` and `podMonitoring`.
+The same keys identify child aliases.
+Other child alias keys include `namespace`, `databaseInstance`, `database`, `databaseUser`, `databasePassword`, `keyRing`, `key`, `secretManagerAgent`, `secretManagerKeyGrant`, `secretViewer`, `secretAccessor`, `signInGrant`, `exchangeAccountsGrant` and `sqlClient`.
+Set `existingWorkloadGrants` when a bootstrap program owns the IAM grants.
+Use `workloadPrincipalByUid` when the grants identify a Kubernetes ServiceAccount by UID.
 
-If the Cloud SQL instance stays in its source stack, set `database.existingInstance` and `database.privateAddress`, and supply `database.project` and `database.region` when they differ from the broker. The component can take over the logical database, login and password with aliases while using that existing instance. If those stay outside the component too, add `database.existingUrlSecret`, a Kubernetes Secret whose `BROKER_DATABASE_URL` uses the pod's loopback SQL proxy on port 5432. Use `existingKmsKey` when the global KMS key stays in a different program.
+### Keep existing load balancers and exchange accounts
+
+Set `existingService: true` with `podTlsImage` when the existing Kubernetes Services and Google Kubernetes Engine ServiceAttachments remain in their own program.
+Use `names.deployment` to preserve the `app` selector those Services already target.
+Keep the same Service names, selectors, ports, load balancer class and attachment IDs in that program.
+Keep the producer subnets, load balancer health checks, and consumer endpoints and DNS in their current programs.
+
+Enter the producer's Private Service Connect network address translation ranges in `podTlsProxyProtocolCidrs` when the attachment sends PROXY protocol.
+The pod's HTTPS listener on 8443 uses the source address supplied by those producers and overwrites the HTTP forwarding header.
+Addresses in `ingressCidrs` can connect to the HTTPS listener under the NetworkPolicy, and only `podTlsProxyProtocolCidrs` are trusted to supply the source address.
+With Airlock configured, the sidecar accepts connections from `podTlsProxyProtocolCidrs` on port 13381, strips the PROXY protocol preamble and passes the HTTP CONNECT request to the broker's loopback proxy.
+Use an NGINX image with the HTTP real IP and stream modules built in for this setup.
+
+Set `edge.url`, `edge.machineLoginUrl` and `edge.ingressCidrs` to preserve a separate public OAuth edge behind its existing trusted load balancer.
+The edge uses HTTPS on pod port 13383 and the same Kubernetes TLS Secret as the HTTPS listener.
+The certificate must cover the edge hostname as the edge producer sees it.
+The edge sidecar allows only `edge.ingressCidrs` and preserves the `X-Forwarded-For` line set by the public load balancer.
+Configure the load balancer to append the client and load balancer addresses as the final two entries of that line before forwarding to the pod.
+Use `signIn` and the main `machineLoginUrl` alongside the edge settings.
+
+Set `exchangeAccountsSecretVersion` to `projects/PROJECT/secrets/SECRET/versions/NUMBER` to read `BROKER_EXCHANGE_ACCOUNTS` from a mounted file at startup.
+Keep `settings.exchange.audience` and any configured issuers, read accounts or job accounts.
+Supply the regular exchange accounts in the file and omit `settings.exchange.accounts`.
+The file uses Cipher's existing `BROKER_EXCHANGE_ACCOUNTS` entry format.
+Keep the Secret Manager secret and its numbered versions with the program that publishes the file.
+The component manages the Kubernetes `SecretProviderClass` and the CSI volume that reads the selected version.
+To adopt a class from the source program, set `names.exchangeAccountsClass` and `adopt.exchangeAccountsClass` and remove its old declaration in the same preview.
+Set `existingWorkloadGrants` when the grant owner already gives the broker `roles/secretmanager.secretAccessor` on that secret. Otherwise the component adds that grant on the referenced secret.
+Changing the version changes the pod template and rolls the broker to read the new file.
+
+### Preserve database and key state
+
+If the Cloud SQL instance stays in its source stack, set `database.existingInstance` and `database.privateAddress`, and set `database.project` and `database.region` when they differ from the broker.
+Use aliases to take over the database, login, generated password and URL Secret while referencing the existing instance.
+If another program continues to own those resources, set `database.existingUrlSecret` to the Kubernetes Secret whose `BROKER_DATABASE_URL` points to the pod's loopback SQL proxy on port 5432.
+Pass that Secret's `metadata.resourceVersion` or a rotation identifier as `database.existingUrlSecretVersion` and apply each time the owner rotates it.
+The component copies the version into the pod template without reading the external Secret.
+If the Secret rotates outside Pulumi without a version input, run `kubectl -n "$broker_ns" rollout restart "deployment/$broker_deployment"` after updating the Secret and the database login.
+For a component-owned URL Secret, changing the generated URL changes a pod-template digest and rolls the pods.
+Use `existingKmsKey` when the global Cloud KMS key stays in a different program.
 
 When moving a managed Cloud SQL instance, match its instance name, PostgreSQL version, tier, edition, availability type, VPC, allocated IP range and any regional customer-managed encryption key. Keep `kmsKeyRingName` and `kmsKeyName` and the previous child URNs when the secret key moves with the component. Aliases match resources in the current checkpoint. To move state between stacks, first prepare the target checkpoint using Pulumi state operations in the trial and confirm each target resource ID before previewing.
 

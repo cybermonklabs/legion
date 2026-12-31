@@ -53,7 +53,7 @@ func TestDispatchAWSRoleUsesAirlock(t *testing.T) {
 		"DISPATCH_BROKER_URL":       rig.BrokerURL,
 		"DISPATCH_BROKER_PROXY_URL": proxyURL,
 		"DISPATCH_BROKER_CA_FILE":   bundle,
-		dispatchAWSTokenSetting:     awsFile,
+		dispatchAWSTokenSetting:     " " + awsFile + "\t",
 	}
 	if _, err := resolveBootConfig(bootEnvironment(map[string]string{dispatchAWSTokenSetting: awsFile})); err == nil || !strings.Contains(err.Error(), dispatchAWSTokenSetting) {
 		t.Fatalf("an AWS token file without the Airlock settings returned %v", err)
@@ -81,6 +81,12 @@ func TestDispatchAWSRoleUsesAirlock(t *testing.T) {
 		}
 		if err := os.Rename(staged, awsFile); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, blank := range []string{"", " \t"} {
+		rotate(blank)
+		if err := probe(client); err == nil || !brokertokens.Unanswered(err) || !strings.Contains(err.Error(), dispatchAWSTokenSetting) || strings.Contains(err.Error(), awsFile) {
+			t.Fatalf("before the first token, an empty or whitespace-only file should be retryable without exposing its path, got %v", err)
 		}
 	}
 	rejected := rig.AWSRoleToken(unlisted)
