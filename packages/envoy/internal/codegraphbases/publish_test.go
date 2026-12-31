@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -751,14 +752,34 @@ func TestPrepareGenerationRejectsPartialCompressorInput(t *testing.T) {
 	}
 }
 
-// InitializeIndex writes an index only where none exists, with a create-only write, and keeps the
-// index of a writer that created one first.
+// InitializeIndex writes an index only where none exists, with a create-only write. When another
+// writer creates the index between the first read and that write, InitializeIndex refuses with the
+// HTTP 412, writes nothing more and keeps that index, and a rerun accepts the index it finds.
 func TestInitializeIndexCreatesOnlyAnAbsentIndex(t *testing.T) {
 	indexName := objectTestIndexName()
 	engine := objectTestEngine()
 	kept, err := jsonv2.Marshal(Index{Engine: engine, Entries: []Entry{}, Withdrawn: []string{objectTestGeneration}, Retired: []RetiredEntry{}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	create := storageTestRequest{"upload", indexName, "0"}
+	type observation struct {
+		requests, uploads []storageTestRequest
+		versions          int
+		live              []byte
+	}
+	observe := func(fake *objectTestServer, start int) observation {
+		o := observation{requests: fake.history()[start:]}
+		for _, request := range o.requests {
+			if request.kind == "upload" {
+				o.uploads = append(o.uploads, request)
+			}
+		}
+		fake.mu.Lock()
+		o.versions = len(fake.objects[indexName])
+		o.live = fake.objects[indexName][fake.live[indexName]]
+		fake.mu.Unlock()
+		return o
 	}
 	for _, tc := range []struct {
 		name     string
@@ -782,36 +803,102 @@ func TestInitializeIndexCreatesOnlyAnAbsentIndex(t *testing.T) {
 					}
 				}
 			}
-			if err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine); err != nil {
-				t.Fatalf("InitializeIndex: %v", err)
-			}
-			var uploads []storageTestRequest
-			for _, request := range fake.history() {
-				if request.kind == "upload" {
-					uploads = append(uploads, request)
+			err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+			got := observe(fake, 0)
+			switch {
+			case tc.existing:
+				if err != nil || len(got.uploads) != 0 || got.versions != 1 || !bytes.Equal(got.live, kept) {
+					t.Fatalf("InitializeIndex beside an existing index = %v, writes %v, %d versions, live %s; want success, no write and that index alone", err, got.uploads, got.versions, got.live)
 				}
-			}
-			fake.mu.Lock()
-			live := fake.objects[indexName][fake.live[indexName]]
-			fake.mu.Unlock()
-			if tc.existing {
-				if len(uploads) != 0 {
-					t.Fatalf("InitializeIndex wrote %v where an index existed", uploads)
+			case tc.winner:
+				var lost *googleapi.Error
+				if !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed ||
+					!strings.Contains(err.Error(), objectTestBucket) || !strings.Contains(err.Error(), "another writer") {
+					t.Errorf("InitializeIndex after another writer created the index = %v, want a refusal in %s that wraps the HTTP 412", err, objectTestBucket)
 				}
-			} else if !slices.Equal(uploads, []storageTestRequest{{"upload", indexName, "0"}}) {
-				t.Fatalf("InitializeIndex uploads = %v, want one create-only write of %s", uploads, indexName)
-			}
-			if tc.existing || tc.winner {
-				if !bytes.Equal(live, kept) {
-					t.Fatalf("InitializeIndex replaced the index that was there first with %s", live)
+				if !slices.Equal(got.uploads, []storageTestRequest{create}) || got.requests[len(got.requests)-1] != create {
+					t.Errorf("InitializeIndex sent %v, want one create-only write of %s and no request after it", got.requests, indexName)
 				}
-				return
-			}
-			index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
-			if err != nil || len(index.Entries) != 0 || len(index.Withdrawn) != 0 || len(index.Retired) != 0 {
-				t.Fatalf("created index = %+v, %v, want an empty index of the engine", index, err)
+				if got.versions != 1 || !bytes.Equal(got.live, kept) {
+					t.Errorf("%d versions of the index after the lost create, live %s, want only the other writer's %s", got.versions, got.live, kept)
+				}
+				if t.Failed() {
+					return
+				}
+				fake.mu.Lock()
+				fake.beforeUpload = nil
+				fake.mu.Unlock()
+				start := len(fake.history())
+				err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+				rerun := observe(fake, start)
+				if err != nil || len(rerun.uploads) != 0 || rerun.versions != 1 || !bytes.Equal(rerun.live, kept) {
+					t.Fatalf("InitializeIndex rerun after the lost create = %v, writes %v, %d versions, live %s; want success, no write and the other writer's index alone", err, rerun.uploads, rerun.versions, rerun.live)
+				}
+			default:
+				if err != nil || !slices.Equal(got.uploads, []storageTestRequest{create}) {
+					t.Fatalf("InitializeIndex of an absent index = %v, writes %v; want success after one create-only write of %s", err, got.uploads, indexName)
+				}
+				index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+				if err != nil || len(index.Entries) != 0 || len(index.Withdrawn) != 0 || len(index.Retired) != 0 {
+					t.Fatalf("created index = %+v, %v, want an empty index of the engine", index, err)
+				}
 			}
 		})
+	}
+}
+
+// Ruling 208: two first seeders of one chain race. The first reads no index, and the second runs
+// whole before the first's create-only write lands. Exactly one index exists afterwards: the
+// second's. The first refuses with the HTTP 412 and sends nothing more.
+func TestInitializeIndexTwoFirstSeedersLeaveOneIndex(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	indexName := objectTestIndexName()
+	engine := objectTestEngine()
+	list := fake.handleRequest
+	var held atomic.Bool
+	second := make(chan error, 1)
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && held.CompareAndSwap(false, true) {
+			second <- store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+		}
+		return list(w, r)
+	}
+	firstErr := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+	var secondErr error
+	select {
+	case secondErr = <-second:
+	default:
+		t.Fatalf("the first seeder sent no create, so the second seeder never ran; first seeder: %v", firstErr)
+	}
+	if secondErr != nil {
+		t.Errorf("second seeder, whose create landed first: %v", secondErr)
+	}
+	var lost *googleapi.Error
+	if !errors.As(firstErr, &lost) || lost.Code != http.StatusPreconditionFailed ||
+		!strings.Contains(firstErr.Error(), objectTestBucket) || !strings.Contains(firstErr.Error(), "another writer") {
+		t.Errorf("first seeder, whose create lost = %v, want a refusal in %s that wraps the HTTP 412", firstErr, objectTestBucket)
+	}
+	create := storageTestRequest{"upload", indexName, "0"}
+	history := fake.history()
+	var uploads []storageTestRequest
+	for _, request := range history {
+		if request.kind == "upload" {
+			uploads = append(uploads, request)
+		}
+	}
+	if !slices.Equal(uploads, []storageTestRequest{create, create}) || history[len(history)-1] != create {
+		t.Errorf("seeders sent %v, want two create-only writes of %s and nothing after the losing one", history, indexName)
+	}
+	fake.mu.Lock()
+	versions := len(fake.objects[indexName])
+	fake.mu.Unlock()
+	if versions != 1 {
+		t.Errorf("%d versions of %s after the race, want exactly one", versions, indexName)
+	}
+	index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+	if err != nil || len(index.Entries) != 0 || len(index.Withdrawn) != 0 || len(index.Retired) != 0 {
+		t.Errorf("index after the race = %+v, %v, want the empty index of the engine", index, err)
 	}
 }
 
