@@ -33,17 +33,17 @@ func TestAdvancesRelation(t *testing.T) {
 		"id": "cut-the-queue", "title": "Cut the queue", "owner": "alice",
 	}, "alice").ID
 
-	core := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	core := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{priority},
 	}, "alice")
-	ops := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	ops := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "OPS", "title": "Runner work", "advances": []string{priority},
 	}, "bob")
 	for _, issue := range []model.Issue{core, ops} {
 		if got := apitest.AdvanceEntries(issue.Advances); !slices.Equal(got, []string{priority + " own"}) {
 			t.Fatalf("%s advances %v on the write's answer, want its own relation to %s", issue.Key, got, priority)
 		}
-		read := apitest.ReadTestIssue(t, handler, issue.Key)
+		read := apitest.ReadIssue(t, handler, issue.Key, "alice")
 		if got := apitest.AdvanceEntries(read.Advances); !slices.Equal(got, []string{priority + " own"}) {
 			t.Fatalf("%s advances %v when read back, want its own relation to %s", issue.Key, got, priority)
 		}
@@ -62,7 +62,7 @@ func TestAdvancesRelation(t *testing.T) {
 
 	before := priorityTupleRows(t, database)
 	retracted := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+ops.Key, map[string]any{
-		"advances": []string{}, "advances_revision": apitest.ReadTestIssue(t, handler, ops.Key).AdvancesRevision,
+		"advances": []string{}, "advances_revision": apitest.ReadIssue(t, handler, ops.Key, "alice").AdvancesRevision,
 	}, "bob")
 	if retracted.Code != http.StatusOK {
 		t.Fatalf("retract %s's relation: status=%d body=%s", ops.Key, retracted.Code, retracted.Body.String())
@@ -79,7 +79,7 @@ func TestAdvancesRelation(t *testing.T) {
 			t.Fatalf("the retraction updated the tuple at seq %d: %s, was %s", seq, held, row)
 		}
 	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, ops.Key).Advances); len(got) != 0 {
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, ops.Key, "alice").Advances); len(got) != 0 {
 		t.Fatalf("%s advances %v after the retraction, want nothing", ops.Key, got)
 	}
 	if keys := apitest.ListedIssueKeys(t, handler, "/api/v1/issues?advances="+priority); !slices.Equal(keys, []string{core.Key}) {
@@ -141,7 +141,7 @@ func TestAdvancesRelation(t *testing.T) {
 				name, refused.Code, code, text, apicode.AdvancesInput.V1Name())
 		}
 	}
-	capped := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	capped := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Under twenty goals", "force": true,
 		"advances": twentyOne[:contracts.MaxIssueAdvances],
 	}, "alice")
@@ -151,7 +151,7 @@ func TestAdvancesRelation(t *testing.T) {
 	refuseAdvancesOnAnIssueNobodyHas(t, database, priority)
 
 	second := apitest.CreateTestPriority(t, handler, map[string]any{"id": "hold-the-line", "title": "Hold the line"}, "alice").ID
-	revision := apitest.ReadTestIssue(t, handler, core.Key).AdvancesRevision
+	revision := apitest.ReadIssue(t, handler, core.Key, "alice").AdvancesRevision
 	whole := map[string]any{"advances": []string{priority, second}, "advances_revision": revision}
 	if written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core.Key, whole, "alice"); written.Code != http.StatusOK {
 		t.Fatalf("write the whole set: status=%d body=%s", written.Code, written.Body.String())
@@ -161,14 +161,14 @@ func TestAdvancesRelation(t *testing.T) {
 		t.Fatalf("the same write at the same revision: status=%d code=%s error=%q, want 409 %s",
 			again.Code, code, text, apicode.AdvancesRevision.V1Name())
 	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, core.Key).Advances); !slices.Equal(got,
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, core.Key, "alice").Advances); !slices.Equal(got,
 		[]string{priority + " own", second + " own"}) && !slices.Equal(got, []string{second + " own", priority + " own"}) {
 		t.Fatalf("%s advances %v after the refused second write, want the set the first wrote", core.Key, got)
 	}
 
-	parent := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The parent", "force": true}, "alice")
-	blocker := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
-	child := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	parent := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "The parent", "force": true}, "alice")
+	blocker := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
+	child := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The child", "force": true,
 		"parent": parent.Key, "blocked_by": []string{blocker.Key}, "repo": "acme/widgets",
 		"components": map[string]any{"mode": "none", "reason": "process"},
@@ -229,13 +229,13 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	first := apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-the-thing", "title": "Ship the thing"}, "alice").ID
 	second := apitest.CreateTestPriority(t, handler, map[string]any{"id": "keep-it-up", "title": "Keep it up"}, "alice").ID
 
-	subject := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	subject := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The subject", "force": true, "advances": []string{first},
 	}, "alice")
-	later := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	later := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The issue written after it", "force": true, "advances": []string{first},
 	}, "alice")
-	held := apitest.ReadTestIssue(t, handler, subject.Key)
+	held := apitest.ReadIssue(t, handler, subject.Key, "alice")
 	if later.AdvancesRevision <= held.AdvancesRevision {
 		t.Fatalf("%s's revision is %d and %s's is %d, want the later issue's to stand above it",
 			later.Key, later.AdvancesRevision, subject.Key, held.AdvancesRevision)
@@ -257,7 +257,7 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 			t.Fatalf("the refusal of %s is %q, want it to name the revision the issue holds, %d",
 				name, text, held.AdvancesRevision)
 		}
-		after := apitest.ReadTestIssue(t, handler, subject.Key)
+		after := apitest.ReadIssue(t, handler, subject.Key, "alice")
 		if got := apitest.AdvanceEntries(after.Advances); !slices.Equal(got, []string{first + " own"}) {
 			t.Fatalf("%s advances %v after the write carrying %s, want the set it held", subject.Key, got, name)
 		}
@@ -277,7 +277,7 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	if written.Code != http.StatusOK {
 		t.Fatalf("write the whole set at the revision the issue holds: status=%d body=%s", written.Code, written.Body.String())
 	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, subject.Key).Advances); !slices.Equal(got, []string{second + " own"}) {
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, subject.Key, "alice").Advances); !slices.Equal(got, []string{second + " own"}) {
 		t.Fatalf("%s advances %v after the accepted write, want %s alone", subject.Key, got, second)
 	}
 }

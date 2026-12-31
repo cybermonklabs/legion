@@ -65,7 +65,7 @@ func TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs(t *testing
 		child:  {punctuatedPriority + " own", letteredPriority + " inherited", originPriority + " own"},
 	}
 	for key, entries := range want {
-		if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, key).Advances); !slices.Equal(got, entries) {
+		if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, key, "alice").Advances); !slices.Equal(got, entries) {
 			t.Errorf("the read of %s says it advances %v, want %v", key, got, entries)
 		}
 	}

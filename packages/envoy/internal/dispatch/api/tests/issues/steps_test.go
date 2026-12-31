@@ -780,7 +780,7 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issues := []string{
 		testserver.CreateTestIssue(t, handler, "LEG", "A run of steps"),
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key,
+		apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key,
 	}
 	id := uuid.NewString()
 	apitest.PutStepOK(t, handler, issues[0], id, apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))

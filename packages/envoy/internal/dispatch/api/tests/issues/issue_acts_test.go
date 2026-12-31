@@ -1,0 +1,58 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	apitest.CreateTestProject(t, handler, "ACTS")
+	created := apitest.CreateIssue(t, handler, map[string]string{"project": "ACTS", "title": "An issue to act on"}, "alice")
+	if created.Key != "ACTS-1" || created.CreatedBy.ID != "alice" || created.PrimaryArtifactID == "" {
+		t.Fatalf("created %+v, want ACTS-1 by alice with a primary document", created)
+	}
+	changed := apitest.ChangeIssue(t, handler, created.Key, map[string]any{"title": "A renamed issue"}, "bob")
+	if changed.Key != created.Key || changed.Title != "A renamed issue" {
+		t.Fatalf("changed %+v, want %s under its new title", changed, created.Key)
+	}
+	if read := apitest.ReadIssue(t, handler, created.Key, "alice"); read.Title != changed.Title || read.LastSeq != changed.LastSeq {
+		t.Fatalf("read %+v, want the issue the change answered: %+v", read, changed)
+	}
+
+	claimed := apitest.ClaimIssue(t, handler, created.Key, nil, "alice")
+	if claimed.Claim == nil || claimed.Claim.Actor.ID != "alice" {
+		t.Fatalf("the claim is %+v, want alice's", claimed.Claim)
+	}
+	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, "alice"); released.Claim != nil {
+		t.Fatalf("the claim is %+v after its release, want none", released.Claim)
+	}
+
+	child := apitest.CreateIssue(t, handler, map[string]any{"project": "ACTS", "title": "A child", "parent": created.Key}, "alice")
+	closed := apitest.ChangeIssueStatus(t, handler, created.Key, map[string]any{"status": "done", "include_children": true}, "alice")
+	var moved []string
+	for _, entry := range closed.Changed {
+		moved = append(moved, entry.Key+" "+entry.Status)
+	}
+	slices.Sort(moved)
+	if want := []string{created.Key + " done", child.Key + " done"}; closed.Issue.Status != "done" || !slices.Equal(moved, want) {
+		t.Fatalf("the close answered %s with %v, want done with %v", closed.Issue.Status, moved, want)
+	}
+}
+
+func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	want := apitest.CreateListedIssues(t, handler, "PAGES", contracts.MaxIssuePageLimit+1)
+	apitest.CreateListedIssues(t, handler, "OTHER", 1)
+	if got := apitest.ListedIssueKeys(t, handler, "project=PAGES"); !slices.Equal(got, want) {
+		t.Fatalf("the project lists %d issues %v, want the %d created, in their order", len(got), got, len(want))
+	}
+}

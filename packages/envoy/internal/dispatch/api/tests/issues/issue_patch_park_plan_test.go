@@ -98,11 +98,11 @@ func TestAParkPlannedFromAParkedStatusIsRefusedWhenItsIssueLeftTheParkedStatuses
 		!strings.Contains(refused.Body.String(), "so its stop was not locked") {
 		t.Fatalf("the unplanned stop of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked stop", key, refused.Code, refused.Body)
 	}
-	if got := apitest.ReadTestIssue(t, handler, key).Status; got != "todo" {
+	if got := apitest.ReadIssue(t, handler, key, "alice").Status; got != "todo" {
 		t.Fatalf("the refused park left %s in %s, want todo", key, got)
 	}
 	apitest.SetIssueStatus(t, handler, key, "icebox")
-	if got := apitest.ReadTestIssue(t, handler, key).Status; got != "icebox" {
+	if got := apitest.ReadIssue(t, handler, key, "alice").Status; got != "icebox" {
 		t.Fatalf("the retried park left %s in %s, want icebox", key, got)
 	}
 }

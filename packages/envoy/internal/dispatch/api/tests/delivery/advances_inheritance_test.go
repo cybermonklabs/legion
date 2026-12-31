@@ -40,28 +40,28 @@ func TestAdvancesInheritance(t *testing.T) {
 
 	trees := map[string]string{}
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
-		root := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+		root := apitest.CreateIssue(t, handler, map[string]any{
 			"project": project, "title": project + " root", "force": true,
 			"advances": []string{shipTheDaemon},
 		}, "alice")
-		child := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+		child := apitest.CreateIssue(t, handler, map[string]any{
 			"project": project, "title": project + " child", "force": true, "parent": root.Key,
 		}, "alice")
-		grandchild := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+		grandchild := apitest.CreateIssue(t, handler, map[string]any{
 			"project": project, "title": project + " grandchild", "force": true, "parent": child.Key,
 		}, "alice")
 		trees[project+" root"], trees[project+" child"], trees[project+" grandchild"] = root.Key, child.Key, grandchild.Key
 	}
-	served := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	served := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "ALPHA second child", "force": true,
 		"parent": trees["ALPHA root"], "advances": []string{cutTheQueue},
 	}, "alice")
-	servedChild := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	servedChild := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "ALPHA second grandchild", "force": true, "parent": served.Key,
 	}, "alice")
 	trees["ALPHA second child"], trees["ALPHA second grandchild"] = served.Key, servedChild.Key
 
-	unrelated := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	unrelated := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "BETA", "title": "Unrelated work", "force": true,
 	}, "alice")
 
@@ -83,13 +83,13 @@ func TestAdvancesInheritance(t *testing.T) {
 	keepTheLights := apitest.CreateTestPriority(t, handler, map[string]any{
 		"id": "keep-the-lights-on", "title": "Keep the lights on", "owner": "bob",
 	}, "alice").ID
-	lightsParent := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	lightsParent := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "Lights parent", "force": true, "advances": []string{keepTheLights},
 	}, "alice")
-	lightsInherited := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	lightsInherited := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "Lights child that inherits", "force": true, "parent": lightsParent.Key,
 	}, "alice")
-	lightsRestated := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	lightsRestated := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ALPHA", "title": "Lights child that restates", "force": true, "parent": lightsParent.Key,
 		"advances": []string{keepTheLights},
 	}, "alice")
@@ -121,14 +121,14 @@ func TestAdvancesInheritance(t *testing.T) {
 		} else {
 			body["parent"] = chain[depth-1]
 		}
-		chain = append(chain, apitest.CreateAdvancingIssue(t, handler, body, "alice").Key)
+		chain = append(chain, apitest.CreateIssue(t, handler, body, "alice").Key)
 	}
 	deepTree := map[string][]string{chain[0]: {holdTheLine + " own"}}
 	for _, key := range chain[1:] {
 		deepTree[key] = []string{holdTheLine + " inherited"}
 	}
 	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+holdTheLine, deepTree)
-	deepest := apitest.ReadTestIssue(t, handler, chain[len(chain)-1])
+	deepest := apitest.ReadIssue(t, handler, chain[len(chain)-1], "alice")
 	if got := apitest.AdvanceEntries(deepest.Advances); !slices.Equal(got, []string{holdTheLine + " inherited"}) {
 		t.Fatalf("the issue %d links below its root advances %v, want %s inherited",
 			refs.IssueDepthCap, got, holdTheLine)
@@ -158,7 +158,7 @@ func TestAdvancesInheritance(t *testing.T) {
 	}
 
 	closedUnder := trees["BETA grandchild"]
-	closedUnplaced := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	closedUnplaced := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "BETA", "title": "Finished and under nothing", "force": true,
 	}, "alice").Key
 	for _, key := range []string{closedUnder, closedUnplaced} {
@@ -202,10 +202,10 @@ func TestAdvancesInheritance(t *testing.T) {
 			t.Fatalf("the page at offset %d answers total %d, want the %d issues the filter matches",
 				offset, page.Total, len(whole))
 		}
-		if want := min(5, len(whole)-offset); len(page.Issues) != want {
-			t.Fatalf("the page at offset %d holds %d issues, want %d", offset, len(page.Issues), want)
+		if want := min(5, len(whole)-offset); len(page.Items) != want {
+			t.Fatalf("the page at offset %d holds %d issues, want %d", offset, len(page.Items), want)
 		}
-		for _, row := range page.Issues {
+		for _, row := range page.Items {
 			paged = append(paged, row.Key)
 		}
 	}
@@ -235,7 +235,7 @@ func TestAdvancesInheritance(t *testing.T) {
 		deepRows[key] = []string{}
 	}
 	assertAdvancesRead(t, handler, "/api/v1/issues?project=GAMMA&advances=none", deepRows)
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, chain[0]).Advances); len(got) != 0 {
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, chain[0], "alice").Advances); len(got) != 0 {
 		t.Fatalf("%s advances %v after its priority was deleted, want nothing", chain[0], got)
 	}
 }
@@ -247,17 +247,17 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	kept := apitest.CreateTestPriority(t, handler, map[string]any{"id": "kept-goal", "title": "Kept goal"}, "alice").ID
 	dropped := apitest.CreateTestPriority(t, handler, map[string]any{"id": "dropped-goal", "title": "Dropped goal"}, "alice").ID
-	root := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	root := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Root under both", "force": true, "advances": []string{kept, dropped},
 	}, "alice")
-	child := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	child := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Child under both", "force": true, "parent": root.Key,
 	}, "alice")
-	only := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	only := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Under the dropped goal alone", "force": true, "advances": []string{dropped},
 	}, "alice")
-	rootRevision := apitest.ReadTestIssue(t, handler, root.Key).AdvancesRevision
-	onlyRevision := apitest.ReadTestIssue(t, handler, only.Key).AdvancesRevision
+	rootRevision := apitest.ReadIssue(t, handler, root.Key, "alice").AdvancesRevision
+	onlyRevision := apitest.ReadIssue(t, handler, only.Key, "alice").AdvancesRevision
 	if onlyRevision == 0 {
 		t.Fatalf("%s answers no advances revision before the delete, want the log position of its relation", only.Key)
 	}
@@ -273,14 +273,14 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 		only.Key:  {},
 	}
 	for key, entries := range want {
-		if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, key).Advances); !slices.Equal(got, entries) {
+		if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, key, "alice").Advances); !slices.Equal(got, entries) {
 			t.Fatalf("%s advances %v when read after %s was deleted, want %v", key, got, dropped, entries)
 		}
 	}
-	if got := apitest.ReadTestIssue(t, handler, root.Key).AdvancesRevision; got != rootRevision {
+	if got := apitest.ReadIssue(t, handler, root.Key, "alice").AdvancesRevision; got != rootRevision {
 		t.Fatalf("%s's revision is %d after the delete, want the %d it had", root.Key, got, rootRevision)
 	}
-	if got := apitest.ReadTestIssue(t, handler, only.Key).AdvancesRevision; got != onlyRevision {
+	if got := apitest.ReadIssue(t, handler, only.Key, "alice").AdvancesRevision; got != onlyRevision {
 		t.Fatalf("%s's revision is %d after the delete, want the %d its relation to the gone priority holds",
 			only.Key, got, onlyRevision)
 	}
@@ -304,7 +304,7 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	if retracted.Code != http.StatusOK {
 		t.Fatalf("retract %s's relations: status=%d body=%s", root.Key, retracted.Code, retracted.Body.String())
 	}
-	after := apitest.ReadTestIssue(t, handler, root.Key)
+	after := apitest.ReadIssue(t, handler, root.Key, "alice")
 	if len(after.Advances) != 0 {
 		t.Fatalf("%s advances %v after the whole-set retraction, want nothing", root.Key, apitest.AdvanceEntries(after.Advances))
 	}
@@ -324,38 +324,34 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	}
 }
 
-func assertAdvancesRead(t *testing.T, handler http.Handler, target string, want map[string][]string) {
+func assertAdvancesRead(t *testing.T, handler http.Handler, query string, want map[string][]string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)
+	rows := apitest.ListIssues(t, handler, query, "alice")
 	got := make(map[string][]string, len(rows))
 	for _, row := range rows {
 		got[row.Key] = apitest.AdvanceEntries(row.Advances)
 	}
 	if len(got) != len(want) {
-		t.Fatalf("%s answers %d issues (%v), want %d", target, len(got), slices.Sorted(maps.Keys(got)), len(want))
+		t.Fatalf("?%s answers %d issues (%v), want %d", query, len(got), slices.Sorted(maps.Keys(got)), len(want))
 	}
 	for key, entries := range want {
 		answered, listed := got[key]
 		if !listed {
-			t.Fatalf("%s answers no row for %s", target, key)
+			t.Fatalf("?%s answers no row for %s", query, key)
 		}
 		if !slices.Equal(answered, entries) {
-			t.Fatalf("%s says %s advances %v, want %v", target, key, answered, entries)
+			t.Fatalf("?%s says %s advances %v, want %v", query, key, answered, entries)
 		}
 	}
 }
 
-func listedIssuePage(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
+func listedIssuePage(t *testing.T, handler http.Handler, query string) core.PageForTest[displaymodel.IssueSummary] {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
+		t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
+	return apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 }
 
 func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
@@ -401,13 +397,12 @@ func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 	apitest.SeedPriorityIssue(t, handler, "STAT", "Work in todo", "todo", "", nil)
 	working := apitest.SeedPriorityIssue(t, handler, "STAT", "Work in progress", "in_progress", "", nil)
 	for _, query := range []string{"status=almost", "project=STAT&status=almost", "project=STAT&status=Todo", "project=STAT&status=almost&status=closed"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
-		if body := strings.TrimSpace(response.Body.String()); response.Code != http.StatusOK || body != "[]" {
-			t.Fatalf("?%s: status=%d body=%s, want 200 and the empty list", query, response.Code, body)
+		if page := listedIssuePage(t, handler, query); page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
+			t.Fatalf("?%s answers %+v, want the empty list", query, page)
 		}
 	}
-	if page := listedIssuePage(t, handler, "/api/v1/issues?project=STAT&status=almost&limit=10"); len(page.Issues) != 0 || page.Total != 0 {
-		t.Fatalf("a paged unknown status answers %d rows counting %d, want an empty page counting none", len(page.Issues), page.Total)
+	if page := listedIssuePage(t, handler, "/api/v1/issues?project=STAT&status=almost&limit=10"); len(page.Items) != 0 || page.Total != 0 {
+		t.Fatalf("a paged unknown status answers %d rows counting %d, want an empty page counting none", len(page.Items), page.Total)
 	}
 	for _, query := range []string{"project=STAT&status=almost&status=in_progress", "project=STAT&status=in_progress&status=Todo"} {
 		if got := apitest.ListedIssueKeys(t, handler, "/api/v1/issues?"+query); !slices.Equal(got, []string{working}) {
@@ -515,7 +510,7 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	}
 
 	for _, query := range []string{"project=MOVE", "project=MOVE&limit=10", "project=MOVE&moved=false"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 		}
@@ -525,18 +520,8 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	}
 
 	for _, query := range []string{"project=MOVE&moved=true", "project=MOVE&moved=true&limit=10"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
-		}
-		var rows []displaymodel.IssueSummary
-		if strings.Contains(query, "limit=") {
-			rows = apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response).Issues
-		} else {
-			rows = apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)
-		}
 		byKey := map[string]displaymodel.IssueSummary{}
-		for _, row := range rows {
+		for _, row := range listedIssuePage(t, handler, query).Items {
 			byKey[row.Key] = row
 		}
 		if len(byKey) != 4 {
@@ -630,12 +615,8 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 		t.Fatalf("%s answers %v, want the work in flight under no priority %v", unplacedListing, got, want)
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.BacklogTabListing, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", apitest.BacklogTabListing, response.Code, response.Body.String())
-	}
 	rows := map[string]displaymodel.IssueSummary{}
-	for _, row := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, response) {
+	for _, row := range apitest.ListIssues(t, handler, apitest.BacklogTabListing, "alice") {
 		rows[row.Key] = row
 	}
 	for key, why := range notFaulted {
