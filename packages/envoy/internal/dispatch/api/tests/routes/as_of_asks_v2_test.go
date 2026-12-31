@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -253,6 +255,70 @@ func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 	}
 }
 
+// TestTheOpenAsksAtACutOnV2AreWhatV1Answers: the open asks of a project and those of a session at a
+// past time are the ones of the old route, whose members they give at that time. The counts, the
+// pages and as_of are of that time too.
+func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVL")
+	want := []string{w.answered, w.edited, w.replied, w.anchored, w.resolved, w.onProject}
+	for name, scope := range map[string]string{"a project's": "project=ASVL", "a session's": "author_session=" + apitest.SessionActor()["id"].(string)} {
+		t.Run(name, func(t *testing.T) {
+			target := "/api/v2/asks?state=open&sort=created_at&include=thread&" + scope
+			read, left := w.ReadAt(t, target, w.cut)
+			list := read.(map[string]any)
+			items, _ := list["items"].([]any)
+			if ids := idsOf(items); !slices.Equal(ids, want) {
+				t.Fatalf("the open asks at the cut are %v, want %v", ids, want)
+			}
+			counts := map[string]any{"total": number(6), "count": number(6), "waiting_on_human": number(5), "waiting_on_agent": number(1), "as_of": w.cut.String()}
+			for member, value := range counts {
+				if list[member] != value {
+					t.Errorf("%s at the cut is %v, want %v", member, list[member], value)
+				}
+			}
+			old, _ := w.ReadAt(t, "/api/v1/asks/open?"+scope, w.cut)
+			listed, _ := old.(map[string]any)["asks"].([]any)
+			byAge := slices.Clone(listed)
+			slices.SortFunc(byAge, func(a, b any) int {
+				x, y := a.(map[string]any), b.(map[string]any)
+				return cmp.Or(strings.Compare(x["created_at"].(string), y["created_at"].(string)), strings.Compare(x["id"].(string), y["id"].(string)))
+			})
+			for index, ask := range byAge {
+				was, is := ask.(map[string]any), items[index].(map[string]any)
+				owner, _ := was["owner"].(map[string]any)
+				for kind, held := range owner {
+					stands, _ := is[kind].(map[string]any)
+					requireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, nil, []string{"status"})
+				}
+				delete(was, "ref")
+				if reply, replied := was["last_reply"].(map[string]any); replied {
+					at, err := time.Parse(time.RFC3339Nano, reply["created_at"].(string))
+					if err != nil {
+						t.Fatal(err)
+					}
+					reply["created_at"] = at.UTC().Format(time.RFC3339Nano)
+				}
+				for member := range was {
+					if value, held := is[member]; held && !reflect.DeepEqual(value, was[member]) {
+						t.Errorf("%s of ask %s is %s, want %s as the old list answers", member, is["id"], apitest.AbbreviateValue(value), apitest.AbbreviateValue(was[member]))
+					}
+				}
+				one, leftOfOne := w.ReadAt(t, "/api/v2/asks/"+is["id"].(string)+"?include=thread", w.cut)
+				if !reflect.DeepEqual(one, items[index]) {
+					t.Errorf("ask %s in the list is %s, want %s as its own read answers", is["id"], apitest.AbbreviateValue(is), apitest.AbbreviateValue(one))
+				}
+				for _, pointer := range leftOfOne {
+					if pointer != "/anchor_block" && !slices.Contains(left, "/items/*"+pointer) {
+						t.Errorf("the list at the cut leaves out %v, want %s of the ask %s", left, pointer, is["id"])
+					}
+				}
+			}
+			w.requirePages(t, target, items, len(want))
+		})
+	}
+}
+
 func (w *pastAsks) requirePages(t *testing.T, target string, items []any, total int) {
 	t.Helper()
 	const limit = 2
@@ -282,6 +348,66 @@ func requireSameRows(t *testing.T, was, is []any) {
 }
 
 func number(value int) json.Number { return json.Number(strconv.Itoa(value)) }
+
+// TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers: at a past time the list of asks across
+// projects answers the open asks of one scope by their age, and refuses every other form by its
+// name, sent with as_of or by a token that carries the cut. The present read answers each.
+func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASVF", "Asks listed at a cut", "The spec.\n")
+	apitest.AsOfSessionWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Is this one listed?"})
+	rig.Settle(t)
+	cut := rig.Cut(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	reader, token := rig.Callers(t)[1], rig.CutCaller(t, cut)
+	const served = "/api/v2/asks?project=ASVF&sort=created_at"
+	day := url.QueryEscape(cut.Time().Add(-24 * time.Hour).Format(time.RFC3339))
+	for _, form := range []struct{ target, named string }{
+		{"/api/v2/asks?project=ASVF", "sort"},
+		{"/api/v2/asks?project=ASVF&sort=priority", "sort"},
+		{"/api/v2/asks?project=ASVF&sort=-created_at", "sort"},
+		{served + "&state=answered", "state=answered"},
+		{served + "&state=resolved", "state=resolved"},
+		{served + "&state=all", "state=all"},
+		{served + "&waiting_on=none", "waiting_on"},
+		{served + "&waiting_on=me", "waiting_on"},
+		{served + "&from=" + day, "from"},
+		{served + "&to=" + day, "to"},
+		{"/api/v2/asks?sort=created_at&source=artifact:" + issue.PrimaryArtifactID, "source"},
+		{"/api/v2/asks?sort=created_at", "project, author_session"},
+		{served + "&project=ASVG", "project, author_session"},
+		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session"},
+	} {
+		if now := rig.Read(t, reader, form.target, false); now.Status != http.StatusOK {
+			t.Errorf("GET %s now answers %d %s, want 200", form.target, now.Status, apitest.AbbreviateAnswer(now.Body))
+		}
+		for what, answer := range map[string]apitest.AsOfAnswer{
+			"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, form.target, cut), false),
+			"with a cut token": rig.Read(t, token, form.target, false),
+		} {
+			what = "GET " + form.target + " " + what
+			requireRefusedAtCut(t, what, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
+			var refusal apitest.RefusalAnswer
+			_ = json.Unmarshal(answer.Body, &refusal)
+			if !strings.HasPrefix(refusal.Error, form.named+": ") {
+				t.Errorf("%s is refused with %q, want a refusal that names %s", what, refusal.Error, form.named)
+			}
+			if form.named == "sort" && !strings.HasSuffix(refusal.Error, "send sort=created_at") {
+				t.Errorf("%s is refused with %q, want one that names the order it takes", what, refusal.Error)
+			}
+		}
+	}
+	for what, answer := range map[string]apitest.AsOfAnswer{
+		"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, served, cut), false),
+		"with a cut token": rig.Read(t, token, served, false),
+	} {
+		var page askroutes.AskListV2
+		if err := json.Unmarshal(answer.Body, &page); err != nil || answer.Status != http.StatusOK || page.Total != 1 || page.AsOf != cut.String() {
+			t.Errorf("GET %s %s answers %d %s, want the one ask as of %s", served, what, answer.Status, apitest.AbbreviateAnswer(answer.Body), cut)
+		}
+	}
+}
 
 // TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2: an ask opened after the cut and the asks of an
 // issue made after it are the refusals of an ask and an issue that are not there. The asks of a
@@ -320,8 +446,10 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 	apitest.SeedExec(t, api.ServerDepsForTest(w.Served).Store, "the project is made private",
 		`update projects set owner = 'alice', visibility = 'private' where key = 'ASVP'`)
 	for target, hidden := range map[string]int{
-		"/api/v2/asks/" + w.edited:            http.StatusNotFound,
-		"/api/v2/issues/" + w.issue + "/asks": http.StatusNotFound,
+		"/api/v2/asks/" + w.edited:                  http.StatusNotFound,
+		"/api/v2/issues/" + w.issue + "/asks":       http.StatusNotFound,
+		"/api/v2/asks?sort=created_at&project=ASVP": http.StatusOK,
+		"/api/v2/asks?sort=created_at&author_session=" + apitest.SessionActor()["id"].(string): http.StatusOK,
 	} {
 		for login, sees := range map[string]bool{"alice": true, "bob": false} {
 			answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, testserver.WithAsOf(t, target, w.cut), nil, login)

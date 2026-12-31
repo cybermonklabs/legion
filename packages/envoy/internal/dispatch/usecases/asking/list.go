@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -26,13 +27,14 @@ type List struct {
 	Page   asks.Page
 	// Snoozes is the login whose snoozes the asks carry, or "".
 	Snoozes string
-	Threads bool
+	Show    Showing
 }
 
 // Source is an item, of one of refs.QuestionSourceKinds.
 type Source struct{ Kind, ID string }
 
-// Listed are the asks of a List, as one snapshot holds them.
+// Listed are the asks of a List, as one snapshot holds them. AsOf is the time of the snapshot, or the
+// past time that the request reads.
 type Listed struct {
 	Shown
 	AsOf time.Time
@@ -51,7 +53,11 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 	var listed Listed
 	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
 		first := &store.ReadBatch{}
-		asks.QueueSnapshotTime(first, &listed.AsOf)
+		if cut, past := asof.CutFrom(ctx); past {
+			listed.AsOf = cut.Time()
+		} else {
+			asks.QueueSnapshotTime(first, &listed.AsOf)
+		}
 		page := &list.Page
 		if source := list.Source; source != nil {
 			page = nil
@@ -73,8 +79,9 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				}
 			}
 		}
-		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
-			Showing{first: first, Threads: list.Threads, Answers: true, WithoutRoutes: withoutRoutes})
+		show := list.Show
+		show.first, show.WithoutRoutes = first, withoutRoutes
+		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page), show)
 	})
 	return listed, err
 }

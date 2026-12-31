@@ -29,6 +29,7 @@ import (
 
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
+	routing.AsOfQuery
 	routing.PageQuery
 	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project"`
@@ -137,6 +138,10 @@ func NoAsk(id string) *apicode.Refused {
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Query) {
+	if err := refuseListAtCut(r.Context(), query); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -145,7 +150,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 	if !ok {
 		return
 	}
-	list := asking.List{Page: asks.Page(query.PageQuery), Snoozes: include.marks, Threads: include.threads, Filter: asks.Filter{
+	list := asking.List{Page: asks.Page(query.PageQuery), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
 		State: query.State, Projects: query.Project, Session: query.AuthorSession, From: query.From, To: query.To,
 		Created: query.Sort.Field == "created_at", Descending: query.Sort.Descending,
 	}}

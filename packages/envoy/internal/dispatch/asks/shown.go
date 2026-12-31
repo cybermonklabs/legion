@@ -314,6 +314,7 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 	`
 		if filter.State == rows.StateOpen {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
+			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
 		}
@@ -397,6 +398,7 @@ type statement struct {
 	viewer     string
 	resolved   bool
 	open       bool
+	cut        *time.Time
 }
 
 func (s *statement) arg(value any) string {
@@ -427,6 +429,21 @@ func (s *statement) inState(state string) {
 	if state != StateAll {
 		s.where(`a.state = `+s.arg(state), rows.State)
 	}
+}
+
+func (s *statement) openAtCut(filter Filter) {
+	if s.cut == nil {
+		return
+	}
+	project := `coalesce(i.project_key, ar.project_key)`
+	scope := access.OwnedRowClause(project, `ar.session_id`, s.viewer)
+	if len(filter.Projects) > 0 {
+		scope += ` and ` + project + ` = any(` + s.arg(filter.Projects) + `::text[])`
+	}
+	if filter.Session != "" {
+		scope += ` and a.author->>'kind' = 'session' and a.author->>'id' = ` + s.arg(filter.Session)
+	}
+	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, scope) + `))`)
 }
 
 func (s *statement) from(columns []rows.Column) string {
@@ -563,11 +580,14 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		return nil, ErrNone
 	}
 	var s statement
+	cut, atCut := asof.CutFrom(ctx)
+	if atCut {
+		s.cut = new(cut.Time())
+	}
 	c.write(&s)
 	if c.page != nil {
 		s.count(b, answer)
 	}
-	_, atCut := asof.CutFrom(ctx)
 	statement := s.list(reader, c, atCut)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
