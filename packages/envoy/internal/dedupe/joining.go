@@ -57,9 +57,9 @@ func (j *Joining) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 	return kv.Attempt(dedupeKey, sessionID)
 }
 
-// Record marks the pair of a Proceed attempt delivered, in the ledger that made the attempt.
-func (j *Joining) Record(attempt Attempt) error {
-	return j.of(attempt).Record(attempt)
+// Record marks the pair of a Proceed attempt delivered, with forwards, in the ledger that made the attempt.
+func (j *Joining) Record(attempt Attempt, forwards ...Forward) error {
+	return j.of(attempt).Record(attempt, forwards...)
 }
 
 // Clear gives up a Proceed attempt, in the ledger that made it.

@@ -52,18 +52,27 @@ func publisherNamesMessage(item contracts.Envelope) bool {
 	return contracts.IsLegionOutboxKey(item.DedupeKey) || contracts.PublisherOwnsKey(item) && bus.KeyNamesTheMessage(item)
 }
 
-func recordForwarded(cfg listenerDeliveryHandlerConfig, holder string, item, forward contracts.Envelope, sequence uint64) {
+func forwardRecord(holder string, item, forward contracts.Envelope, sequence uint64) []dedupe.Forward {
 	if sequence == 0 || publisherNamesMessage(item) {
+		return nil
+	}
+	return []dedupe.Forward{{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}}
+}
+
+func recordForwarded(cfg listenerDeliveryHandlerConfig, holder string, item contracts.Envelope, attempt dedupe.Attempt, recorded []dedupe.Forward) {
+	if attempt.Verdict == dedupe.Proceed {
+		recordLedgerAttempt(cfg, item, holder, attempt, recorded...)
 		return
 	}
-	recorded := dedupe.Forward{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}
-	if err := cfg.ledger.RecordForward(bus.MsgIDKey(item).String(), holder, recorded); err != nil {
-		cfg.logger.Warn(ledgerUnavailableLine,
-			slog.String("operation", "record_forward"),
-			slog.String("session_id", holder),
-			slog.String("event_id", item.EventID),
-			slog.Uint64("sequence", sequence),
-			slog.String("error", err.Error()))
+	for _, forward := range recorded {
+		if err := cfg.ledger.RecordForward(bus.MsgIDKey(item).String(), holder, forward); err != nil {
+			cfg.logger.Warn(ledgerUnavailableLine,
+				slog.String("operation", "record_forward"),
+				slog.String("session_id", holder),
+				slog.String("event_id", item.EventID),
+				slog.Uint64("sequence", forward.Sequence),
+				slog.String("error", err.Error()))
+		}
 	}
 }
 

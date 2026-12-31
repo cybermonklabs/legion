@@ -236,19 +236,55 @@ func (l *KV) sweepLocked(now time.Time) {
 	}
 }
 
-// Record writes the pair's delivered record with Put, over whatever the key holds. A record the
-// bucket does not take keeps the attempt (Keep): the pair was delivered, and a repeat of the
-// message within AttemptedAge is not delivered again.
-func (l *KV) Record(attempt Attempt) error {
+// Record writes the pair's delivered record with forwards in that one write: with none by Put over what the key holds, with
+// some at attempt's revision, or at a later writer's, keeping the forwards of its delivered record. A record the bucket does
+// not take keeps the attempt (Keep): the pair was delivered, and a repeat within AttemptedAge is not delivered again.
+func (l *KV) Record(attempt Attempt, forwards ...Forward) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
-	if _, err := l.bucket().Put(attempt.key, l.value(stateDelivered)); err != nil {
+	if err := l.recordDelivered(attempt, forwards); err != nil {
 		l.Keep(attempt)
 		return fmt.Errorf("record delivery %s: %w", attempt.key, err)
 	}
 	l.forget(attempt)
 	return nil
+}
+
+func (l *KV) recordDelivered(attempt Attempt, forwards []Forward) error {
+	if len(forwards) == 0 {
+		_, err := l.bucket().Put(attempt.key, l.value(stateDelivered))
+		return err
+	}
+	revision, earlier := attempt.revision, []Forward(nil)
+	for range kvAttemptRaces {
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: kvForwards(withForward(earlier, forwards...))})
+		if err != nil {
+			return err
+		}
+		if revision == 0 {
+			_, err = l.bucket().Create(attempt.key, value)
+		} else {
+			_, err = l.bucket().Update(attempt.key, value, revision)
+		}
+		if !bus.IsCASConflict(err) {
+			return err
+		}
+		entry, err := l.bucket().Get(attempt.key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			revision, earlier = 0, nil
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var record kvRecord
+		revision, earlier = entry.Revision(), nil
+		if json.Unmarshal(entry.Value(), &record) == nil && record.State == stateDelivered {
+			earlier = record.forwards()
+		}
+	}
+	return fmt.Errorf("changed by another writer at each of %d tries", kvAttemptRaces)
 }
 
 func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {

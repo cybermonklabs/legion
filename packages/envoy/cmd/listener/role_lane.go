@@ -120,15 +120,17 @@ func (f *roleForwarder) publish(sessionID string) {
 		go func() {
 			ack, err := wait()
 			err = lateForwardFailure(f.cfg, forward, err)
-			if finishRoleForward(f.cfg, forward, err) {
-				recordLaneForward(f.cfg, forward, item, ack)
+			var recorded []dedupe.Forward
+			if err == nil && forward.attempt.Verdict == dedupe.Proceed {
+				recorded = laneForwardRecord(f.cfg, forward, item, ack)
 			}
+			finishRoleForward(f.cfg, forward, err, recorded)
 			f.release()
 		}()
 	}
 }
 
-func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) {
+func laneForwardRecord(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) []dedupe.Forward {
 	if ack.Duplicate && !publisherNamesMessage(forward.item) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardTimeout)
 		defer cancel()
@@ -139,11 +141,11 @@ func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, f
 				slog.String("session_id", forward.sessionID),
 				slog.Uint64("sequence", ack.Sequence),
 				slog.String("error", err.Error()))
-			return
+			return nil
 		}
 		forwarded = held
 	}
-	recordForwarded(cfg, forward.sessionID, forward.item, forwarded, ack.Sequence)
+	return forwardRecord(forward.sessionID, forward.item, forwarded, ack.Sequence)
 }
 
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
@@ -171,7 +173,7 @@ func (f *roleForwarder) release() {
 }
 
 func (f *roleForwarder) finish(forward roleForward, err error) {
-	finishRoleForward(f.cfg, forward, err)
+	finishRoleForward(f.cfg, forward, err, nil)
 	f.release()
 }
 

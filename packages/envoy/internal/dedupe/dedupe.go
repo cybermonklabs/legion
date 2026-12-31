@@ -100,7 +100,7 @@ func (a Attempt) Clone() Attempt {
 // and Joining moves from the one to the other.
 type Ledger interface {
 	Attempt(dedupeKey, sessionID string) (Attempt, error)
-	Record(attempt Attempt) error
+	Record(attempt Attempt, forwards ...Forward) error
 	Clear(attempt Attempt) error
 	Keep(attempt Attempt)
 	RecordForward(dedupeKey, sessionID string, forward Forward) error

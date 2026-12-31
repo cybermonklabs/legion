@@ -388,6 +388,69 @@ func TestAKeptRepeatOfAMessageAnotherPodOfTheMachineForwardedReachesTheHolderOnc
 	}
 }
 
+type stopsAfterDeliveredBucket struct {
+	natsgo.KeyValue
+	stopped atomic.Bool
+}
+
+func (b *stopsAfterDeliveredBucket) write(value []byte, write func() (uint64, error)) (uint64, error) {
+	if b.stopped.Load() {
+		return 0, errors.New("the pod stopped once it recorded the delivery")
+	}
+	revision, err := write()
+	var record struct{ State string }
+	b.stopped.Store(err == nil && json.Unmarshal(value, &record) == nil && record.State == "delivered")
+	return revision, err
+}
+
+func (b *stopsAfterDeliveredBucket) Create(key string, value []byte) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Create(key, value) })
+}
+
+func (b *stopsAfterDeliveredBucket) Put(key string, value []byte) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Put(key, value) })
+}
+
+func (b *stopsAfterDeliveredBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Update(key, value, last) })
+}
+
+func TestAKeptRepeatOfAMessageWhosePodStoppedAtItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	machine := "machine-" + id.New()
+	podA := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config
+	state, err := openListenerState(t.Context(), podA.client.Conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	stopping := &stopsAfterDeliveredBucket{KeyValue: state.Legacy()}
+	bucket := bus.NewKeyValue(stopping, state.WatchHandle(), state.Streams())
+	podA.ledger = dedupe.NewKV(func() bus.KeyValue { return bucket }, dedupe.KVConfig{Durable: bus.ListenerDurable(machine), Boot: "boot-pod-a", TakeoverAfter: testLedgerTakeoverAfter})
+	podA = wireTestRoleForwarder(t, podA)
+	podB := rig.harness.config
+	podB.ledger = testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-b")
+	podB = wireTestRoleForwarder(t, podB)
+	rig.deps.delivery = &podB
+	first := messageUnderItsOwnKey()
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: first.Topic, Data: marshalListenerEnvelope(t, first)})
+	podA.roleForwards.settled(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !ledgerDelivered(t, podB, bus.MsgIDKey(first).String(), passHolder) {
+		t.Fatalf("UNKNOWN: pod A's forward left the holder %d copies under the key (stopped at its delivered record: %t), want one copy and pod B to read the record", len(got), stopping.stopped.Load())
+	}
+	rig.goesSilent()
+	again := first
+	again.EventID = id.New()
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), again)).require(t, "the repeat for a silent holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+		t.Fatalf("DUPLICATE: pod B's drain of the unchanged repeat left the holder %d copies under the key after pod A stopped at its delivered record, want pod A's one: %+v", len(got), got)
+	}
+}
+
 type skippingClock struct {
 	clock.Clock
 	ahead atomic.Int64

@@ -1192,14 +1192,15 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}
-		finishRoleForward(cfg, handed, forwarded,
+		var recorded []dedupe.Forward
+		if ledgerErr == nil {
+			recorded = forwardRecord(holder, item, held, sequence)
+		}
+		finishRoleForward(cfg, handed, forwarded, recorded,
 			slog.String("role", role),
 			slog.String("source_session", item.SourceSession),
 			slog.String("dedupe_key", held.DedupeKey),
 			slog.Int64("kept_at", keptAt))
-		if ledgerErr == nil {
-			recordForwarded(cfg, holder, item, held, sequence)
-		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		if !landed {
 			result.unconfirmed = true

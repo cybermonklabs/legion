@@ -152,9 +152,11 @@ func (unavailableLedger) Attempt(string, string) (dedupe.Attempt, error) {
 
 // Record and Clear of an attempt that holds nothing touch no bucket, as dedupe.KV's do; Keep
 // touches no bucket at all.
-func (unavailableLedger) Record(attempt dedupe.Attempt) error { return heldOnly(attempt) }
-func (unavailableLedger) Clear(attempt dedupe.Attempt) error  { return heldOnly(attempt) }
-func (unavailableLedger) Keep(dedupe.Attempt)                 {}
+func (unavailableLedger) Record(attempt dedupe.Attempt, _ ...dedupe.Forward) error {
+	return heldOnly(attempt)
+}
+func (unavailableLedger) Clear(attempt dedupe.Attempt) error { return heldOnly(attempt) }
+func (unavailableLedger) Keep(dedupe.Attempt)                {}
 func (unavailableLedger) RecordForward(string, string, dedupe.Forward) error {
 	return errLedgerDown
 }
@@ -350,7 +352,7 @@ func TestAnUnavailableLedgerLetsTheRoleLaneForwardToTheHolder(t *testing.T) {
 
 type unwritableLedger struct{ dedupe.Ledger }
 
-func (unwritableLedger) Record(dedupe.Attempt) error { return errLedgerDown }
+func (unwritableLedger) Record(dedupe.Attempt, ...dedupe.Forward) error { return errLedgerDown }
 
 func (unwritableLedger) RecordForward(string, string, dedupe.Forward) error { return errLedgerDown }
 

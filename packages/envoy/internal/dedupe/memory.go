@@ -73,14 +73,21 @@ func (m *Memory) heldLocked(pair Key, now time.Time) (Attempt, bool) {
 	return Attempt{Verdict: InFlight, pair: pair}, true
 }
 
-// Record marks the attempt's pair delivered.
-func (m *Memory) Record(attempt Attempt) error {
+// Record marks the attempt's pair delivered with forwards, beside those of a delivered record there, as KV's Record does.
+func (m *Memory) Record(attempt Attempt, forwards ...Forward) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.records[attempt.pair] = memoryRecord{delivered: true, at: m.now()}
+	record := memoryRecord{delivered: true, at: m.now()}
+	if len(forwards) > 0 {
+		if earlier := m.records[attempt.pair]; earlier.delivered {
+			record.forwards = earlier.forwards
+		}
+		record.forwards = withForward(record.forwards, forwards...)
+	}
+	m.records[attempt.pair] = record
 	return nil
 }
 
@@ -95,9 +102,12 @@ func (m *Memory) RecordForward(dedupeKey, sessionID string, forward Forward) err
 	return nil
 }
 
-func withForward(forwards []Forward, forward Forward) []Forward {
-	forwards = slices.DeleteFunc(slices.Clone(forwards), func(earlier Forward) bool { return earlier.Digest == forward.Digest })
-	forwards = append(forwards, forward)
+func withForward(forwards []Forward, added ...Forward) []Forward {
+	forwards = slices.Clone(forwards)
+	for _, forward := range added {
+		forwards = slices.DeleteFunc(forwards, func(earlier Forward) bool { return earlier.Digest == forward.Digest })
+		forwards = append(forwards, forward)
+	}
 	return forwards[max(0, len(forwards)-forwardsKept):]
 }
 

@@ -694,6 +694,75 @@ func TestALedgersForwardRecordRestartsTheDeliveredWindow(t *testing.T) {
 	}
 }
 
+type stopsAfterDeliveredKV struct {
+	nats.KeyValue
+	stopped map[string]bool
+}
+
+func (s *stopsAfterDeliveredKV) write(key string, value []byte, write func() (uint64, error)) (uint64, error) {
+	if s.stopped[key] {
+		return 0, nats.ErrTimeout
+	}
+	revision, err := write()
+	var record kvRecord
+	s.stopped[key] = err == nil && json.Unmarshal(value, &record) == nil && record.State == stateDelivered
+	return revision, err
+}
+
+func (s *stopsAfterDeliveredKV) Create(key string, value []byte) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Create(key, value) })
+}
+
+func (s *stopsAfterDeliveredKV) Put(key string, value []byte) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Put(key, value) })
+}
+
+func (s *stopsAfterDeliveredKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Update(key, value, last) })
+}
+
+func TestALedgersRecordWritesTheDeliveryWithItsForwardsInOneWrite(t *testing.T) {
+	kv := openTestBucket(t)
+	stopping := func(clock *testClock) *KV {
+		return newTestKV(bus.NewKeyValue(&stopsAfterDeliveredKV{KeyValue: kv.Legacy(), stopped: map[string]bool{}}, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	}
+	ours := Forward{Digest: "\x00\xff digest of this forward", Holder: "ses_target", Sequence: 7}
+	theirs := Forward{Digest: "digest of a later writer's forward", Holder: "ses_target", Sequence: 9}
+	for name, pods := range map[string]func(clock *testClock) (writer, other Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger) { memory := newTestMemory(clock); return memory, memory },
+		"kv":     func(clock *testClock) (Ledger, Ledger) { return stopping(clock), newTestKV(kv, "boot-b", clock) },
+		"joining": func(clock *testClock) (Ledger, Ledger) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(stopping(clock))
+			return joining, newTestKV(kv, "boot-b", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			writer, other := pods(clock)
+			key := "publish.one-write-" + name
+			if err := writer.Record(mustAttempt(t, writer, key, "ses_target", Proceed), ours); err != nil {
+				t.Fatalf("Record with its forward: %v", err)
+			}
+			if got := mustAttempt(t, other, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{ours}) {
+				t.Fatalf("forwards after a writer that stopped once it recorded the delivery = %+v, want the forward recorded with it", got)
+			}
+			key = "publish.later-writer-" + name
+			first := mustAttempt(t, writer, key, "ses_target", Proceed)
+			clock.Advance(testTakeoverAfter + time.Second)
+			if err := other.Record(mustAttempt(t, other, key, "ses_target", Proceed), theirs); err != nil {
+				t.Fatalf("Record of the take-over: %v", err)
+			}
+			if err := writer.Record(first, ours); err != nil {
+				t.Fatalf("Record after the take-over's: %v", err)
+			}
+			if got := mustAttempt(t, other, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+				t.Fatalf("forwards = %+v, want the take-over's and then this writer's", got)
+			}
+		})
+	}
+}
+
 // A listener that joins the machine's lease after it started without the bucket keeps every pair
 // it forwarded, attempted or kept in process before the join out of a second delivery for as long
 // as that record stops one (Joining): a pair its Memory delivered, or has an attempt of in flight,
