@@ -218,7 +218,7 @@ async function killedBeforeTheClaim(
   const isAsked = await soon(() => heldClaims().length > 0, CLAIMED_MS);
   let heldAtTheKill: string | undefined;
   await scenarios.restart(host, async () => {
-    gate.release();
+    gate.drop();
     await Bun.sleep(1_000);
     heldAtTheKill = await scenarios.holder(session.role);
   });

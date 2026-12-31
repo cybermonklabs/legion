@@ -146,6 +146,7 @@ export class PiHttpGate {
     path: string | RegExp;
     released: ReturnType<typeof Promise.withResolvers<void>>;
     keepsAnswer: boolean;
+    isDropped?: boolean;
   };
   constructor(
     readonly target: string,
@@ -171,19 +172,25 @@ export class PiHttpGate {
     this.held?.released.resolve();
     this.held = undefined;
   }
+  /** Ends each request that is held, and gives none of them to the target: the process that sent it is dead. */
+  drop(): void {
+    if (this.held !== undefined) this.held.isDropped = true;
+    this.release();
+  }
   private async pass(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
     const call: Json = { at: Date.now(), method: request.method, path: pathname };
     this.calls.push(call);
     const body = request.method === "GET" ? undefined : await request.text();
-    const { path, released, keepsAnswer } = this.held ?? {};
+    const held = this.held;
+    const { path, released, keepsAnswer } = held ?? {};
     const isHeld = typeof path === "string" ? pathname.startsWith(path) : path?.test(pathname) === true;
     if (pathname === "/v1/roles/set" && body !== undefined) call.role = (JSON.parse(body) as Json).role;
     if (isHeld && keepsAnswer !== true) {
       call.held = true;
       await released?.promise;
     }
-    if (request.signal.aborted) {
+    if (request.signal.aborted || (call.held === true && held?.isDropped === true)) {
       call.abandoned = true;
       record(this.evidence, call);
       return new Response(null, { status: 499 });
