@@ -173,7 +173,6 @@ func TestTheOutboxPublishesTheSavedPullAttestation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Dispatch compares the bytes of a retry with the first request under its saved key.
 	const earlierBody = `{"step":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","task_block_id":"plan-build","attester_block_id":"plan-review",` +
 		`"entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222",` +
 		`"verdict":"pass","report":"721d7191-d136-45d5-9b66-ab40c26f09f1","actor":{"kind":"session","id":"legion-daemon:LEGION"}}`
