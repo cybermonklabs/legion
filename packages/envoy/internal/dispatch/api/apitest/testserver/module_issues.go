@@ -1,0 +1,40 @@
+//go:build testhooks
+
+package testserver
+
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+
+var (
+	continuedIssueList = apitest.StatementOf(`\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`)
+	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+)
+
+var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList,
+		Plain: &apitest.RowDrive{Target: "/api/v2/issues?project=$project&limit=1", Statement: plainIssueList}},
+	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList,
+		Plain: &apitest.RowDrive{Target: "/api/v2/projects/$project/issues?limit=1", Statement: plainIssueList}},
+	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
+		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
+	"GET /api/v2/projects/{key}/rank-order": {Target: "/api/v2/projects/$project/rank-order",
+		Statement: apitest.StatementOf(`\bselect\s+array\(select\s+key\s+from\s+issues\s+where\s+project_key\s*=\s*\$1\s+and\s+status\s*<>\s*all\(`)},
+	"GET /api/v1/issues/{key}/map":   {Target: "/api/v1/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
+	"GET /api/v2/issues/{key}/close": {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`)},
+	"GET /api/v2/issues/{key}/map":   {Target: "/api/v2/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
+	"GET /api/v2/issues/{key}/tree": {Target: "/api/v2/issues/$issue/tree",
+		Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
+	"GET /api/v2/events/pages":                         {Target: "/api/v2/events/pages?issue=$issue", Statement: apitest.StatementOf(`\bfrom\s+events\s+e\b`)},
+	"GET /api/v2/issues/{key}/pull-requests":           {Target: "/api/v2/issues/$pullRequestIssue/pull-requests", Statement: apitest.StatementOf(`\bfrom\s+pull_request_heads\s+h\b`)},
+	"GET /api/v2/issues/{key}/role-holder-session-set": {Target: "/api/v2/issues/$issue/role-holder-session-set", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
+})
+
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
+	"GET /api/v2/issues/{key}/collaborators":      {From: "GET /api/v1/issues/{key}/collaborators"},
+	"GET /api/v2/issues/{key}/subscribers":        {From: "GET /api/v1/issues/{key}/subscribers"},
+	"GET /api/v2/near-copy-checks/{id}":           {From: "GET /api/v1/near-copy-checks/{id}"},
+	"GET /api/v2/settings/new-issue":              {From: "GET /api/v1/settings/new-issue"},
+	"GET /api/v2/issues/{key}":                    {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
+	"GET /api/v2/issues/{key}/events":             {From: "GET /api/v1/issues/{key}/events"},
+	"GET /api/v2/issues/{key}/role-holder-set":    {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
+	"GET /api/v2/projects/{key}/near-copy-checks": {From: "GET /api/v1/near-copy-checks", Target: "/api/v2/projects/$project/near-copy-checks"},
+})
