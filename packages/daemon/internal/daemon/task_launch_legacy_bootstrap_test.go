@@ -177,6 +177,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "live_first_import_while_the_same_session_launches_again", live: "relaunching"},
 		{name: "worker_live_first_import_while_the_same_session_launches_again", worker: true, live: "relaunching"},
 		{name: "worker_live_continuation_while_the_same_session_launches_again", worker: true, continuation: true, live: "relaunching"},
+		{name: "live_first_import_on_the_captured_generation_keeps_its_process", live: "held"},
+		{name: "worker_live_first_import_on_the_captured_generation_keeps_its_process", worker: true, live: "held"},
+		{name: "worker_live_continuation_on_the_captured_generation_keeps_its_process", worker: true, continuation: true, live: "held"},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
@@ -257,7 +260,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					Tmux: &runtime.TmuxLocator{Window: "@101", Pane: "%101"}}
 			}
 			if tc.live != "" {
-				current.Generation++
+				if tc.live != "held" {
+					current.Generation++
+				}
 				if tc.live == "behind" {
 					current.Generation = owner.Generation - 1
 				}
@@ -556,6 +561,23 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					imports.Load() != 1 || starts() != 0 || got.Session != current.Session || got.Generation != current.Generation ||
 					got.State != supervise.StateLaunching || got.Locator != nil {
 					t.Fatalf("a claim that launches the captured session again must hold the captured launch for the process that resumes it: "+
+						"launch %+v (found %t, %v), claim %+v, starts %d, imports %d", held, found, err, got, starts(), imports.Load())
+				}
+				return
+			}
+			if tc.live == "held" {
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("import the captured launch while its claim runs the captured process: %v", err)
+					}
+				}
+				held, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got := machine.Claim()
+				if err != nil || !found || held.Launch != owner.Generation || held.Claim != owner.Token || held.Session != owner.Session ||
+					held.BindingID != binding || held.ProcessGeneration != current.Generation || held.ProcessLocator == nil ||
+					held.ProcessLocator.Claim != current.Locator.Claim || held.ProcessLocator.Incarnation != current.Locator.Incarnation ||
+					held.EndedAt != nil || imports.Load() != 1 || starts() != 0 || got.Generation != current.Generation || got.Locator == nil {
+					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process: "+
 						"launch %+v (found %t, %v), claim %+v, starts %d, imports %d", held, found, err, got, starts(), imports.Load())
 				}
 				return
