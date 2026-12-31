@@ -33,8 +33,6 @@ var factsIn = map[Word]map[string][]string{
 	aShortAnswer: {"author": {factAuthor}, "created_at": {factMade}, "project": {factProject}, "words": {factWords}, "ends_at": {factEnds}, "card_person": {factCard}},
 }
 
-// holdTheCleaning keeps the servers from deleting the runs of the command bar that are older than a week: it
-// holds the lease under which they do that, until the function that it gives is called.
 func (k *Keep) holdTheCleaning(ctx context.Context) (func(), error) {
 	db, err := connect(ctx, k.Database)
 	if err != nil {
@@ -53,7 +51,6 @@ func (k *Keep) holdTheCleaning(ctx context.Context) (func(), error) {
 	return free, nil
 }
 
-// noted keeps the id of each row that is there before the first build starts.
 func (k *Keep) noted(ctx context.Context) error {
 	statements := []string{"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn}
 	for _, kind := range k.kinds() {
@@ -62,7 +59,6 @@ func (k *Keep) noted(ctx context.Context) error {
 	return k.each(ctx, "the ids of the rows at the start", statements)
 }
 
-// still wants each row of the start to be there when the rows are saved.
 func (k *Keep) still(ctx context.Context, v *verdict) error {
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
 		for _, kind := range k.kinds() {
@@ -108,8 +104,6 @@ func lacking(all, others []string) []string {
 	return slices.DeleteFunc(slices.Clone(all), func(one string) bool { return slices.Contains(others, one) })
 }
 
-// Moved are the rows of which a column that both tables have holds another value than before the
-// migration, with the names of these columns.
 func (k *Keep) moved(ctx context.Context, db *pgx.Conn, kind Word, changed []string) ([]Difference, error) {
 	table := tableOf[kind]
 	then, err := columnsOf(ctx, db, keptIn+"."+table)
@@ -192,8 +186,6 @@ func (g *graphItem) columns(kind Word) facts {
 	return g.stated(kind)
 }
 
-// AgainstGraph compares what each row of the kind says in its own columns with the graph, for the
-// columns that are there. No row is left out: the server need not show it to anybody.
 func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word) (differ []Difference, read int, err error) {
 	there, err := columnsOf(ctx, db, "public."+tableOf[kind])
 	if err != nil {
@@ -255,8 +247,6 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word) (diffe
 	return differ, read, nil
 }
 
-// Tables compares the tables themselves, before a server of the head runs: with their copy from
-// before the migration, and with the graph.
 func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {
 	head := k.Builds[len(k.Builds)-1]
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
@@ -285,13 +275,11 @@ func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {
 	})
 }
 
-// A column that a later migration deletes is none for the control.
 var spoilt = map[Word]struct{ column, to string }{
 	aComment: {"author", `jsonb_set(author, '{id}', '"the control"')`}, aQuestion: {"state", `'the control'`},
 	aQueuedRun: {"author_login", `'the control'`}, aShortAnswer: {"author", `jsonb_set(author, '{id}', '"the control"')`},
 }
 
-// TableControl changes one row of the copy, and wants it named, and it alone.
 func (k *Keep) tableControl(ctx context.Context, db *pgx.Conn, v *verdict, kind Word, changed []string, before []Difference) error {
 	known := map[string]bool{}
 	for _, one := range before {

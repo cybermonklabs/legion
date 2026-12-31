@@ -337,8 +337,6 @@ func (k *Keep) beside(v *verdict, acts []Act, began, ended time.Time) {
 	}
 }
 
-// answered looks at each answer that the acts gave beside the migration: the row, by the server, and
-// the graph have to say which one was the last, and whether an agent gave it for a person.
 func (k *Keep) answered(ctx context.Context, v *verdict, client *Client, person string, all map[string]Given) error {
 	wrong := 0
 	err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error {

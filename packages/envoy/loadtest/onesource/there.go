@@ -144,7 +144,6 @@ type noKube string
 
 func (n noKube) Error() string { return "the cluster answers " + string(n) }
 
-// kubectl asks the cluster, and asks again for some minutes where nobody answers.
 func (t *There) kubectl(ctx context.Context, input io.ReadSeeker, output io.Writer, args ...string) error {
 	args = slices.Concat(t.Kubectl[1:], []string{"-n", t.Namespace}, args)
 	for end, told := time.Now().Add(troubleFor), false; ; told = true {
@@ -622,7 +621,6 @@ type inPod struct {
 	by  string
 }
 
-// A process that nobody has waited for keeps its number, and loses its command line.
 const alive = `alive() { p=$(cat "$1" 2>/dev/null) && [ -n "$p" ] && [ -n "$(tr -d '\0' 2>/dev/null <"/proc/$p/cmdline")" ]; }`
 
 func (p inPod) Put(ctx context.Context, name string, content []byte) error {
