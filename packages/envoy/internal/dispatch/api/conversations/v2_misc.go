@@ -36,8 +36,9 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := core.RequestSessionID(r)
+	hidden := false
 	if err == nil {
-		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -61,10 +62,12 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	items := []model.SessionAnswer{}
+	if !hidden {
+		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })

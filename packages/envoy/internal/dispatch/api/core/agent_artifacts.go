@@ -44,5 +44,12 @@ func (s *Server) loadAgentArtifact(ctx context.Context, q Queryer, r *http.Reque
 	if err != nil {
 		return model.Artifact{}, err
 	}
+	reads, err := s.ReadsRow(ctx, ProjectPathSessionForAPI, r)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if !reads {
+		return model.Artifact{}, artifactNotFound()
+	}
 	return bySlug(ctx, q, ArtifactTarget{Session: session}, r.PathValue("slug"))
 }
