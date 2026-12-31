@@ -19,6 +19,7 @@ Settings file and listener:
 Session:
   ENVOY_AGENT_SOCKET                Socket of the calling session; its answer names the session.
   ENVOY_AGENT_SOCKET_KIND           go-harness: writes are bound to the harness's turn.
+  ENVOY_MACHINE_ID                  Machine whose sessions session broadcast selects; unset, the host name.
   ENVOY_SESSION_ID                  Session under any harness, checked before its own variables.
   OMP_SESSION_ID                    Session under Oh My Pi.
   CLAUDE_CODE_SESSION_ID            Session under Claude Code.

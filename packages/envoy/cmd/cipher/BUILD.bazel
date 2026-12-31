@@ -26,6 +26,8 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy",
+    "TestGitHubSessionRefusesASocketThatNamesNoSessionBeforeAnyBrokerCall",
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
@@ -55,6 +57,8 @@ _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryA
 _AIRLOCK_TLS = "TestACommandReachesAnOriginThroughTheAirlocksTLSPort"
 
 _FILE_CAPABILITY = "TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled"
+
+_PROMPT_NAMESPACE = "TestThePromptsProcessChecksReadThisProcessInAPIDNamespaceOfItsOwn"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -451,6 +455,7 @@ go_test(
         "secret_project_guard_test.go",
         "secret_project_test.go",
         "secret_prompt_clock_linux_test.go",
+        "secret_prompt_linux_test.go",
         "secret_prompt_other_test.go",
         "secret_prompt_reader_test.go",
         "secret_proxy_tags_test.go",
@@ -498,6 +503,7 @@ go_test(
             _AIRLOCK_TLS,
             _POD_KEY_RETRY,
             _FILE_CAPABILITY,
+            _PROMPT_NAMESPACE,
         ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
@@ -816,6 +822,21 @@ go_test_part(
         "git",
         "jq",
     ],
+)
+
+# keep
+go_test_part(
+    name = "cipher_prompt_namespace_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_PROMPT_NAMESPACE]),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = ["requires-userns"],
 )
 
 _MODULE_PLATFORMS = [

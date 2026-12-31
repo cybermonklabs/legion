@@ -21,7 +21,12 @@ type Options struct {
 	Timeout time.Duration
 }
 
-// Client binds one command or tool server to the first valid owner it observes.
+// Client binds one command or tool server to the first valid owner it observes. A call whose
+// connection fails before any byte of its write went out dials the socket again every 50 ms until
+// Options.Timeout ends, and then fails not_connected with nothing written. A write whose bytes went
+// out and whose answer was lost is never sent again: it fails OUTCOME_UNKNOWN. A call whose own
+// context ends first stops at once and fails CANCELLED: applied no, or unknown when its write's
+// bytes went out; Unwrap gives the context's error.
 type Client struct {
 	options Options
 	gate    chan struct{}
@@ -94,7 +99,7 @@ func (c *Client) Role(ctx context.Context, role string) (RoleAnswer, error) {
 
 func (c *Client) perform(parent context.Context, method, path string, input, output any) (Session, error) {
 	if c.options.Path == "" {
-		return Session{}, notConnected()
+		return Session{}, &Error{Code: "not_connected", Applied: "no", Detail: "no Envoy socket is configured"}
 	}
 	ctx, cancel := context.WithTimeout(parent, c.options.Timeout)
 	defer cancel()
@@ -102,7 +107,7 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 	case c.gate <- struct{}{}:
 		defer func() { <-c.gate }()
 	case <-ctx.Done():
-		return Session{}, notConnected()
+		return Session{}, ended(parent)
 	}
 	if c.changed {
 		return Session{}, changedSession()
@@ -117,6 +122,10 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 	}
 	for {
 		session, err := c.try(ctx, method, path, payload, output)
+		var unknown *Error
+		if errors.As(err, &unknown) && unknown.Applied == "unknown" && parent.Err() != nil {
+			return Session{}, cancelled(parent.Err(), "unknown")
+		}
 		if !errors.Is(err, errConnectionLost) {
 			return session, err
 		}
@@ -124,16 +133,31 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return Session{}, notConnected()
+			return Session{}, ended(parent)
 		case <-timer.C:
 		}
 	}
 }
 
+func ended(parent context.Context) *Error {
+	if parent.Err() != nil {
+		return cancelled(parent.Err(), "no")
+	}
+	return notConnected()
+}
+
+func cancelled(cause error, applied string) *Error {
+	detail := "the caller cancelled the call before the socket answered"
+	if errors.Is(cause, context.DeadlineExceeded) {
+		detail = "the call's deadline passed before the socket answered"
+	}
+	return &Error{Code: "CANCELLED", Applied: applied, Detail: detail, cause: cause}
+}
+
 var errConnectionLost = errors.New("socket connection interrupted")
 
 func notConnected() *Error {
-	return &Error{Code: "not_connected", Applied: "no", Detail: "the configured Envoy socket did not answer"}
+	return &Error{Code: "not_connected", Applied: "no", Retryable: true, Detail: "the configured Envoy socket did not answer"}
 }
 func changedSession() *Error {
 	return &Error{Code: "SESSION_CHANGED", Applied: "no", Detail: "the Envoy socket answered for a different session"}
@@ -226,7 +250,7 @@ func exchange(conn *countedConn, reader *bufio.Reader, method, path string, payl
 		if refusal.Detail == "" {
 			refusal.Detail = "the socket refused the request"
 		}
-		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no"}
+		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no", Retryable: refusal.Code == "not_connected"}
 	}
 	if err := json.Unmarshal(data, output); err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		if method == http.MethodPost {

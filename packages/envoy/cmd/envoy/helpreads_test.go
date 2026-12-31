@@ -202,31 +202,61 @@ func traceCalls(t *testing.T, strace, bin string, args ...string) (calls []strin
 }
 
 func TestHelpSystemCallsUnderStrace(t *testing.T) {
-	strace, err := exec.LookPath("strace")
-	if err != nil {
-		t.Skipf("UNKNOWN: strace is not on PATH (%v); run TestHelpSystemCallsUnderStrace by name where it is", err)
+	strace, given := os.LookupEnv("LEGION_PREPUSH_STRACE")
+	cannot := func(format string, args ...any) {
+		t.Helper()
+		if given {
+			t.Fatalf(format, args...)
+		}
+		t.Skipf("UNKNOWN: "+format, args...)
+	}
+	if given && !filepath.IsAbs(strace) {
+		t.Fatalf("LEGION_PREPUSH_STRACE=%q is not an absolute path", strace)
+	}
+	if !given {
+		var err error
+		if strace, err = exec.LookPath("strace"); err != nil {
+			cannot("strace is not on PATH (%v); run TestHelpSystemCallsUnderStrace by name where it is", err)
+		}
 	}
 	baseline, _, err := traceCalls(t, strace, cmdtest.BuildCommand(t, cmdtest.Command{Name: "emptymain", Target: "./testdata/emptymain"}))
 	if err != nil {
-		t.Skipf("UNKNOWN: strace cannot trace a program here (%v); run TestHelpSystemCallsUnderStrace by name where it can", err)
+		cannot("%s cannot trace a program here (%v); run TestHelpSystemCallsUnderStrace by name where it can", strace, err)
 	}
 	if len(baseline) == 0 {
-		t.Skip("UNKNOWN: strace recorded no file call of the empty program, so it cannot show one of envoy")
+		cannot("%s recorded no file call of the empty program, so it cannot show one of envoy", strace)
 	}
 	t.Logf("baseline: %q", baseline)
-	bin := cmdtest.Build(t, "envoy", "testhooks")
-	extra := func(args ...string) []string {
+	extra := func(bin string, args ...string) ([]string, bool) {
+		t.Helper()
 		calls, marked, err := traceCalls(t, strace, bin, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return slices.DeleteFunc(calls, func(call string) bool { return slices.Contains(baseline, call) }), marked
+	}
+	helps := [][]string{{"--help"}, {"help", "session", "send"}, {"topic", "publish", "--help"}}
+	release := cmdtest.Build(t, "envoy")
+	for _, args := range helps {
+		calls, marked := extra(release, args...)
+		if marked {
+			t.Errorf("release envoy %s: stats %s, the end-of-parsing marker of a testhooks build", strings.Join(args, " "), parseMarker)
+		}
+		if len(calls) != 0 {
+			t.Errorf("release envoy %s: file or network calls the empty program does not make: %q", strings.Join(args, " "), calls)
+		}
+	}
+	bin := cmdtest.Build(t, "envoy", "testhooks")
+	beforeMarker := func(args ...string) []string {
+		t.Helper()
+		calls, marked := extra(bin, args...)
 		if !marked {
 			t.Fatalf("envoy %s: no %s marker in the trace, so the end of parsing is unknown", strings.Join(args, " "), parseMarker)
 		}
-		return slices.DeleteFunc(calls, func(call string) bool { return slices.Contains(baseline, call) })
+		return calls
 	}
-	for _, args := range [][]string{{"--help"}, {"help", "session", "send"}, {"topic", "publish", "--help"}} {
-		if calls := extra(args...); len(calls) != 0 {
+	for _, args := range helps {
+		if calls := beforeMarker(args...); len(calls) != 0 {
 			t.Errorf("envoy %s: file or network calls the empty program does not make: %q", strings.Join(args, " "), calls)
 		}
 	}
@@ -234,7 +264,7 @@ func TestHelpSystemCallsUnderStrace(t *testing.T) {
 	if err := os.WriteFile(planted, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	calls := extra("--test-read=help:file:"+planted, "--help")
+	calls := beforeMarker("--test-read=help:file:"+planted, "--help")
 	if !slices.ContainsFunc(calls, func(call string) bool { return strings.HasSuffix(call, " "+planted) }) {
 		t.Fatalf("control: the planted read of %s is not in the trace: %q", planted, calls)
 	}

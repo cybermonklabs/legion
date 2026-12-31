@@ -44,6 +44,11 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
+func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
+	return slices.Clone(v.confirmed)
+}
+
 // JournalVerdicts is the verdict the decision journal records for each pull request of e
 // (decisionsOf), by pull request number, for those tests.
 func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
@@ -61,6 +66,16 @@ const (
 	CreateLands = createLands
 	CreateHeld  = createHeld
 )
+
+// AskedBySubject is every question a pass asks for each subject of s, those that a reading of its
+// unread facts would bring among them (window.completionIndex), by pull request number.
+func AskedBySubject(s Snapshot) map[int][]conflicts.Question {
+	asked := map[int][]conflicts.Question{}
+	for _, g := range newWindow(s).subjectSets() {
+		asked[g.number] = g.questions
+	}
+	return asked
+}
 
 type PreparedAsk struct {
 	base string

@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "seam",
+    srcs = ["seam.go"],
+    importpath = "github.com/sjawhar/envoy/envoyops/envoyopstest/seam",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+    ],
+)

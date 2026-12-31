@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -40,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -197,23 +198,6 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
 	}
 	return 1, "runtime"
-}
-
-func runtimeSource(t *testing.T) string {
-	t.Helper()
-	dir, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-func runtimeFixture(t *testing.T, path string) string {
-	t.Helper()
-	if os.Getenv("TEST_SRCDIR") != "" {
-		return testcheckout.Runfile(path)
-	}
-	return filepath.Join(runtimeSource(t), path)
 }
 
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -410,7 +394,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
+	h.broker = ciphertest.NewProcessAccountSessionRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
@@ -573,7 +557,8 @@ func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
-		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
+		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"

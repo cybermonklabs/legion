@@ -32,9 +32,9 @@ func TestEnvoyCommandClientTaskAliasRoundTrip(t *testing.T) {
 		rig.handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(listener.Close)
-	newClient := func(id string) *listenerclient.Client {
+	newClient := func(id string) *listenerclient.Caller {
 		t.Helper()
-		c, err := listenerclient.New(t.Context(), listenerclient.Options{BaseURL: listener.URL, Bearer: rig.namedToken(id, "PRIV"), UserAgent: "envoy/test session send"})
+		c, err := listenerclient.NewCaller(t.Context(), listenerclient.Options{BaseURL: listener.URL, Bearer: rig.namedToken(id, "PRIV"), UserAgent: "envoy/test session send"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,7 +42,7 @@ func TestEnvoyCommandClientTaskAliasRoundTrip(t *testing.T) {
 	}
 	sender, recipient := newClient(parent), newClient(peer)
 	for _, entry := range []struct {
-		client  *listenerclient.Client
+		client  *listenerclient.Caller
 		session string
 		topics  []string
 	}{{sender, parent, []string{childTopic}}, {recipient, peer, nil}} {
@@ -51,11 +51,11 @@ func TestEnvoyCommandClientTaskAliasRoundTrip(t *testing.T) {
 			t.Fatalf("registration = %s, %v", answer.Raw, err)
 		}
 	}
-	send := func(c *listenerclient.Client, from, to, key string) (listenerclient.Result[listenerwire.SendResponse], error) {
+	send := func(c *listenerclient.Caller, from, to, key string) (listenerclient.Result[listenerwire.SendResponse], error) {
 		return c.Send(t.Context(), listenerwire.SendRequest{TargetSession: to, MessageBody: listenerwire.MessageBody{SourceSession: from, Message: key, IdempotencyKey: key}})
 	}
 	for _, entry := range []struct {
-		client               *listenerclient.Client
+		client               *listenerclient.Caller
 		relay                *sessionStandIn
 		from, to, key, topic string
 	}{{sender, peerRelay, child, peer, "question", peerTopic}, {recipient, parentRelay, peer, child, "reply", childTopic}} {

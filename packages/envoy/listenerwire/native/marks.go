@@ -107,13 +107,6 @@ func ProjectsKey(owner, session string) (string, error) {
 // RolesKey is the key of the role service's Answer, in that service's store.
 func RolesKey(owner, session string) (string, error) { return markKeyOf(MarkKindRoles, owner, session) }
 
-func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
-	if _, err := decode(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (r *recordReader) randomID() string { return r.matching("id", isRandomID, "a random id") }
 
 // DecodeMark decodes the value of a mark.

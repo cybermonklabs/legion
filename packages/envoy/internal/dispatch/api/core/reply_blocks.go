@@ -40,6 +40,16 @@ func (block *NamedBlock) ReplyBlock(issueKey *string, project, slug string) *mod
 	}
 }
 
+// DeleteEventReplyBlock returns a copy of block without its text and quote, as a deleted comment's or message's event carries it.
+func DeleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
+	if block == nil {
+		return nil
+	}
+	carried := *block
+	carried.Text, carried.Quote, carried.Occurrence = "", nil, nil
+	return &carried
+}
+
 func ReplyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	if block == nil {
 		return nil, nil

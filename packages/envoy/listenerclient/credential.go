@@ -19,10 +19,10 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	recorded := &recordingTransport{base: base, record: record}
+	recorded := &recordingTransport{base: listenerConnection{base: base}, record: record}
 	if o.Bearer != "" {
 		record.add(o.Bearer)
-		return &bearerTransport{base: recorded, bearer: o.Bearer}, "", false, nil
+		return recorded, "", false, nil
 	}
 	get := o.Lookup
 	if get == nil {
@@ -44,9 +44,6 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	return cipherclient.NewTokenTransport(broker, recorded), session, true, nil
 }
 
-// tradedCredential trades a broker credential for the listener, naming owner, or the session
-// cipherclient chooses from get when owner is empty. It answers a nil client when get names no
-// broker identity.
 func tradedCredential(ctx context.Context, get func(string) string, owner, userAgent string, record *credentialRecord) (*cipherclient.Client, string, error) {
 	subject, err := cipherclient.MachineIdentity(get)
 	if err != nil {
@@ -78,17 +75,6 @@ func tradedCredential(ctx context.Context, get func(string) string, owner, userA
 	}
 	record.add(token.AccessToken)
 	return broker, session, nil
-}
-
-type bearerTransport struct {
-	base   http.RoundTripper
-	bearer string
-}
-
-func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+t.bearer)
-	return t.base.RoundTrip(r)
 }
 
 type recordingTransport struct {

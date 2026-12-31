@@ -1,0 +1,31 @@
+# The loopback form serves HTTP on 127.0.0.1, and the variable names that address and its port.
+fake-start api API_URL loopback
+exec printenv API_URL
+stdout '^http://127\.0\.0\.1:[1-9][0-9]*$'
+
+fake-route api GET /ping pong.json
+fetch api GET /ping
+stdout '^200$'
+stdout 'pong'
+fake-expect api requests.json
+
+# Each fake of the loopback form takes a port of its own.
+fake-start other OTHER_URL loopback
+fake-route other GET /ping other.json
+fetch other GET /ping
+stdout 'other'
+fetch api GET /ping
+stdout 'pong'
+
+-- pong.json --
+[{"status": 200, "body_file": "pong-body.json"}]
+-- pong-body.json --
+{"answer":"pong"}
+-- other.json --
+[{"status": 200, "body_file": "other-body.json"}]
+-- other-body.json --
+{"answer":"other"}
+-- requests.json --
+[
+  {"method": "GET", "path": "/ping"}
+]
