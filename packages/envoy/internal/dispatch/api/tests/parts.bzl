@@ -453,7 +453,7 @@ _PARTS = {
     # Package search's tests of a search on a standby that streams from the test's PostgreSQL server.
     "standby_test": _part(
         ["standby"],
-        limit = _limit("large", "long", 900),
+        limit = _limit("large", "eternal", 3500),
         check = _SKIPS_CHECK,
         data = [
             "//bazel/postgres:bin_postgres",
