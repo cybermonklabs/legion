@@ -247,6 +247,7 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
@@ -485,6 +486,7 @@ go_tagged_test(
     deadline = 55,
     env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
     services = [],
+    shards = 3,
     tag = "codex_guard_routing",
     tags = [
         "requires-userns",

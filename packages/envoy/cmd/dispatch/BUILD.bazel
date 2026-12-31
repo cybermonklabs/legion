@@ -470,7 +470,6 @@ _LIVE_TESTS = {
 # keep
 _LIVE_ENV = {
     "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
 }
 
 # keep
@@ -559,10 +558,21 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
-            "TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        rule = dict(
+            name = "dispatch_waiting_write_stop_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
@@ -595,17 +605,28 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=2"],
         cases = [
-            "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
             "TestMigrateExitsNonZeroWhenARequiredPassFails",
         ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
-            services = ["postgres"],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"],
+        rule = dict(
+            name = "dispatch_nats_down_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -1171,6 +1192,7 @@ go_test(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -1497,7 +1519,6 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     local_tag = True,
@@ -1600,6 +1621,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     ],
     gotags = _TWOBUILD_GOTAGS,
+    local_test_tags = ["twobuild"],
 )
 
 # keep
@@ -1611,6 +1633,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     gotags = _BASEBUILD_GOTAGS,
+    local_test_tags = ["basebuild"],
 )
 
 # keep
@@ -1628,6 +1651,7 @@ go_test_part(
     env = {},
     env_inherit = [],
     gotags = ["basebuild"],
+    local_test_tags = ["basebuild"],
     services = [],
     tags = ["no-test-services"],
 )
@@ -1639,7 +1663,7 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
@@ -1649,7 +1673,7 @@ go_binary(
     name = "dispatch_twobuild_plain",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
 )
 
@@ -1660,7 +1684,7 @@ go_binary(
     name = "dispatch_test_rank_cutover",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
@@ -1750,14 +1774,14 @@ dispatch_next_release_edits(
 dispatch_next_release_build(
     name = "dispatch_next_release_builds",
     edits = ":dispatch_next_release_edits",
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     server = ":dispatch_test_current",
 )
 
 # keep
 dispatch_planted_migration_builds(
     name = "dispatch_planted_migration_builds",
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     plants = {
         "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",
         "20991231235959_twobuild_unreadable.up.sql": "alter table projects rename column name to lane_project_name;",
@@ -1823,7 +1847,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _BASEBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
