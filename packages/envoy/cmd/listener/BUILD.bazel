@@ -1314,6 +1314,7 @@ go_test(
         "role_epoch_routes_test.go",
         "role_frame_test.go",
         "role_grant_deadline_test.go",
+        "role_grant_guard_pods_test.go",
         "role_grant_guard_test.go",
         "role_guard_remote_work_test.go",
         "role_handoff_copy_behind_test.go",

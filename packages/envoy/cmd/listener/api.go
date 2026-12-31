@@ -1969,13 +1969,14 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // reads the same whether its holder stopped registering or this listener failed to renew it. So
 // the claim is refused, naming the state and with nothing claimed, in three states. While the
 // role claim view cannot be served (store.Registry.RoleViewErr) it is the bus-unavailable 503
-// with Retry-After: 1 (writeBusUnavailable). While the copy's last whole read of the role bucket
-// is past its repair bound or none has completed (store.RoleClaimRepairReport.Err), and while
-// this listener's own renewal of that role's claim for its holder failed inside the live window
-// (store.Registry.RenewalFailedWithin, which says how long that record stands), it is the grant
-// guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second process
-// gets while the holder still answers for its claim, naming the claimant's own session id as the
-// holder, with an error that opens with grantGuardPrefix and names the state. The claimant waits
+// with Retry-After: 1 (writeBusUnavailable), as it is while the machine's shared record of failed
+// renewals cannot be read. While the copy's last whole read of the role bucket is past its repair
+// bound or none has completed (store.RoleClaimRepairReport.Err), and while a renewal of that
+// role's claim for its holder failed inside the live window on this listener or on another pod of
+// its machine (store.Registry.RenewalFailedFor, which says how long that record stands), it is the
+// grant guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second
+// process gets while the holder still answers for its claim, naming the claimant's own session id
+// as the holder, with an error that opens with grantGuardPrefix and names the state. The claimant waits
 // that 409 out as it waits out a standing claim of another process, though a refusal that
 // outlasts claude-envoy's wait (ROLE_CLAIM_WAIT_MS, the live window and 10 s) still stops a
 // Legion pane. Without them a listener whose renewals stopped landing would hand a live holder's
@@ -2244,7 +2245,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			case holder == "":
 				return nil, claim, roleUnclaimed, nil
 			case holder == body.SessionID:
-				verdict, err = roleOwnSessionVerdict(d.registry, body.Role, claim, claimantInstanceID, liveWindow)
+				verdict, err = roleOwnSessionVerdict(ctx, d.registry, body.Role, claim, claimantInstanceID, liveWindow)
 			default:
 				claimantInstance := claimantInstanceID
 				if claimantInstance == "" {

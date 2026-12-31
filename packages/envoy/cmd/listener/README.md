@@ -518,7 +518,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 Some records are each pod's own:
 the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
 a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
-the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), so the guard that then refuses the role to a second process of its live holder's session (`roleOwnSessionVerdict`) knows of no renewal that failed on another pod;
+the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), which the pod also writes to the machine's shared record (below), so the guard reads its own record first;
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
 Only a forward the route itself made counts.
 So a repeat of a role send to the same holder is answered from this record's sequence (`dedupe.Cache.Stored`), and an echo, the repeat of a sender that has since taken the role, from the forward recorded under its request (`dedupe.Cache.Forward`, `roleSend.settledBeforeForward`).
@@ -529,6 +529,16 @@ it forwards nothing, as an echo never does, and is answered 200 with its own env
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
 
 An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
+
+The failed renewals of role claims are shared across the machine's pods as well.
+Each pod that records one also writes it to `envoy_listener` under the machine's key of that role and session (`renewal.<durable>.<digest>`, `bus.ListenerRenewalFailurePrefix` and `store.RenewalFailureDigest`), from a writer beside the requests, so no request waits on that bucket.
+A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods; writing it again`) and sent again with a backoff from 1 s to 30 s for as long as the pod holds the failure.
+The guard that refuses a role to a second process of its live holder's session (`roleOwnSessionVerdict`) reads the pod's own record and then that key (`store.Registry.RenewalFailedFor`), so a second process gets the same answer from each pod, whichever pod's renewals failed.
+A shared failure counts for one live window from the time it was recorded, on the reading pod's clock, and the bucket removes the key 20 minutes after its last write (`topology.ListenerStateMaxAge`).
+A pod that cannot read the key, and a key whose record it cannot decode, refuse the claim with the bus-unavailable 503 and `Retry-After: 1`, since a failure on another pod may stand.
+A pod whose grant refuses the read (`bus.ErrPublishDenied`) answers from its own record alone and logs `listener renewal failure records are not granted` at WARN once; the grant that refuses the read refuses every pod's write too, so no pod's answer rests on a shared failure then.
+A refused read is known only once the request wait ends, so for a minute after one the pod answers from its own record without reading the key.
+A listener without the delivery lease's bucket, an edge listener among them, keeps the record in its own memory alone.
 
 ### When a session can see a message twice
 
@@ -655,9 +665,9 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*` and `delivery.listener-<machine id>.*.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
 The hand-back and ledger keys are reserved:
-this build writes and reads the lease key alone.
+this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
@@ -667,7 +677,7 @@ A grant that allows the bucket and refuses the machine's lease key gives no deli
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
 It delivers without a lease until it restarts: the open closes the lease's connection and does not try the bucket again (`openDeliveryLease`), so a grant fixed meanwhile reaches it only at its next start.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.
-The shared state above falls back to the pod's own: the role-claim grace counts from the pod's own start.
+The shared state above falls back to the pod's own: the role-claim grace counts from the pod's own start, and the role grant guard reads only the failed renewals the pod itself recorded.
 Run one pod per machine id in this mode: it has no fencing against a second deliverer after a reconnect in place.
 
 Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` (for a `gcp:NatsHub`, its users;

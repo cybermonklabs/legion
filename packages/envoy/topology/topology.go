@@ -23,7 +23,8 @@ import (
 // The names of the stores the table declares.
 const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
+	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
