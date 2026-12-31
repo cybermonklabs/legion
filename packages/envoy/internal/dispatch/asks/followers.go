@@ -59,9 +59,6 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 		switch {
 		case !row.held:
 			plan.marks, plan.since = true, row.now
-		// kept for one release: follower-row-mark
-		case !row.marked && row.since != nil:
-			plan.marks, plan.since = true, *row.since
 		}
 	}
 	following := row.following(u, session, who, true)
@@ -182,9 +179,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 				(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
 				(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
 				coalesce($5::timestamptz, now()))
-			on conflict (ask_id, session_id) do update -- kept for one release: follower-row-mark
-				set node_kind = excluded.node_kind, node_address = excluded.node_address
-				where ask_followers.node_kind is null and excluded.node_kind is not null
+			on conflict (ask_id, session_id) do nothing
 			returning node_kind is not null as marked, since
 		)`+arms+`
 		select coalesce((select marked from followed), false), (select since from followed)`,
