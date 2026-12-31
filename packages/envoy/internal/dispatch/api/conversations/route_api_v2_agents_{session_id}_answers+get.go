@@ -33,7 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dispatch_words, while total counts every item in the window. " +
 			"command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. " +
-			targetedCommentsText + " to is null where the request names none. A session_id that is not a session id is 400 " +
+			"Each item that the session's own attempt reached, sent or queued to the session or, with command_outcomes, a failed " +
+			"accepted command, comes marked targeted. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
 		Handler:  (&Server{Server: s}).listSessionAnswersV2,
 		Resource: "answers", Kind: core.KindCollection, TimeFields: []string{"at"},

@@ -104,7 +104,7 @@ type SessionAnswer struct {
 	Ref            *string                     `json:"ref"`
 	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on an item of kind message, which a message frame brought to the session. Omitted on every other item."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"At /api/v2, and at /api/v1 with targeted_comments=true: true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. At /api/v1 without it: true on an item of kind message, which a message frame brought to the session. Omitted on every other item."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer

@@ -489,7 +489,12 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
 		}
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	if err := withLaterObjects(context.Background(), database, func() error {
+		seedAtOnce(t, oldSchemaScale, database)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var replies int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)

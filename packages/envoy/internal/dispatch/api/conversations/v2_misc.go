@@ -16,12 +16,11 @@ import (
 )
 
 type sessionAnswersV2Query struct {
-	core.PageQuery   `dispatch:"private"`
-	From             *time.Time `query:"from"`
-	To               *time.Time `query:"to"`
-	MaxChars         *int       `query:"max_chars" min:"1" max:"100000"`
-	CommandOutcomes  bool       `query:"command_outcomes"`
-	TargetedComments bool       `query:"targeted_comments"`
+	core.PageQuery  `dispatch:"private"`
+	From            *time.Time `query:"from"`
+	To              *time.Time `query:"to"`
+	MaxChars        *int       `query:"max_chars" min:"1" max:"100000"`
+	CommandOutcomes bool       `query:"command_outcomes"`
 }
 
 type sessionAnswersV2 struct {
@@ -68,7 +67,7 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []model.SessionAnswer{}
 	if !hidden {
-		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes, query.TargetedComments); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes, true); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

@@ -464,7 +464,7 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 
 // The list marks a post targeted (model.SessionAnswer.Targeted) where the session's own
 // delivery reached it, whatever its target names, read as a host reads it, through both answers
-// routes with command_outcomes=true and targeted_comments=true, over what the API and the real outbox recorded: a person's
+// routes with command_outcomes=true, and targeted_comments=true at v1, over what the API and the real outbox recorded: a person's
 // direct Send, a message on the issue routed to the session that names the session as its target,
 // the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
 // holds on the issue and a person's reply in its thread, which takes its root's target, the same
@@ -641,8 +641,10 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("add the session's topic to post %s's destinations: %v %v", bothSources, tag, err)
 	}
 
-	for _, version := range []int{1, 2} {
-		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true&targeted_comments=true", version, apitest.AnswersSession)
+	for _, path := range []string{
+		"/api/v1/agents/" + apitest.AnswersSession + "/answers?command_outcomes=true&targeted_comments=true",
+		"/api/v2/agents/" + apitest.AnswersSession + "/answers?command_outcomes=true",
+	} {
 		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())

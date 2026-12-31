@@ -21,10 +21,11 @@ import (
 // after read and its v2 row list a person's new direct post to S, which S took, and a person's
 // moved direct message to S, whose attempt to S, copied with it, S had taken, each with its body,
 // to the person and to a credential that names another session, as main lists a direct message
-// (readableMessage). A reader that sends targeted_comments gets both as comments marked targeted. One
-// that does not gets the moved message, which the base's message frame brought to S, as a message
-// marked targeted, and the direct post, like a mention of S, as a comment with no mark.
-// A flag value other than one true or false is 400 INVALID_QUERY on each read.
+// (readableMessage). The v2 row, and a v1 reader that sends targeted_comments, get both as comments
+// marked targeted. A v1 reader that does not gets the moved message, which the base's message frame
+// brought to S, as a message marked targeted, and the direct post, like a mention of S, as a comment
+// with no mark. A flag value other than one true or false is 400 INVALID_QUERY on each v1 read, and
+// the v2 row takes no flag at all.
 func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
@@ -84,7 +85,7 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 			flagged[mention.ID] = shape{model.SessionAnswerKindComment, true}
 			unflagged[mention.ID] = shape{model.SessionAnswerKindComment, false}
 		}
-		for _, read := range []string{"v1", "v1 after", "v2", "v1 with no flag", "v1 after with no flag", "v2 with no flag"} {
+		for _, read := range []string{"v1", "v1 after", "v2", "v1 with no flag", "v1 after with no flag"} {
 			t.Run(fmt.Sprintf("%s, %s", caller.name, read), func(t *testing.T) {
 				query, want := url.Values{"targeted_comments": {"true"}}, flagged
 				read, noFlag := strings.CutSuffix(read, " with no flag")
@@ -96,6 +97,7 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 				case "v1 after":
 					query.Set("after", cursor)
 				case "v2":
+					query.Del("targeted_comments")
 					path = "/api/v2/agents/" + apitest.DirectSession + "/answers"
 				}
 				path += "?" + query.Encode()
@@ -136,11 +138,15 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 	for _, path := range []string{
 		"/api/v1/agents/" + apitest.DirectSession + "/answers?targeted_comments=yes",
 		"/api/v1/agents/" + apitest.DirectSession + "/answers?" + url.Values{"after": {cursor}, "targeted_comments": {"yes"}}.Encode(),
-		"/api/v2/agents/" + apitest.DirectSession + "/answers?targeted_comments=yes",
 	} {
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
 			t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", path, response.Code, response.Body.String())
 		}
+	}
+	path := "/api/v2/agents/" + apitest.DirectSession + "/answers?targeted_comments=true"
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "QUERY_KEY_UNKNOWN" {
+		t.Errorf("GET %s: status=%d body=%s, want 400 QUERY_KEY_UNKNOWN", path, response.Code, response.Body.String())
 	}
 }

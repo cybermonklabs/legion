@@ -17,6 +17,8 @@ import { running, type StackHarness } from "./stack-harness";
 
 export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
+const LONGER_THAN_AN_IDLE_CODEX_LEAVES_ITS_QUEUE_MS = 12_000;
+
 export type AnsweredPost = "btw" | "typed";
 
 interface AnsweringSession {
@@ -110,16 +112,12 @@ async function sessionWhoseAnswersAreHeld(
       }
       return undefined;
     };
+    let nextPromptAt = 0;
     return until(`${label} to hold the notice of its answer to ${post}`, async () => {
-      if (held() !== undefined) return held();
-      const asked = `Read what came in ${randomUUID()}.`;
-      await session.prompt(asked);
-      await until(
-        `${label}'s turn on "${asked}", or on the notice`,
-        () =>
-          held() !== undefined ||
-          turnsOf(label, 0).some((turn) => newInputText(turn).includes(asked))
-      );
+      if (held() === undefined && Date.now() >= nextPromptAt) {
+        await session.prompt(`Read what came in ${randomUUID()}.`);
+        nextPromptAt = Date.now() + LONGER_THAN_AN_IDLE_CODEX_LEAVES_ITS_QUEUE_MS;
+      }
       return held();
     });
   };

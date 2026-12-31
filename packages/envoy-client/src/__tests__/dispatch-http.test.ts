@@ -3233,7 +3233,7 @@ describe("a request a Dispatch process answers with no route", () => {
 
   const directPost = "00000000-0000-4000-8000-000000000000";
   for (const [name, route, ask] of [
-    ["a read", undefined, (client) => client.listProjects()],
+    ["a read", undefined, async (client) => (await client.listProjects())[0]],
     [
       "a direct post",
       "POST /api/v2/agents/s-fixture/comments",
@@ -3267,6 +3267,8 @@ describe("a request a Dispatch process answers with no route", () => {
         body: "Served.",
         delivery: "steer",
         attempt: 1,
+        items: [{ key: "CORE", body: "Served." }],
+        total: 1,
       };
       for (const { method, path, status, body } of noRouteAnswers) {
         const recorded = `the answer recorded at ${method} ${path}`;
