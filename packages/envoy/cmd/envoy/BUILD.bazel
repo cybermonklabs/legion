@@ -60,6 +60,7 @@ go_test(
         "closure_test.go",
         "config_test.go",
         "conformance_test.go",
+        "exits_test.go",
         "frame_test.go",
         "helpreads_test.go",
         "migration_test.go",
