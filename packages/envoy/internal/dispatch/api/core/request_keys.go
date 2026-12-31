@@ -410,7 +410,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		headers := held.Headers
-		body = s.refreshWriteRecipients(r.Context(), body)
+		body = s.RefreshWriteRecipients(r.Context(), body)
 		if *held.Status >= http.StatusBadRequest {
 			body, err = s.withoutHiddenHolder(r, body)
 		}
