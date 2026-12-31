@@ -763,6 +763,23 @@ const CASES: readonly {
     what: "a saved check opened again before a read shows the person's own stored edit takes the next words at the revision that edit gave, and no note says that somebody changed the row",
   },
   {
+    kind: "check",
+    steps: [
+      "others",
+      "type:T2",
+      "leave",
+      "answer",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "read",
+      "lose",
+      "wait",
+    ],
+    sent: [setText("T2"), setNegative("N2", "2"), setNegative("N2", "2")],
+    what: "words written after a note that somebody changed the row go out at the revision the note was made at, and a retry after a read that shows the row at that revision sends them again under their key instead of saying again that somebody changed the row",
+  },
+  {
     kind: "requirement",
     line: undefined,
     row: { text: "T1" },

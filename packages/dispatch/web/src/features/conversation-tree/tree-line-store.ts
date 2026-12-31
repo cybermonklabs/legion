@@ -408,6 +408,8 @@ function createStore(login: string, issueKey: string): HeldStore {
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
     if (row === undefined || edit.over.some((words) => rowHolds(row, words))) return true;
+    const base = line.stored?.revision;
+    if (base !== undefined && row.node.revision === base) return true;
     if (rowHolds(row, edit)) {
       tookAsStored(line.key);
       patch(line.key, (now) => ({
