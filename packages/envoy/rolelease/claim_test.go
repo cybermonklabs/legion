@@ -308,6 +308,29 @@ func TestReleasedLeaseKeepsItsEpoch(t *testing.T) {
 	}
 }
 
+func TestARoleWithoutALeaseGoesToNobodyJustAfterALoss(t *testing.T) {
+	for _, row := range []struct {
+		what  string
+		lease rolelease.Lease
+		lost  time.Duration
+		want  string
+	}{
+		{"no lease, lost 29.9 s ago", leaseless(), 30*time.Second - 1, native.RoleClaimResultUnavailable},
+		{"no lease, lost 30 s ago", leaseless(), 30 * time.Second, native.RoleClaimResultHeld},
+		{"a lease that only notes a gap", onlyGap(), time.Second, native.RoleClaimResultUnavailable},
+		{"one that was claimed since", heldBy(), time.Second, native.RoleClaimResultHeld},
+		{"one that was released since", released(ago(0), time.Time{}), time.Second, native.RoleClaimResultHeld},
+	} {
+		f := facts(row.lease)
+		f.LeasesLostAt = ago(row.lost)
+		for _, mode := range []string{soft, hard} {
+			if d := claim(f, session("s2", "ACME"), "p2", mode); d.Answer.Result != row.want {
+				t.Errorf("%s: a %s claim is answered %+v, want %s", row.what, mode, d.Answer, row.want)
+			}
+		}
+	}
+}
+
 // TestWhoMayActAsTheHolder holds the one rule under a read, a receipt, a refusal and a release. In its
 // table "lost" is superseded, and "again" is a role without a lease.
 func TestWhoMayActAsTheHolder(t *testing.T) {
