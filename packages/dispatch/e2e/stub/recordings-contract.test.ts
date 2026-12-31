@@ -819,14 +819,14 @@ function checkTreeAnswer(
   return checkTrees(relative(recordings, file), checks);
 }
 
-async function capturing(quietMs?: number) {
+async function capturing(limits?: Parameters<typeof captureReads>[1]) {
   let handle: ((route: Route) => Promise<unknown>) | undefined;
   const page = {
     route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
       handle = handler;
     },
   };
-  const captured = await captureReads(page as unknown as Pick<Page, "route">, quietMs);
+  const captured = await captureReads(page as unknown as Pick<Page, "route">, limits);
   const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
     let outcome = "";
     const route = {
@@ -1132,7 +1132,7 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
-    const { captured, send } = await capturing(1);
+    const { captured, send } = await capturing({ quietMs: 1 });
     const answer = Promise.withResolvers<void>();
     const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
     const settled = captured.settled().then(() => "settled");
@@ -1144,10 +1144,21 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
-    const { captured, send } = await capturing(200);
+    const { captured, send } = await capturing({ quietMs: 200 });
     const kept = captured.settled().then(() => captured.har.log.entries.length);
-    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, sleep(20));
+    await sleep(20);
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
     expect(await kept).toBe(1);
+  });
+
+  test("a recording fails when a request that a row left out gets no answer", async () => {
+    const { captured, send } = await capturing({ longestMs: 100, quietMs: 1 });
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    await expect(captured.settled()).rejects.toThrow(
+      "no answer 100 ms after the row's end: GET http://127.0.0.1:4319/api/v1/issues/CORE-1"
+    );
+    answer.resolve();
     expect(await left).toBe("fulfill");
   });
 

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { Page } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 
 import { recordedOrigin } from "./origin";
 
@@ -137,21 +137,21 @@ export interface CapturedReads {
  */
 export async function captureReads(
   page: Pick<Page, "route">,
-  quietMs = QUIET_MS
+  { longestMs = LONGEST_SETTLE_MS, quietMs = QUIET_MS } = {}
 ): Promise<CapturedReads> {
   const har: Har = { log: { entries: [], version: "1.2" } };
-  let unanswered = 0;
+  const unanswered = new Set<Request>();
   let changedAt = performance.now();
-  const count = (by: 1 | -1) => {
-    unanswered += by;
-    changedAt = performance.now();
-  };
   const settled = async () => {
-    const end = performance.now() + LONGEST_SETTLE_MS;
+    const end = performance.now() + longestMs;
     for (;;) {
       const now = performance.now();
-      const quietAt = changedAt + quietMs;
-      if (now >= end || (unanswered === 0 && now >= quietAt)) return;
+      const ended = now >= end;
+      if (unanswered.size === 0 && (ended || now >= changedAt + quietMs)) return;
+      if (ended) {
+        const reads = [...unanswered].map((request) => `${request.method()} ${request.url()}`);
+        throw new Error(`no answer ${longestMs} ms after the row's end: ${reads.join(", ")}`);
+      }
       await sleep(Math.min(SETTLE_READ_MS, end - now));
     }
   };
@@ -160,7 +160,8 @@ export async function captureReads(
     if (!capturable(request.method(), request.url())) {
       return route.continue().catch(() => undefined);
     }
-    count(1);
+    unanswered.add(request);
+    changedAt = performance.now();
     try {
       const response = await route.fetch();
       const body = await response.body();
@@ -185,7 +186,8 @@ export async function captureReads(
       // The row ended, or the server dropped the request: the page sees it fail.
       await route.abort().catch(() => undefined);
     } finally {
-      count(-1);
+      unanswered.delete(request);
+      changedAt = performance.now();
     }
   });
   return { har, settled };
