@@ -280,9 +280,7 @@ func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 // finished from since on, after it writes its query log out.
 func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
