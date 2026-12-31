@@ -449,6 +449,7 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            labelHidden={inFoot}
             onDrop={(event) => {
               if (replyHeld()) event.preventDefault();
               else props.onDrop?.(event);
