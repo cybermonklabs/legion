@@ -71,7 +71,7 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
 
-3. On an old backup, now restore the database and raise its event ids, as the upgrade guide says.
+3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 
 4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
@@ -79,7 +79,8 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
-While that file names the newest image, a pass starts nothing, so after a restore start Dispatch yourself with the second command of step 4, and with `ENVOY_IMAGE_TAG` unset in the shell.
+While that file names the newest image, a pass starts nothing, but once a newer one is published, a pass starts Dispatch.
+So after a restore stop the deployer's service, take the same steps of the upgrade guide, and start Dispatch yourself with the second command of step 4, with `ENVOY_IMAGE_TAG` unset in the shell, before the deployer's service.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`

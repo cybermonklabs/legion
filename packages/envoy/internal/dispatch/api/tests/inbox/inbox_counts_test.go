@@ -163,7 +163,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 		t.Fatalf("reply to the ask with turn agent: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	snoozed := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Which day?")
-	send("snooze an ask for an hour", http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze",
+	send("snooze an ask for an hour", http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed,
 		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}, "alice", http.StatusOK)
 	closed := testserver.OpenAskAs(t, handler, closingIssue, closedAsker, "Is it out?")
 	apitest.CloseIssue(t, handler, closingIssue)
@@ -289,7 +289,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			inbox := inboxOf("/api/v1/inbox")
-			waitingCount := read("/api/v1/me/asks/waiting-count")
+			waitingCount := read("/api/v2/me/asks/waiting-count")
 			var bySession apiMoveInbox.SessionAskCountsReadForTest
 			if err := json.Unmarshal(read("/api/v1/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
@@ -303,7 +303,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			now := time.Now()
 
-			holdCount("/api/v1/me/asks/waiting-count", waitingCount, inbox, "", now)
+			holdCount("/api/v2/me/asks/waiting-count", waitingCount, inbox, "", now)
 			got, err := json.Marshal(bySession.Sessions)
 			if err != nil {
 				t.Fatalf("encode the per-session read: %v", err)
@@ -404,6 +404,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
+	contract := testserver.NewTourContract(t)
 
 	type seen struct {
 		login     string
@@ -430,7 +431,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 				if got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, reader.login).Code; got != reader.opens {
 					t.Errorf("the ask's own route: status %d, want %d", got, reader.opens)
 				}
-				checkOpenAsksOf(t, handler, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
+				checkOpenAsksOf(t, handler, contract, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
 			})
 		}
 	}
@@ -445,7 +446,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		seen{login: "alice", opens: http.StatusNotFound, ids: []string{privateAsk}, issueKeys: []string{issue}})
 }
 
-func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, want, issueKeys []string, waiting int) {
+func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.TourContract, login, session string, want, issueKeys []string, waiting int) {
 	t.Helper()
 	read := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -468,7 +469,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != waiting {
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v2/me/asks/waiting-count")).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
 	var counted []apiMoveInbox.SessionAskCountForTest
@@ -486,7 +487,9 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		ids = append(ids, row.ID)
 	}
 	checkIDs("v1 open asks", ids)
-	page := apitest.DecodeBody[askroutes.AskListV2](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
+	listed := read("/api/v2/asks?author_session=" + session + "&include=thread")
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/asks"), listed)
+	page := apitest.DecodeBody[askroutes.AskListV2](t, listed)
 	ids = nil
 	for _, row := range page.Items {
 		ids = append(ids, row.ID)
@@ -496,12 +499,22 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
 			open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(want))
 	}
-	checkUnifiedInboxAsks(t, handler, login, want, waiting)
+	checkUnifiedInboxAsks(t, handler, contract, login, want, waiting)
 }
 
-func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
+func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, contract *testserver.TourContract, login string, wantIDs []string, wantCount int) {
 	t.Helper()
-	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
+	inbox := testserver.TableRoute(t, "GET /api/v2/me/inbox")
+	read := func(query string) apiMoveInbox.MeInboxForTest {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox"+query, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/me/inbox%s as %s: status=%d body=%s", query, login, response.Code, response.Body.String())
+		}
+		contract.Hold(t, inbox, response)
+		return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
+	}
+	list := read("?waiting_on=anyone")
 	var ids []string
 	for _, entry := range list.Items {
 		if entry.Ask != nil {
@@ -515,7 +528,7 @@ func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wan
 		t.Errorf("unified Inbox as %s: asks %v, waiting count %d; want asks %v and count %d",
 			login, ids, list.Counts.AsksWaiting, want, wantCount)
 	}
-	counts := readUnifiedInboxAs(t, handler, login, "?shape=counts")
+	counts := read("?shape=counts")
 	if counts.Counts.AsksWaiting != wantCount {
 		t.Errorf("unified Inbox counts as %s: %d waiting asks, want %d", login, counts.Counts.AsksWaiting, wantCount)
 	}
@@ -631,7 +644,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		empty []byte
 	}{
 		{"/api/v1/inbox", []byte("[]")},
-		{"/api/v1/me/asks/waiting-count", []byte(`{"count":0}`)},
+		{"/api/v2/me/asks/waiting-count", []byte(`{"count":0}`)},
 		{"/api/v2/asks", nil},
 		{"/api/v1/asks/open?author_session=session-snapshot-ask", nil},
 	} {
