@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -89,6 +90,58 @@ func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
 	for _, repo := range []string{"acme/widgets", "owner_name/repo", "a/b.git", ".x/y", "-a/b", "a/-b", strings.Repeat("a", 40) + "/x", "a/" + strings.Repeat("b", 101)} {
 		if got, want := stubMergeWindowRepoRule.MatchString(repo), conflicts.CheckRepo(repo) == nil; got != want {
 			t.Errorf("the stand-in takes repository %q: %v, and the worker: %v", repo, got, want)
+		}
+	}
+}
+
+// TestStubMergeWindowAnswersWhetherAFileListStillHolds: the merge window's own client asks the
+// stand-in whether each pull's stored file list still holds on the live base, past 64 pulls in two
+// requests, and decodes for each that its merge base is the same, so the server keeps its lists and
+// does not read them from GitHub again. The stand-in refuses what the worker refuses.
+func TestStubMergeWindowAnswersWhetherAFileListStillHolds(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(&stubMergeWindow{lg: log.New(io.Discard, "", 0)})
+	t.Cleanup(server.Close)
+	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "file://"+t.TempDir(), 1))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	pulls := make([]conflicts.FileListBasePair, stubMergeWindowMaxQuestions+1)
+	for i := range pulls {
+		pulls[i] = conflicts.FileListBasePair{Base: stubMergeWindowSHA(i), Head: stubMergeWindowSHA(i + 3)}
+	}
+	good := conflicts.FileListBaseRequest{Repo: "acme/widgets", LiveBase: stubMergeWindowSHA(15), Pulls: pulls}
+	statuses, err := client.FileListBases(t.Context(), good)
+	if err != nil || len(statuses) != len(pulls) {
+		t.Fatalf("the client's FileListBases of %d pulls gave %d answers and error %v, want %d and none", len(pulls), len(statuses), err, len(pulls))
+	}
+	for i, status := range statuses {
+		if status != conflicts.FileListBaseSame {
+			t.Errorf("pull %d is answered %s, want %s", i, status, conflicts.FileListBaseSame)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		req  conflicts.FileListBaseRequest
+	}{
+		{"no pull", conflicts.FileListBaseRequest{Repo: good.Repo, LiveBase: good.LiveBase}},
+		{"more than 64 pulls", good},
+		{"a repository that is no owner/name", conflicts.FileListBaseRequest{Repo: "acme", LiveBase: good.LiveBase, Pulls: pulls[:1]}},
+		{"an abbreviated live base", conflicts.FileListBaseRequest{Repo: good.Repo, LiveBase: "abc1234", Pulls: pulls[:1]}},
+		{"an abbreviated head", conflicts.FileListBaseRequest{Repo: good.Repo, LiveBase: good.LiveBase, Pulls: []conflicts.FileListBasePair{{Base: good.LiveBase, Head: "abc1234"}}}},
+	} {
+		body, err := json.Marshal(tc.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, url := range map[string]string{"the stand-in": server.URL, "the worker": worker.URL} {
+			res, err := server.Client().Post(url+stubMergeWindowFileListBasesRoute, "application/json", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusBadRequest {
+				t.Errorf("%s answers a request with %s with HTTP %d, want 400", name, tc.name, res.StatusCode)
+			}
 		}
 	}
 }

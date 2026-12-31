@@ -21,6 +21,7 @@ import (
 const (
 	stubMergeWindowConflictsRoute     = conflicts.ConflictsPath
 	stubMergeWindowForwardMergesRoute = conflicts.ForwardMergesPath
+	stubMergeWindowFileListBasesRoute = "/v1/file-list-bases"
 	stubMergeWindowMaxQuestions       = 64
 	stubMergeWindowMethod             = conflicts.MethodVersion
 	stubMergeWindowClean              = string(conflicts.VerdictClean)
@@ -76,6 +77,17 @@ type stubMergeWindowForwardAnswer struct {
 	ForwardMergeOnly bool                `json:"forward_merge_only"`
 	BaseMergesOnly   bool                `json:"base_merges_only"`
 	ConflictMerges   []string            `json:"conflict_merges"`
+}
+
+type stubMergeWindowFileListRequest struct {
+	Repo     string                       `json:"repo"`
+	LiveBase string                       `json:"live_base"`
+	Pulls    []conflicts.FileListBasePair `json:"pulls"`
+}
+
+type stubMergeWindowFileListAnswer struct {
+	Pull   conflicts.FileListBasePair   `json:"pull"`
+	Status conflicts.FileListBaseStatus `json:"status"`
 }
 
 type stubMergeWindow struct {
@@ -146,8 +158,28 @@ func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 			answers[i] = stubMergeWindowForwardAnswer{Pair: p, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
 		}
 		return http.StatusOK, map[string]any{"answers": answers}, len(req.Pairs)
+	case stubMergeWindowFileListBasesRoute:
+		var req stubMergeWindowFileListRequest
+		if err := stubMergeWindowDecode(r, &req); err != nil {
+			return http.StatusBadRequest, err.Error(), 0
+		}
+		if len(req.Pulls) == 0 {
+			return http.StatusBadRequest, "a file-list base request names at least one pull", 0
+		}
+		commits := []string{req.LiveBase}
+		for _, p := range req.Pulls {
+			commits = append(commits, p.Base, p.Head)
+		}
+		if err := stubMergeWindowCheck(req.Repo, len(req.Pulls), commits); err != nil {
+			return http.StatusBadRequest, err.Error(), len(req.Pulls)
+		}
+		answers := make([]stubMergeWindowFileListAnswer, len(req.Pulls))
+		for i, p := range req.Pulls {
+			answers[i] = stubMergeWindowFileListAnswer{Pull: p, Status: conflicts.FileListBaseSame}
+		}
+		return http.StatusOK, map[string]any{"repo": req.Repo, "live_base": req.LiveBase, "answers": answers}, len(req.Pulls)
 	default:
-		return http.StatusNotImplemented, "the stand-in answers only the conflict and forward-merge questions; the merge bot's staging is no mode the copy runs", 0
+		return http.StatusNotImplemented, "the stand-in answers only the conflict, forward-merge and file-list base questions; the merge bot's staging is no mode the copy runs", 0
 	}
 }
 
@@ -232,8 +264,9 @@ func stubMergeWindowArgs(args []string) (stubMergeWindowOptions, error) {
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-merge-window [-listen <addr>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
-		_, _ = fmt.Fprintln(fs.Output(), "Serves the merge window's conflict worker's two question routes over http, answering each conflict")
-		_, _ = fmt.Fprintln(fs.Output(), "question clean and each forward-merge pair a merge of the base alone, after a time drawn from")
+		_, _ = fmt.Fprintln(fs.Output(), "Serves the merge window's conflict worker's three question routes over http, answering each conflict")
+		_, _ = fmt.Fprintln(fs.Output(), "question clean, each forward-merge pair a merge of the base alone and each pull's file list still")
+		_, _ = fmt.Fprintln(fs.Output(), "good on the live base, after a time drawn from")
 		_, _ = fmt.Fprintln(fs.Output(), "-sample, or after -latency with none: point Dispatch's DISPATCH_MERGE_WINDOW_WORKER_URL at it where")
 		_, _ = fmt.Fprintln(fs.Output(), "no worker can fetch the repositories' commits.")
 		fs.PrintDefaults()
