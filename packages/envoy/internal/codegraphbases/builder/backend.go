@@ -141,9 +141,6 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		})
 	}
 	reads.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, nil, 0, err
-	}
 	var roles, unread, failed, missing []error
 	var reasons []string
 	if !req.Test {
@@ -172,6 +169,9 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 				candidates = append(candidates, parentCandidate{region: regions[i], entry: entry})
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, reasons, 0, err
 	}
 	slices.SortStableFunc(candidates, func(a, b parentCandidate) int {
 		if (a.entry.Generation == req.Predecessor) != (b.entry.Generation == req.Predecessor) {
