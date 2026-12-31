@@ -188,14 +188,14 @@ func TestARootThatWaitsForItsFirstSlotKeepsItsPlaceWhenItsLabelGoes(t *testing.T
 	}
 }
 
-func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T) {
+func TestAListingThatShowsTheLabelGoneAndAParkReleasesOnce(t *testing.T) {
 	t.Parallel()
 	const member = "LEGION-560"
 	type release struct {
 		Run          treeRun
 		Ends, Writes int
 	}
-	leaves := func(t *testing.T, status string, listed bool) release {
+	leaves := func(t *testing.T, stopped, status string, listed bool) map[string]release {
 		t.Helper()
 		h := newHistoryRig(t, renameOfAFreeRoot)
 		recordOutboxWrites(t, h.pool)
@@ -207,10 +207,13 @@ func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T)
 		h.board.put(member, "in_progress", xpRoot, true)
 		move := func(status string, change map[string]any) intake.IssueHint {
 			h.board.mu.Lock()
-			h.board.issues[member].status, h.board.issues[member].labeled = status, false
+			h.board.issues[stopped].status, h.board.issues[stopped].labeled = status, false
 			h.board.mu.Unlock()
-			maps.Copy(change, map[string]any{"key": member, "title": member, "rank": "Y1", "resolved_repo": gcRepo, "status": status, "labels": []string{}, "parent": xpRoot})
-			return h.board.store(member, "issue.updated", gcPerson, change)
+			maps.Copy(change, map[string]any{"key": stopped, "title": stopped, "rank": "Y1", "resolved_repo": gcRepo, "status": status, "labels": []string{}, "parent": nil})
+			if stopped == member {
+				change["parent"] = xpRoot
+			}
+			return h.board.store(stopped, "issue.updated", gcPerson, change)
 		}
 		for _, step := range []func() intake.IssueHint{
 			func() intake.IssueHint {
@@ -227,21 +230,27 @@ func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T)
 		if len(h.broken) != 0 || len(h.failing) != 0 {
 			t.Fatalf("failed passes %q, failed events %q", h.broken, h.failing)
 		}
-		got := readIssue(t, h.pool, member)
 		tree := &gcRig{t: t, pool: h.pool, queue: h.queue}
-		return release{Run: treeRun{Phase: string(got.Phase), Status: got.DispatchStatus, StoppedBy: got.StoppedBy, Runs: tree.openFlowRuns(member), Ended: tree.sessionEnds(member, 0) > 0},
-			Ends: tree.sessionEnds(member, 0), Writes: outboxWrites(t, h.pool, member, record.OutboxKindSupervise)}
+		got := map[string]release{}
+		for _, key := range []string{xpRoot, member} {
+			issue := readIssue(t, h.pool, key)
+			got[key] = release{Run: treeRun{Phase: string(issue.Phase), Status: issue.DispatchStatus, StoppedBy: issue.StoppedBy, Runs: tree.openFlowRuns(key), Ended: tree.sessionEnds(key, 0) > 0},
+				Ends: tree.sessionEnds(key, 0), Writes: outboxWrites(t, h.pool, key, record.OutboxKindSupervise)}
+		}
+		return got
 	}
-	for _, status := range []string{"backlog", "icebox"} {
-		t.Run(status, func(t *testing.T) {
-			t.Parallel()
-			want := leaves(t, status, false)
-			if want.Run.Phase != string(phase.Done) || want.Run.StoppedBy != member || want.Ends != 1 {
-				t.Fatalf("control: the delivered events leave %+v, want the member stopped and its session ended once", want)
-			}
-			if got := leaves(t, status, true); got != want {
-				t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
-			}
-		})
+	for _, stopped := range []string{xpRoot, member} {
+		for _, status := range []string{"backlog", "icebox"} {
+			t.Run(stopped+" "+status, func(t *testing.T) {
+				t.Parallel()
+				want := leaves(t, stopped, status, false)
+				if want[member].Run.Phase != string(phase.Done) || want[member].Run.StoppedBy != stopped || want[member].Ends != 1 {
+					t.Fatalf("control: the delivered events leave %+v, want the member stopped by %s and its session ended once", want, stopped)
+				}
+				if got := leaves(t, stopped, status, true); !maps.Equal(got, want) {
+					t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
+				}
+			})
+		}
 	}
 }
