@@ -719,8 +719,8 @@ step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|R
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
 step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/
-step go-github-lifetimes c-snippet-lifetimes "$envoy" go_tests -count=1 -v \
-  ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/
+step go-github 'c-snippet, c-github-account, c-snippet-lifetimes' "$envoy" go_tests -count=1 -v \
+  ./internal/dispatch/githubapp/ ./internal/dispatch/github/
 
 spec ui verified c-snippet e2e/github-line-snippets.e2e.ts
 spec account verified c-github-account e2e/github-account-link.multiprocess.e2e.ts

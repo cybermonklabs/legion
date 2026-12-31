@@ -1,4 +1,4 @@
-package store
+package github
 
 import (
 	"context"
@@ -8,24 +8,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
-	ErrGitHubLinkNotPending     = errors.New("the GitHub link flow is not pending")
-	ErrGitHubLinkEnded          = errors.New("the GitHub link ended while it completed")
-	ErrGitHubLinkOutcomeUnknown = errors.New("the GitHub link completion's outcome is unknown")
+	ErrLinkNotPending     = errors.New("the GitHub link flow is not pending")
+	ErrLinkEnded          = errors.New("the GitHub link ended while it completed")
+	ErrLinkOutcomeUnknown = errors.New("the GitHub link completion's outcome is unknown")
 )
 
-type GitHubLinkClaim struct {
+type LinkClaim struct {
 	Nonce                string
 	Principal            auth.Principal
 	ConnectionGeneration int64
 	ClaimedAt            time.Time
 }
 
-func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) error {
+func (s *Connections) StartLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the GitHub link start: %w", err)
@@ -47,25 +47,25 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 	return nil
 }
 
-func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
-	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
+func (s *Connections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (LinkClaim, error) {
+	claim := LinkClaim{Nonce: nonce, Principal: principal}
 	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
 		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
 		and created_at > clock_timestamp() - make_interval(secs => $5)
 		returning connection_generation, consumed_at`,
 		nonce, person, principal.Issuer, principal.Subject, lifetime.Seconds()).Scan(&claim.ConnectionGeneration, &claim.ClaimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return GitHubLinkClaim{}, ErrGitHubLinkNotPending
+		return LinkClaim{}, ErrLinkNotPending
 	}
 	if err != nil {
-		return GitHubLinkClaim{}, fmt.Errorf("take the GitHub link flow: %w", err)
+		return LinkClaim{}, fmt.Errorf("take the GitHub link flow: %w", err)
 	}
 	return claim, nil
 }
 
-func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens, provider GitHubProvider) error {
-	key := githubauthority.ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
-	access, refresh := s.sealTokens(githubConnectionOwner(key), tokens)
+func (s *Connections) CompleteLink(ctx context.Context, claim LinkClaim, user githuboauth.User, tokens githuboauth.Tokens, provider Provider) error {
+	key := ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
+	access, refresh := s.sealTokens(connectionOwner(key), tokens)
 	accessExpires, refreshExpires := expiresAfter(claim.ClaimedAt, tokens.AccessExpiresIn), expiresAfter(claim.ClaimedAt, tokens.RefreshExpiresIn)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return fmt.Errorf("end the GitHub link flow: %w", err)
 	}
 	if taken.RowsAffected() == 0 {
-		return ErrGitHubLinkEnded
+		return ErrLinkEnded
 	}
 	var replaced *string
 	var replacedUserID *int64
@@ -107,15 +107,15 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return fmt.Errorf("write the GitHub connection: %w", err)
 	}
 	if written.RowsAffected() == 0 {
-		return ErrGitHubLinkEnded
+		return ErrLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
-		if CommitStoredNothing(err) {
+		if store.CommitStoredNothing(err) {
 			return fmt.Errorf("commit the GitHub link completion: %w", err)
 		}
 		stands, readErr := s.completionStands(ctx, claim, access)
 		if readErr != nil {
-			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, err, readErr)
+			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrLinkOutcomeUnknown, err, readErr)
 		}
 		if !stands {
 			return fmt.Errorf("commit the GitHub link completion: %w", err)
@@ -125,7 +125,7 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	return nil
 }
 
-func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (bool, error) {
+func (s *Connections) completionStands(ctx context.Context, claim LinkClaim, access string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
@@ -144,8 +144,8 @@ func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLi
 	return held == 1, nil
 }
 
-func lockPendingLink(ctx context.Context, tx pgx.Tx, claim GitHubLinkClaim) error {
-	return ExecLockWait(ctx, tx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
+func lockPendingLink(ctx context.Context, tx pgx.Tx, claim LinkClaim) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
 		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
 }
 

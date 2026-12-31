@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -241,16 +241,8 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "name the snippet's repository as HIDDEN's default",
 		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, apitest.SightHidden)
-	apitest.SeedExec(t, tour.Database, "record GitHub's decision that the snippet's repository is PUBLIC", `
-		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
-		values ($1, 4242, 'PUBLIC', 0, now())`, sightSnippetRepository)
-	content := "Notes of " + apitest.SightHidden + ".\n"
-	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `
-		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
-		values ($1, $2, $3, $4, $5, false, $6)`,
-		store.GitHubCacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
-		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
-		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+store.GitHubSnippetEntryBytes)
+	githubtest.SeedPublic(t, tour.Database.Pool, sightSnippetRepository, 4242, 0)
+	githubtest.SeedFile(t, tour.Database.Pool, sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath, "Notes of "+apitest.SightHidden+".\n")
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"

@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -293,7 +293,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	claim, err := connections.ClaimLink(req.Context(), flow.Nonce, email, principal, githubLinkTTL)
-	if errors.Is(err, store.ErrGitHubLinkNotPending) {
+	if errors.Is(err, github.ErrLinkNotPending) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStateInvalid, "this GitHub link has expired, was completed already or was ended; start again in Settings")
 		return
 	}
@@ -320,7 +320,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := connections.CompleteLink(r.askAtCommit(work, w, req), claim, user, tokens, client); err != nil {
-		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
+		if errors.Is(err, github.ErrLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkOutcomeUnknown, "GitHub may have been linked. Open Settings to see whether it is connected.")
 			return
@@ -331,7 +331,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			identity.WriteError(w, req, apirefusal.V1, refused.Err)
 			return
 		}
-		if errors.Is(err, store.ErrGitHubLinkEnded) {
+		if errors.Is(err, github.ErrLinkEnded) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkEnded, "the GitHub link was ended while it completed; start again in Settings")
 			return
 		}
