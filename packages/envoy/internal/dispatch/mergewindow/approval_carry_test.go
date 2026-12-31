@@ -464,3 +464,42 @@ func TestAQueuedOutcomeDoesNotWaitForAnApprovalCarry(t *testing.T) {
 		})
 	}
 }
+
+// An outcome of the replay that puts a layer in the queue takes a place of the default branch's
+// queue only where its stack puts it on the default branch, since the queue read covers that queue
+// alone. #2, a layer based on #1's branch b1, has its stack and queue place unread. In the outcome
+// that queues #2 in no stack, its trunk is b1 and the window's queue holds no entry for it.
+// Control: the outcome that queues #2 in a stack on main holds its entry. Without the check, the
+// queue holds #2 in both outcomes, so it takes a place of main's queue for work that lands on b1.
+func TestAQueuedOutcomeOffTheDefaultBranchTakesNoQueuePlace(t *testing.T) {
+	t.Parallel()
+	s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", QueueCap: 1, PullRequests: []PullRequest{
+		{Number: 1, Head: "h1", HeadRef: "b1", BaseRef: "main", StackKnown: true, Stack: &StackPlace{Number: 7, Trunk: "main"}},
+		{Number: 2, Head: "h2", HeadRef: "b2", BaseRef: "b1", Unread: []string{UnreadStack, UnreadQueue}},
+	}}
+	w := newWindow(s)
+	facts := []replayFact{
+		{key: replayKey{kind: replayQueue, name: "the queue of #2"}, pull: 2, members: []int{1}},
+		{key: replayKey{kind: replayStack, name: "the stack of #2"}, pull: 2, members: []int{1}},
+	}
+	for _, row := range []struct {
+		name   string
+		stack  int
+		trunk  string
+		queued bool
+	}{
+		{"in no stack", 0, "b1", false},
+		{"control: in a stack on main", 1, "main", true},
+	} {
+		v, _ := w.world(facts, []int{1, row.stack}, nil, nil, []StackPlace{{Number: 7, Trunk: "main"}}, nil)
+		if !v.prs[1].Queued || v.trunk[1] != row.trunk {
+			t.Fatalf("%s: #2 queued %t on trunk %q; want queued on %q", row.name, v.prs[1].Queued, v.trunk[1], row.trunk)
+		}
+		if got := v.recorded(2); got != row.queued {
+			t.Errorf("%s: the queue holds #2 %t (%v); want %t", row.name, got, v.s.Queue, row.queued)
+		}
+		if w.recorded(2) {
+			t.Fatalf("%s: the replay changed the window's own queue to %v", row.name, w.s.Queue)
+		}
+	}
+}

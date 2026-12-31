@@ -52,12 +52,27 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
-// mayTakeOnceStacked is whether the merge bot may take layer i once its stack is read: the replay
-// tries its stack (stackFact), and no read fact of i rules the take out. The bot is asked only
+// mayTakeOnceStacked is whether the merge bot may take layer i once its stack is read, where its
+// answer can change an outcome: the replay tries its stack (stackFact); i is not a known draft, in
+// flight, queued or excluded by a fact it read; and i is ready, may become ready by a fact other
+// than its queue place, or holds lower work while a required check runs. The bot is asked only
 // about a layer whose trunk is known (maySetRank), so the replay tries its answer too.
 func (w *window) mayTakeOnceStacked(i int) bool {
-	return w.stackFact(i) && !w.prs[i].Draft && !w.flying[i] && w.priority[i] != rankExcluded &&
-		(w.readiness[i].Ready || w.unreadLayer[i].Unread != "")
+	p := &w.prs[i]
+	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || w.priority[i] == rankExcluded {
+		return false
+	}
+	r := w.unreadLayer[i]
+	return w.readiness[i].Ready || r.Unread != "" && r.Fact != UnreadQueue || w.running[i].ok
+}
+
+// tiesAtBest is whether no rank that q may hold at in any outcome of the replay can be above
+// another: its own rank and that of each layer that may lend it one are known, with no Dispatch
+// issue. Such a pull request holds nothing by its rank, so only the queue or a flight lands it
+// ahead of another.
+func (w *window) tiesAtBest(x completionIndex, q int) bool {
+	noIssue := func(s int) bool { return w.prs[s].Rank.Known && !w.prs[s].Rank.HasIssue }
+	return noIssue(q) && !slices.ContainsFunc(x.lenders[q], func(s int) bool { return !noIssue(s) })
 }
 
 func (w *window) unstable(i int) bool {
@@ -115,7 +130,8 @@ func (w *window) completionIndex() completionIndex {
 			for q, p := range w.prs {
 				if !moves && !mutable[q] || q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
 					!w.mayLandOnDefault(q) || w.sameStack(i, q) || w.joinsStack(i, q) ||
-					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
+					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) ||
+					!w.queueEntry(q) && !w.inFlight(q) && w.tiesAtBest(x, q) {
 					continue
 				}
 				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
@@ -216,7 +232,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		addPR(i)
 		for _, lender := range x.lenders[i] {
 			addPR(lender)
-			if w.s.QueueCap == 0 || w.queueAlone(lender) {
+			if w.s.QueueCap == 0 || w.queueAlone(lender) || w.stackFact(lender) && !w.mayTakeOnceStacked(lender) {
 				addQueue(lender)
 			}
 		}
@@ -310,6 +326,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	}
 	var copiedQueue, copiedOffers, copiedAnswers bool
 	var byHeadRef map[string]int
+	var entered []int
 	for k, fact := range facts {
 		if fact.key.kind != replayQueue {
 			continue
@@ -323,10 +340,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				v.readiness[i] = Readiness{Ready: true, Basis: "queued"}
 				v.priority[i] = rankEligible
 				if !v.recorded(p.Number) {
-					if !copiedQueue {
-						v.s.Queue, copiedQueue = slices.Clone(v.s.Queue), true
-					}
-					v.s.Queue = append(v.s.Queue, QueueEntry{Number: p.Number, Head: p.Head})
+					entered = append(entered, i)
 				}
 			} else if w.readiness[i].Fact == UnreadQueue {
 				v.readiness[i] = Readiness{}
@@ -371,6 +385,9 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					r--
 				}
 				v.readiness[i] = Readiness{Ready: r != 0}
+				if r != 0 && w.prs[i].Draft && w.prs[i].stateUnread() {
+					v.prs[i].Draft = false
+				}
 				if r > 1 {
 					v.readiness[i].Since = fact.times[r-2]
 				}
@@ -410,6 +427,15 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				}
 			}
 		}
+	}
+	for _, i := range entered {
+		if v.trunkKnown[i] && v.trunk[i] != v.s.DefaultBranch {
+			continue
+		}
+		if !copiedQueue {
+			v.s.Queue, copiedQueue = slices.Clone(v.s.Queue), true
+		}
+		v.s.Queue = append(v.s.Queue, QueueEntry{Number: v.prs[i].Number, Head: v.prs[i].Head})
 	}
 	v.refreshRanks()
 	return &v, a
@@ -856,7 +882,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				asked := original.asked
+				asked := listedAsked(original.asked, unread)
 				if len(worlds) > 0 {
 					asked = w.replayAsked(x, i, inputs, worlds, unread, held[:len(worlds)], named[:len(worlds)])
 				}
@@ -878,7 +904,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			original := h.judged[m]
-			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
+			first.asked = listedAsked(mergeAsked(mergeAsked(nil, first.asked), original.asked), first.unread)
 			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
 			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
@@ -931,4 +957,16 @@ func sameCompletionWait(a, b judgement) bool {
 	default:
 		return true
 	}
+}
+
+// listedAsked keeps the names in asked that are by a fact of unread, as PullRequestVerdict.Asked
+// says: a name by a fact the verdict does not list would name a holder for a wait it does not show.
+func listedAsked(asked map[string]int, unread facts) map[string]int {
+	var kept map[string]int
+	for fact, n := range asked {
+		if slices.Contains(unread.names, fact) {
+			kept = recordAsked(kept, n, fact)
+		}
+	}
+	return kept
 }

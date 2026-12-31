@@ -1,13 +1,12 @@
 kind: Fixed
 body: |-
-  Under a queue cap, the merge window's replay of unread facts now tries the queue place of a
-  stack layer whose stack is unread, and both answers of the merge bot for such a layer, which
-  the bot answers only once its trunk is read. Before, it tried neither, so a lower pull request
-  could be judged free while an unread fact of that layer could still make a higher layer hold it.
-  The replay now also names a possible holder that one of its outcomes names, and it names a
-  holder only by a fact the verdict lists as unread. A pull request with no Dispatch issue is no
-  longer asked about, and no longer makes another pull request wait for its facts, while that
-  other pull request's own issue is unread: at best the two ranks tie, and a tie holds nothing.
+  Under a queue cap, where the merge bot may take a stack layer whose stack is unread once that stack is read, and its answer can change an outcome, the merge window's replay of unread facts now tries both answers of the bot, since the bot answers only for a pull request whose trunk is read.
+  Where the bot's answer cannot be tried instead, because only the queue can land that layer or it is already in flight, the replay now tries the layer's unread queue place.
+  An outcome that puts such a layer in the queue takes a place of the default branch's queue only where its stack puts it on the default branch.
+  Before, the replay tried neither, so a lower pull request could be judged free while an unread fact of that layer could still make a higher layer hold it.
+  The replay now also names a possible holder that one of its outcomes names.
+  A verdict names a holder only by a fact it lists as unread, also where the facts are more than the replay tries.
+  While a pull request's own Dispatch issue is unread, the window no longer asks about a pull request with no Dispatch issue, nor waits for its facts, unless that pull request is in the queue, its queue place is unread, it is in flight, or a layer above it may lend it a higher rank: at best the two ranks tie, and a tie holds nothing.
 time: 2026-12-31T03:55:34Z
 custom:
   Issue: INFRA-7964

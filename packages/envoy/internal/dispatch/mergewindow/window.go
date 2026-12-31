@@ -383,7 +383,7 @@ func (w *window) lend() {
 
 func (w *window) mayLendUnreadRank(i int) bool {
 	p := &w.prs[i]
-	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
+	if p.Draft && !p.stateUnread() || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
 		return false
 	}
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
