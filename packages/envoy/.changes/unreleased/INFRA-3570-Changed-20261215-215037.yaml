@@ -21,9 +21,9 @@ body: |-
   person's close stays. An authorized reopen moves each closed listed ancestor to
   `in_progress` in the same transaction. A parent can stay in Triage, Icebox or Backlog while its
   children are in work. Repair and ancestor comments name no issue from another project.
-  A close of an issue of a listed project now takes the deployment's dependency lock first, as
-  every create with a parent and every move already does, so such closes run one at a time with
-  those writes. At each start with `DISPATCH_MIGRATE_STEP` off, and with it on in each
+  A close of an issue of a listed project now locks its issue tree first, as every create with a
+  parent and every move already does, so such a close and those writes of the same tree run one at
+  a time. At each start with `DISPATCH_MIGRATE_STEP` off, and with it on in each
   `envoy-dispatch migrate` run and again once each server is ready, Dispatch reopens to
   `in_progress` each closed issue of a listed project with an open issue below it, through the
   same reopen, with no lease of its own; a reopen that fails is logged; the pass repairs the

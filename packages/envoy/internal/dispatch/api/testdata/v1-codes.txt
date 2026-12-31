@@ -346,7 +346,6 @@ MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list
 MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
-NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
@@ -365,7 +364,7 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
-PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
+PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, a project turns private only where the deployment names it
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
 PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project

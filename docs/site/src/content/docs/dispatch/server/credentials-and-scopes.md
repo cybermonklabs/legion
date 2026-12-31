@@ -11,7 +11,7 @@ The `dispatch` command with token files that calls a Kubernetes Service name sig
 The broker's proxy signs `https://` and the bound host, with no port, also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
-An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
 The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE` and writes nothing.
@@ -36,7 +36,7 @@ On a broker that serves the approve capability with the credential-request route
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
 
-A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+A decision's Keep (`PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` and `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, both with `kept`, and `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 The token of a person's pod cannot answer, decline or hand over an ask, because the pod's agent acts for the person but is not the person deciding.
 It can change the issue's assignee, which moves each ask that names no person.
 
