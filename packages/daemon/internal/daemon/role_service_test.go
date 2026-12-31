@@ -584,13 +584,18 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set issue = 'LEGION' where id = $1`, r.id); err != nil {
 			t.Fatal(err)
 		}
+		// The keeper writes to a closed pool, so it keeps no epoch: only the commit of the record of
+		// whom the message reached can raise it, which is what a key that is no issue's must still do.
+		closed := isolatedOutboxPool(t)
+		closed.Close()
+		r.runner.notices = epochKeeper{Roles: r.service, pool: closed, log: quietLogger()}
 		seen := watched(r)
 		r.run(t, 0)
 		if len(seen.events) != 0 || r.waits(t) {
 			t.Fatalf("the worker lane has %+v and the message waits: %t; want no event for a key that is no issue's, and the row finished", seen.events, r.waits(t))
 		}
 		if got := epochOf(t, r.runner, claim.Token(r.role)); got != 6 {
-			t.Fatalf("the highest epoch of the controller is %d, want 6 from the answer", got)
+			t.Fatalf("the highest epoch of the controller is %d, want 6 from the record's own commit", got)
 		}
 	})
 
