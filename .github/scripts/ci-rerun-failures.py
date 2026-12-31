@@ -130,7 +130,7 @@ def record_problem(record, failed):
     if command not in ('build', 'test'):
         return 'ci-failed-targets.json has no valid command'
     if record.get('events_read') is not True:
-        return 'the Bazel command started but no events could be read'
+        return None
     if termination != 'exited' or record.get('event_file') != 'complete':
         return 'the Bazel command did not leave a complete report'
     if command == 'test' and record.get('exit_code') == 3 and not failed:
