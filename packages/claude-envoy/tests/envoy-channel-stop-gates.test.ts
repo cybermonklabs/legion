@@ -254,7 +254,7 @@ async function followingSession(session: string, topic: string) {
   return { deleting, calls, channel }
 }
 
-test("unfollow once the stop has begun drops nothing and sends no removal", async () => {
+test("unfollow once the stop has begun is refused and sends no removal", async () => {
   const session = "ses_unfollow_while_stopping"
   const topic = "notifications.dispatch.issue.DSP-7.>"
   const { deleting, calls, channel } = await followingSession(session, topic)
@@ -264,10 +264,11 @@ test("unfollow once the stop has begun drops nothing and sends no removal", asyn
     await waitFor(async () => calls.includes(`unregister ${session}`), "the stop's DELETE")
     const before = calls.length
 
-    const result = await channel.unfollow([topic])
+    await expect(channel.unfollow([topic])).rejects.toThrow(
+      "this session is stopping, so it unsubscribes nothing",
+    )
     await settled()
 
-    expect(result).toEqual({ removed: [] })
     expect(calls.slice(before)).toEqual([])
   } finally {
     deleting.resolve()

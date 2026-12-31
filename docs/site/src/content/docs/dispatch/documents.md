@@ -126,12 +126,14 @@ version** for the one you want. Then choose **Upload** under the message, pick t
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
-1. List the versions, and save the one you choose:
+1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
-     jq -c '.versions | map([.number, .created_at, .size])'
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+     jq -r '.items[] | select(.slug == "<slug>").id'
+   dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
+     jq -c '.items | map([.number, .created_at, .size])'
+   dispatch api --path /api/v2/artifacts/<id>/versions/<N> |
      jq -rj .markdown > last-good.md
    ```
 
@@ -274,10 +276,7 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A picture that a document holds with a link keeps it.
 But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
-For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
-In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 

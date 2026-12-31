@@ -25,10 +25,8 @@ type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
 	refused  error
-	schema   Schema
 	reading  TextReading
-
-	DroppedImageLinks int
+	schema   Schema
 }
 
 func ReadBack(doc *Node) (*Node, error) {
