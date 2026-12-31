@@ -254,7 +254,6 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
-        limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(

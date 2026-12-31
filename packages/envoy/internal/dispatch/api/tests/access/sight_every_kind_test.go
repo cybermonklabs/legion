@@ -207,10 +207,11 @@ const everyMark = `select jsonb_build_object(
 	'documents', (select jsonb_agg(jsonb_build_array(artifact_id, version)) from user_document_reads where login = $1),
 	'issues', (select jsonb_agg(jsonb_build_array(issue_key, pinned)) from user_issue_state where login = $1))::text`
 
-// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds each v1 write of a person's own marks to a row of
+// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds the v1 writes of a person's own marks to a row of
 // HIDDEN: a write that names one answers as one that names a row nobody holds, a write over a whole
 // Inbox counts none, and neither changes a stored mark. The same write changes a mark of a person who
-// reads HIDDEN.
+// reads HIDDEN. Of the fields of PUT /api/v1/me/agents/{session_id}/state it sends pinned alone:
+// read_through, cleared_before and read_replies are not among its calls.
 func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
@@ -272,6 +273,8 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		{"read a comment's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindCommentThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a message's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindMessageThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a document", http.MethodPut, "/api/v1/me/documents/{id}/read", func(rows everyKind) string { return rows.document }, missingID,
+			fixed(map[string]any{"version": 1}), false, false},
+		{"read an agent's file", http.MethodPut, "/api/v1/me/documents/{id}/read", func(everyKind) string { return f.HiddenFile }, missingID,
 			fixed(map[string]any{"version": 1}), false, false},
 		{"pin an issue", http.MethodPut, "/api/v1/me/issues/{id}/state", func(rows everyKind) string { return rows.issue }, apitest.SightHidden + "-1999999999",
 			fixed(map[string]any{"pinned": true}), false, false},

@@ -135,14 +135,12 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 	return rows
 }
 
-// sightReader is one reader of the sight fixture: a person at their own sign-in, or an agent of theirs.
 type sightReader struct {
 	name, login string
 	hidden, own bool
 	send        func(method, path string, body any) *httptest.ResponseRecorder
 }
 
-// sightReaders are the person who does not read HIDDEN, the person who does, and the agents of the second.
 func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	t.Helper()
 	var readers []sightReader
@@ -154,8 +152,6 @@ func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	return append(readers, sightAgents(t, f, apitest.SightControl)...)
 }
 
-// sightAgents are what acts for a person who is not at the keyboard: an agent whose token names SEEN
-// alone, an agent whose token names no project, and a personal token. None reads HIDDEN, whoever made it.
 func sightAgents(t *testing.T, f *testserver.SightFixture, login string) []sightReader {
 	t.Helper()
 	var readers []sightReader
