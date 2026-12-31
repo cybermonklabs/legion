@@ -37,10 +37,28 @@ func (e statesEvent) String() string {
 }
 
 type statesSettlement struct {
-	at      time.Time
-	subject string
-	number  int
-	sha     string
+	at       time.Time
+	subject  string
+	number   int
+	sha      string
+	snapshot string
+	failed   []string
+	running  []string
+	failing  []string
+	runs     []statesSettledRun
+}
+
+// statesSettledRun is a check run a settlement's summary names (cistore.CheckRunRef).
+type statesSettledRun struct {
+	Name       string `json:"name"`
+	ID         int64  `json:"id"`
+	Conclusion string `json:"conclusion"`
+	AppID      int64  `json:"app_id"`
+}
+
+func (s statesSettlement) String() string {
+	return fmt.Sprintf("%.12s at %s: snapshot %.12s, failed %q, running %q, failing %q, runs %+v",
+		s.sha, s.at.UTC().Format("15:04:05.000"), s.snapshot, s.failed, s.running, s.failing, s.runs)
 }
 
 type statesBus struct {
@@ -134,14 +152,30 @@ func (b *statesBus) takeGitHub(message *nats.Msg) {
 		Payload string `json:"payload"`
 	}
 	var summary struct {
-		SHA string `json:"sha"`
+		SHA      string `json:"sha"`
+		Snapshot string `json:"snapshot"`
+		Failed   struct {
+			Checks []string `json:"checks"`
+		} `json:"failed"`
+		Running struct {
+			Checks []string `json:"checks"`
+		} `json:"running"`
+		FailingChecks []struct {
+			Name string `json:"name"`
+		} `json:"failing_checks"`
+		CheckRuns []statesSettledRun `json:"check_runs"`
 	}
 	if json.Unmarshal(message.Data, &envelope) == nil {
 		_ = json.Unmarshal([]byte(envelope.Payload), &summary)
 	}
+	settlement := statesSettlement{at: time.Now(), subject: message.Subject, number: number, sha: summary.SHA, snapshot: summary.Snapshot,
+		failed: summary.Failed.Checks, running: summary.Running.Checks, runs: summary.CheckRuns}
+	for _, failing := range summary.FailingChecks {
+		settlement.failing = append(settlement.failing, failing.Name)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number, sha: summary.SHA})
+	b.settlements = append(b.settlements, settlement)
 }
 
 func (b *statesBus) statesOf(issue, check, head string, from time.Time) []statesEvent {

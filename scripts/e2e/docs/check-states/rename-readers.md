@@ -1,0 +1,28 @@
+# Rename readers
+
+Run `CHECK_STATES_E2E_CASES=rename-readers bash scripts/e2e/check-states.sh`.
+
+The window's check is `Legion merge order` (spec R40), and every text a merger is launched with reads it so (case group `rename-readers`):
+where the base requires `Legion merge order`, the merger reads the newest `Legion merge order` run for the head from the App the base's rule requires, or from any App if the rule names none, and waits to merge if the read fails or the check has not passed, so a head with no run of either name waits; an advisory check adds no gate.
+The read may fall back to `merge-window` where the head has no `Legion merge order` run, and names it only after `Legion merge order`; the group does not judge that fallback, which the C3 pull request adds and the final pull request removes.
+The group files one issue in `acme/widgets`, which no row drives, and drives no delivery.
+Each row reads the role texts the rig's real daemon wrote at its boot under `<state dir>/prompts/roles/`: the composed text of a merger's claim, `composed/merger+pod+common.md`, which a merger pane is launched with, the parts `merger.md` and `pod.md`, which a merge step of a task plan names one by one, and every other part and composed text there.
+It does not read the source checkout's role texts; it reads the docs site and the merge bot's cutover gate, which no pane loads, at the build.
+
+| row | read | read back as |
+| :--- | :--- | :--- |
+| `window-read` | the one line of `composed/merger+pod+common.md` and of `merger.md` that holds ``If the base requires `Legion merge order`,`` | the line holds, in this order, ``If the base requires `Legion merge order`,``, `read the newest`, `from the required App, or any App if the rule names none.`, `Wait to merge if the read fails or the check has not passed.` and `An advisory check adds no gate.` (`window-read-line`, `window-read-rule`), and names `` `merge-window` `` only after `` `Legion merge order` `` (`window-read-name`) |
+| `every-reader` | the one line of `composed/merger+pod+common.md` and of `pod.md` that starts `- **Merge checks.**`; every `*.md` and `composed/*.md` the daemon wrote; `docs/site/src/content/docs/legion/concepts.md` at the build, its line breaks read as spaces; `packages/envoy/checknames/checknames.go` and `packages/envoy/cmd/merge-bot-check/required_set.go` at the build | the line names `` `Legion merge order` ``, `` `merge-bot` `` and `` `Dispatch verification` ``, and `` `merge-window` `` only after `` `Legion merge order` `` (`merge-checks-line`, `merge-checks-names`); `architect.md` is among the texts (`role-texts`), and no line of them names `` `merge-window` `` without `` `Legion merge order` `` before it (`role-texts-name`); the docs site names `` `Legion merge order` ``, and no sentence of it names `` `merge-window` `` without `` `Legion merge order` `` before it (`concepts-name`); the cutover gate names `checknames.DispatchVerificationCheck`, which is `"Dispatch verification"` (`cutover-gate`) |
+
+A row that finds no text the daemon wrote at its boot fails at `merger-texts`, naming the composed texts it found.
+
+## Controls
+
+The group is first decidable at the final head of INFRA-4843.
+Main's role texts read `merge-window`, so at `origin/main` and at the head that adds this group it fails at `window-read-line`.
+The controls run on a commit that renames the window's check in `merger.md`, `pod.md` and `concepts.md`, with a fallback to `merge-window` in the window read; the group passes there.
+Each planted fault is run alone on that commit and changes no test file.
+
+1. Naming `` `merge-window` `` in place of `` `Legion merge order` `` in the window read in `packages/daemon/internal/prompts/roles/merger.md` makes `window-read` fail at `window-read-line`.
+2. Removing `or the check has not passed` from that read makes `window-read` fail at `window-read-rule`.
+3. Naming `` `merge-window` `` in place of `` `Legion merge order` `` in the merge-checks line of `packages/daemon/internal/prompts/roles/pod.md` makes `every-reader` fail at `merge-checks-names`.

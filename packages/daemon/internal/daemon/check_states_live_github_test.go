@@ -30,12 +30,14 @@ const (
 	statesMakerSettlement = "state-settlement"
 	statesMakerIntake     = "dispatch-api-client"
 	statesMakerDaemon     = "daemon"
+	statesMakerCIRecord   = "ci-reconcile"
 	statesMakerNobody     = "unattributed"
 )
 
 const (
-	statesRepairAgent   = "envoy-dispatch-ci-repair"
-	statesBackfillAgent = "envoy-dispatch-ci-backfill"
+	statesRepairAgent    = "envoy-dispatch-ci-repair"
+	statesBackfillAgent  = "envoy-dispatch-ci-backfill"
+	statesReconcileAgent = "envoy-dispatch-ci-reconcile"
 )
 
 const statesRateLimit = 5000
@@ -64,10 +66,32 @@ type statesGitHubRequest struct {
 	status       int
 }
 
+// statesRun is a check run the stand-in holds and a row posts. app is the GitHub App that posts
+// it; 0 is GitHub Actions (statesActionsApp), whose runs belong to a suite and a workflow run.
 type statesRun struct {
 	id                       int64
 	name, status, conclusion string
 	startedAt, completedAt   time.Time
+	app                      int64
+}
+
+const statesActionsApp = 15368
+
+func (run statesRun) appID() int64 {
+	if run.app == 0 {
+		return statesActionsApp
+	}
+	return run.app
+}
+
+// actions reports whether GitHub Actions posts the run, so a suite and a workflow run hold it.
+func (run statesRun) actions() bool { return run.appID() == statesActionsApp }
+
+func (run statesRun) appObject() map[string]any {
+	if run.actions() {
+		return map[string]any{"id": statesActionsApp, "slug": "github-actions"}
+	}
+	return map[string]any{"id": run.appID(), "slug": fmt.Sprintf("check-states-app-%d", run.appID())}
 }
 
 func (run statesRun) suiteID() int64 { return run.id + 1_000_000 }
@@ -230,6 +254,8 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	switch {
 	case agent == statesRepairAgent:
 		return statesMakerRepair
+	case agent == statesReconcileAgent:
+		return statesMakerCIRecord
 	case agent == statesBackfillAgent:
 		return statesMakerBackfill
 	case token == "":
@@ -335,7 +361,7 @@ func (g *statesGitHub) summary(from time.Time) string {
 		return "no request"
 	}
 	var parts []string
-	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
+	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerCIRecord, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
 		if counts[maker] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", maker, counts[maker]))
 		}
@@ -349,7 +375,7 @@ func (g *statesGitHub) answer(maker, token, method, path string, query url.Value
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
 		return g.appAnswer(method, path, body)
-	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake:
+	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake, maker == statesMakerCIRecord:
 		return g.installationAnswer(method, path, query)
 	case maker == statesMakerDaemon:
 		return g.daemonAnswer(method, path)
@@ -445,7 +471,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		case "check-suites":
 			suites := make([]any, 0, len(held))
 			for _, run := range held {
-				suites = append(suites, statesSuiteObject(head, branch, run))
+				if run.actions() {
+					suites = append(suites, statesSuiteObject(head, branch, run))
+				}
 			}
 			return http.StatusOK, map[string]any{"total_count": len(suites), "check_suites": suites}
 		case "status":
@@ -462,7 +490,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		}
 		runs := make([]any, 0, len(held))
 		for _, run := range held {
-			runs = append(runs, statesWorkflowRunObject(head, branch, run))
+			if run.actions() {
+				runs = append(runs, statesWorkflowRunObject(head, branch, run))
+			}
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
 	}
@@ -629,7 +659,7 @@ func statesRunObject(head string, run statesRun) map[string]any {
 		"id": run.id, "name": run.name, "head_sha": head, "status": run.status,
 		"html_url": page, "details_url": page,
 		"started_at":  run.startedAt.UTC().Format(time.RFC3339),
-		"app":         map[string]any{"id": 15368, "slug": "github-actions"},
+		"app":         run.appObject(),
 		"check_suite": map[string]any{"id": run.suiteID()},
 	}
 	if run.conclusion != "" {
@@ -650,7 +680,7 @@ const statesWorkflowPath = ".github/workflows/ci.yaml"
 func statesSuiteObject(head, branch string, run statesRun) map[string]any {
 	object := map[string]any{
 		"id": run.suiteID(), "head_sha": head, "head_branch": branch, "status": run.status, "conclusion": nil,
-		"latest_check_runs_count": 1, "app": map[string]any{"id": 15368, "slug": "github-actions"},
+		"latest_check_runs_count": 1, "app": run.appObject(),
 		"created_at": run.startedAt.UTC().Format(time.RFC3339), "updated_at": run.updatedAt().UTC().Format(time.RFC3339), "pull_requests": []any{},
 		"repository": statesRepository(liveRepo),
 	}
