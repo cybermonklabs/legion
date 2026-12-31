@@ -289,6 +289,13 @@ func (rig *unionRig) partialReason(bucket string) string {
 	return "index-partial: gs://" + bucket + "/" + rig.indexName
 }
 
+func (rig *unionRig) observedChain() codegraphsched.Chain {
+	return codegraphsched.Chain{ID: rig.chain,
+		Source: codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID, DefaultBranch: "main", Test: true},
+		Engine: codegraphsched.Engine{Hash: receiptEngine, Release: "v1.2.3", Settings: map[string]string{}, State: codegraphsched.Active, Test: true},
+	}
+}
+
 // Ruling 196: Central's index withdraws the generation that West lists as its newest. The
 // scheduler must not offer it as the update's predecessor or count West as current with it.
 func TestCodegraphSchedulerHonoursCentralWithdrawalOfWestNewest(t *testing.T) {
@@ -457,6 +464,23 @@ func TestCodegraphSchedulerCompleteReadsGiveNoIndexUnreadableReason(t *testing.T
 				t.Errorf("Repair error %q gives a reason for West's complete read", err)
 			}
 		})
+	}
+}
+
+func TestCodegraphSchedulerReadsAMisnamedIndexEntryAsAPartialIndex(t *testing.T) {
+	t.Parallel()
+	misnamed := unionEntry(receiptGenCenter, receiptCommit, unionCentralSequence, false)
+	misnamed["manifest"].(map[string]any)["object"] = receiptIndexRoot + "generations/" + unionOtherGeneration + "/manifest.json"
+	rig := newUnionRig(t, westIndexBody(t), unionIndexBody(t, nil, misnamed))
+	states, err := rig.backend.ReadState(t.Context(), rig.observedChain())
+	if want := "us-central1: " + rig.partialReason(receiptCenter); err == nil || err.Error() != want {
+		t.Errorf("ReadState with a misnamed object in Central's index = %v, want exactly %q", err, want)
+	}
+	if states[1].Readable || states[1].Newest != nil {
+		t.Errorf("Central state = %+v, want unreadable with no newest generation", states[1])
+	}
+	if !states[0].Readable || states[0].Newest == nil || states[0].Newest.Generation != receiptGenWest {
+		t.Errorf("West state = %+v, want readable with newest %s", states[0], receiptGenWest)
 	}
 }
 
