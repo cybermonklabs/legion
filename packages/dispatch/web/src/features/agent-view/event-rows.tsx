@@ -91,11 +91,18 @@ function OpenedBody({
 function NoticeLine({ body, source }: { body: string; source: string }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
+  const senderNode = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (expanded) {
+      senderNode.current?.closest('[data-message-id="e:apps"]')?.setAttribute("hidden", "");
+    }
+  }, [expanded]);
   const whole = expanded || body === "";
   const sender = (
     <span
       className={`min-w-0 font-semibold ${whole ? "[overflow-wrap:anywhere]" : "flex max-w-[70%] shrink-0"}`}
       data-testid="agent-event-source"
+      ref={senderNode}
     >
       {whole ? source : <TruncatedText title={source}>{source}</TruncatedText>}
     </span>
