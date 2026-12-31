@@ -964,6 +964,21 @@ tool_harness_test(
     tools = ["tar"],
 )
 
+# vm.sh's database helpers, run against a real server with standard_conforming_strings on and off.
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "vm_sql_test",
+    size = "small",
+    src = "vm/vm_sql.test.sh",
+    data = [
+        "common.sh",
+        "vm/vm.sh",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
 # keep
 tool_harness_test(
     name = "lists_run_test",

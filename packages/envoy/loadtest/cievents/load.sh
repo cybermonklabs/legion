@@ -246,10 +246,13 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
             dst.write(str(uuid.UUID(x['guid'])) + '\t' + x['event'] + '\t' + x['time'] + '\n')
 PY
     if [ -s "$DATA/live.tsv" ]; then
-      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
+      # The file reaches \copy as descriptor 3 and not by its path: psql would read a quote in
+      # $DATA as the end of the file name and send the rest of the line to the server as COPY
+      # options, and a newline would end \copy and start a statement.
+      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 3<"$DATA/live.tsv" << 'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
-\copy live_sends FROM '$DATA/live.tsv'
+\copy live_sends FROM '/dev/fd/3'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
