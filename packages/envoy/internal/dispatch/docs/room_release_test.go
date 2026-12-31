@@ -25,20 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func storedLogOf(t *testing.T, service *Service, id string) storedLog {
-	t.Helper()
-	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
-	if err != nil {
-		t.Fatalf("read the stored rows of %s: %v", id, err)
-	}
-	return stored
-}
-
-func storedBytes(t *testing.T, service *Service, id string) int64 {
-	t.Helper()
-	return storedLogOf(t, service, id).bytes
-}
-
 func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
