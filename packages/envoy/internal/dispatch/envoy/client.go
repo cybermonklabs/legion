@@ -161,7 +161,7 @@ func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
 // RefillingError for the Retry-After the listener sent.
 var ErrRefilling = errors.New("envoy listener: the agent list is refilling")
 
-const listenerRefillingCode = "refilling"
+const listenerRefillingCode = listenerwire.CodeRefilling
 
 // RefillingError is ErrRefilling as one list read met it.
 type RefillingError struct {
@@ -184,12 +184,13 @@ func (e *RefillingError) Is(target error) bool { return target == ErrRefilling }
 // role and issue claims, a message sent to it is stored for it, and nothing starts a
 // replacement for it (dispatch://INFRA-392).
 //
-// StateStopped is a fourth answer, which only SessionIncludingStopped gives.
+// StateStopped is a fourth answer, which only SessionIncludingStopped gives; the listener writes
+// listenerwire.SendStopped for it.
 const (
-	StateLive         = "live"
-	StateUnresponsive = "unresponsive"
-	StateGone         = "gone"
-	StateStopped      = "stopped"
+	StateLive         = listenerwire.SessionLive
+	StateUnresponsive = listenerwire.SessionUnresponsive
+	StateGone         = listenerwire.SessionGone
+	StateStopped      = listenerwire.SendStopped
 )
 
 const includeUnresponsive = "?include=" + StateUnresponsive
@@ -206,8 +207,8 @@ const includeUnresponsiveAndStopped = includeUnresponsive + "," + StateStopped
 // recipient_state. Only a send whose payload names no delivery mode can get it, and Dispatch
 // reads it as it reads connected: only stopped is queued.
 const (
-	SendStateConnected = "connected"
-	SendStateStopped   = "stopped"
+	SendStateConnected = listenerwire.SendConnected
+	SendStateStopped   = listenerwire.SendStopped
 )
 
 // Session is Dispatch's reading of one Envoy listener session, live, unresponsive or, on
@@ -343,11 +344,15 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// RefusalLogFields is the window that ended the call, which is Dispatch's own bound and holds none
+// of the listener's text (apirefusal.LogFields).
+func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
 // EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
 // where err holds the call's window error, or is a request's transport failure whose wording
 // dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
 // while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a refusal may name it, where the call's error may carry the listener's
+// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
 // text.
 func EndedWindow(err error) (string, bool) {
 	var named windowNamed
@@ -367,6 +372,9 @@ type windowNamed struct {
 }
 
 func (e windowNamed) Unwrap() error { return e.error }
+
+// RefusalLogFields is the window that ended the call, as callWindowError gives it.
+func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
@@ -434,13 +442,6 @@ func WithToken(token string) Option {
 	return func(c *Client) { c.apiToken = token }
 }
 
-// WithHTTPClient sets the HTTP client every listener call is sent through, in place of the one New
-// builds on its own transport (listenerTransport), which is what a deployment runs; given it, New
-// builds no transport. A test passes one whose transport sees each request's context.
-func WithHTTPClient(httpClient *http.Client) Option {
-	return func(c *Client) { c.httpClient = httpClient }
-}
-
 // WithAccountTokenFile makes every listener call present Dispatch's own identity (cmd/dispatch:
 // ENVOY_ACCOUNT_TOKEN_FILE): the projected Kubernetes service-account token the kubelet writes into
 // the file at path for the listener's audience and rewrites before it expires. Each call reads the
@@ -468,20 +469,15 @@ func WithGoogleIdentity(audience string) Option {
 	return func(c *Client) { c.identity = &googleIdentity{audience: audience} }
 }
 
-// WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *Client) { c.logger = logger }
-}
-
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores
 // the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
 func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
 }
 
-// New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
-// HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
-// listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
+// New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
+// a transport of its own (listenerTransport) that keeps listenerIdleConnections idle connections to
+// the listener, each for listenerconn.ClientIdleLimit.
 // That transport is built once every option has run, so its timeouts read the final window, clock and
 // call deadline.
 func New(baseURL string, options ...Option) *Client {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/copyrules/stored_frame.go
++++ b/packages/envoy/internal/copyrules/stored_frame.go
+@@ -28,7 +28,7 @@
+ 	compared := publishedBySender(subject) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+ 	if compared {
+ 		if err != nil {
+-			return StoredFrame{}, ForgedTopic
++			return StoredFrame{checked: true, subject: subject, data: data, err: err}, ""
+ 		}
+ 		if _, markErr := roleframe.FieldText("role", frame.Mark); markErr != nil {
+ 			return StoredFrame{}, ForgedTopic
