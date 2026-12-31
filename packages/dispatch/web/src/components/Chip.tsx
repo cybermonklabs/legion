@@ -1,4 +1,5 @@
-import type { MouseEvent, ReactNode, Ref } from "react";
+import { Chip as DesignChip, Icon } from "@legion/design/ui";
+import { Children, type MouseEvent, type ReactNode, type Ref } from "react";
 import {
   askBlockPill,
   forcedColorsPressedOutline,
@@ -121,6 +122,34 @@ export function Chip({
 }): ReactNode {
   const tooltips = useTooltips();
   const named = typeof removable === "object" ? removable : undefined;
+  const texts = Children.toArray(children);
+  if (
+    tooltips &&
+    size !== "narrow-or-short" &&
+    named === undefined &&
+    !warns &&
+    !wraps &&
+    texts.every((part) => typeof part === "string" || typeof part === "number")
+  ) {
+    return (
+      <DesignChip
+        {...hooks}
+        aria-disabled={ariaDisabled}
+        aria-expanded={ariaExpanded}
+        aria-haspopup={ariaHasPopup}
+        aria-label={ariaLabel}
+        data-control={CONTROL.chip}
+        label={texts.join("")}
+        onClick={onClick}
+        ref={ref}
+        removable={removable === true}
+        selected={selected}
+        size={size}
+        title={title}
+        tone={tone === "neutral" ? "neutral" : tone === "blocking" ? "danger" : "muted"}
+      />
+    );
+  }
   const shape = tooltips ? undefined : pageShape;
   const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
   const colours = tooltips
@@ -133,6 +162,7 @@ export function Chip({
   return (
     <button
       {...hooks}
+      aria-description={named?.title}
       aria-disabled={ariaDisabled}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}
@@ -152,7 +182,11 @@ export function Chip({
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
       )}
-      {named !== undefined ? " ✕" : removable ? <span aria-hidden="true">×</span> : null}
+      {named !== undefined ? (
+        <Icon name="close" />
+      ) : removable ? (
+        <span aria-hidden="true">×</span>
+      ) : null}
     </button>
   );
 }

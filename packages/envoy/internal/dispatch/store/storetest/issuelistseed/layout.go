@@ -791,6 +791,7 @@ func productionLayout() *layout {
 	projects := groupedProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
+	l.derivedInBatches = true
 	for _, p := range projects {
 		switch {
 		case p.issues == 2243 && l.corpus.ProjectOf2243 == "":
@@ -826,6 +827,7 @@ func tenthLayout() *layout {
 	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
 	l.corpus.Profile = Tenth.String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }
@@ -985,6 +987,7 @@ func accessTreeLayout() *layout {
 		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{statingChild}},
 		{id: "access-03", title: "Priority 03 of the access-tree corpus", roots: []int{accessHiddenLink}},
 	})
+	l.derivedInBatches = true
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
 	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority

@@ -6,14 +6,13 @@
 diff --git a/packages/envoy/internal/cipher/proxy/value_cache.go b/packages/envoy/internal/cipher/proxy/value_cache.go
 --- a/packages/envoy/internal/cipher/proxy/value_cache.go
 +++ b/packages/envoy/internal/cipher/proxy/value_cache.go
-@@ -257,7 +257,10 @@
- 	if g.gone || g.drops != drops {
- 		return
+@@ -175,6 +175,9 @@
+ 		c.count++
+ 		c.entries.Set(c.count)
  	}
 +	if g.acquired {
 +		readAt = g.readAt
 +	}
  	g.values, g.version, g.keptAt, g.readAt, g.minted = values, version, drops, readAt, minted
  	g.acquired = true
- 	c.countLocked(g, true)
- 	c.entries.Set(c.count)
+ }

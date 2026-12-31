@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,7 +29,7 @@ type failedCIReads struct {
 	failed chan error
 }
 
-func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	state, held, err := r.CIRecords.Head(ctx, owner, repo, number, sha)
 	if err != nil {
 		r.failed <- err
@@ -42,7 +43,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener := apitest.NewListenerCIRig(t)
 	hold := testnats.StartReplyHold(t, listener.Uri)
 	testcleanup.Add(t, hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bustest.Held(t, bus.WithReconnectWait(10*time.Millisecond))...)
+	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	schedule := testserver.CheckStatesTestSchedule
 	(*core.CheckStatesScheduleRetryForTest(&schedule)) = 100 * time.Millisecond
 	(*core.CheckStatesScheduleRoundsForTest(&schedule)) = 1
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, core.CheckStatesHooksForTest{})
+	settler := apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, core.CheckStatesHooksForTest{})
 	eventsOfK3 := func(events []apitest.CheckStatesEvent) []apitest.CheckStatesEvent {
 		return slices.DeleteFunc(apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), func(event apitest.CheckStatesEvent) bool {
 			return event.Issue != rig.Issue || event.Payload.Repo != apitest.CiJobRepository
@@ -66,9 +67,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	// The reader behind the hold must still need to fetch MaxAge for the first time.
-	(*api.CheckStatesSettlerCiRecordsForTest(settler)) = listener.Reader
+	(*apiMoveDelivery.CheckStatesSettlerCiRecordsForTest(settler)) = listener.Reader
 	before := eventsOfK3(testserver.SettleOwedBy(t, rig.Database, settler))
-	(*api.CheckStatesSettlerCiRecordsForTest(settler)) = records
+	(*apiMoveDelivery.CheckStatesSettlerCiRecordsForTest(settler)) = records
 	apitest.WantEvents(t, "the first completed CI run", before, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
 	prior := before[0]
 	if !slices.Equal(prior.Payload.Results, []string{"ci-run:901"}) {
@@ -79,11 +80,11 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	rig.Owe(t, rig.Issue)
 
 	after := apitest.LastEventID(t, rig.Database)
-	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket)
+	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
 	began := testserver.DatabaseNow(t, rig.Database.Pool)
 	settled := make(chan [3]bool, 1)
 	go func() {
-		ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+		ran, failed, owed := apiMoveDelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	testwait.Receive(t, "the hold to withhold the reply of the settle's MaxAge read", held.Withheld())
@@ -94,7 +95,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if !outcome[0] || outcome[1] {
 		t.Fatalf("the settle whose MaxAge read the drop lost answered ran, failed, owed = %v, want a settle that ran and did not fail", outcome)
 	}
-	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
 	retryMarks := apitest.MarksHeld(t, rig.Database, rig.Issue)
@@ -123,7 +124,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	})
 
 	retried := apitest.LastEventID(t, rig.Database)
-	apitest.RunCheckStatesLoop(t, api.CheckStatesSettlerRunFuncForTest(settler), make(chan struct{}))
+	apitest.RunCheckStatesLoop(t, apiMoveDelivery.CheckStatesSettlerRunFuncForTest(settler), make(chan struct{}))
 	recovered := testwait.Until(t, "the settler's loop to settle the retry mark and publish k3 at H1 yes", func() ([]apitest.CheckStatesEvent, bool) {
 		events := eventsOfK3(apitest.CheckStateEventsAfter(t, rig.Database, retried))
 		return events, len(events) == 1 && events[0].State() == "yes"

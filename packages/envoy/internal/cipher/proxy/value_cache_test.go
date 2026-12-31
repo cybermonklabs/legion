@@ -31,10 +31,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -110,6 +108,25 @@ func TestAThousandEndedGrantsLeaveTheValueCache(t *testing.T) {
 			t.Fatalf("the broker was read %d times to take the ended grants out; want none: their end is a time the proxy already holds", got-reads)
 		}
 	})
+}
+
+// TestARereadLeavesTheCountOfEntriesAsItIs: an entry whose values are read again after a reread of
+// their name still counts once, and the end of its grant takes that one away.
+func TestARereadLeavesTheCountOfEntriesAsItIs(t *testing.T) {
+	r, registry := newCacheRig(t, Options{Clock: fakeClock()})
+	g := addCacheGrants(r, 'e', 1, nil)[0]
+	takeValues(t, r, g)
+	r.proxy.DropName(workerName)
+	takeValues(t, r, g)
+	if reads, n := r.grants.valueReads(g.id), valueEntriesOf(t, registry); reads != 2 || n != 1 {
+		t.Fatalf("after %d reads of one grant's values broker_airlock_value_entries = %d; want 1 after 2", reads, n)
+	}
+	r.grants.endGrant(g.placeholder, g.id)
+	answer, body := connectWith(t, r, g.placeholder)
+	refusedEnded(t, "a CONNECT of the ended grant", answer, body, "1")
+	if n := valueEntriesOf(t, registry); n != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d once the grant ended; want 0", n)
+	}
 }
 
 // TestAValueUnusedForAnHourLeaves: a grant that lasts until its session ends has no end of its own,
@@ -654,169 +671,54 @@ func TestAFailedValueAcquisitionCanBeRetried(t *testing.T) {
 	}
 }
 
-func TestAnUnspentHandoffHasABoundedSpendWindow(t *testing.T) {
-	fake := fakeClock()
-	r, registry := newCacheRig(t, Options{Clock: fake})
-	r.grants.setPolicyVersion("")
-	start := fake.Now()
-	if !r.proxy.HandOff(testGrantID, nil, &requests.HandedValues{}) {
-		t.Fatal("the empty cache refused a hand-off")
-	}
-	if !r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 1 {
-		t.Fatal("the hand-off is not held and counted")
-	}
-	fake.Set(start.Add(time.Minute - time.Nanosecond))
-	if !r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 1 {
-		t.Fatal("the hand-off left before its one-minute spend window ended")
-	}
-	fake.Set(start.Add(time.Minute))
-	held := heldEntry(r.proxy, testGrantID)
-	held.mu.Lock()
-	pending := held.handed != nil
-	held.mu.Unlock()
-	if pending || r.proxy.HoldsValues(testGrantID) || valueEntriesOf(t, registry) != 0 {
-		t.Fatal("the unspent hand-off is still held or counted at its one-minute deadline")
-	}
-	r.grants.endGrant(workerPlaceholder, testGrantID)
-	answer, body := connectWith(t, r, workerPlaceholder)
-	refusedEnded(t, "the grant after its hand-off was returned", answer, body, "")
-}
-
-// TestAForgottenGenerationIsNotCountedOnceItsHandoffExpires: a refresh that fails forgets the
-// values the entry held (valueCache.forget), and broker_airlock_value_entries stops counting the
-// entry. A hand-off that arrives after that is counted while it may be spent. Once its spend
-// window passes unspent, the entry holds neither values nor a hand-off, and the gauge counts it no
-// more. The read after that is a new generation of the grant, as every read after a kept one is
-// (valueCache.advance), and it is counted again.
+// TestAFailedRefreshForgetsTheValuesAndTheirCount: a refresh that fails forgets the values the entry
+// held (valueCache.forget), and broker_airlock_value_entries stops counting the entry, which stays.
+// The read after that is a new generation of the grant, as every read after a kept one is
+// (valueCache.advance), in the same entry, and it is counted once again. A grant that ends while its
+// entry holds nothing takes no values out.
 //
-// The negative controls: hasValues answering that a read once succeeded, as it did, and the gauge
-// counts the empty entry once the hand-off is given back; forget making the entry read as never
-// kept, and the read after it begins no new generation.
-func TestAForgottenGenerationIsNotCountedOnceItsHandoffExpires(t *testing.T) {
+// The negative controls: forget leaving the count as it was, and the gauge counts the empty entry;
+// forget making the entry read as never kept, and the read after it begins no new generation.
+func TestAFailedRefreshForgetsTheValuesAndTheirCount(t *testing.T) {
 	fake := fakeClock()
 	r, registry := newCacheRig(t, Options{Clock: fake})
-	start := fake.Now()
-	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	grant := cacheGrant{id: testGrantID, placeholder: workerPlaceholder}
+	takeValues(t, r, grant)
 	if n := valueEntriesOf(t, registry); n != 1 {
 		t.Fatalf("broker_airlock_value_entries = %d after the grant's first read; want 1", n)
 	}
-
-	fake.Set(start.Add(10 * time.Minute))
-	r.grants.refuseValues(databaseDown)
-	if _, err := r.proxy.valuesFor(t.Context(), testConnection()); !errors.Is(err, databaseDown) {
-		t.Fatalf("the refresh ten minutes after the read answered %v; want its read error", err)
-	}
 	held := heldEntry(r.proxy, testGrantID)
-	if held == nil || heldValue(held) != "" || valueEntriesOf(t, registry) != 0 {
-		t.Fatalf("after the failed refresh the entry holds %q, broker_airlock_value_entries %d; want the entry kept with no value, and 0", heldValue(held), valueEntriesOf(t, registry))
-	}
-	forgotten := held.gen
-
-	handed := fake.Now()
-	if !r.proxy.HandOff(testGrantID, nil, &requests.HandedValues{}) {
-		t.Fatal("the entry whose values a failed refresh forgot refused a hand-off")
-	}
-	if n := valueEntriesOf(t, registry); n != 1 {
-		t.Fatalf("broker_airlock_value_entries = %d with the hand-off held; want 1", n)
-	}
-	fake.Set(handed.Add(handedSpendWindow))
-	if n := valueEntriesOf(t, registry); n != 0 {
-		t.Fatalf("broker_airlock_value_entries = %d once the unspent hand-off of an entry with no values was given back; want 0", n)
+	refreshFails := func() {
+		t.Helper()
+		fake.Advance(storedRecheck)
+		r.grants.refuseValues(databaseDown)
+		for range 2 {
+			if _, err := r.proxy.valuesFor(t.Context(), testConnection()); !errors.Is(err, databaseDown) {
+				t.Fatalf("a refresh ten minutes after the read answered %v; want its read error", err)
+			}
+			if heldEntry(r.proxy, testGrantID) != held || heldValue(held) != "" || valueEntriesOf(t, registry) != 0 {
+				t.Fatalf("after a failed refresh the entry holds %q, broker_airlock_value_entries %d; want the entry kept with no value, and 0", heldValue(held), valueEntriesOf(t, registry))
+			}
+		}
+		r.grants.refuseValues(nil)
 	}
 
-	r.grants.refuseValues(nil)
-	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	refreshFails()
+	forgotten := cachedGeneration(r.proxy, testGrantID)
+	takeValues(t, r, grant)
 	if heldEntry(r.proxy, testGrantID) != held || heldValue(held) != workerValue || valueEntriesOf(t, registry) != 1 {
 		t.Fatalf("after the next read the entry holds %q, broker_airlock_value_entries %d; want the same entry with %q, and 1", heldValue(held), valueEntriesOf(t, registry), workerValue)
 	}
 	if again := cachedGeneration(r.proxy, testGrantID); again <= forgotten {
 		t.Fatalf("the read after the forgotten generation holds generation %d; want a new one, after %d", again, forgotten)
 	}
-}
 
-func TestAnUnspentCheckTokenIsGivenBackWithinItsSpendWindow(t *testing.T) {
-	for _, tc := range []struct {
-		lifetime    time.Duration
-		expectEarly bool
-	}{
-		{lifetime: time.Hour, expectEarly: false},
-		{lifetime: 5*time.Minute + 30*time.Second, expectEarly: true},
-	} {
-		t.Run(tc.lifetime.String(), func(t *testing.T) {
-			fake := clocktest.New(time.Now())
-			registry := metrics.New()
-			world := readWorld()
-			world.stored[0].Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
-			world.github.Lifetime = tc.lifetime
-			pr := newProfileRig(t, readProfile("", readOnly, `[{"method":"GET","pathPrefix":"/repos/"}]`), world, Options{
-				Clock: fake, ValueEntries: NewValueEntries(registry),
-			})
-			m := pr.grants.machine.Load()
-			m.AirlockPod = pr.proxy
-			app := secrets.GitHubApp{Base: pr.minting.URL()}
-			returned := make(chan struct{}, 1)
-			m.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: func(ctx context.Context, name, value, form string) {
-				app.GiveBack(ctx, name, value, form)
-				returned <- struct{}{}
-			}}
-			var entry *grantValues
-			t.Cleanup(func() {
-				if entry == nil {
-					return
-				}
-				entry.mu.Lock()
-				pending := entry.handed != nil
-				entry.mu.Unlock()
-				if pending {
-					pr.proxy.Shutdown(testwait.Context(t))
-					testwait.Receive(t, "the unspent check token to finish give-back before the stand-in closes", returned)
-				}
-			})
-			fake.Set(time.Now())
-			start := fake.Now()
-			grantID, _ := pr.grant(t, profileName, profileTarget)
-			entry = heldEntry(pr.proxy, grantID)
-			if entry == nil {
-				t.Fatal("the release did not hand its check token to the proxy")
-			}
-			if !entry.ends.IsZero() {
-				t.Fatalf("the grant carries explicit end %s; want no explicit end under default-grant=session", entry.ends)
-			}
-			entry.mu.Lock()
-			handed := entry.handed
-			entry.mu.Unlock()
-			if handed == nil || !pr.proxy.HoldsValues(grantID) || valueEntriesOf(t, registry) != 1 {
-				t.Fatal("the release did not leave a spendable, counted check token")
-			}
-			if mints := pr.mintsAsked(t); len(mints) != 1 {
-				t.Fatalf("the release sent %d token requests; want one", len(mints))
-			}
-			before := len(pr.minting.Requests())
-			due := start.Add(handedSpendWindow)
-			if margin := handed.Expires().Add(-mintAgainBefore); margin.Before(due) {
-				due = margin
-			}
-			if tc.expectEarly != due.Before(start.Add(handedSpendWindow)) {
-				t.Fatalf("spend deadline %s vs window %s (token expires %s); expectEarly=%v", due, start.Add(handedSpendWindow), handed.Expires(), tc.expectEarly)
-			}
-			fake.Set(due.Add(-time.Nanosecond))
-			if !pr.proxy.HoldsValues(grantID) || len(pr.minting.Requests()) != before {
-				t.Fatal("the hand-off was returned before its spend deadline")
-			}
-			fake.Set(due)
-			if !fake.Now().Before(handed.Expires()) || pr.proxy.HoldsValues(grantID) || valueEntriesOf(t, registry) != 0 {
-				t.Fatal("the hand-off was not returned and uncounted before token expiry")
-			}
-			testwait.Receive(t, "the unspent check token to be given back at its spend deadline", returned)
-			seen := pr.minting.Requests()[before:]
-			if len(seen) != 1 || seen[0].Method != http.MethodDelete || seen[0].Path != "/installation/token" {
-				t.Fatalf("the spend deadline sent %d requests; want one installation-token revoke", len(seen))
-			}
-			token := strings.TrimPrefix(seen[0].Header.Get("Authorization"), "Bearer ")
-			if got := pr.reaches(t, token, profileRepository); got != http.StatusUnauthorized {
-				t.Fatalf("the returned token still reaches its repository: status %d; want 401", got)
-			}
-		})
+	refreshFails()
+	r.grants.endGrant(workerPlaceholder, testGrantID)
+	answer, body := connectWith(t, r, workerPlaceholder)
+	refusedEnded(t, "the grant whose values a failed refresh forgot", answer, body, "")
+	if n := valueEntriesOf(t, registry); n != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d once that grant ended; want 0", n)
 	}
 }
 
@@ -980,7 +882,9 @@ func heldGrants(s *Server) []string {
 
 // heldEntry is the entry the cache holds of grantID now, nil for none.
 func heldEntry(s *Server, grantID string) *grantValues {
-	return s.values.entry(grantID)
+	s.values.mu.Lock()
+	defer s.values.mu.Unlock()
+	return s.values.grants[grantID]
 }
 
 // cachedGeneration is the generation of the entry the cache holds of grantID now, and 0 for none.
@@ -1112,6 +1016,58 @@ func refusedEnded(t *testing.T, what string, answer *http.Response, body, remove
 		t.Fatalf("%s carries %s %q; want none: it took nothing out of the cache", what, valuesRemovedHeader, got)
 	case removed != "" && !slices.Equal(got, []string{removed}):
 		t.Fatalf("%s carries %s %q; want exactly %q, the entries its read took out", what, valuesRemovedHeader, got, removed)
+	}
+}
+
+// versionReads counts policy-version reads after each answers, so a row can change the version
+// once every request waiting for a values read has seen the old one.
+type versionReads struct {
+	*gatedGrants
+	calls atomic.Int64
+}
+
+func (g *versionReads) PolicyVersion() string {
+	version := g.gatedGrants.PolicyVersion()
+	g.calls.Add(1)
+	return version
+}
+
+// TestRequestsWaitingAcrossAPolicyChangeShareTheRead: a policy change can finish while the first
+// request reads a grant's values. That read answers under the new version, and every request already
+// waiting for it uses its values rather than minting them again.
+func TestRequestsWaitingAcrossAPolicyChangeShareTheRead(t *testing.T) {
+	gated := &gatedGrants{fakeGrants: newFakeGrants(), gates: map[string]*readGate{}}
+	grants := &versionReads{gatedGrants: gated}
+	r := newRig(t, Options{Grants: grants})
+	r.grants = gated.fakeGrants
+	gate := gated.shut(t, "values "+testGrantID)
+	connection, err := gated.AirlockConnection(t.Context(), workerPlaceholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 3)
+	take := func() {
+		_, err := r.proxy.valuesFor(t.Context(), connection)
+		done <- err
+	}
+	go take()
+	testwait.Receive(t, "the first values read", gate.arrived)
+	before := grants.calls.Load()
+	go take()
+	go take()
+	testwait.Until(t, "both waiting requests to read the old policy version", func() (int64, bool) {
+		calls := grants.calls.Load() - before
+		return calls, calls >= 2
+	})
+	gated.setPolicyVersion("policy-v2")
+	gate.open()
+	for range 3 {
+		if err := testwait.Receive(t, "a values request", done); err != nil {
+			t.Fatalf("valuesFor after the policy change: %v", err)
+		}
+	}
+	if reads := gated.valueReads(testGrantID); reads != 1 {
+		t.Fatalf("the policy change made %d reads of the grant's values; want one shared read", reads)
 	}
 }
 

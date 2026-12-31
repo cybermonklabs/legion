@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The window of TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes
-// for the known-session store, whose record is stored in chunks once it is past one NATS message
-// (internal/kvchunk): another listener's store records a session whose record is past the max
-// payload after this store's read made its consumer and before the read began. The bucket then
-// holds the record's chunks and the manifest that names them, and nothing writes either into this
-// store's copies, its copy of the records and its copy of the chunks, which the same read fills
-// and sweeps (knownCache). The read's scan delivers neither, since nothing was pending when its
-// consumer was made, and every delivery after the scan's end is held. A read that completes at its
-// scan's end leaves this store without the session, whose record it answers by id and by topic
-// only once the copy follows its bucket (Opened). A read that waits, once its scan has ended, for
-// its consumer to deliver the newest record its bucket held then (kvwatch's completeRead)
-// completes only once the consumer has delivered the chunks and the manifest, so the store answers
-// the record whole, and its copy of the chunks still joins the manifest. Every wait ends on its
-// fact, bounded by the test binary's deadline alone (testwait).
 func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_known_window"

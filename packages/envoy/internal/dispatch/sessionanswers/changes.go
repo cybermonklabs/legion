@@ -245,7 +245,8 @@ var touchedQuery = `
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
-		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
+		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", `
+		where f.id is not null and f.event <= $3`)
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
@@ -269,7 +270,7 @@ func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       ((` + destinationTest("$2", "$3") + `)
-		        or (` + onForms("$10") + ` and e.created_at >= $2)) as reached
+		        or (` + onForms("$2", "$10::text[]") + `)) as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
@@ -315,10 +316,10 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$9", false) + `
 	where ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$9", false) + `
 	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
 	select 'message', x.id
@@ -363,6 +364,10 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 			return err
 		}
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+			return err
+		}
+		hidden, err := OutOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
 			return err
 		}
 		forms, err := readOtherForms(ctx, tx, session)

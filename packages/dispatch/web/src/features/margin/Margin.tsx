@@ -1,9 +1,10 @@
-import { Button, IconButton } from "@legion/design/ui";
+import { Button, IconButton, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
@@ -277,12 +278,14 @@ function DetailsDrawer({
         : null;
     if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
     const closeOnEscape = (event: KeyboardEvent) => {
+      if (inputMethodKey(event)) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
       const field =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.tagName === "SELECT" ||
+          target.matches('[role="combobox"]') ||
           target.tagName === "TEXTAREA" ||
           (target instanceof HTMLInputElement &&
             !["button", "checkbox", "radio", "reset", "submit"].includes(target.type)));
@@ -360,14 +363,16 @@ function DetailsDrawer({
             <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
-            <Button
-              data-testid="details-close"
-              onClick={() => setOpen(false, "reader")}
-              ref={closeButton}
-              {...page.chrome}
-            >
-              {page.words.close}
-            </Button>
+            <PaletteScope name="page">
+              <Button
+                data-testid="details-close"
+                onClick={() => setOpen(false, "reader")}
+                ref={closeButton}
+                {...page.chrome}
+              >
+                {page.words.close}
+              </Button>
+            </PaletteScope>
           </div>
         )}
         <MarginSheet drawer model={model} />

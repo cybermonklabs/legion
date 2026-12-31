@@ -43,7 +43,6 @@ func (d *Document) targets() []any {
 // openRequestOf is the test of an open approval request that names one of the documents of $1.
 var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
-// newestRequest picks the newest of several open approval requests, in the order of isNewerRequest.
 const newestRequest = `
 		order by a.created_at desc, a.id desc limit 1`
 

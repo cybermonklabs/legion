@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -259,12 +261,14 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
+			read.RequireStatusRights(t, tree.Child)
 		}
 	}
 	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
 		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
+			read.RequireStatusRights(t, tree.Root)
 		}
 	}
 	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {
@@ -459,7 +463,7 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	running.Go(func() {
 		response := httptest.NewRecorder()
 		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
-			daemonToken, map[string]any{"holders": []api.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
+			daemonToken, map[string]any{"holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
 		published <- response
 	})
 	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the publication's backend to queue behind the architect's move, or the publication to answer", published)
@@ -716,7 +720,7 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
-	if err := api.LockProvenSessionsForTest(t.Context(), setting, project); err != nil {
+	if err := access.LockProvenSessionsForTest(t.Context(), setting, project); err != nil {
 		t.Fatal(err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -778,7 +782,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 					for _, stage := range []string{"testing", "needs_review"} {
 						t.Run(route.version+"/"+stage, func(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-							holders := []api.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
+							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
 								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
@@ -811,7 +815,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							newRoot := func(t *testing.T) string {
 								t.Helper()
 								root := rig.Issue(t, []string{"Legion"}, "", "in_progress")
-								rig.PublishRoles(t, root, testserver.ArchitectOf(rootArchitect), api.IssueRoleHolderForTest{Role: "implementer", Session: rootWorker})
+								rig.PublishRoles(t, root, testserver.ArchitectOf(rootArchitect), issues.IssueRoleHolderForTest{Role: "implementer", Session: rootWorker})
 								requireDisplayHolder(t, rig, root, rootArchitect, "architect", true)
 								requireDisplayHolder(t, rig, root, rootWorker, "implementer", true)
 								return root
@@ -850,7 +854,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 									}
 									if plan.held {
 										workflow := "/api/v2/issues/" + root
-										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+										read := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
 											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
 										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
 											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)

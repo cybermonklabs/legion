@@ -30,9 +30,11 @@ import {
   holdRequests,
   untilRoutesSeeRequests,
 } from "./held-press";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   askCard,
   askControls,
+  assignInMore,
   DONE,
   headControls,
   inboxList,
@@ -51,6 +53,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
@@ -58,6 +61,11 @@ import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
+
+const holdInboxRead = (page: Page) =>
+  holdRequests(page, "GET", /\/api\/v2\/me\/inbox(?:\?|$)/, (request) =>
+    inboxRead(new URL(request.url()))
+  );
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -128,14 +136,17 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   const unsnooze = head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}:`) });
   const pressed = await pressAndRelease(
     unsnooze,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 
-  await expect(listTrigger(head, /^Snooze /)).toBeVisible();
+  const snooze = head.getByRole("button", {
+    exact: true,
+    name: `Snooze ${issue.key}: Ship the lease handover?`,
+  });
+  await expect(snooze).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
-  await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
+  await expectHandoff(snooze, `Snooze ${issue.key}`);
 });
 
 test("Assign to me in the Unassigned view hands the focus on once its write lands", async ({
@@ -151,8 +162,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   await page.goto("/?assignee=unassigned");
   const otherRow = inboxRow(page, other.ask.id);
   await expect(otherRow).toBeVisible();
-  const head = await askControls(page, ask.id);
-  const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+  const assign = await assignInMore(await askControls(page, ask.id), issue.key);
   const pressed = await pressAndRelease(
     assign,
     "PATCH",
@@ -185,7 +195,7 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await pressAndRelease(
     edit.getByRole("button", { exact: true, name: "Save" }),
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 
   await expect(edit).toHaveCount(0);
@@ -330,8 +340,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     return {
       control: search,
       key: "Enter",
-      method: "PUT",
-      path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
+      method: "PATCH",
+      path: new RegExp(`/api/v2/me/marks/ask/${askId}$`),
       whileHeld: trigger,
     };
   }
@@ -402,21 +412,20 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await page.goto("/");
       const head = await askControls(page, ask.id);
       await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill("Name the rollback step.");
-      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
-      const read =
-        width === PHONE_LAYOUT_WIDTH && !another
-          ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
-          : undefined;
+      const reason = head.getByRole("textbox", { exact: true, name: "Reason (required)" });
+      await expect(reason).toBeVisible();
+      await reason.fill("Name the rollback step.");
+      const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
+      const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
-          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+          await expectInboxLanding(page, ask.id, next?.ask.id, width);
         } else {
           await expect.poll(read.count).toBeGreaterThan(0);
-          await expect(dialog).toHaveCount(0);
+          await expect(
+            page.getByRole("textbox", { exact: true, name: "Reason (required)" })
+          ).toHaveCount(0);
           await expect(readingView(page)).toHaveCount(0);
           await expect(
             inboxRow(page, ask.id),
@@ -442,6 +451,44 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       }
     });
   }
+}
+
+for (const verdict of ["Approve", "Request changes"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page and the approval's write held then let go.
+  test(`${verdict} chosen on an approval in the Inbox drawer at 1440 px and Answer pressed from the keyboard hands the focus to the next card's Select box once its write lands`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, {}, asSession())
+    );
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card
+      .getByRole("radio", { name: verdict === "Approve" ? /^Approve/ : /^Request changes/ })
+      .check();
+    if (verdict === "Request changes") {
+      await card.getByLabel("Reason (required)").fill("Name the rollback step.");
+    }
+    await pressAndRelease(
+      card.getByRole("button", { exact: true, name: "Answer" }),
+      "POST",
+      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+    );
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
 }
 
 async function expectInboxLanding(
@@ -485,7 +532,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       );
       await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
-      const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+      const assign = await assignInMore(head, issue.key);
       await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
         beforeRelease: () =>
           sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
@@ -539,6 +586,8 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
+      await expect(approve).toBeVisible();
+      await expect(approve).not.toHaveAttribute("aria-disabled", "true");
       await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
@@ -583,6 +632,12 @@ async function dismissThreadsOf(issue: string) {
   expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
+async function retype(box: Locator) {
+  await box.selectText();
+  await box.pressSequentially(CHANGED_WORDS);
+  await expect(box).toHaveValue(CHANGED_WORDS);
+}
+
 async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
   await seedProject();
   const next = at === "inbox" ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
@@ -595,8 +650,7 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   await expect(row(page, askId)).toHaveCount(0);
   const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
-  await box.fill(CHANGED_WORDS);
-  await expect(box).toHaveValue(CHANGED_WORDS);
+  await retype(box);
   const item = isPhone(page) ? readingView(page) : inboxPane(page);
   const moveToInbox = item.getByRole("button", {
     includeHidden: isPhone(page),
@@ -666,7 +720,7 @@ async function keepAskChange(
   const form = inboxPane(page).locator(`form[data-ask-answer-form="${ask.id}"]`);
   const box = form.getByLabel("Your answer");
   const save = form.getByRole("button", { exact: true, name: "Save answer" });
-  const read = await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/);
+  const read = await holdInboxRead(page);
   try {
     await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
     await inboxPane(page)
@@ -925,7 +979,7 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
   );
   await expect(retry, "the change form opened again offers the kept Save's Retry").toBeVisible();
   await page.unroute(answer.path, lost);
-  await change.box.fill(CHANGED_WORDS);
+  await retype(change.box);
   await keepChange(page, change);
   const pressed = await pressAndRead(retry);
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);

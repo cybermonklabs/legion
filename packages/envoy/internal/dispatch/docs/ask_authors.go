@@ -34,34 +34,40 @@ func openAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func askBlockOrder(tree *pmdoc.Node) []string {
-	var ids []string
-	pmdoc.WalkCreditedBlocks(tree, func(id string) { ids = append(ids, id) })
-	return ids
-}
-
 type stampedAsk struct {
 	previous, minted string
 	copied           bool
 }
 
-func stampedAskBlocks(before, after []string) []stampedAsk {
+func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+	_, stamped := stampAskBlockIDsWith(tree, nil)
+	return stamped
+}
+
+func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
+	blocks := pmdoc.CreditedBlocks(tree)
+	before := make([]string, len(blocks))
+	for index, block := range blocks {
+		before[index] = block.ID()
+	}
+	minted := pmdoc.EnsureBlockIDsWith(tree, mint)
 	var held map[string]struct{}
 	var stamped []stampedAsk
 	for index, previous := range before {
-		if after[index] == previous {
+		id := blocks[index].ID()
+		if id == previous {
 			continue
 		}
 		if held == nil {
-			held = make(map[string]struct{}, len(after))
-			for _, id := range after {
-				held[id] = struct{}{}
+			held = make(map[string]struct{}, len(blocks))
+			for _, block := range blocks {
+				held[block.ID()] = struct{}{}
 			}
 		}
 		_, copied := held[previous]
-		stamped = append(stamped, stampedAsk{previous: previous, minted: after[index], copied: copied})
+		stamped = append(stamped, stampedAsk{previous: previous, minted: id, copied: copied})
 	}
-	return stamped
+	return minted, stamped
 }
 
 func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) map[string]model.Actor {
@@ -168,6 +174,15 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 	return attributed
 }
 
+func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
+	if state.askBlocks == nil {
+		return nil
+	}
+	known := maps.Clone(state.askBlocks)
+	maps.Copy(known, ids)
+	return state.observeAskBlocks(known, author)
+}
+
 type askBlockSources struct {
 	observed map[string]struct{}
 	authors  map[string]model.Actor
@@ -193,7 +208,7 @@ func (sources askBlockSources) author(id string, fallback model.Actor) (model.Ac
 	return fallback, true
 }
 
-func storableAskBlockID(id string) bool {
+func storableID(id string) bool {
 	return id != "" && strings.IndexByte(id, 0) < 0
 }
 
@@ -211,7 +226,7 @@ func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []strin
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
 	for block, actor := range authors {
-		if !storableAskBlockID(block) {
+		if !storableID(block) {
 			continue
 		}
 		raw, err := json.Marshal(actor)
@@ -264,7 +279,7 @@ func writeAskAuthors(ctx context.Context, tx pgx.Tx, statement, room string, aut
 func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor) error {
 	renames := make([]stampedAsk, 0, len(stamped))
 	for _, ask := range stamped {
-		if ask.copied || !storableAskBlockID(ask.previous) || !storableAskBlockID(ask.minted) {
+		if ask.copied || !storableID(ask.previous) || !storableID(ask.minted) {
 			continue
 		}
 		renames = append(renames, ask)
@@ -335,7 +350,7 @@ func deleteSettledAskAuthors(ctx context.Context, tx pgx.Tx, room string, indexe
 	}
 	kept := make([]string, 0, len(held))
 	for block := range held {
-		if storableAskBlockID(block) {
+		if storableID(block) {
 			kept = append(kept, block)
 		}
 	}

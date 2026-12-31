@@ -5,14 +5,11 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_constraints = dispatchToolEntry{
-	next: &tool_dispatch_pointer,
-	tool: DispatchTool{
-		Name:        "dispatch_constraints",
-		Description: "List the constraints you can see on an issue, oldest first. Read its address, state, author if known, and either its standard and reference or its measurement, value and location. The list marks private constraints with `for you alone`. A workload-only record names no author.",
-		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
-		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+var _ = declareTool(6900, DispatchTool{
+	Name:        "dispatch_constraints",
+	Description: "List the constraints you can see on an issue, oldest first. Read its address, state, author if known, and either its standard and reference or its measurement, value and location. The list marks private constraints with `for you alone`. A workload-only record names no author.",
+	Arguments: []ToolField{
+		{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 	},
-}
+	Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+})

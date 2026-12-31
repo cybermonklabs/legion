@@ -19,7 +19,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
-import { withBlockIdSpec } from "./editor/schema/block-ids.js";
+import { blockIdOf, withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
 import {
@@ -68,6 +68,11 @@ export function elementVersions(
     schema.nodes?.find((node) => node.name === name) ??
     schema.types.find((type) => type.name === name)
   );
+}
+
+export function createsImageLinks(schema: BlockSchema): boolean {
+  const image = schema.nodes?.find((node) => node.name === "image");
+  return creatable(schema.version, image?.attribute_versions?.link);
 }
 
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
@@ -352,12 +357,24 @@ function attributeText(
   return String(value);
 }
 
+let writingClipboard = false;
+
+export function writingClipboardMarkdown<T>(write: () => T): T {
+  const outer = writingClipboard;
+  writingClipboard = true;
+  try {
+    return write();
+  } finally {
+    writingClipboard = outer;
+  }
+}
+
 function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
   const attributes: Record<string, string> = {};
-  const blockId = node.attrs.blockId;
-  if (typeof blockId !== "string" || blockId === "")
+  const blockId = blockIdOf(node);
+  if (blockId !== null) attributes.id = blockId;
+  else if (!writingClipboard)
     throw new Error(`typed block ${JSON.stringify(type.name)} is missing blockId`);
-  attributes.id = blockId;
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (value === undefined || value === null || definition.markdown === false) continue;

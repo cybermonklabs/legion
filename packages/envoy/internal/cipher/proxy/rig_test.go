@@ -280,6 +280,11 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 	if !ok {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
+	if conn.Paused != nil {
+		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
+		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
+		return conn, *conn.Paused
+	}
 	return conn, nil
 }
 
@@ -406,7 +411,7 @@ type logLine struct {
 // logCapture is the slog handler the rows install: logtest.Recorder keeps every record with the
 // attributes the proxy wrote it with, and the methods here are this package's own reading of
 // those records. Each record is also written as the broker writes it - the broker's JSON handler
-// (logging.NewCloudHandler) through its placeholder mask (logmask.Writer) - into written, the
+// through its placeholder mask (logging.NewCloudHandlerThrough, logmask.Writer) - into written, the
 // bytes a row that asks what reaches the broker's log reads (writtenLines).
 type logCapture struct {
 	logtest.Recorder
@@ -417,7 +422,7 @@ type logCapture struct {
 // newLogCapture is a logCapture with nothing written yet.
 func newLogCapture() *logCapture {
 	written := &logtest.Buffer{}
-	return &logCapture{written: written, broker: logging.NewCloudHandler(logmask.Writer(written))}
+	return &logCapture{written: written, broker: logging.NewCloudHandlerThrough(written, logmask.Writer)}
 }
 
 // Handle writes the line the broker writes before it keeps the record: a row waits on the records
@@ -875,12 +880,12 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
 // once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the next moment of its grid
-// (publishCarried), so an arm one interval from now says the last read has returned; a row that
-// counts the reads of the tick it made still waits on the count, since the move returns before
-// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
-// rather than for any timer: the value cache arms one of its own on the same clock once it holds
-// a grant's values (valueCache), at that grant's end or an hour on.
+// after a read has returned and its calls are checked, at the first moment of its grid after that
+// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
+// row that counts the reads of the tick it made still waits on the count, since the move returns
+// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds a
+// grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)

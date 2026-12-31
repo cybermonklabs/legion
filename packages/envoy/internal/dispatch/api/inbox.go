@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -64,9 +64,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
 	uses, waiting := s.AskUses(), asks.Waiting(credential, project, assignee, unassigned)
-	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, refused error) (asking.Shown, error) {
+	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, withoutRoutes bool) (asking.Shown, error) {
+		gates = nil
 		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
-			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, Refused: refused,
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
 			Beside: func(b *pgx.Batch, answer *asks.Answer) {
 				var issueKeys []string
 				for _, ask := range answer.Asks {
@@ -86,27 +87,11 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	}
 	reads := make([]core.InboxAskRead, len(shown.Asks))
 	for index, read := range shown.Asks {
-		ask := inboxAskOf(read)
+		ask := core.InboxAskOf(read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}
 		reads[index] = core.InboxAskRead{Ask: ask, Thread: shown.Threads.Of(ask.ID)}
 	}
 	return core.ShapeInboxAsks(reads, func(reach *displaymodel.AskReach) { shown.Threads.GiveReach(ctx, reach) }, reader), nil
-}
-
-func inboxAskOf(read asks.Shown) core.InboxAsk {
-	var ask core.InboxAsk
-	ask.Ask, ask.LastReply = read.Ask, read.LastReply
-	if read.SnoozedUntil != nil {
-		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
-	}
-	if issue := read.Issue; issue != nil {
-		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
-	}
-	if read.Document != nil {
-		ask.Document = new(displaymodel.InboxDocument(*read.Document))
-	}
-	return ask
 }
