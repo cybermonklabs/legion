@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
@@ -46,6 +47,8 @@ type HTTPClient struct {
 	contract     string
 	encode       func(any) ([]byte, error)
 	decode       func([]byte, any) error
+
+	durableCatalogue atomic.Pointer[string]
 }
 
 type Option func(*HTTPClient)
