@@ -79,6 +79,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
 	reflect.TypeOf(core.GraphExcerptRead{}):                 "GraphExcerptWithTrees",
 	reflect.TypeOf(core.GraphEdgeRead{}):                    "GraphEdgeWithTrees",
+	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(core.ArchitectureTreeRead{}):             "ArchitectureTree",
