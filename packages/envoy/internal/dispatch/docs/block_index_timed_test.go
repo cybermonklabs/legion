@@ -697,7 +697,7 @@ func (h *lockHolds) forget(t *testing.T, document string) {
 
 func (h *lockHolds) written(t *testing.T, service *Service, slug, markdown string) string {
 	t.Helper()
-	if size := pmdoc.MeasureDocument(markdown); size.TooHeavy() || size.TooLong() {
+	if size := pmdoc.MeasureDocument(markdown); size.TooHeavy() || size.Bytes > pmdoc.MaxDocumentBytes {
 		t.Fatalf("%s is no document that an upload can make: %+v", slug, size)
 	}
 	document := writeDocumentThroughTheRequestPath(t, service, h.database, slug, markdown)
@@ -776,7 +776,7 @@ func most(limit int, markdown func(count int) string) int {
 	low, high := 0, limit
 	for low < high {
 		middle := (low + high + 1) / 2
-		if size := pmdoc.MeasureDocument(markdown(middle)); size.TooHeavy() || size.TooLong() {
+		if size := pmdoc.MeasureDocument(markdown(middle)); size.TooHeavy() || size.Bytes > pmdoc.MaxDocumentBytes {
 			high = middle - 1
 		} else {
 			low = middle
