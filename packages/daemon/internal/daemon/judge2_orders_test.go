@@ -68,6 +68,8 @@ type j2Heard struct {
 	confirmed bool
 }
 
+type j2Tried struct{ text, key string }
+
 type j2Own struct {
 	agent   *j2Agent
 	words   string
@@ -97,6 +99,10 @@ type j2Orders struct {
 	refuse   error
 	noLook   map[*j2Agent]bool
 	half     map[int64]bool // starts that ran and whose end was never written
+	tried    map[int64][]j2Tried
+	opened   int             // how many messages were heard before the gate last opened
+	losing   bool            // the first answer to each text is lost
+	failing  map[string]bool // not nil: the first end after each text is not written; the texts whose end was
 	approved int
 	latest   int
 	words    int
@@ -112,7 +118,7 @@ func j2New(t *testing.T, seed uint64, withChild bool) *j2Orders {
 	}
 	r := newNewsPathRig(t, 4, members...)
 	o := &j2Orders{newsPathRig: r, seed: seed, rnd: rand.New(rand.NewPCG(seed, 8609)), news: map[claim.Token][]byte{},
-		noLook: map[*j2Agent]bool{}, half: map[int64]bool{}, approved: 4, latest: 4, logs: &syncBuffer{}}
+		noLook: map[*j2Agent]bool{}, half: map[int64]bool{}, tried: map[int64][]j2Tried{}, approved: 4, latest: 4, logs: &syncBuffer{}}
 	r.runner.log = slog.New(slog.NewTextHandler(o.logs, nil))
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
@@ -187,6 +193,16 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 		o.bad("a message went to the session %q of no agent", msg.Target)
 		return nil
 	}
+	if tried := o.tried[o.running]; len(tried) > 0 {
+		last := tried[len(tried)-1]
+		if last.text == msg.Text && last.key != msg.IdempotencyKey {
+			o.bad("row %d sends the same text under another key, %s after %s: %q", o.running, msg.IdempotencyKey, last.key, msg.Text)
+		}
+		if last.text != msg.Text && slices.ContainsFunc(tried, func(before j2Tried) bool { return before.key == msg.IdempotencyKey }) {
+			o.bad("row %d sends other words under the key %s of a text before: %q", o.running, msg.IdempotencyKey, msg.Text)
+		}
+	}
+	o.tried[o.running] = append(o.tried[o.running], j2Tried{msg.Text, msg.IdempotencyKey})
 	if o.refuse != nil {
 		err := o.refuse
 		o.refuse = nil
@@ -238,8 +254,20 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 	if strings.Contains(msg.Text, "The design gate of LEGION-800 opened") && !open || strings.Contains(msg.Text, "The design gate of LEGION-800 closed") && open {
 		o.bad("row %d says %q while the gate stands open=%t", o.running, msg.Text, open)
 	}
-	o.heard = append(o.heard, h)
-	o.note("    the %s hears row %d: %v", to.name, o.running, h.news)
+	if i := slices.IndexFunc(o.heard, func(before *j2Heard) bool { return before.key == h.key }); i >= 0 {
+		h = o.heard[i]
+		h.lost = false
+		o.note("    Envoy has the key of row %d and drops the repeat", o.running)
+		if h.text != msg.Text || h.agent != to {
+			o.bad("Envoy drops %q for the %s, which the %s never read: under that key it read %q", msg.Text, to.name, h.agent.name, h.text)
+		}
+	} else {
+		o.heard = append(o.heard, h)
+		o.note("    the %s hears row %d: %v", to.name, o.running, h.news)
+		if o.losing && o.lose == 0 {
+			o.lose = 1
+		}
+	}
 	if o.lose > 0 {
 		o.lose--
 		h.lost = true
@@ -368,7 +396,10 @@ func (o *j2Orders) propose() {
 func (o *j2Orders) approveLatest() {
 	o.note("a person approves version %d: the gate opens", o.latest)
 	o.dispatchEvent(intake.DispatchArtifactApproved, o.latest)
-	o.approved, o.gateMove = o.latest, true
+	if !o.gateOpen() {
+		o.bad("UNKNOWN: version %d is approved and the gate is closed", o.latest)
+	}
+	o.approved, o.gateMove, o.opened = o.latest, true, len(o.heard)
 	clear(o.noLook)
 }
 
@@ -502,6 +533,7 @@ func (o *j2Orders) restart() {
 	o.begun = nil
 	o.lose, o.refuse, o.runner.failFinish = 0, nil, nil
 	o.restartDaemon()
+	o.failsEachEnd()
 	for _, a := range o.agents {
 		c, machine, found := o.claimOf(a)
 		if !found || c.Locator == nil {
@@ -605,6 +637,30 @@ func (o *j2Orders) breaksTheNextFinish() {
 type j2Before struct {
 	stopped bool
 	told    map[j2Told]record.DesignTold
+}
+
+// failsEachEnd makes the first end after each sent text fail, as if the daemon ended between the send and its record.
+func (o *j2Orders) failsEachEnd() {
+	if o.failing == nil {
+		return
+	}
+	o.runner.failFinish = func(row record.OutboxRow) error {
+		if row.Kind != record.OutboxKindAgentMessage {
+			return nil
+		}
+		for _, h := range slices.Backward(o.heard) {
+			if h.row != row.ID {
+				continue
+			}
+			if o.failing[h.key] {
+				return nil
+			}
+			o.failing[h.key] = true
+			o.note("    the end of row %d is not written", row.ID)
+			return errors.New("the daemon ended before the end was written")
+		}
+		return nil
+	}
 }
 
 func (o *j2Orders) before(a *j2Agent) j2Before {
@@ -774,6 +830,10 @@ func (o *j2Orders) step(deaths bool) {
 		case pick < 81:
 			o.refuse = notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge}
 		case pick < 86:
+			if o.failing != nil {
+				o.designEvent()
+				return false
+			}
 			o.breaksTheNextFinish()
 		case pick < 89:
 			rows := o.queued()
@@ -816,7 +876,8 @@ func (o *j2Orders) step(deaths bool) {
 func (o *j2Orders) drain() {
 	o.t.Helper()
 	o.note("-- everything comes to rest")
-	o.runner.failFinish, o.lose, o.refuse = nil, 0, nil
+	o.runner.failFinish, o.lose, o.refuse, o.losing = nil, 0, nil, false
+	o.failsEachEnd()
 	for len(o.begun) > 0 {
 		o.note("ends row %d, which it began before", o.begun[0].row.ID)
 		o.end(0)
@@ -891,20 +952,22 @@ func (o *j2Orders) atRest() {
 				o.bad("the %s never heard of version %d for %v", a.name, o.approved, of)
 			}
 		}
+		if o.opened > 0 && !slices.ContainsFunc(o.heard[o.opened:], func(h *j2Heard) bool {
+			return h.agent == a && strings.Contains(h.text, "The design gate of LEGION-800 opened")
+		}) {
+			o.bad("the %s heard %d messages, and none says that the gate opened for the last time", a.name, len(heard))
+		}
 		for i, first := range heard {
 			for _, next := range heard[i+1:] {
-				same := maps.Equal(first.news, next.news)
-				switch {
-				case first.key == next.key && !same:
-					o.bad("the %s got %v and %v under one key %s: Envoy drops the second", a.name, first.news, next.news, first.key)
-				case first.key == next.key:
-				case same && len(first.news) > 0:
-					o.bad("the %s hears %v twice under the keys %s and %s", a.name, first.news, first.key, next.key)
-				case first.confirmed:
-					for what, number := range next.news {
-						if number <= first.news[what] {
-							o.bad("the %s hears %s %d under the key %s after %d was confirmed under %s", a.name, what, number, next.key, first.news[what], first.key)
-						}
+				if first.text == next.text && !o.readBetween(first, next) && !o.openedAgain(first, next, a) {
+					o.bad("the %s reads one text twice, under the keys %s and %s, and the gate did not open in between: %q", a.name, first.key, next.key, next.text)
+				}
+				if !first.confirmed {
+					continue
+				}
+				for what, number := range next.news {
+					if number <= first.news[what] {
+						o.bad("the %s hears %s %d under the key %s after %d was confirmed under %s", a.name, what, number, next.key, first.news[what], first.key)
 					}
 				}
 			}
@@ -932,6 +995,15 @@ func (o *j2Orders) atRest() {
 			}
 		}
 	}
+}
+
+// readBetween reports whether the row of first tried another text between first and next, which are of one row.
+func (o *j2Orders) readBetween(first, next *j2Heard) bool {
+	return first.row == next.row && slices.ContainsFunc(o.tried[first.row], func(tried j2Tried) bool { return tried.text != first.text })
+}
+
+func (o *j2Orders) openedAgain(first, next *j2Heard, a *j2Agent) bool {
+	return slices.ContainsFunc(a.told, func(of j2Told) bool { return next.news.of("opening", of) > first.news.of("opening", of) })
 }
 
 func (o *j2Orders) sets() {
@@ -977,6 +1049,15 @@ func j2Seeds(t *testing.T, fallback int) int {
 func j2Run(t *testing.T, seed uint64, events int, deaths bool) {
 	o := j2New(t, seed, seed%3 == 0)
 	o.sets()
+	switch seed % 5 {
+	case 1:
+		o.losing = true
+		o.note("-- the first answer of Envoy to each text is lost")
+	case 2:
+		o.failing = map[string]bool{}
+		o.failsEachEnd()
+		o.note("-- the first end after each text is not written")
+	}
 	for range events {
 		o.step(deaths)
 		o.report()

@@ -479,7 +479,8 @@ func TestJudge2ANewGenerationWhileNewsWaits(t *testing.T) {
 }
 
 const (
-	judge2RepositoryTests = "^(TestTheWordsOfAStartThatNoLongerHoldEndUnsent|" +
+	judge2RepositoryTests = "^(" +
+		"TestTheWordsOfAStartThatNoLongerHoldEndUnsent|" +
 		"TestAnOlderLookNeverReachesAWorkerAfterANewerOne|" +
 		"TestTheWordsOfAStartWaitWhileACheckOfThemFails|" +
 		"TestTheWordsOfAStartReachTheRetrosAgentThatAProjectReleaseStopped|" +
@@ -492,12 +493,15 @@ const (
 		"TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore|" +
 		"TestAnOpeningBetweenASendAndItsEndReachesTheArchitect|" +
 		"TestNewsWhoseSendHadNoAnswerIsRepeatedUnderOneKey|" +
+		"TestOneOtherWordInNewsIsAnotherMessage|" +
+		"TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords|" +
 		"TestAStartBesideWaitingNewsStoresOnlyItsOwnWords|" +
 		"TestTheArchitectsOwnRetroBesideWaitingNewsStoresOnlyItsOwnWords|" +
 		"TestALookThatIsNotFinishedDoesNotStandForTheNextOne|" +
 		"TestNewsOutlivesTheWordsThatEnvoyRefusesForGood|" +
 		"TestALaunchingArchitectHasOneMessageOfTheApprovedDesign|" +
 		"TestNewsOfWordsThatEndUnsentIsLookedAtAgain|" +
+		"TestNewsOfAFailedArchitectReachesItAfterAPersonsRetry|" +
 		"TestAnOpeningAfterAFailedFinishReachesTheAgent|" +
 		"TestWordsThatChangedAfterAFailedFinishReachTheAgent|" +
 		"TestNewsReplacedAfterAFailedFinishIsQueuedAnew|" +
@@ -516,10 +520,9 @@ const (
 		"TestAWorkersStepSaysNothingBesideItsTask|" +
 		"TestTheWordsOfAStartOutliveADaemonThatDies|" +
 		"TestTheWordsOfAStartGoToTheSessionThatRuns|" +
-		"TestNewsTakesANewKeyWhenItAsksForSomethingElse|" +
-		"TestNewsOfAFailedArchitectReachesItAfterAPersonsRetry|" +
-		"TestTheWordsOfAStartEndWithTheirClaim)$"
-	judge2OwnTests = "^(TestJudge2RandomOrders|TestJudge2AStopped.*|TestJudge2AStart.*|TestJudge2TheTesters.*|TestJudge2AMessage.*|TestJudge2Many.*|TestJudge2TheNewWay.*|TestJudge2ANew.*|TestJudge2TheWords.*|TestJudge2AFailed.*|TestJudge2SharedAFailed.*)$"
+		"TestTheWordsOfAStartEndWithTheirClaim" +
+		")$"
+	judge2OwnTests = "^(TestJudge2RandomOrders|TestJudge2AStopped.*|TestJudge2AStart.*|TestJudge2TheTesters.*|TestJudge2AMessage.*|TestJudge2Many.*|TestJudge2TheNewWay.*|TestJudge2ANew.*|TestJudge2TheWords.*|TestJudge2AFailed.*|TestJudge2SharedAFailed.*|TestJudge2WhatASecond.*)$"
 )
 
 var judge2FaultNames = []string{
@@ -530,10 +533,11 @@ var judge2FaultNames = []string{
 	"a-stop-is-not-seen-by-the-look",
 	"news-of-a-stopped-agent-is-not-marked-as-news-alone",
 	"a-task-is-replaced-by-newer-news",
-	"told-of-the-stored-news",
+	"told-of-the-news-of-now",
 	"a-newer-opening-replaces-nothing",
 	"two-names-are-two-agents",
-	"changed-news-keeps-the-key",
+	"other-words-keep-the-key",
+	"the-key-forgets-the-key-before",
 	"the-look-asks-only-for-the-architect",
 	"the-look-never-asks",
 	"no-look-after-a-refusal",
@@ -541,14 +545,14 @@ var judge2FaultNames = []string{
 	"no-look-at-the-machines-stop",
 	"no-look-after-a-launch-cut-short",
 	"news-of-a-failed-agent-ends",
-	"the-key-knows-no-own-words",
+	"the-tree-is-read-again",
 }
 
 // TestJudge2Faults runs this test program again for each planted fault, first against the repository's tests and then
 // against the judge's own. It prints what goes red; it fails only when it could not run.
 func TestJudge2FaultsOne(t *testing.T)   { judge2Faults(t, judge2FaultNames[:7]) }
-func TestJudge2FaultsTwo(t *testing.T)   { judge2Faults(t, judge2FaultNames[7:13]) }
-func TestJudge2FaultsThree(t *testing.T) { judge2Faults(t, judge2FaultNames[13:]) }
+func TestJudge2FaultsTwo(t *testing.T)   { judge2Faults(t, judge2FaultNames[7:14]) }
+func TestJudge2FaultsThree(t *testing.T) { judge2Faults(t, judge2FaultNames[14:]) }
 
 func judge2Faults(t *testing.T, faults []string) {
 	turns := regexp.MustCompile(`^=== (?:RUN|NAME|CONT) +(\S+)`)
@@ -599,5 +603,55 @@ func judge2Faults(t *testing.T, faults []string) {
 			}
 			t.Logf("  FAULT %s: %d of %s tests are red only with it", fault, only, whose)
 		}
+	}
+}
+
+// TestJudge2WhatASecondSendSaysOfTheOtherIssues: the architect's start with a task and news is sent and its answer is
+// lost. Then the tester takes the news, a newer version is approved, and the words are sent again. It prints what the
+// second text says of each issue.
+func TestJudge2WhatASecondSendSaysOfTheOtherIssues(t *testing.T) {
+	t.Parallel()
+	for _, newer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a newer version=%t", newer), func(t *testing.T) {
+			t.Parallel()
+			o := j2New(t, 1, true)
+			o.sets()
+			architect, tester := o.agents[0], o.agents[1]
+			o.approvesNext()
+			o.architectStarts()
+			o.runKind(record.OutboxKindSupervise)
+			send := func(loses bool) {
+				o.losing = loses
+				for _, row := range o.queued() {
+					if row.kind == record.OutboxKindAgentMessage && o.tokenOf(row) == architect.token {
+						o.runID(row.id)
+					}
+				}
+			}
+			send(true)
+			o.losing = false
+			o.runKind(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+			for _, row := range o.queued() {
+				if row.kind == record.OutboxKindAgentMessage && o.tokenOf(row) == tester.token {
+					o.runID(row.id)
+				}
+			}
+			if took, _ := o.toldOf(pathRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {
+				t.Fatalf("UNKNOWN: the tester was told of version %d, want 5", took)
+			}
+			if newer {
+				o.approvesNext()
+			}
+			send(false)
+			o.rounds(6)
+			for _, h := range o.heard {
+				if h.agent == architect && len(h.news) > 0 {
+					_, tree, _ := strings.Cut(h.text, "Each issue of the tree of ")
+					t.Logf("OBSERVED: row %d, key %s, %v, %d attempts, says of the tree: %s", h.row, h.key, h.news, len(o.tried[h.row]), tree)
+				}
+			}
+			o.atRest()
+			o.report()
+		})
 	}
 }
