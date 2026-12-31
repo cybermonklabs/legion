@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
@@ -222,8 +223,8 @@ func TestLocalToolsWithoutASocketRefuseWithNoRequest(t *testing.T) {
 			t.Errorf("change: %s is not listed", name)
 		}
 		before, trades := r.Listener.Requests(), r.Broker.Sessions()
-		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") || !strings.Contains(text, " "+name+" ") {
-			t.Errorf("change: %s refused with %q, want NO_SOCKET naming the tool as it is spelled", name, text)
+		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") || !strings.Contains(text, agentsession.SocketVar) {
+			t.Errorf("change: %s refused with %q, want NO_SOCKET naming %s", name, text, agentsession.SocketVar)
 		}
 		if after := r.Listener.Requests(); len(after) != len(before) || len(r.Broker.Sessions()) != len(trades) {
 			t.Errorf("change: %s refused with NO_SOCKET after listener requests %v and %d credential trades; want none", name, after[len(before):], len(r.Broker.Sessions())-len(trades))

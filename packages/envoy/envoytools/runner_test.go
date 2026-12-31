@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-var runnerFixtures = []string{"catalogue.json", "inbox.json", "unknown-tools.json", "unsubscribe.json", "zod.json"}
+var runnerFixtures = []string{"catalogue.json", "inbox.json", "interest.json", "socketless.json", "unknown-tools.json", "unsubscribe.json", "whoami-socketless.json", "zod.json"}
 
 func routeOf(t *testing.T, route string) (string, string) {
 	t.Helper()
@@ -78,6 +78,15 @@ func requestCount(t *testing.T, r *envoyopstest.Rig, key string) (int, string) {
 			return 0, ""
 		}
 		return len(r.Socket.Requests()), ""
+	case strings.HasPrefix(key, "listener "):
+		method, path := routeOf(t, strings.TrimPrefix(key, "listener "))
+		count := 0
+		for _, request := range r.Listener.Requests() {
+			if request.Method == method && request.Path == path {
+				count++
+			}
+		}
+		return count, ""
 	case strings.HasPrefix(key, "socket "):
 		if r.Socket == nil {
 			return 0, ""
@@ -94,7 +103,7 @@ func requestCount(t *testing.T, r *envoyopstest.Rig, key string) (int, string) {
 		}
 		return count, target
 	}
-	t.Fatalf("request key %q; want listener, socket or socket METHOD /path", key)
+	t.Fatalf("request key %q; want listener, listener METHOD /path, socket or socket METHOD /path", key)
 	return 0, ""
 }
 
@@ -221,6 +230,17 @@ func runOutcome(t *testing.T, c fixtureCase, o fixtureOutcome) {
 	for key, want := range o.Requests {
 		if got, _ := requestCount(t, r, key); got != want {
 			t.Errorf("%d requests to %s, want %d", got, key, want)
+		}
+	}
+	if o.Bearer != "" {
+		requests := r.Listener.Requests()
+		if len(requests) == 0 {
+			t.Errorf("the listener got no request, so no credential was checked: UNKNOWN")
+		}
+		for _, request := range requests {
+			if got := request.Header.Get("Authorization"); got != "Bearer "+o.Bearer {
+				t.Errorf("%s %s carried Authorization %q, want the caller's bearer", request.Method, request.Path, got)
+			}
 		}
 	}
 	for key, want := range o.Targets {

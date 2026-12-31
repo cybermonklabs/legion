@@ -37,6 +37,7 @@ go_test(
         "fixtures_test.go",
         "listener_test.go",
         "literals_test.go",
+        "rows_test.go",
         "runner_test.go",
         "shared_test.go",
         "slack_test.go",
@@ -49,6 +50,7 @@ go_test(
     ]),  # keep
     deps = [
         ":envoytools",
+        "//packages/envoy/agentsession",
         "//packages/envoy/agentsession/agentsessiontest",
         "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/envoyops",

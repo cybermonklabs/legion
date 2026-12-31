@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -52,6 +53,7 @@ type fixtureOutcome struct {
 	Tools      []string          `json:"tools,omitempty"`
 	Requests   map[string]int    `json:"requests,omitempty"`
 	Targets    map[string]string `json:"targets,omitempty"`
+	Bearer     string            `json:"bearer,omitempty"`
 }
 
 type errorProperties struct {
@@ -70,7 +72,9 @@ type rpcErrorWant struct {
 }
 
 func fixturePlaceholders() *strings.Replacer {
-	return strings.NewReplacer("${A}", sessionA, "${B}", sessionB, "${C}", sessionC, "${TASK_A}", listenerclienttest.TaskAlias(sessionA, "task"))
+	host, _ := (&envoyopstest.Rig{}).Config().Hostname()
+	cwd, _ := os.Getwd()
+	return strings.NewReplacer("${A}", sessionA, "${B}", sessionB, "${C}", sessionC, "${TASK_A}", listenerclienttest.TaskAlias(sessionA, "task"), "${HOST}", host, "${CWD}", cwd)
 }
 
 func readFixture(t *testing.T, name string, into any) {
