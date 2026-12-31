@@ -47,7 +47,7 @@ The next write behind them is refused, and reads them again.
 A new owner knows the mailbox's newest number from its row, and nothing about the words below it.
 Before its first `project_removed` word the writer therefore reads down from that number, past gaps and the words of another log, to the first entry that decides.
 No other kind of copy starts this read, and a session does it once for each `Known`.
-A word that stands only in an earlier stay, below that entry, is written once more for the present stay, under the same `message_id`.
+A word that stands only in an earlier stay, below that entry, is written once more for the present stay, under the same `message_id`, and possibly behind a later entry of that stay.
 
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
 The writer asks `Owned` once and ends the copy with `Unknown`, with `Owned`'s error too where it gives one.
