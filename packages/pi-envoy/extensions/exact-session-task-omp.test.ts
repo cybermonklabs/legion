@@ -30,7 +30,8 @@ const work = "Exact task fixture native user input";
 const refusedTask = "Exact task fixture malformed and unbound input";
 const unenrolledTask = "Exact task fixture authenticated sender without enrollment";
 const absentPrior = "Exact task fixture check without a previous call";
-const unsupported = "Exact task fixture old Pi refusal";
+const unsupported = "Exact task fixture task for a Pi without native tasks";
+const busyWork = "Exact task fixture task for a busy recipient";
 const control = process.env.LEGION_EXACT_TASK_CONTROL;
 const switchInHostInput = control === "host-switch";
 const registry = z.array(z.object({
@@ -68,6 +69,14 @@ function nativeText(message: z.infer<typeof nativeUserRow>["message"]) {
 function modelUserText(body: Record<string, unknown>): string {
   const message = nativeUserRow.shape.message.safeParse(ownMessages(body).at(-1));
   return message.success ? nativeText(message.data) : "";
+}
+
+// The text of every user message a model request carries, not only its newest.
+function modelUserTexts(body: Record<string, unknown>): string[] {
+  return ownMessages(body).flatMap((message) => {
+    const parsed = nativeUserRow.shape.message.safeParse(message);
+    return parsed.success ? [nativeText(parsed.data)] : [];
+  });
 }
 
 function journalContains(journal: readonly unknown[], body: string): boolean {
@@ -340,7 +349,8 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       );
       const taskID = z.string().min(1).parse(heldWake.body.task);
       expect(heldWake.body.session).toBe(recipientID);
-      expect(recipient.taskClaimReplies).toHaveLength(0);
+      // The recipient takes the task before it hands the task's text to the host.
+      expect(recipient.taskClaimReplies.map((reply) => TaskFrameSchema.parse(reply).task_id)).toEqual([taskID]);
       expect(await storedWatermark(), "the first opaque wake writes no ordinary notification").toBe(beforeNative);
       await recipient.command({ type: "new_session" });
       const newSession = z.object({ sessionId: z.string().min(1) })
@@ -349,7 +359,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       const firstWrongTurn = recipient.turns.length;
       recipient.releaseNativeWake();
       const entered = await recipient.until("the held input to return or reach the switched session's model", () =>
-        recipient.turns.slice(firstWrongTurn).find((turn) => newestMessage(turn.request.body).includes(taskID)) ??
+        recipient.turns.slice(firstWrongTurn).find((turn) => newestMessage(turn.request.body).includes(work)) ??
         recipient.requests.find((request) => request.path === "/fixture/native-wake-result" && request.body.task === taskID)
       );
       if ("reply" in entered) {
@@ -368,25 +378,25 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       const switchedModels = recipient.turns.slice(firstWrongTurn);
       expect(switchedRows.some((row) => nativeText(row).includes(work))).toBe(false);
       expect(switchedModels.some((turn) => taskInModel(turn.request.body))).toBe(false);
-      expect(recipient.requests.filter((request) => request.path === TASK_CLAIM_PATH)).toHaveLength(0);
+      expect(recipient.requests.filter((request) => request.path === TASK_CLAIM_PATH)).toHaveLength(1);
       expect(recipient.requests.filter((request) => request.path === TASK_RECEIPT_PATH)).toHaveLength(0);
       console.log("held host input observation", JSON.stringify({
         original: recipientID, switched: newSession,
         switchedJournal: switchedRows.filter((row) => row.tag === taskID).length,
-        switchedModel: switchedModels.filter((turn) => newestMessage(turn.request.body).includes(taskID)).length,
+        switchedModel: switchedModels.filter((turn) => newestMessage(turn.request.body).includes(work)).length,
         claims: recipient.taskClaimReplies.length,
       }));
       const first = await sender.nextTurn("the incomplete native wake outcome");
       const unknown = toolResultsIn(first.request).at(-1);
       expect(unknown?.is_error).toBe(true);
-      expect(unknown?.text).toContain("task outcome is unknown");
+      expect(unknown?.text).toContain(`the recipient ${recipientID} took task ${taskID} and has not answered yet`);
       first.reply([text("The original task is still pending.")]);
       await sender.settled();
       const original = sender.requests.find((request) => request.path === TASK_SEND_PATH && request.body.message === work);
       const originalCall = z.string().min(1).parse(original?.body.call_id);
       await recipient.command({ type: "switch_session", sessionPath: originalJournal });
       expect((await recipient.state()).sessionFile).toBe(originalJournal);
-      expect(nativeUsers(await recipient.journal()).filter((row) => row.tag === taskID)).toHaveLength(0);
+      // Back in the original session the recipient hands its model the task it took there.
       await registration(true);
       beforeNative = await watermarkAfterTurnover();
       await startTask(work, originalCall);
@@ -394,7 +404,13 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     const task = await recipient.nextTurn("recipient's native task at the model");
     expect(taskInModel(task.request.body)).toBe(true);
     expect(newestMessage(task.request.body)).not.toContain(routine);
-    task.reply([text("Task observed.")]);
+    // The model answers the task in two requests: a tool call, then its answer.
+    task.reply([call("envoy_inbox", {})]);
+    const answering = await recipient.nextTurn("recipient's second model request for the native task");
+    expect(toolResultsIn(answering.request).at(-1)?.is_error).toBe(false);
+    expect(modelUserTexts(answering.request.body), "the second model request still carries the task's text").toContain(nativeTask);
+    expect(modelUserTexts(answering.request.body).some((each) => /^agent-task-[a-f0-9]{64}$/.test(each))).toBe(false);
+    answering.reply([text("Task observed.")]);
     const result = await sender.nextTurn("sender's confirmed task receipt");
     const tool = toolResultsIn(result.request).at(-1);
     expect(tool?.is_error).toBe(control === "lost-ack");
@@ -410,7 +426,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     result.reply([text("Task result observed.")]);
     if (control === "lost-ack") {
       expect(await storedWatermark(), "the initial native call writes no ordinary notification").toBe(beforeNative);
-      expect(tool?.text).toContain("task outcome is unknown");
+      expect(tool?.text).toContain("has not answered yet");
       expect(wakes).toHaveLength(1);
       expect(recipient.requests.filter((row) => row.path === TASK_RECEIPT_PATH)).toHaveLength(0);
       await recipient.settled();
@@ -436,7 +452,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     expect(changedTarget.status).toBe(409);
     const taskWakeCount = control === "lost-ack" || switchInHostInput ? 2 : 1;
     expect(wakes).toHaveLength(taskWakeCount);
-    expect(recipient.taskClaimReplies).toHaveLength(control === "lost-ack" ? 2 : 1);
+    expect(recipient.taskClaimReplies).toHaveLength(control === "lost-ack" || switchInHostInput ? 2 : 1);
     if (switchInHostInput) {
       expect(TaskWakeSchema.parse(JSON.parse(wakes[1]?.data ?? "null"))).toEqual({ task_id: offered.task_id });
       expect(wakes[1]?.reply || undefined).toBeUndefined();
@@ -471,13 +487,13 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       journal: nativeRows.length, inbox: matching.length, model: modelRequests.length,
     }));
     expect(nativeRows.length, "exact-session task tagged native user journal rows").toBe(1);
-    expect(nativeRows.map(nativeText)).toEqual([confirmed.task_id]);
+    expect(nativeRows.map(nativeText)).toEqual([nativeTask]);
     expect(matching.length, `exact-session task inbox receipts (${modelRequests.length} matching model requests)`).toBe(1);
     expect(matching).toEqual([{ event_id: confirmed.task_id, from: sender.sid, summary: work }]);
     expect(modelRequests.length, `exact-session task model requests (${matching.length} matching inbox receipts)`).toBe(1);
     checkTaskJournal(journal, confirmed.task_id, recipient.sid);
     expect(journalContains(journal, journalCalibration)).toBe(true);
-    expect(journalContains(journal, work), "the native journal never stores the task body").toBe(false);
+    expect(journalContains(journal, work), "the session stores the task's text as its user row").toBe(true);
     for (const refusedBody of [refusedTask, unenrolledTask, absentPrior]) {
       expect(inboxRows.some((entry) => entry.summary === refusedBody)).toBe(false);
       expect(journalContains(journal, refusedBody)).toBe(false);
@@ -491,6 +507,43 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
         "the solicited Inbox output names the routine body").toBe(true);
       expect(ordinaryReplies.size, "ordinary copy sends before the task settles").toBe(1);
     }
+
+    // A recipient busy past the sender's wait takes the task at once and runs it after its current work.
+    await recipient.settled();
+    const busyPrompt = "Keep the recipient busy past the sender's wait.";
+    await recipient.command({ type: "prompt", message: busyPrompt });
+    const busyRun = await recipient.nextTurn("the recipient's busy run", (turn) => newestMessage(turn.request.body).includes(busyPrompt));
+    const claimsBeforeBusy = recipient.taskClaimReplies.length;
+    await startTask(busyWork);
+    const busyAnswer = await sender.nextTurn("the sender's answer while the recipient is busy");
+    const busyTool = toolResultsIn(busyAnswer.request).at(-1);
+    const busyFrame = TaskFrameSchema.parse(recipient.taskClaimReplies[claimsBeforeBusy]);
+    expect(busyFrame).toMatchObject({ source_session: sender.sid, message: busyWork, read_only: false });
+    expect(busyTool?.is_error).toBe(true);
+    expect(busyTool?.text).toContain(`the recipient ${recipient.sid} took task ${busyFrame.task_id} and has not answered yet`);
+    busyAnswer.reply([text("The busy recipient took the task.")]);
+    await sender.settled();
+    const busyTask = `Task from Envoy session ${senderID}\n\n${busyWork}`;
+    expect(recipient.turns.some((turn) => modelUserTexts(turn.request.body).includes(busyTask)), "the task waits for the busy run").toBe(false);
+    busyRun.reply([text("Busy work done.")]);
+    const queued = await recipient.nextTurn("the busy recipient's model request for its queued task", (turn) =>
+      modelUserText(turn.request.body) === busyTask);
+    queued.reply([text("Task observed.")]);
+    await recipient.settled();
+    const busyCall = z.string().min(1).parse(
+      sender.requests.find((request) => request.path === TASK_SEND_PATH && request.body.message === busyWork)?.body.call_id
+    );
+    await startTask(busyWork, busyCall);
+    const busyChecked = await sender.nextTurn("the sender's check after the busy recipient answered");
+    const busyReceipt = toolResultsIn(busyChecked.request).at(-1);
+    expect(busyReceipt?.is_error).toBe(false);
+    expect(busyReceipt?.text).toContain(`task ${busyFrame.task_id} reached ${recipient.sid}`);
+    busyChecked.reply([text("The busy recipient's receipt observed.")]);
+    await sender.settled();
+    expect(recipient.turns.filter((turn) => modelUserText(turn.request.body) === busyTask)).toHaveLength(1);
+    expect(recipient.taskClaimReplies).toHaveLength(claimsBeforeBusy + 1);
+    expect(await storedWatermark(), "the busy recipient's native task writes no ordinary notification").toBe(beforeNative);
+    const wakesBeforeRestart = wakes.length;
 
     await recipient.settled();
     const supported = await registration(true);
@@ -514,36 +567,19 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       expect(newestMessage(redelivery.request.body)).toContain("Envoy message above arrived with no turn to read it");
       expect(redeliveredText.join("\n"), "the provider reads the actual redelivered body before its follow-up prompt").toContain(routine);
       const originalWatermark = await storedWatermark();
-      const refusalText = "the recipient does not accept native tasks on this registration";
-      const transcriptResult = z.object({
-        type: z.literal("message"),
-        message: z.object({
-          role: z.literal("toolResult"),
-          toolName: z.literal("envoy_send"),
-          toolCallId: z.string(),
-          isError: z.literal(true),
-          content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
-        }),
-      });
       const attempt = async (recipientActivity: string) => {
         const beforeRequests = sender.requests.length;
         const beforeStatuses = sender.taskSendStatuses.length;
         await startTask(unsupported);
-        const result = await sender.nextTurn(`the sender's native task result with the old recipient ${recipientActivity}`);
+        const result = await sender.nextTurn(`the sender's task result with the old recipient ${recipientActivity}`);
         const tool = toolResultsIn(result.request).at(-1);
-        expect(sender.taskSendStatuses.slice(beforeStatuses), "the actual tool received one native HTTP refusal").toEqual([409]);
+        expect(sender.taskSendStatuses.slice(beforeStatuses), "the actual tool received one task receipt").toEqual([200]);
         expect(sender.requests.slice(beforeRequests).filter((request) => request.path.startsWith("/v1/messages/"))
           .map((request) => request.path)).toEqual([TASK_SEND_PATH]);
-        expect(tool?.is_error, "the native capability refusal reached the sending agent as an error").toBe(true);
-        expect(tool?.text).toBe(refusalText);
-        result.reply([text("The task was refused.")]);
+        expect(tool?.is_error, "the task reached the old recipient as a message").toBe(false);
+        expect(tool?.text).toContain(`reached ${recipient.sid}`);
+        result.reply([text("The task reached the old recipient.")]);
         await sender.settled();
-        const written = (await sender.journal()).flatMap((row) => {
-          const parsed = transcriptResult.safeParse(row);
-          return parsed.success && parsed.data.message.toolCallId === tool?.tool_use_id ? [parsed.data.message] : [];
-        });
-        expect(written, "the originating Pi conversation records the exact tool error").toHaveLength(1);
-        expect(written[0]?.content.map((block) => block.text).join("")).toBe(refusalText);
         return tool?.text;
       };
       await registration(false, supported.client_instance_id);
@@ -552,35 +588,44 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       await recipient.settled();
       const idleReply = await attempt("idle");
       console.log("genuine old Envoy restart", JSON.stringify({
-        oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [409, 409],
-        busyReply, idleReply, senderJournalRefusals: 2, taskWakes: wakes.length - taskWakeCount,
+        oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [200, 200],
+        busyReply, idleReply, taskWakes: wakes.length - wakesBeforeRestart,
       }));
-      expect(busyReply).toBe(idleReply);
-      expect(await storedWatermark()).toBe(originalWatermark);
-      expect(wakes).toHaveLength(taskWakeCount);
-      expect((await readInbox()).some((entry) => entry.summary === unsupported)).toBe(false);
-      expect(recipient.turns.some((turn) => newestMessage(turn.request.body).includes(unsupported))).toBe(false);
+      expect(await storedWatermark(), "each task to the old recipient is stored as a message").toBeGreaterThanOrEqual(originalWatermark + 2);
+      expect(wakes).toHaveLength(wakesBeforeRestart);
+      expect(ordinaryBodies.filter((body) => body.includes(unsupported)).length).toBeGreaterThanOrEqual(2);
       return;
     }
+    await recipient.settled();
+    // The restarted session's next model request still carries the task's text from its journal.
+    const recall = "Recall the earlier task.";
+    await recipient.command({ type: "prompt", message: recall });
+    const recalled = await recipient.nextTurn("the restarted recipient's next model request", (turn) =>
+      newestMessage(turn.request.body).includes(recall));
+    expect(modelUserTexts(recalled.request.body), "the model request after the restart carries the task's text").toContain(nativeTask);
+    recalled.reply([text("Recalled.")]);
     await recipient.settled();
     await registration(false, supported.client_instance_id);
     const beforeUnsupported = await storedWatermark();
     expect(await parkedCopy()).toBe(parked);
-    const refusal = await post(TASK_SEND_PATH, sender.sid, {
-      ...submission.body,
-      call_id: "old-recipient-attempt",
-      message: unsupported,
-    });
-    expect(refusal.status).toBe(409);
-    expect((await readInbox()).filter((entry) => entry.summary === unsupported)).toHaveLength(0);
-    expect(await storedWatermark(), "old Pi refusal notification writes").toBe(beforeUnsupported);
-    expect(await parkedCopy()).toBe(parked);
+    const plainTask = { ...submission.body, call_id: "old-recipient-attempt", message: unsupported };
+    const plain = await post(TASK_SEND_PATH, sender.sid, plainTask);
+    expect(plain.status, "a recipient without native tasks gets the task as a message").toBe(200);
+    const plainReceipt = TaskReceiptSchema.parse(await plain.json());
+    expect(plainReceipt.recipient).toBe(recipient.sid);
+    const copy = await storedNotification({ last_by_subj: notificationSubject });
+    expect(atob(copy.data)).toContain(unsupported);
+    expect(copy.seq).toBeGreaterThan(beforeUnsupported);
+    await recipient.until("the task's ordinary copy to reach the recipient's delivery", () =>
+      ordinaryBodies.some((body) => body.includes(unsupported)));
+    const repeated = await post(TASK_SEND_PATH, sender.sid, plainTask);
+    expect(repeated.status).toBe(200);
+    expect(TaskReceiptSchema.parse(await repeated.json()).task_id).toBe(plainReceipt.task_id);
+    expect((await storedNotification({ last_by_subj: notificationSubject })).seq, "the repeat stores no second copy").toBe(copy.seq);
     const afterTurnover = nativeUsers(await recipient.journal());
     expect(afterTurnover.filter((entry) => entry.tag === confirmed.task_id)).toHaveLength(1);
-    expect(afterTurnover.some((entry) => nativeText(entry).includes(unsupported))).toBe(false);
-    expect(wakes).toHaveLength(taskWakeCount);
-    expect(ordinaryBodies.some((body) => body.includes(unsupported))).toBe(false);
-    expect(recipient.turns.some((turn) => newestMessage(turn.request.body).includes(unsupported))).toBe(false);
-    console.log(`${oldEntry === undefined ? "stub old Pi" : "old Pi"} refused the task with zero notification writes, frames, inbox rows, journal rows or model requests`);
+    expect(afterTurnover.some((entry) => entry.tag === plainReceipt.task_id)).toBe(false);
+    expect(wakes).toHaveLength(wakesBeforeRestart);
+    console.log(`${oldEntry === undefined ? "stub old Pi" : "old Pi"} got the task as one stored message, with no native wake or native journal row`);
   }
 );
