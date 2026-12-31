@@ -104,16 +104,17 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 }
 
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
-	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
+	what := "list the pods of " + project + " whose issue left the workflow under a running tree, or closed in a lingering one"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelock.ProjectRead(ctx); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
-			where i.project = $1 and i.key <> i.tree
-			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			where i.project = $1 and i.phase = 'done' and i.status = any($2)
+			and (root.linger_until is not null and i.status = 'done'
+				or i.key <> i.tree and i.linger_until is null
+				and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null)
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not `+string(retroHoldsPod)+`
 			and not (`+checkHoldsPod+`)

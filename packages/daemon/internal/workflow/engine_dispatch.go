@@ -219,7 +219,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 		}
 		var kept []claim.Token
-		if verifiedTaskRootClose && len(fact.TaskCloseRetros) > 0 {
+		if taskClose && len(fact.TaskCloseRetros) > 0 {
 			kept, err = taskCloseRetroClaims(ctx, tx, left, fact.TaskCloseRetros)
 			if err != nil {
 				return intake.Result{}, err
@@ -611,5 +611,5 @@ func ParkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
 // ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
 // and not a root whose tree still lingers.
 func ClosedHere(issue record.Issue) bool {
-	return issue.Phase == phase.Done && issue.Status == record.DoneStatus && !issue.Lingers()
+	return issue.Closed() && !issue.Lingers()
 }

@@ -69,17 +69,7 @@ func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record
 
 func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record.BlockedIssue {
 	t.Helper()
-	var blocked []record.BlockedIssue
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read what is blocked: %v", err)
-		}
-		blocked = read.blocked
-	})
-	return blocked
+	return blockedUnder(t, context.Background(), pool, admission)
 }
 
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
@@ -126,7 +116,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) {
+func TestOpenChildOnlyReleasesAParentSlotWithoutTheWorkflowRoute(t *testing.T) {
 	t.Parallel()
 	bound := &dispatch.WorkflowPlan{ID: "default-parent", Source: "default", Tasks: []dispatch.WorkflowTask{
 		{ID: "independent", Role: "implementer"},
@@ -150,7 +140,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 		{name: "owner plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
 			ID: "owner-unbound", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
 		}},
-		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
+		{name: "positional plan on the supported route", keeps: true, plan: &dispatch.WorkflowPlan{
 			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
 		}},
 		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},

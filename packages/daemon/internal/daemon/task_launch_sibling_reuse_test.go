@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"testing"
@@ -143,6 +144,7 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 	worktree := "worktree"
 	for _, tc := range []struct {
 		name  string
+		tree  string
 		edit  func(*supervise.Claim, *dispatch.WorkflowSnapshot, *dispatch.WorkflowAttempt)
 		match bool
 	}{
@@ -180,6 +182,10 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 					Number: 1, Session: session, Placement: &report.Placement{Workspace: worktree, PlaceKey: issue + "/previous", Repository: repository.String()},
 				}}}}
 			}},
+		{name: "a session of a child in its root's tree matches", tree: "LEGION-71", match: true,
+			edit: func(c *supervise.Claim, _ *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowAttempt) {
+				c.Tree = "LEGION-71"
+			}},
 		{name: "a claim in another issue's tree does not match",
 			edit: func(c *supervise.Claim, _ *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowAttempt) {
 				c.Tree = "LEGION-71"
@@ -201,7 +207,7 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&state, &snapshot, &attempt)
 			}
-			if got := taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, repository.String()); got != tc.match {
+			if got := taskSessionPlacementMatches(snapshot, cmp.Or(tc.tree, issue), state, nil, launch, attempt, repository.String()); got != tc.match {
 				t.Fatalf("placement match = %t, want %t", got, tc.match)
 			}
 		})

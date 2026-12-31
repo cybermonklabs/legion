@@ -1431,25 +1431,22 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	home, held, err := r.sandboxHome(ctx, issue, tree)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
-	if home == tree {
+	if home != "" && (labelValue(home) == tree || held != "") {
 		return nil
-	}
-	if storedOwnsScopedVolume(u) {
-		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
-		if err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
-		}
-		if kept {
-			return nil
-		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
+	}
+	if home != "" {
+		if err := r.relabelForHome(ctx, s, home); err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		return nil
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
