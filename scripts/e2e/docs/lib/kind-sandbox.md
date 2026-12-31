@@ -21,9 +21,11 @@ A signal that comes outside any call of `kind_sandbox_deadline` ends the shell t
 So every script that sources the library and sets no INT or TERM trap of its own sets an empty trap for both signals, so that bash ignores them, as its exit cleanup's second step, after it reads the status.
 bash 5.2 can still end such a script before its `EXIT` trap's first line when a second TERM comes outside any call:
 with no trap for TERM, the first TERM starts the `EXIT` trap, and bash ends at once on a TERM that comes before the cleanup sets that empty trap (`termsig_sighandler` in bash's `sig.c`).
-Measured with bash 5.2.37 on the cleanup of each of the 14 proofs, a second TERM a tenth of a second after the cleanup began lost it in none of 140 runs, against all 140 before this change.
-Two TERMs sent back to back, as `timeout` sends them, lost it in 2 of 140 runs when the first came during a builtin, against 4 of 140 before, and in none of 140 during a call of the library.
-A burst of 200 TERMs lost it in 4 of 70 runs during a builtin, against 13 of 70 before, and in none of 70 during a call.
+Measured with bash 5.2.37 on the cleanup of each of the 15 proofs, a second TERM a tenth of a second after the cleanup began lost it in none of 150 runs, against 145 of 150 before this change.
+Two TERMs sent back to back, as `timeout` sends them, lost it in 2 of 150 runs when the first came during a builtin, against 4 of 150 before, and in none of 150 during a call of the library.
+A burst of 200 TERMs lost it in 6 of 75 runs during a builtin, against 13 of 75 before, and in none of 75 during a call.
+For `hub-file-restart-kind.sh`, before is its cleanup without the empty trap on this library, whose own trap already ignores a second TERM that comes during a call:
+a second TERM lost it in 5 of 5 runs during a builtin, and in none of 5 during a call.
 Only a trap of the script's own closes that window, and [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) says why a proof sets none.
 
 Each item below names a function, then what it does.
