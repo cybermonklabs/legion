@@ -481,13 +481,16 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 // two workers must not write to one branch. When the daemon ends the merger's launch, the held
 // failure starts that fix (ReleaseMergerCI). When the merger instead returns the work with its own
 // failing report, as its role prompt says, Dispatch returns the implementer's task once from that
-// report, as for a generated merger (startMergerReturn). The control is a merger whose launch the
-// daemon ended before the check failed: it holds nothing, and the failure starts the fix at once.
+// report, as for a generated merger (startMergerReturn). A failing report that names the pull
+// request is not a return: Dispatch refuses it with the generated merger's 400, and the work stays
+// held. The control is a merger whose launch the daemon ended before the check failed: it holds
+// nothing, and the failure starts the fix at once.
 func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, end string }{
 		{name: "the merger's launch is live", end: "retire"},
 		{name: "the live merger returns the work", end: "return"},
+		{name: "the live merger's failing report names its pull request", end: "named"},
 		{name: "the merger's launch ended before the failure", end: "before"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -533,6 +536,13 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the converted merger's own return",
 					f.Submit(t, merger, binding, worker, m.returnFacts(t)), http.StatusOK))
 				m.requireOneReturn(t, receipt.ID)
+				return
+			}
+			if tc.end == "named" {
+				facts := m.returnFacts(t)
+				facts.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+				apitest.RequireRefused(t, f.Submit(t, merger, binding, worker, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
+				m.requireHeldFailure(t)
 				return
 			}
 			if tc.end == "retire" {
