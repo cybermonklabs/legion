@@ -1879,8 +1879,12 @@ def test_signal_during_spawn():
     print("ok self-test signal during process creation", flush=True)
 
 
-def self_test():
-    test_signal_during_spawn()
+SELF_TEST_PARTS = 8
+
+
+def self_test(part=None):
+    if part in (None, "stop-during-cleanup"):
+        test_signal_during_spawn()
     with tempfile.TemporaryDirectory(prefix="codex-recovery-self-test-") as scratch, ThreadPoolExecutor(2) as workers:
         root = Path(scratch)
         fixture = root / "fixture"
@@ -1977,18 +1981,25 @@ def self_test():
             return f"ok self-test {case or 'all'} {fault}"
 
         probes = []
+        probe_index = 0
 
         def report_probes():
             for result in probes:
                 print(result.result(), flush=True)
             probes.clear()
 
-        def probe(case, *args, **options):
+        def probe(case, fault, *args, **options):
+            nonlocal probe_index
             if case is None:
-                report_probes()
-                print(run_probe(case, *args, **options), flush=True)
-            else:
-                probes.append(workers.submit(run_probe, case, *args, **options))
+                selected_part = "all-cases" if fault == "none" else fault
+                if part in (None, selected_part):
+                    report_probes()
+                    print(run_probe(case, fault, *args, **options), flush=True)
+                return
+            selected_part = str(probe_index % SELF_TEST_PARTS + 1)
+            probe_index += 1
+            if part in (None, selected_part):
+                probes.append(workers.submit(run_probe, case, fault, *args, **options))
 
         probe("agent", "early-commit", 1, "initial checkpoint is missing from the uncommitted worktree changes")
         probe("agent", "missing-worktree", 2, "missing independent worktree inventory")
@@ -2065,6 +2076,9 @@ def main():
     os.close(3)
     parser = argparse.ArgumentParser(description="Verify Codex recovery on a selected staging release.")
     parser.add_argument("--self-test", action="store_true", help="exercise the staging CLI flow with local stand-ins")
+    parser.add_argument("--self-test-part", choices=[*(str(part) for part in range(1, SELF_TEST_PARTS + 1)),
+                                                    "stop-during-cleanup", "all-cases"],
+                        help="run one part of the local self-test")
     parser.add_argument("--release", help="staging release selected for Codex acceptance")
     parser.add_argument("--run-dir", type=Path, help="new private evidence directory")
     parser.add_argument("--case", choices=CASES, help="run a single case (default: all four)")
@@ -2073,8 +2087,9 @@ def main():
     args = parser.parse_args(sys.argv[2:])
     if args.self_test:
         require(not any((args.release, args.run_dir, args.case)), "--self-test takes no staging arguments")
-        self_test()
+        self_test(args.self_test_part)
         return
+    require(args.self_test_part is None, "--self-test-part requires --self-test")
     require(named(args.release) and args.run_dir is not None, "--release and --run-dir are required")
     os.umask(0o077)
     args.run_dir = args.run_dir.absolute()

@@ -607,15 +607,28 @@ bun_test(
     script = None,
 )
 
-harness_test(
+_CODEX_RECOVERY_SELF_TEST_PARTS = [str(part) for part in range(1, 9)] + [
+    "stop-during-cleanup",
+    "all-cases",
+]
+
+[
+    harness_test(
+        name = "codex_recovery_self_test_" + part.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        src = "e2e/codex-recovery.sh",
+        args = ["--self-test", "--self-test-part", part],
+        data = ["e2e/staging-run.ts"],
+        deadline = 60,
+        env = {"PYTHONUNBUFFERED": "1"},
+    )
+    for part in _CODEX_RECOVERY_SELF_TEST_PARTS
+]
+
+test_suite(
     name = "codex_recovery_self_test",
-    size = "medium",
-    timeout = "moderate",
-    src = "e2e/codex-recovery.sh",
-    args = ["--self-test"],
-    data = ["e2e/staging-run.ts"],
-    deadline = 285,
-    env = {"PYTHONUNBUFFERED": "1"},
+    tests = [":codex_recovery_self_test_" + part.replace("-", "_") for part in _CODEX_RECOVERY_SELF_TEST_PARTS],
 )
 
 bun_test(
