@@ -172,6 +172,28 @@ func Said(operation Operation, values []Value) string {
 	return said + ": " + strings.Join(parts, "; ")
 }
 
+// Unnamed is says, the words that Said gave values, with each path value in its own words and not
+// in the name that a read gave its record (Value.Shown), so the words hold no text of that record.
+// Words that Said did not give values come back unchanged.
+func Unnamed(says string, values []Value) string {
+	named := make([]string, 0, len(values))
+	plain := make([]string, 0, len(values))
+	for _, value := range values {
+		label := cmp.Or(value.Label, strings.ReplaceAll(value.Name, "_", " "))
+		words := cmp.Or(value.Shown, valueWords(value.Value))
+		named = append(named, label+" "+words)
+		if value.In == "path" {
+			words = valueWords(value.Value)
+		}
+		plain = append(plain, label+" "+words)
+	}
+	head, found := strings.CutSuffix(says, strings.Join(named, "; "))
+	if len(values) == 0 || !found {
+		return says
+	}
+	return head + strings.Join(plain, "; ")
+}
+
 func valueWords(raw json.RawMessage) string {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {

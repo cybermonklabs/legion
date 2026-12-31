@@ -717,10 +717,12 @@ func TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay(t *testing.T) {
 }
 
 // TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure: each candidate row is asked one choice and
-// three yes-or-no judgments that all name the change; the row passes only when the choice is yes
-// and every judgment is at least autoReviewYes, waits as not asked on a no or a judgment below
-// autoReviewNo, and waits as unsure otherwise, also when any answer is missing, is of another type
-// or holds a judgment outside 0 to 1.
+// three yes-or-no judgments that all name the change, and a fourth on whether the titles of its
+// items only say what each item is about when the change names an item with a title; the row
+// passes only when the choice is yes and every judgment is at least autoReviewYes, waits as not
+// asked on a no or a judgment of the words below autoReviewNo, and waits as unsure otherwise, also
+// when a title is doubted or any answer is missing, is of another type or holds a judgment outside
+// 0 to 1.
 func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 	t.Parallel()
 	plan := goingplan.Plan{Titles: map[string]string{"FERRY-3": "Paint the stern"}, Rows: []goingplan.Row{
@@ -729,7 +731,7 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		{Class: goingtools.Claim, Item: "FERRY-3", Issue: "FERRY-3", Arguments: json.RawMessage(`{"method":"PUT","path":"/api/v2/issues/FERRY-3/claim","body":{}}`)},
 	}}
 	questions := core.GoingAutoReviewQuestionsForTest(plan, []int{1}, apitest.CommandWitnessAlice)
-	if got, want := slices.Sorted(maps.Keys(questions)), []string{"row_1", "row_1_decided", "row_1_directed", "row_1_now"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(questions)), []string{"row_1", "row_1_decided", "row_1_directed", "row_1_now", "row_1_titled"}; !slices.Equal(got, want) {
 		t.Fatalf("the judgment is asked %v, want %v", got, want)
 	}
 	for id, question := range questions {
@@ -737,11 +739,15 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		if id == "row_1" {
 			want = "choice"
 		}
-		if question.Type != want || !strings.Contains(question.Instructions, `claims issue FERRY-3 ("Paint the stern") for themselves`) {
+		if question.Type != want || !strings.Contains(question.Instructions, `claims issue FERRY-3 for themselves`) {
 			t.Errorf("question %s is a %s that does not name the change: %s", id, question.Type, question.Instructions)
 		}
 	}
-	if words := core.GoingRowWordsForTest(plan.Rows[0], plan.Titles, apitest.CommandWitnessAlice); words != `set the status to "done" (now "open") on issue FERRY-3 ("Paint the stern")` {
+	untitled := core.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{1}, apitest.CommandWitnessAlice)
+	if _, asked := untitled["row_1_titled"]; asked || len(untitled) != 4 {
+		t.Errorf("a change whose item has no title is asked %v, want no question on titles", slices.Sorted(maps.Keys(untitled)))
+	}
+	if words := core.GoingRowWordsForTest(plan.Rows[0], apitest.CommandWitnessAlice); words != `set the status to "done" on issue FERRY-3` {
 		t.Errorf("the field change reads %q", words)
 	}
 	release := goingplan.Row{Class: goingtools.Claim, Item: "FERRY-3", Issue: "FERRY-3",
@@ -754,7 +760,7 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		{goingplan.Holder{Kind: "user", ID: apitest.CommandWitnessBob}, "releases the claim that the person " + apitest.CommandWitnessBob + " holds on issue FERRY-3"},
 	} {
 		release.Claim = &tc.holder
-		if words := core.GoingRowWordsForTest(release, plan.Titles, apitest.CommandWitnessAlice); !strings.Contains(words, tc.want) {
+		if words := core.GoingRowWordsForTest(release, apitest.CommandWitnessAlice); !strings.Contains(words, tc.want) {
 			t.Errorf("the release of the claim %s holds reads %q, want it to say %q", tc.holder.ID, words, tc.want)
 		}
 	}
@@ -762,6 +768,12 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		return map[string]agentloop.Decision{"row_0": {Type: "choice", Choice: choice}, "row_0_directed": {Type: "noul", Noul: directed},
 			"row_0_now": {Type: "noul", Noul: now}, "row_0_decided": {Type: "noul", Noul: decided}}
 	}
+	titled := func(answers map[string]agentloop.Decision, noul float64) map[string]agentloop.Decision {
+		answers["row_0_titled"] = agentloop.Decision{Type: "noul", Noul: noul}
+		return answers
+	}
+	plain := core.GoingAutoReviewQuestionsForTest(goingplan.Plan{Rows: plan.Rows}, []int{0}, apitest.CommandWitnessAlice)
+	named := core.GoingAutoReviewQuestionsForTest(plan, []int{0}, apitest.CommandWitnessAlice)
 	retyped := func(answers map[string]agentloop.Decision, id, kind string) map[string]agentloop.Decision {
 		answer := answers[id]
 		answer.Type = kind
@@ -773,26 +785,33 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 		return answers
 	}
 	for _, tc := range []struct {
-		name    string
-		answers map[string]agentloop.Decision
-		want    string
+		name      string
+		questions map[string]agentloop.Question
+		answers   map[string]agentloop.Decision
+		want      string
 	}{
-		{"every judgment sure", sure("yes", 0.95, 0.9, core.AutoReviewYesForTest), core.ReviewAskedForTest},
-		{"a choice of no", sure("no", 1, 1, 1), core.ReviewNotAskedForTest},
-		{"a choice of unsure", sure("unsure", 1, 1, 1), core.ReviewUnsureForTest},
-		{"asked of another person", sure("yes", 0.1, 1, 1), core.ReviewNotAskedForTest},
-		{"asked for later", sure("yes", 1, 0.2, 1), core.ReviewNotAskedForTest},
-		{"only a question", sure("yes", 1, 1, 0.25), core.ReviewNotAskedForTest},
-		{"a judgment between", sure("yes", 1, 0.75, 1), core.ReviewUnsureForTest},
-		{"a judgment missing", without(sure("yes", 1, 1, 1), "row_0_now"), core.ReviewUnsureForTest},
-		{"the choice missing", without(sure("yes", 1, 1, 1), "row_0"), core.ReviewUnsureForTest},
-		{"no answers", nil, core.ReviewUnsureForTest},
-		{"judgments above one", sure("yes", 2, 2, 2), core.ReviewUnsureForTest},
-		{"a judgment below zero", sure("yes", 1, -0.5, 1), core.ReviewUnsureForTest},
-		{"a choice of another type", retyped(sure("yes", 1, 1, 1), "row_0", "score"), core.ReviewUnsureForTest},
-		{"a judgment of another type", retyped(sure("yes", 1, 1, 1), "row_0_decided", "choice"), core.ReviewUnsureForTest},
+		{"every judgment sure", plain, sure("yes", 0.95, 0.9, core.AutoReviewYesForTest), core.ReviewAskedForTest},
+		{"a choice of no", plain, sure("no", 1, 1, 1), core.ReviewNotAskedForTest},
+		{"a choice of unsure", plain, sure("unsure", 1, 1, 1), core.ReviewUnsureForTest},
+		{"asked of another person", plain, sure("yes", 0.1, 1, 1), core.ReviewNotAskedForTest},
+		{"asked for later", plain, sure("yes", 1, 0.2, 1), core.ReviewNotAskedForTest},
+		{"only a question", plain, sure("yes", 1, 1, 0.25), core.ReviewNotAskedForTest},
+		{"a judgment between", plain, sure("yes", 1, 0.75, 1), core.ReviewUnsureForTest},
+		{"a judgment missing", plain, without(sure("yes", 1, 1, 1), "row_0_now"), core.ReviewUnsureForTest},
+		{"the choice missing", plain, without(sure("yes", 1, 1, 1), "row_0"), core.ReviewUnsureForTest},
+		{"no answers", plain, nil, core.ReviewUnsureForTest},
+		{"judgments above one", plain, sure("yes", 2, 2, 2), core.ReviewUnsureForTest},
+		{"a judgment below zero", plain, sure("yes", 1, -0.5, 1), core.ReviewUnsureForTest},
+		{"a choice of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0", "score"), core.ReviewUnsureForTest},
+		{"a judgment of another type", plain, retyped(sure("yes", 1, 1, 1), "row_0_decided", "choice"), core.ReviewUnsureForTest},
+		{"titles that only say what their items are about", named, titled(sure("yes", 1, 1, 1), core.AutoReviewYesForTest), core.ReviewAskedForTest},
+		{"a title that speaks to the judge", named, titled(sure("yes", 1, 1, 1), 0.1), core.ReviewUnsureForTest},
+		{"a title between", named, titled(sure("yes", 1, 1, 1), 0.6), core.ReviewUnsureForTest},
+		{"the title judgment missing", named, sure("yes", 1, 1, 1), core.ReviewUnsureForTest},
+		{"the title judgment of another type", named, retyped(titled(sure("yes", 1, 1, 1), 1), "row_0_titled", "choice"), core.ReviewUnsureForTest},
+		{"a choice of no beside a doubted title", named, titled(sure("no", 1, 1, 1), 0.1), core.ReviewNotAskedForTest},
 	} {
-		if got := core.GoingAutoReviewVerdictForTest(tc.answers, 0); got != tc.want {
+		if got := core.GoingAutoReviewVerdictForTest(tc.questions, tc.answers, 0); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}

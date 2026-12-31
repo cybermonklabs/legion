@@ -66,6 +66,8 @@ var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
 
+var GoingAutoReviewAskedForTest = goingAutoReviewAsked
+
 func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
 	call, _, err := s.goingRowCall(row)
 	if err != nil {
