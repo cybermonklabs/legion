@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -27,19 +28,35 @@ var (
 
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
-func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
+func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string, env ...map[string]string) *dispatchProcess {
 	t.Helper()
-	options := b.options(nil)
+	values := map[string]string{}
+	for _, more := range env {
+		maps.Copy(values, more)
+	}
 	url := b.databaseURL(t) + "&application_name=" + application
 	if previous {
+		options := b.options(values)
 		options.WebDist = b.build.path("web")
 		b.a = b.build.executable().start(t, url, options)
 		waitTwoBuildHealthy(t, b.a)
 		return b.a
 	}
-	b.b = b.launchCurrent(t, url, nil)
+	b.b = b.launchCurrent(t, url, values)
 	waitTwoBuildReady(t, b.b)
 	return b.b
+}
+
+type buildSide struct {
+	name, application string
+	writers           []string
+}
+
+func (b *twoBuilds) sideOf(process *dispatchProcess) buildSide {
+	if process == b.previous() {
+		return buildSide{b.previousName(), previousApplication, previousWriters}
+	}
+	return buildSide{b.currentName(), currentApplication, currentWriters}
 }
 
 type crossBuildWrite struct {
@@ -48,10 +65,12 @@ type crossBuildWrite struct {
 	body         string
 }
 
-func (w crossBuildWrite) send() <-chan httpAnswer {
+func (w crossBuildWrite) send() <-chan httpAnswer { return w.sendAs(asUser(dispatchTestLogin)) }
+
+func (w crossBuildWrite) sendAs(header http.Header) <-chan httpAnswer {
 	answered := make(chan httpAnswer, 1)
 	go func() {
-		answer, err := w.process.trySend(w.method, w.path, w.body, asUser(dispatchTestLogin))
+		answer, err := w.process.trySend(w.method, w.path, w.body, header)
 		if err != nil {
 			answer = httpAnswer{status: -1, body: []byte(err.Error())}
 		}
@@ -76,6 +95,7 @@ func awaitedLockType(t *testing.T, database *store.Store, pid uint32) string {
 
 func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, second crossBuildWrite) (httpAnswer, httpAnswer, string) {
 	t.Helper()
+	firstSide, secondSide := builds.sideOf(first.process), builds.sideOf(second.process)
 	ctx := context.Background()
 	holder, err := builds.database.Pool.Begin(ctx)
 	if err != nil {
@@ -86,16 +106,16 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 	firstAnswered := first.send()
-	firstPID, _ := queuedBackend(t, builds.database, holder, previousWriters, ownerLockStatement)
+	firstPID, _ := queuedBackend(t, builds.database, holder, firstSide.writers, ownerLockStatement)
 	secondAnswered := second.send()
-	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentWriters, ownerLockStatement, firstPID)
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, secondSide.writers, ownerLockStatement, firstPID)
 	if secondPID == firstPID {
 		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
 	}
 	for _, queued := range []struct {
 		pid  uint32
 		name string
-	}{{firstPID, builds.previousName()}, {secondPID, builds.currentName()}} {
+	}{{firstPID, firstSide.name}, {secondPID, secondSide.name}} {
 		if lockType := awaitedLockType(t, builds.database, queued.pid); lockType != "advisory" {
 			t.Errorf("the %s's write waits on a %s lock behind the issue's owner lock the test holds, want an advisory lock: neither build takes the issue's row before its write phase",
 				queued.name, lockType)
@@ -104,8 +124,8 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return awaitAnswer(t, firstAnswered, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
-		awaitAnswer(t, secondAnswered, "this build's write of the race, once the lock on the issue was let go,"),
+	return awaitAnswer(t, firstAnswered, "the "+firstSide.name+"'s write of the race, once the lock on the issue was let go,"),
+		awaitAnswer(t, secondAnswered, "the "+secondSide.name+"'s write of the race, once the lock on the issue was let go,"),
 		waitingOn
 }
 
@@ -151,22 +171,33 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 		}
 	})
 
-	t.Run("the previous build's label beside this build's labels_add", func(t *testing.T) {
-		issue, _ := current.createIssueIn(t, project, "Labelled by both builds", "A spec.\n")
-		first, second, waitingOn := raceAcrossBuilds(t, builds, issue,
-			crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["previous-build"]}`},
-			crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["current-build"]}`})
-		t.Logf("this build's labels_add waited in %q", waitingOn)
-		if first.status != http.StatusOK || second.status != http.StatusOK {
-			t.Fatalf("the %s's PATCH answered %s and this build's %s", builds.previousName(), first, second)
-		}
-		var labels []string
-		if err := builds.database.Pool.QueryRow(context.Background(), `select labels from issues where key = $1`, issue).Scan(&labels); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(labels, "previous-build") || !slices.Contains(labels, "current-build") {
-			t.Errorf("the issue's labels are %v; want the %s's and this build's both: this build read the labels before the %s's commit and wrote over them",
-				labels, builds.previousName(), builds.previousName())
-		}
-	})
+	labels := map[*dispatchProcess]string{previous: "previous-build", current: "current-build"}
+	for _, order := range []struct {
+		name          string
+		first, second *dispatchProcess
+	}{
+		{"the previous build's label beside this build's labels_add", previous, current},
+		{"this build's label beside the previous build's labels_add", current, previous},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			issue, _ := current.createIssueIn(t, project, "Labelled by both builds", "A spec.\n")
+			adds := func(process *dispatchProcess) crossBuildWrite {
+				return crossBuildWrite{process: process, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["` + labels[process] + `"]}`}
+			}
+			first, second, waitingOn := raceAcrossBuilds(t, builds, issue, adds(order.first), adds(order.second))
+			firstName, secondName := builds.buildName(order.first), builds.buildName(order.second)
+			t.Logf("the %s's labels_add waited in %q", secondName, waitingOn)
+			if first.status != http.StatusOK || second.status != http.StatusOK {
+				t.Fatalf("the %s's PATCH answered %s and the %s's %s", firstName, first, secondName, second)
+			}
+			var stored []string
+			if err := builds.database.Pool.QueryRow(context.Background(), `select labels from issues where key = $1`, issue).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(stored, labels[order.first]) || !slices.Contains(stored, labels[order.second]) {
+				t.Errorf("the issue's labels are %v; want both builds': the %s read the labels before the %s's commit and wrote over them",
+					stored, secondName, firstName)
+			}
+		})
+	}
 }
