@@ -39,7 +39,8 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 	t.Run("a-changed-path-of-a-session-on-native", func(t *testing.T) {
 		t.Parallel()
 		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
-			p, _ := s.legacySession(t, "ses_changed_on_native_"+transport)
+			p, first := s.legacySession(t, "ses_changed_on_native_"+transport)
+			s.in(t, p, url, first)
 			there := s.nextMove()
 			s.moved(t, p.name, there)
 			token, told, problem := p.token(t, s.brokers[0])

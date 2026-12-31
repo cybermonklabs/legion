@@ -27,9 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -82,8 +84,21 @@ func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 
 func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	t.Parallel()
-	a := newSession(t, "ses_a", 15*time.Minute)
-	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
+	contexts := map[string]string{}
+	for _, word := range []string{"", native.TokenMemberLimited, native.TokenMemberFull} {
+		t.Run("member-"+word, func(t *testing.T) {
+			a := newSession(t, "ses_a", 15*time.Minute).saysMember(t, word)
+			requireTheNativeGrantAlone(t, a)
+			require.NotContains(t, contexts, roleContextID(t, a), "two words give one context, so this row shows nothing of the word")
+			contexts[roleContextID(t, a)] = word
+		})
+	}
+}
+
+func requireTheNativeGrantAlone(t *testing.T, a *session) {
+	t.Helper()
+	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
+		Lists: listAnswer("a-list", nil, nil), Member: memberAnswer(rights.MemberFull, nil)}, nil, a.request(t, "nonce"))
 	require.NoError(t, err)
 	want, err := natsgrant.NativeSession("ses_a", roleContextID(t, a))
 	require.NoError(t, err)
@@ -97,7 +112,7 @@ func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 func TestASessionOnNativeIsAnsweredNoStreamCallWhileStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const create = "$JS.API.STREAM.CREATE.KV_example"
-	native := func(session, contextID string) (natsgrant.Permissions, error) {
+	withCreate := func(session, contextID string) (natsgrant.Permissions, error) {
 		grant, err := natsgrant.NativeSession(session, contextID)
 		grant.Publish = append(grant.Publish, create)
 		return grant, err
@@ -112,7 +127,7 @@ func TestASessionOnNativeIsAnsweredNoStreamCallWhileStreamsAreOperatorMade(t *te
 			if !operatorMade {
 				want = append(want, create)
 			}
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: native, Lists: listAnswer("a-list", nil, nil), StreamsOperatorMade: operatorMade}, nil, a.request(t, "nonce"))
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: withCreate, Lists: listAnswer("a-list", nil, nil), StreamsOperatorMade: operatorMade}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
 			require.Equal(t, want, decision.Grant.Publish)
 		})
@@ -539,7 +554,7 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 	wider, err := natsgrant.Session("ses_old")
 	require.NoError(t, err)
 	wider.Subscribe = append(wider.Subscribe, "notifications.role.example.>")
-	grant, err := pathGrant(Deps{NativeGrant: natsgrant.NativeSession}, oauthwire.Introspection{Session: "ses_old"},
+	grant, err := pathGrant(Deps{NativeGrant: natsgrant.NativeSession}, answerDeadline{answer: oauthwire.Introspection{Session: "ses_old"}},
 		sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, "", wider)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)

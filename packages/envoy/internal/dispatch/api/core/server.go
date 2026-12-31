@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -250,12 +250,6 @@ type Deps struct {
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
-	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
-	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
-	// the listener rather than reading the stored answer every process shares (the route_roster
-	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
-	ListenerRosterUncached bool
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -438,14 +432,11 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
+// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
+// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
+// stopped counter.
 func (s *Server) GoReadWorker(work func()) {
-	if workers := s.ReadWorkers; workers != nil {
-		workers.Go(work)
-		return
-	}
-	go work()
+	s.ReadWorkers.Go(work)
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -1888,7 +1879,7 @@ var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
 // a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
-// (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
+// (refuseOwnerBeforeLocking) all decide here. It is not every closed-issue refusal the API
 // makes: closedWrite names the writes that decide for themselves. open is what the owner's row
 // read (ownerStatus, issueStatus): an issue is open until it closed, and a project document
 // always is.

@@ -81,6 +81,8 @@ func (p pathSession) tokenFileClient(t *testing.T, broker *brokerProcess) *ciphe
 	if status != http.StatusOK || lasts <= 0 {
 		t.Fatalf("the token request for a token file = %d with a token for %v s, want 200 with a live one", status, lasts)
 	}
+	token, _ := answer["access_token"].(string)
+	p.keepContext(t, token, answer)
 	file := map[string]any{"session": p.name, "expires_at": time.Now().Add(time.Duration(lasts) * time.Second).Format(time.RFC3339)}
 	for _, name := range []string{"access_token", "token_type", "envoy_path", "envoy_path_problem", "envoy_list_differs"} {
 		file[name] = answer[name]

@@ -32,6 +32,6 @@
  			return Decision{}, err
  		}
 +		decision.Expires = deps.now().Add(sessionLife)
- 		if decision.Grant, err = pathGrant(deps, valid.answer, admission, decision.Account, decision.Grant); err != nil {
+ 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
  			return Decision{}, err
  		}

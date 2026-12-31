@@ -604,6 +604,9 @@ func (p pathSession) programAt(t *testing.T, hub string, client *cipherclient.Cl
 			return "", err
 		}
 		authority, err := token.Authority()
+		if errors.Is(err, cipherclient.ErrNoAuthority) {
+			return p.contextOf(token.AccessToken)
+		}
 		if err != nil {
 			return "", err
 		}

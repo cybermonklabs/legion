@@ -7,8 +7,7 @@ import (
 )
 
 type embedqueueBootConfig struct {
-	EmbedderOff bool
-	Embedder    embedderConfig
+	Embedder embedderConfig
 }
 
 func collectBootEmbedqueueFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
