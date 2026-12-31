@@ -2,10 +2,10 @@
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout> [rounds]\n' "$0" >&2
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<database> %s <base-checkout> [rounds]\n' "$0" >&2
   exit 2
 fi
-: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
+: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a disposable corpus database restored from production data}"
 readonly base_envoy="$1/packages/envoy"
 readonly rounds="${2:-5}"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"

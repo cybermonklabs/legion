@@ -51,12 +51,8 @@ export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
     : { left: `${left}%`, minWidth: SHAPE_MIN_WIDTH, width };
 }
 
-/** A line one pixel wide at `at` on `axis`: one at the axis's end is drawn against the column's
- *  right edge, so every line stands inside the column; at `left: 100%` it would be one pixel past
- *  it. */
 function lineStyle(axis: GanttAxis, at: number): CSSProperties {
-  const left = placeOn(axis, at);
-  return left >= 100 ? { right: 0 } : { left: `${left}%` };
+  return { left: `min(${placeOn(axis, at)}%, calc(100% - 1px))` };
 }
 
 /** Words that end at `at` on `axis`, so two of them stand apart wherever their lines do. */

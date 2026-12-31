@@ -13,6 +13,7 @@ go_library(
         "acknowledged_sends.go",
         "addressed.go",
         "adoption.go",
+        "ask_leader.go",
         "async.go",
         "bucket_grant.go",
         "callback_lines.go",
@@ -138,6 +139,7 @@ go_library(
         "@com_github_synadia_io_orbit_go_jetstreamext//:jetstreamext",
         "@org_golang_x_crypto//chacha20poly1305",
         "@org_golang_x_net//proxy",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -389,6 +391,7 @@ go_test(
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
         "session_own_subjects_test.go",
+        "session_private_records_test.go",
         "session_pull_batch_test.go",
         "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",

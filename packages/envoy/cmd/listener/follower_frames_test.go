@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +32,7 @@ func publicSessionRig(t *testing.T) *privateRig {
 	t.Helper()
 	rig := newPrivateRig(t)
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
-		MachineID: "test-machine", Projects: []string{"PUB"}, BrokerToken: true,
+		MachineID: "test-machine", Projects: []string{"PUB"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatal(err)
 	}

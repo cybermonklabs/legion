@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 100,
+	Order: 104,
 	Settings: []setting{
 		{Name: "DISPATCH_EMBEDDER", Default: "`bedrock`", Required: "no",
 			Description: "Where meaning search reaches Cohere Embed v4: `bedrock` (AWS Bedrock, on the AWS SDK's own region and credentials; with no region, search is keyword-only) or `azure` (Azure AI Foundry, configured by the `DISPATCH_AZURE_EMBED_*` settings, each of which `bedrock` refuses, and by the shared Azure sign-in, which an `azure` model group reads too)." +

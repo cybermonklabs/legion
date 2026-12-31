@@ -5,22 +5,19 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_edit_ask = dispatchToolEntry{
-	next: &tool_dispatch_resolve_ask,
-	tool: DispatchTool{
-		Name:        "dispatch_edit_ask",
-		Description: "Correct an open ask without changing the decision it asks for. Retract it and open a new ask if the decision changes. Edit your own ask, or use a credential with the person scope to edit another author's ask. Dispatch refuses edits to approval requests. Revise the document and use dispatch request-approval instead. Dispatch keeps earlier wording in history. For an ask block, it changes only the fields you supply. A change to an ask block, even to urgency alone, saves a new version. A changed spec needs approval. Dispatch refuses text an ask block cannot preserve and names the field.",
-		Arguments: []ToolField{
-			{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."},
-			{Name: "question", Kind: ToolFieldString, Description: "Replace the question. State the decision, who or what it affects, and only the facts that change it. Put choices and consequences in options. Recommend a choice only when you have a clear reason. For an action only the person can do, state what to do, what changes and how. Omit a recommendation for that action. The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document."},
-			{Name: "options", Kind: ToolFieldArray, Description: "Replace the options with up to 8 options. Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. For a request for one action, you may offer Done and Can't as completion responses. For a document's ask block, use labels without \": \", even in JSON.", Max: new(float64(8)), Item: &ToolField{Kind: ToolFieldObject, Required: true, Fields: []ToolField{
-				{Name: "label", Kind: ToolFieldString, Required: true, Description: "Selectable option label."},
-				{Name: "description", Kind: ToolFieldString, Description: "Consequence of choosing this option."},
-			}}},
-			{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
-			{Name: "urgency", Kind: ToolFieldEnum, Description: "Replacement decision urgency.", Values: []string{"low", "med", "high", "blocking"}},
-			{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
-		},
-		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"question\":\"The release 4.2 migration review is scheduled for Monday. When should it ship?\",\"options\":[{\"label\":\"Hold to Monday\",\"description\":\"Release three days late, after a migration review.\"},{\"label\":\"Ship Friday\",\"description\":\"Release on time, with an unreviewed migration.\"}]}"),
+var _ = declareTool(700, DispatchTool{
+	Name:        "dispatch_edit_ask",
+	Description: "Correct an open ask without changing the decision it asks for. Retract it and open a new ask if the decision changes. Edit your own ask, or use a credential with the person scope to edit another author's ask. Dispatch refuses edits to approval requests. Revise the document and use dispatch request-approval instead. Dispatch keeps earlier wording in history. For an ask block, it changes only the fields you supply. A change to an ask block, even to urgency alone, saves a new version. A changed spec needs approval. Dispatch refuses text an ask block cannot preserve and names the field.",
+	Arguments: []ToolField{
+		{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."},
+		{Name: "question", Kind: ToolFieldString, Description: "Replace the question. State the decision, who or what it affects, and only the facts that change it. Put choices and consequences in options. Recommend a choice only when you have a clear reason. For an action only the person can do, state what to do, what changes and how. Omit a recommendation for that action. The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document."},
+		{Name: "options", Kind: ToolFieldArray, Description: "Replace the options with up to 8 options. Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. For a request for one action, you may offer Done and Can't as completion responses. For a document's ask block, use labels without \": \", even in JSON.", Max: new(float64(8)), Item: &ToolField{Kind: ToolFieldObject, Required: true, Fields: []ToolField{
+			{Name: "label", Kind: ToolFieldString, Required: true, Description: "Selectable option label."},
+			{Name: "description", Kind: ToolFieldString, Description: "Consequence of choosing this option."},
+		}}},
+		{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
+		{Name: "urgency", Kind: ToolFieldEnum, Description: "Replacement decision urgency.", Values: []string{"low", "med", "high", "blocking"}},
+		{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
 	},
-}
+	Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"question\":\"The release 4.2 migration review is scheduled for Monday. When should it ship?\",\"options\":[{\"label\":\"Hold to Monday\",\"description\":\"Release three days late, after a migration review.\"},{\"label\":\"Ship Friday\",\"description\":\"Release on time, with an unreviewed migration.\"}]}"),
+})

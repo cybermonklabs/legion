@@ -6,16 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
@@ -24,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -193,46 +189,6 @@ func decodeBrokerReference(data []byte) (brokerReference, error) {
 	return reference, nil
 }
 
-type refusingBroker struct {
-	server     *httptest.Server
-	mu         sync.Mutex
-	status     int
-	body       string
-	retryAfter string
-	called     []string
-}
-
-func newRefusingBroker(t *testing.T) *refusingBroker {
-	t.Helper()
-	broker := &refusingBroker{}
-	broker.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		broker.mu.Lock()
-		broker.called = append(broker.called, r.Method+" "+r.URL.Path)
-		status, body, retryAfter := broker.status, broker.body, broker.retryAfter
-		broker.mu.Unlock()
-		if retryAfter != "" {
-			w.Header().Set("Retry-After", retryAfter)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, body)
-	}))
-	testcleanup.Add(t, broker.server.Close)
-	return broker
-}
-
-func (b *refusingBroker) Refuse(status int, body, retryAfter string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.status, b.body, b.retryAfter, b.called = status, body, retryAfter, nil
-}
-
-func (b *refusingBroker) Calls() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.called)
-}
-
 func brokerRouteOf(patterns []string, called string) bool {
 	method, path, _ := strings.Cut(called, " ")
 	segments := strings.Split(path, "/")
@@ -253,8 +209,8 @@ func brokerRouteOf(patterns []string, called string) bool {
 
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	t.Parallel()
-	broker := newRefusingBroker(t)
-	handler := testserver.NewCredentialTestHandler(t, broker.server.URL)
+	broker := apitest.NewRefusingBroker(t)
+	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name           string
@@ -430,8 +386,8 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
 	}
-	broker := newRefusingBroker(t)
-	handler := testserver.NewCredentialTestHandler(t, broker.server.URL)
+	broker := apitest.NewRefusingBroker(t)
+	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name, v2Route, path string

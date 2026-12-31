@@ -43,7 +43,8 @@ For custom implementation roles, follow the checks and completion instructions i
 
    Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused and failed jobs Verification names in `ci_check`, including jobs the repository does not require. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 
-   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. For the built-in implementer, call `handoff_complete` with your `implement` handoff as `report`. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request.
+   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. For the built-in implementer, call `handoff_complete` with your `implement` handoff as `report`. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: no -->
+   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: yes -->
    For a task that needed no changes, report the verified revision and why no change was needed.
 
    If the work stays local or its branch is outside the recorded delivery assignment, use the task thread to record the exact head, checks and delivery blocker. Give the architect that record and follow “Manual branch recovery” in “In an issue's pod”.

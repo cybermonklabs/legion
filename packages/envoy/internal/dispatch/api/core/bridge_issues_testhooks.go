@@ -249,8 +249,6 @@ type LogPageForTest[T any] = LogPage[T]
 
 var NameTreeKindsForTest = nameTreeKinds
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
-
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
 }
@@ -454,8 +452,6 @@ type ServiceSubjectListsForTest = serviceSubjectLists
 var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
-
-type StatusChangeRecoveryForTest = StatusChangeRecovery
 
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 

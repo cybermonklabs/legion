@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -273,6 +274,40 @@ func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
 			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
 		}
 	}
+}
+
+type dialerFunc func(network, address string) (net.Conn, error)
+
+func (dial dialerFunc) Dial(network, address string) (net.Conn, error) { return dial(network, address) }
+
+func TestANATSSourceIsMadeWhileItsConnectionDials(t *testing.T) {
+	t.Parallel()
+	var tries atomic.Int32
+	dialing, release := make(chan struct{}), make(chan struct{})
+	noAnswer := dialerFunc(func(string, string) (net.Conn, error) {
+		if try := tries.Add(1); try >= 3 {
+			if try == 3 {
+				close(dialing)
+			}
+			<-release
+		}
+		return nil, errors.New("no answer")
+	})
+	conn, err := natsgo.Connect("nats://127.0.0.1:1,nats://127.0.0.1:2", natsgo.RetryOnFailedConnect(true), natsgo.SetCustomDialer(noAnswer))
+	if err != nil {
+		t.Fatalf("connect with every first try failed: %v", err)
+	}
+	t.Cleanup(func() {
+		close(release)
+		conn.Close()
+	})
+	testwait.Receive(t, "the connection to dial in the background", dialing)
+	made := make(chan struct{})
+	go func() {
+		defer close(made)
+		agentstream.NewNATS(conn)
+	}()
+	testwait.Receive(t, "the source to be made while that dial has no answer", made)
 }
 
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {

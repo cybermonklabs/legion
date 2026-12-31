@@ -16,6 +16,7 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,12 +110,12 @@ func warmSnippetAuthority(t *testing.T, rig *snippetAuthorityRig) {
 	apitest.SeedExec(t, rig.database, "unrelated repository generation", `insert into github_repository_generations
 		(repository,repository_id,generation) values ('acme/untouched',44,9)`)
 	for process, served := range rig.servers {
-		answer, _ := snippetAnswer(t, rig.response(t, process, "alice", "main", "main.go"))
-		requireLines(t, answer, snippetBranchHead, 10, 12)
+		answer, _ := testserver.SnippetAnswer(t, rig.response(t, process, "alice", "main", "main.go"))
+		requireLines(t, answer, apitest.SnippetBranchHead, 10, 12)
 		cache := &(*api.ServerGithubSnippetsForTest(served))
 		core.GitHubSnippetFilesMuForTest(cache).Lock()
 		core.GitHubSnippetFilesFilesForTest(cache).Put("acme/untouched@commit:main.go", "unrelated bytes")
-		core.GitHubSnippetFilesUndrawableForTest(cache).Put(snippetRepository+"@commit:missing.go", "")
+		core.GitHubSnippetFilesUndrawableForTest(cache).Put(apitest.SnippetRepository+"@commit:missing.go", "")
 		core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] = 9
 		core.GitHubSnippetFilesMuForTest(cache).Unlock()
 	}
@@ -126,10 +127,10 @@ func awaitSnippetEviction(t *testing.T, served *api.ServerForTest) {
 		cache := &(*api.ServerGithubSnippetsForTest(served))
 		core.GitHubSnippetFilesMuForTest(cache).Lock()
 		defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
-		_, file := core.GitHubSnippetFilesFilesForTest(cache).Get(snippetRepository + "@" + snippetBranchHead + ":main.go")
-		_, negative := core.GitHubSnippetFilesUndrawableForTest(cache).Get(snippetRepository + "@commit:missing.go")
-		_, branch := core.GitHubSnippetFilesBranchesForTest(cache)[snippetRepository+"@main/main.go"]
-		_, generation := core.GitHubSnippetFilesGenerationsForTest(cache)[snippetRepository]
+		_, file := core.GitHubSnippetFilesFilesForTest(cache).Get(apitest.SnippetRepository + "@" + apitest.SnippetBranchHead + ":main.go")
+		_, negative := core.GitHubSnippetFilesUndrawableForTest(cache).Get(apitest.SnippetRepository + "@commit:missing.go")
+		_, branch := core.GitHubSnippetFilesBranchesForTest(cache)[apitest.SnippetRepository+"@main/main.go"]
+		_, generation := core.GitHubSnippetFilesGenerationsForTest(cache)[apitest.SnippetRepository]
 		_, untouched := core.GitHubSnippetFilesFilesForTest(cache).Get("acme/untouched@commit:main.go")
 		if !untouched || core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] != 9 {
 			t.Fatal("targeted invalidation removed an unrelated repository")
@@ -186,7 +187,7 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	rig.github.mu.Unlock()
 	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	for process := range rig.servers {
-		answer, body := snippetAnswer(t, rig.response(t, process, "alice", snippetBranchHead, "main.go"))
+		answer, body := testserver.SnippetAnswer(t, rig.response(t, process, "alice", apitest.SnippetBranchHead, "main.go"))
 		requireNoSnippet(t, "durable invalidation with no notification listener", answer, body)
 	}
 	for _, reconnect := range reconnects {
@@ -203,7 +204,7 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	arrived, release := rig.github.Hold("*")
 	defer release()
 	responses := make(chan *httptest.ResponseRecorder, 1)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 	go func() {
 		response := httptest.NewRecorder()
 		rig.handlers[0].ServeHTTP(response, request)
@@ -215,10 +216,10 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	rig.github.mu.Unlock()
 	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	release()
-	answer, body := snippetAnswer(t, testwait.Receive(t, "held answer after event", responses))
+	answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "held answer after event", responses))
 	requireNoSnippet(t, "held PUBLIC answer invalidated by numeric repository id", answer, body)
 	for process := range rig.servers {
-		answer, body := snippetAnswer(t, rig.response(t, process, "alice", snippetCommit, "main.go"))
+		answer, body := testserver.SnippetAnswer(t, rig.response(t, process, "alice", apitest.SnippetCommit, "main.go"))
 		requireNoSnippet(t, "source retained after the event", answer, body)
 	}
 }

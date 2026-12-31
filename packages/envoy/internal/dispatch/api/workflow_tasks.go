@@ -1145,7 +1145,7 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 
 func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) (workflowstore.TaskPullHead, error) {
 	var locked bool
-	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+refs.PullRequestHeadLockKey+`)
+	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+store.PullRequestHeadLockKey+`)
 		from (values ($2::bigint)) pr(number)`, repository, number).Scan(&locked)
 	if err != nil {
 		return workflowstore.TaskPullHead{}, err

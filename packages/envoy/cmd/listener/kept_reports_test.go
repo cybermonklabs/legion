@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		client: client,
 		clock:  fake,
 		keeper: keeper,
-		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs), reports: keeper, attemptCache: attempts},
+		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, attemptCache: attempts},
 		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
 		logs:   logs,
 	}
@@ -430,26 +431,26 @@ func TestAListenerProcessKeepsItsReportsThroughALongStopOfNATS(t *testing.T) {
 func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	const role = "legion-" + wakeRowProject + "-" + wakeRowProject + "-1-answered"
-	item := listenerTestEnvelope("notifications.team.answer-lost", "answer-lost")
-	github := listenerTestEnvelope("notifications.github.example.answer-lost.push", "answer-lost-github")
+	item, github := logTextMessage("notifications.team.answer-lost"), logTextMessage("notifications.github.example.answer-lost.push")
 	for _, row := range []struct {
 		name, lane string
 		added      string
+		line       string
 		raise      func(rig *keptRig)
 		stored     func(t *testing.T, client *bus.Client) int
 	}{
 		{
-			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic, "",
+			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic, "", keptExceptionPublishedLine,
 			func(rig *keptRig) { rig.refuseFanout(item, "ses_a") },
 			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, item.Topic)) },
 		},
 		{
-			"a delivery exception whose subject a newer build's stream takes after the listener chose core NATS", bus.ExceptionTopicPrefix + github.Topic, bus.ExceptionTopicPrefix + "notifications.github.>",
+			"a delivery exception whose subject a newer build's stream takes after the listener chose core NATS", bus.ExceptionTopicPrefix + github.Topic, bus.ExceptionTopicPrefix + "notifications.github.>", keptExceptionPublishedLine,
 			func(rig *keptRig) { rig.refuseFanout(github, "ses_a") },
 			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, github.Topic)) },
 		},
 		{
-			"a wake", bus.LegionWakeTopic, "",
+			"a wake", bus.LegionWakeTopic, "", "legion wake report published",
 			func(rig *keptRig) { reportRoleWake(rig.deps, rig.cfg.logger, role, false) },
 			func(t *testing.T, client *bus.Client) int {
 				return len(storedWakeCopies(t, client, wakeKindRole, role)[bus.LegionWakeTopic])
@@ -484,6 +485,10 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 				t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
 			}
 			requireDropped(t, rig.keeper, map[string]int64{})
+			if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
+				t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
+			}
+			requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
 		})
 	}
 }

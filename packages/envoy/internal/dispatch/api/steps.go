@@ -360,60 +360,10 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	read, err := s.readIssueSteps(r.Context(), key)
+	read, err := s.ReadIssueSteps(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, read)
-}
-
-func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
-	q := s.Deps.Store.Pool
-	steps, err := workflowstore.IssueSteps(ctx, q, key)
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	if len(steps) == 0 {
-		var held bool
-		if err := q.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			return model.IssueSteps{}, err
-		}
-		if !held {
-			return model.IssueSteps{}, pgx.ErrNoRows
-		}
-	}
-	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	versions := plans[key].Versions
-	if err := core.RedactVisiblePlanVersions(ctx, q, versions); err != nil {
-		return model.IssueSteps{}, err
-	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	read := core.IssueStepTasks(key, versions, steps)
-	tasks, recorded := make(map[string]int), make(map[string]bool)
-	for index, task := range read.Tasks {
-		tasks[task.Task] = index
-		for _, step := range task.Steps {
-			recorded[step.ID] = true
-		}
-	}
-	for _, step := range native {
-		if recorded[step.ID] {
-			continue
-		}
-		index, known := tasks[step.Task]
-		if !known {
-			index = len(read.Tasks)
-			tasks[step.Task] = index
-			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
-		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
-	}
-	return read, nil
 }

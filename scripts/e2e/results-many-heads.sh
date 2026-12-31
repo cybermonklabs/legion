@@ -218,7 +218,7 @@ note "every stack's server serves $dispatch_url"
 pass
 
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
+  local dir=$1 server=$2 db=$3 id=${4:-} port nats_address nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
@@ -251,6 +251,11 @@ start_stack() {
   github_url=http://127.0.0.1:$stack_github_port
   await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
     curl -fsS --max-time 2 "$github_url/healthz"
+  if [ "$id" = c2-full ]; then
+    curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
+      --data-binary '[{"route":"pull","status":500,"count":1000000},{"route":"commit_pulls","status":500,"count":1000000}]' \
+      "$github_url/__fixture/faults" >/dev/null || fail "could not block REST pull identities during event intake"
+  fi
   if [ -f "$work/github-seed.json" ]; then
     curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
@@ -360,7 +365,7 @@ for line in "${cells[@]}"; do
   cell_created=''
   admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
   cell_created=1
-  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url"
+  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url" "$id"
   status=0
   driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $evidence_root/cells/$id/logs/dispatch.log"

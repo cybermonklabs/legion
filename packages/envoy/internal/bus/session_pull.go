@@ -76,6 +76,7 @@ type SessionPull struct {
 	serverHeard bool
 	waiting     int
 	answered    bool
+	looked      SessionLook
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -247,6 +248,8 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	p.heardServer, p.serverHeard = p.heard, true
 	if status != pullStatusHeartbeat {
 		p.queue = append(p.queue, msg)
+	} else if look, told := sessionLookOf(msg.Header); told {
+		p.looked = look
 	}
 	p.mu.Unlock()
 	p.wakeNext()
@@ -302,6 +305,13 @@ func (p *SessionPull) awaitAnswer(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Looked is what the pull's last idle heartbeat said, and zero before the first one.
+func (p *SessionPull) Looked() SessionLook {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.looked
 }
 
 const (

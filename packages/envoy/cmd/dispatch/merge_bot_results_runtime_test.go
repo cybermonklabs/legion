@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -344,9 +345,13 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)
 	head, lower := h.pulls[0].Head, h.pulls[1].Head
+	const planMessage = "dispatch: merge window: computed the check-run plan"
+	const passMessage = "dispatch: merge window pass"
+	lowerPlan := logLine(planMessage, "head", lower)
+	windowLeaseFinished := logLine("dispatch duty: leased pass ran", "lease", "merge-window")
 	planAt := func(output, head string) map[string]string {
 		var last map[string]string
-		for _, line := range groupCancelLines(output, "dispatch: merge window: computed the check-run plan") {
+		for _, line := range groupCancelLines(output, planMessage) {
 			if line["head"] == head {
 				last = line
 			}
@@ -364,24 +369,45 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 	}
 	var before int64
-	testwait.Until(t, "the running process to warm the passing answer and hold #2 by #1 and #3", func() (withOutput[string], bool) {
+	var warmedOutput string
+	testwait.Until(t, "the window pass that holds #2 by #1 and #3 to finish and its judgement to be recorded", func() (withOutput[string], bool) {
 		alive()
+		warmedOutput = h.process.Output.String()
+		plan := planAt(warmedOutput, lower)
+		planLine, passLine, leaseLine := -1, -1, -1
+		var drawn int64
+		for i, line := range h.process.linesOf(warmedOutput) {
+			switch {
+			case lowerPlan.holds(line):
+				planLine = i
+			case line.Message == passMessage:
+				passLine = i
+				value, _ := line.Field("judgement")
+				judgement, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatalf("a window pass line names no judgement: %s", line.Raw)
+				}
+				drawn = max(drawn, judgement)
+			case windowLeaseFinished.holds(line):
+				leaseLine = i
+			}
+		}
+		finished := planLine >= 0 && planLine < passLine && passLine < leaseLine
 		var err error
 		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
-		plan := planAt(h.process.Output.String(), lower)
 		var completed bool
 		if err == nil {
 			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
 		}
-		return readWith(fmt.Sprintf("judgement=%d completed=%t plan=%v error=%v", before, completed, plan, err), h.process.Output),
-			err == nil && before > 0 && completed && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
+		return readWith(fmt.Sprintf("judgement=%d want at least %d completed=%t lease finished=%t plan=%v error=%v", before, drawn, completed, finished, plan, err), h.process.Output),
+			err == nil && completed && finished && drawn > 0 && before >= drawn && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
 	})
-	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(h.process.Output.String(), lower)))
+	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(warmedOutput, lower)))
 
-	windowPasses := func() int {
+	windowPasses := func(output string) int {
 		count := 0
-		for _, line := range groupCancelLines(h.process.Output.String(), "dispatch duty: leased pass ran") {
-			if line["lease"] == "merge-window" {
+		for _, line := range h.process.linesOf(output) {
+			if windowLeaseFinished.holds(line) {
 				count++
 			}
 		}
@@ -394,7 +420,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		}
 	}
 	passLines := func() []map[string]string {
-		return groupCancelLines(h.process.Output.String(), "dispatch: merge window pass")
+		return groupCancelLines(h.process.Output.String(), passMessage)
 	}
 	botRecordsPasses := func(what string, lines int) int64 {
 		t.Helper()
@@ -415,22 +441,45 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		})
 		return marker
 	}
-	passes := windowPasses()
-	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
+	endedSinceHeld := func(output string) (ended int, open bool) {
+		held := false
+		for _, line := range dispatchlog.ServerLines(output) {
+			field := func(name string) string {
+				value, _ := line.Field(name)
+				return value
+			}
+			switch line.Message {
+			case "dispatch: merge window: computed the check-run plan":
+				held = held || field("head") == lower && field("title") == "Held by #1, #3"
+			case "dispatch: merge window pass":
+				open = true
+			case "dispatch duty: leased pass ran":
+				if field("lease") == "merge-window" {
+					open = false
+					if held {
+						ended++
+					}
+				}
+			}
+		}
+		return ended, open
+	}
 	wake()
-	testwait.Until(t, "the learned record dependencies to reach a completed judging pass", func() (withOutput[string], bool) {
+	testwait.Until(t, "the first whole window pass after the one that learned the records", func() (withOutput[string], bool) {
 		alive()
-		count := windowPasses()
-		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
-		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
+		ended, open := endedSinceHeld(h.process.Output.String())
+		var completed bool
+		err := h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
+		return readWith(fmt.Sprintf("passes ended=%d judging pass open=%t completed=%t error=%v", ended, open, completed, err), h.process.Output),
+			err == nil && ended >= 2 && !open && completed
 	})
 	judged := len(passLines())
-	before = botRecordsPasses("the pass that learned the record dependencies", judged)
-	passes = windowPasses()
+	before = botRecordsPasses("the pass that read the learned records", judged)
+	passes := windowPasses(h.process.Output.String())
 	wake()
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
 		alive()
-		count := windowPasses()
+		count := windowPasses(h.process.Output.String())
 		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
 	})
 	quietLines := len(passLines())
@@ -447,7 +496,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
 		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
-	steps = runtimeResultsStepsAfterFirstGroup(output, head)
+	steps := runtimeResultsStepsAfterFirstGroup(output, head)
 	var after int64
 	var changed bool
 	lastWake := steps

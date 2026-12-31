@@ -68,7 +68,7 @@ type queuedMessage struct {
 	Source         string `json:"source"`
 	PayloadSummary string `json:"payload_summary"`
 	Payload        string `json:"payload"`
-	Urgency        string `json:"urgency,omitempty"`
+	Urgency        string `json:"urgency,omitempty" closedset:"urgency"`
 }
 
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {

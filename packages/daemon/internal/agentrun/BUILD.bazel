@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "agentrun",
     srcs = [
+        "controller.go",
         "edges.go",
         "order.go",
         "prompts.go",
@@ -21,7 +22,6 @@ go_library(
         "//packages/envoy/launcherwire",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
-        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -30,10 +30,13 @@ go_test(
     size = "small",
     srcs = [
         "cancel_test.go",
+        "controller_test.go",
         "conversation_test.go",
+        "ended_test.go",
         "export_test.go",
         "failure_test.go",
         "kill_test.go",
+        "late_test.go",
         "order_test.go",
         "restart_test.go",
         "rig_test.go",

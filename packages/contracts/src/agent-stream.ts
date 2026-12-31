@@ -209,6 +209,14 @@ export interface AgentStreamMessage {
   readonly model?: string;
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
+  readonly eventKind?: AgentStreamEventKind;
+}
+
+export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
+export type AgentStreamEventKind = (typeof AGENT_STREAM_EVENT_KINDS)[number];
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return AGENT_STREAM_EVENT_KINDS.find((kind) => kind === value);
 }
 
 export interface AgentStreamImage {
@@ -323,6 +331,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -353,6 +362,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -552,6 +562,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -663,7 +674,8 @@ function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Recor
     value["v"] === AGENT_STREAM_PROTOCOL &&
     value["kind"] === kind &&
     Number.isSafeInteger(value["seq"]) &&
-    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
   );
 }
 
@@ -800,34 +812,71 @@ function matchesStatus(
   );
 }
 
-export function completedShellOutput(text: string, body: string): string | undefined {
-  const output = shellCommandReportOutput(text, body);
-  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
-  const fence = FENCE.exec(output)?.[1];
+export interface ShellCommandReport {
+  readonly output?: string;
+  readonly exitCode?: number;
+  readonly notes: readonly string[];
+}
+
+export function readShellCommandReport(report: string): ShellCommandReport | undefined {
+  const notes: string[] = [];
+  const fence = FENCE.exec(report)?.[1];
+  let output: string | undefined;
   let end: number;
   if (fence === undefined) {
-    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    if (!report.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
     end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+    notes.push(SHELL_COMMAND_REPORT_TEXT.empty);
   } else {
-    const close = output.indexOf(fence, fence.length + 1);
-    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    const close = report.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || report[close - 1] !== "\n") return undefined;
+    output = report.slice(fence.length + 1, close - 1);
     end = close + fence.length;
   }
 
-  let tail = output.slice(end);
-  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  let tail = report.slice(end);
+  const withheld = tail.endsWith(WITHHELD_TRAILER);
+  if (withheld) tail = tail.slice(0, -WITHHELD_TRAILER.length);
   const cut = tail.startsWith(CUT_TRAILER);
-  if (cut) tail = tail.slice(CUT_TRAILER.length);
-  if (tail === "") return output;
-  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
-  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
-  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
-    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  if (cut) {
+    tail = tail.slice(CUT_TRAILER.length);
+    notes.push(SHELL_COMMAND_REPORT_TEXT.cut);
   }
-  const validStatus =
-    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
-    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
-    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
-    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
-  return validStatus ? output : undefined;
+  let exitCode: number | undefined;
+  if (tail === "") {
+    exitCode = 0;
+  } else {
+    if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+    const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+    const code = matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL)
+      ? Number(status.slice(EXIT_STATUS_PREFIX.length, -STATUS_END.length))
+      : undefined;
+    if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+      if (!status.endsWith(STATUS_END) || status.search(LINE_BREAKS) !== -1) return undefined;
+      notes.push(status);
+    } else if (code !== undefined && Number.isSafeInteger(code)) {
+      exitCode = code;
+    } else if (
+      code !== undefined ||
+      status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+      matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+      matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX)
+    ) {
+      notes.push(status);
+    } else {
+      return undefined;
+    }
+  }
+  if (withheld) notes.push(SHELL_COMMAND_REPORT_TEXT.withheld);
+  return {
+    notes,
+    ...(output === undefined ? {} : { output }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+  };
+}
+
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  return readShellCommandReport(output) === undefined ? undefined : output;
 }

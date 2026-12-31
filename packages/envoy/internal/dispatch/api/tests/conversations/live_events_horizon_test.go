@@ -502,11 +502,14 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	const logSize = 200_000
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: countedStore(t), LiveSocketClock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	if _, err := rig.Database.Pool.Exec(t.Context(), `
+	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
 		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
 		from generate_series(1, $1)
-	`, logSize); err != nil {
+	`, logSize)
+		return err
+	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), rig.Database.Pool, `analyze events`); err != nil {

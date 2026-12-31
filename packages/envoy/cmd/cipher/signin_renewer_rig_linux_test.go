@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest"
@@ -38,6 +39,7 @@ type renewalRig struct {
 	executable   string
 	enrollmentID string
 	lease        time.Duration
+	renewalPath  string
 	reaped       reapedChildren
 	reapers      []*renewalReaper
 	fixtures     []uuid.UUID
@@ -58,11 +60,22 @@ func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Opti
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cipherclient.SignIns(machine.getenv).Write(cipherclient.SignInRecord{
+	store := cipherclient.SignIns(machine.getenv)
+	if err := store.Write(cipherclient.SignInRecord{
 		Person: broker.Operator, Issuer: "https://accounts.google.com", ClientID: "device-client", RefreshToken: "not-a-secret-refresh-token",
 		BoxKey: string(keyPEM(key)), Thumbprint: thumbprint, EnrollmentID: enrollmentID, SignedInAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
+	}
+	record, err := store.Choose(broker.Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := bindingFixtureDigest(strings.ToLower(strings.TrimSpace(broker.Operator)))
+	scope := bindingFixtureDigest(broker.URL + "\x00" + record.Binding().Lineage)
+	rig.renewalPath = filepath.Join(machine.state, "agent-secrets", "signins", person+".renewal", scope)
+	if got := renewalFor(store, record, cipheraddr.New(broker.URL)).dir; got != rig.renewalPath {
+		t.Fatalf("sign-in renewal directory = %q, want %q", got, rig.renewalPath)
 	}
 	t.Cleanup(rig.stopRenewers)
 	return rig
@@ -408,7 +421,7 @@ func (r *renewalRig) waitFor(what string, condition func() bool) {
 }
 
 func (r *renewalRig) renewalDir() string {
-	return cipherclient.SignIns(r.machine.getenv).RenewalDir(r.broker.Operator)
+	return r.renewalPath
 }
 
 func (r *renewalRig) renewerLog() string {
@@ -431,7 +444,7 @@ func (r *renewalRig) rewriteRecord(edit func(*cipherclient.SignInRecord)) {
 
 func (r *renewalRig) assertRenewalModes() {
 	r.t.Helper()
-	for name, want := range map[string]os.FileMode{"": 0o700 | os.ModeDir, "pending": 0o700 | os.ModeDir, "renewers": 0o700 | os.ModeDir, "used": 0o600, "lock": 0o600, "renewer.log": 0o600} {
+	for name, want := range map[string]os.FileMode{"..": 0o700 | os.ModeDir, "": 0o700 | os.ModeDir, "pending": 0o700 | os.ModeDir, "renewers": 0o700 | os.ModeDir, "used": 0o600, "lock": 0o600, "renewer.log": 0o600} {
 		info, err := os.Stat(filepath.Join(r.renewalDir(), name))
 		if err != nil {
 			r.t.Fatalf("the renewal directory's %q: %v", name, err)

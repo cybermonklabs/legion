@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -26,6 +27,8 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -609,6 +612,165 @@ test("Escape closes the open card", async () => {
   }
 });
 
+test("Escape closes the card of a reference in the panel that holds the focus, and reaches no other key handler", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const heard: string[] = [];
+  const view = render(
+    // biome-ignore lint/a11y/noStaticElementInteractions: it stands for a page that answers keys.
+    <div data-anchored-panel="" onKeyDown={(event) => heard.push(event.key)}>
+      <Harness />
+    </div>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(heard).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(heard).toEqual(["Escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference in an anchored panel, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  function Panel(): ReactNode {
+    const anchor = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={anchor} type="button">
+          Recipients
+        </button>
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Recipients"
+          onDismiss={(how) => closed.push(how)}
+          role="dialog"
+        >
+          <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+            cited
+          </Link>
+        </AnchoredPanel>
+      </>
+    );
+  }
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <Panel />
+    </Harness>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "cited" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the panel under it").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference while the Define panel is open, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  const define = spyOn(api, "defineWords").mockReturnValue(new Promise(() => undefined));
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <QueryClientProvider client={client}>
+        <DefinePopover
+          column={{ left: 0, right: 800 }}
+          onClose={() => closed.push("define")}
+          place={{ ask_id: "ask-1" }}
+          range={document.createRange()}
+          rect={new DOMRect(40, 40, 80, 20)}
+          retryKey="d"
+          words="lease"
+        />
+      </QueryClientProvider>
+    </Harness>
+  );
+  try {
+    expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBeTruthy();
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the Define panel").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["define"]);
+  } finally {
+    view.unmount();
+    define.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("Escape goes to an open menu, and leaves the open card open", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const view = render(
+    <>
+      <Harness />
+      <Menu defaultOpen>
+        <MenuTrigger>Choices</MenuTrigger>
+        <MenuPopup aria-label="Choices">
+          <MenuItem>Copy</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </>
+  );
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+    fireEvent.pointerOver(first, { pointerType: "mouse" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    act(() => screen.getByRole("menuitem", { name: "Copy" }).focus());
+    await user.keyboard("{Escape}");
+    expect(
+      document.querySelector('[role="menu"]:not([data-closed])'),
+      "the open menu did not take the Escape"
+    ).toBeNull();
+    expect(
+      screen.queryByRole("tooltip"),
+      "the card took an Escape the open menu had answered"
+    ).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
 test("an Escape that ends an IME composition, marked or sent with keyCode 229, leaves the open card open", () => {
   const getIssue = mockIssues();
   jest.useFakeTimers();
@@ -1034,6 +1196,94 @@ test("a document's card shows its owner, name, latest version and text from its 
     getArtifactText.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+test("a document card changes its versioned text without reading its summary again", async () => {
+  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+    id: "doc-9",
+    kind: "doc",
+    latest_version: 4,
+    name: "Runbook.md",
+    project: "CORE",
+    slug: "runbook-md",
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, number) => ({
+      authors: [],
+      created_at: "2026-12-01T00:00:00Z",
+      markdown: number === 2 ? "Restart the **pod** first." : "Restart the **service** first.",
+      named: false,
+      number,
+      summary: null,
+    })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=2"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 2,
+          })}
+        >
+          second version
+        </Link>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=3"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 3,
+          })}
+        >
+          third version
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "second version" }).focus());
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("pod"));
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card).toHaveTextContent("v4");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=2"
+    );
+
+    act(() => screen.getByRole("link", { name: "third version" }).focus());
+    expect(screen.getByRole("tooltip")).toBe(card);
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("service"));
+    expect(card).not.toHaveTextContent("Restart the pod first.");
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=3"
+    );
+    expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
+    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+    expect(getArtifactVersion.mock.calls).toEqual([
+      ["doc-9", 2],
+      ["doc-9", 3],
+    ]);
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    getArtifactText.mockRestore();
+    getArtifactVersion.mockRestore();
+    getProjectDocumentSummary.mockRestore();
   }
 });
 

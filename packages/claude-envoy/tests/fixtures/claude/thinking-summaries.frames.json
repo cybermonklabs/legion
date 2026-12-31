@@ -1215,6 +1215,7 @@
     ],
     "session_id": "81654ded-6405-46e0-9c8e-e176dc7ef126",
     "v": 1,
+    "seq": 1794614360000023,
     "transcriptSources": {
       "kind": "incomplete",
       "sessions": []

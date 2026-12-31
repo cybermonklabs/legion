@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/GraphEdgeWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "node": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/components/schemas/ReferencedBySourceRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "node",
+    "sources",
+    "more",
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

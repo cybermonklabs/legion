@@ -205,7 +205,7 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 
 func TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
 	t.Parallel()
-	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 3, 1, 1
+	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 4, 1, 1
 	s := newPathStandWithDeployedTimes(t)
 	s.startWithEntries(t, twoLists()...)
 	p, end := s.sessionWithAHeldList(t, "ses_host_that_waits")

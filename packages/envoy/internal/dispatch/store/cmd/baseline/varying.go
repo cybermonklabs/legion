@@ -274,6 +274,7 @@ var guards = []guard{
 		role: "dispatch_reader",
 	},
 	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
 }
 
 func roleMakers(source []pgmigrate.Migration, cut int, declared []guard) (makers, rest []guard, roles []string) {
@@ -350,7 +351,7 @@ var (
 func blockHides(block string, roles []string) bool {
 	return hiddenInBlock.MatchString(columnGrant.ReplaceAllStringFunc(block, func(grant string) string {
 		named := columnGrant.FindStringSubmatch(grant)
-		if strings.HasSuffix(named[1], "schema_migrations") || !slices.Contains(roles, named[2]) {
+		if slices.ContainsFunc(runnerTables, func(table string) bool { return strings.HasSuffix(named[1], table) }) || !slices.Contains(roles, named[2]) {
 			return grant
 		}
 		return ""
@@ -370,7 +371,7 @@ func carried(statement *pg_query.Node) bool {
 			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)
 	case *pg_query.Node_GrantStmt:
 		if s.GrantStmt.Targtype != pg_query.GrantTargetType_ACL_TARGET_OBJECT || slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool {
-			return object.GetRangeVar().GetRelname() == "schema_migrations"
+			return slices.Contains(runnerTables, object.GetRangeVar().GetRelname())
 		}) {
 			return false
 		}

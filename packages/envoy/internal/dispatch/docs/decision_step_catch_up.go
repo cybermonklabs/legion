@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // kept for one release: catch-up
@@ -258,9 +259,7 @@ func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caug
 	if err := json.Unmarshal(event.payload, &recorded); err != nil {
 		return false, err
 	}
-	switch recorded.State {
-	case asks.StateOpen, asks.StateAnswered, asks.StateResolved:
-	default:
+	if !slices.Contains(pmdoc.AskStateChoices, recorded.State) {
 		return false, fmt.Errorf("the event records the answer state %q", recorded.State)
 	}
 	newest, err := newestSource(ctx, tx, `t.kind = $2 and t.to_kind = $3`, askID, graphstore.TupleAnswerState, graphstore.KindValue)

@@ -382,6 +382,11 @@ type LatestEntry struct {
 	Revision uint64
 }
 
+// GetLatest reads key's latest value as Get does. For a key whose newest message is a marker it
+// answers nats.ErrKeyNotFound with the marker's revision. A direct get's answer holds the stored
+// message's headers and after them the server's own, under the same names, and nats.go reads the
+// first. So for a marker that the server copied from another key, Revision is the revision of that
+// other marker, a write that expects it is refused, and GetLatestFromLeader reads the true one.
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
 	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
@@ -408,7 +413,7 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 			return kv.newestMessage(key, opt)
 		})
 	} else {
-		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
+		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()))
 	}
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
@@ -964,7 +969,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 		}
 		return newest.Revision(), nil
 	}
-	message, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
+	message, err := kv.newestMessage(key, nats.Context(ctx))
 	if err != nil || kvOperation(message.Header) == nats.KeyValuePut {
 		return 0, err
 	}
@@ -1397,15 +1402,16 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		FromLeader: answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
 	}, nil
 }
 
 // ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
-// leader, where the copy that answered names no leader or names another peer.
+// leader, where the copy that answered names no leader, names another peer, or is a member of several
+// copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
 
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {
 		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
@@ -1413,6 +1419,9 @@ func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 		if peer != nil && peer.Name == cluster.Leader {
 			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
+	}
+	if copies > 1 && cluster.LeaderSince == nil {
+		return fmt.Errorf("%w: it names %s, which has no term as the leader yet", ErrNotFromLeader, cluster.Leader)
 	}
 	return nil
 }

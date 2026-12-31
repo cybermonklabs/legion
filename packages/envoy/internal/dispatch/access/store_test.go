@@ -37,7 +37,8 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 // appends one project.access_changed on that project, carrying the project, the change and the
 // project's visibility as the write left it alone, with the server's own record of the event
 // (project_access_changes) naming the person or group the change named - for an owner change, the
-// person the project was taken from - and the owner and visibility as the write left them; each
+// person the project was taken from, and for a removal, only one the list held - and the owner and
+// visibility as the write left them; each
 // write of a group appends one access_group.changed, and a group's delete also takes it off every
 // list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
@@ -96,6 +97,10 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
+		{"alice is removed from PUB again, whose list no longer names her, and the record names nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
+			return []model.Event{event}, err
+		}, projectChange("PUB", model.AccessPersonRemoved, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err

@@ -246,6 +246,9 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size ` + strconv.Itoa(workerLeases-1) + ` is below its floor of ` + strconv.Itoa(workerLeases), func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(workerLeases - 1)}
 		}},
+		{"shared below the floor without worker", `roles[0] "dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(1)}
+		}},
 		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
 		}},
@@ -267,6 +270,22 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		})
 	}
 
+	t.Run("a worker entry's shared size below 8 is refused with its reason and its fix", func(t *testing.T) {
+		a := dispatchRoleArgs()
+		a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(7)}
+		_, err := gcp.ResolveDispatch(a)
+		requireInputError(t, err, "roles")
+		for _, words := range []string{`roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 7 is below its floor of 8`, "background index builds", "8 or more", "unset it"} {
+			require.ErrorContains(t, err, words)
+		}
+	})
+	t.Run("an entry with worker takes a shared size of 8 and one without it a shared size of 2", func(t *testing.T) {
+		a := dispatchRoleArgs()
+		a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}
+		a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(8)}
+		_, err := gcp.ResolveDispatch(a)
+		require.NoError(t, err)
+	})
 	t.Run("Construct refuses an explicit empty list", func(t *testing.T) {
 		inputs := dispatchConstructBaseInputs()
 		inputs["roles"] = property.New(property.NewArray(nil))
@@ -283,7 +302,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 			}),
 		}))
 		m, _, err := constructDispatch(t, inputs, true)
-		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 2`)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 8`)
+		require.ErrorContains(t, err, "8 or more")
 		require.Empty(t, m.Types())
 	})
 	t.Run("Construct refuses a nested maxSurge below 1", func(t *testing.T) {
@@ -629,17 +649,23 @@ func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.
 	}
 }
 
+func workerPoolSizeOverrides() map[string]int {
+	sizes := map[string]int{}
+	for _, row := range store.PoolTable() {
+		if row.Configurable {
+			sizes[row.Setting] = row.DefaultFor(roles.Of(roles.Worker)) + 1
+		}
+	}
+	sizes["DISPATCH_POOL_SIZE_SHARED"] = 16
+	return sizes
+}
+
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
 	require.Len(t, settings, 8)
-	defaults := make(map[string]int, len(settings))
-	for _, row := range store.PoolTable() {
-		if row.Configurable {
-			defaults[row.Setting] = row.DefaultFor(mask)
-		}
-	}
+	overrides := workerPoolSizeOverrides()
 	check := func(t *testing.T, sizes *gcp.DispatchPoolSizesArgs, want map[string]string) {
 		t.Helper()
 		args := dispatchRoleArgs()
@@ -681,10 +707,7 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	allSizes := &gcp.DispatchPoolSizesArgs{}
 	allEnv := make(map[string]string, len(settings))
 	for _, row := range settings {
-		size := defaults[row.Setting] + 1
-		if row.Setting == "DISPATCH_POOL_SIZE_SHARED" {
-			size = 16
-		}
+		size := overrides[row.Setting]
 		row.Set(allSizes, &size)
 		allEnv[row.Setting] = strconv.Itoa(size)
 		t.Run(row.Setting, func(t *testing.T) {

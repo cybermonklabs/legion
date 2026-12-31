@@ -133,29 +133,32 @@ function Hunk({
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
-  return hunk.lines.map((line) => {
-    const number = line.kind === "removed" ? oldLine : newLine;
+  const lines = hunk.lines.map((line) => {
+    const numbered = { ...line, from: offset, number: line.kind === "removed" ? oldLine : newLine };
     if (line.kind !== "added") oldLine += 1;
     if (line.kind !== "removed") newLine += 1;
-    const from = offset;
     offset += line.text.length + 1;
+    return numbered;
+  });
+  const keys = occurrenceKeys(lines, ({ kind, number }) => `${kind}-${number}`);
+  return lines.map((line, index) => {
     return (
       <span
         className={`flex ${LINE_LOOK[line.kind]}`}
         data-kind={line.kind}
         data-testid="agent-diff-line"
-        key={`${line.kind}-${number}`}
+        key={keys[index]}
       >
         <span
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
-          {number}
+          {line.number}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}
         </span>
         <span className="min-w-0 flex-1">
-          <TokenedLine from={from} text={line.text} tokens={tokens} />
+          <TokenedLine from={line.from} text={line.text} tokens={tokens} />
         </span>
       </span>
     );

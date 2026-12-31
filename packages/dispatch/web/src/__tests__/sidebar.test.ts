@@ -1,12 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -152,7 +152,7 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(WorkspaceSidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { kind: "user", login: "alice" } })
       )
     )
   );
@@ -262,6 +262,37 @@ test("sidebar marks the current project", async () => {
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("sidebar marks the current pinned issue on its Threads tab where the rule draws the tree or behind ?threads=1, reading no issue for it, and not on a child's Threads address", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  for (const [path, parent, current] of [
+    ["/issues/CORE-1/threads", null, true],
+    ["/issues/CORE-1/threads/4c9f3e12-1111-4222-8333-444444444444", null, true],
+    ["/issues/CORE-1/threads?threads=1", "CORE-0", true],
+    ["/issues/CORE-1/threads", "CORE-0", false],
+  ] as const) {
+    const sidebar = renderSidebar(path);
+    act(() =>
+      sidebar.queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+        closed_at: null,
+        key: "CORE-1",
+        parent,
+      } as never)
+    );
+    try {
+      const pinned = await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+      if (current) expect(pinned, path).toHaveAttribute("aria-current", "page");
+      else expect(pinned, path).not.toHaveAttribute("aria-current");
+      expect(sidebar.getIssue).not.toHaveBeenCalled();
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
   }
 });
 
@@ -392,7 +423,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
           onHide: () => {
             hideCount += 1;
           },
-          user: { event_head: "0", kind: "user", login: "alice" },
+          user: { kind: "user", login: "alice" },
         })
       )
     )

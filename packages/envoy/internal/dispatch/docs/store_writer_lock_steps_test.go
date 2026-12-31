@@ -703,11 +703,15 @@ func (r *docsWriterRig) awaitDurable(t *testing.T, document string) {
 }
 
 func (r *docsWriterRig) settle(ctx context.Context, document string) error {
-	state := r.service.room(document)
+	return settleAtOnce(ctx, r.service, document).err
+}
+
+func settleAtOnce(ctx context.Context, service *Service, document string) settleOutcome {
+	state := service.room(document)
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	return r.service.settleRoomWithin(ctx, document, generation, false).err
+	return service.settleRoomWithin(ctx, document, generation, false)
 }
 
 func (r *docsWriterRig) recordEvent(t *testing.T, ctx context.Context, kind string, payload map[string]any) int64 {

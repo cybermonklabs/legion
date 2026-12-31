@@ -156,7 +156,7 @@ duty_lease_generations server repositories
 duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content
-embedding_queue link content
+embedding_queue server content
 embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
@@ -194,6 +194,7 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
@@ -218,6 +219,7 @@ issues project issues
 issues_never_appended project issues
 item_person_mentions owned content
 kept_delivery_expiries owned content
+key_fills server content
 legion_current project content
 legion_event_cursors project content
 legion_event_parts project content
@@ -320,6 +322,7 @@ pull_request_reads_owed link repositories
 pull_request_reviews link repositories
 pull_request_serving_window_checks open repositories
 pull_request_texts server repositories
+pull_request_window_check_first_reads link repositories
 pull_request_window_checks link repositories
 pull_request_window_facts link repositories
 pull_request_window_files link repositories
@@ -328,6 +331,7 @@ push_subscriptions server content
 push_waits project content
 qualified_need_activation server repositories
 qualified_need_legacy_instances server repositories
+question_document_removals server content
 question_document_revisions owned content
 question_owner_revisions owned content
 question_project_revisions project content
@@ -375,7 +379,7 @@ search_text_versions_fill none content
 search_text_versions_spec project content
 search_upkeep_counts server content
 search_upkeep_enqueues server content
-search_upkeep_issues project content
+search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
@@ -392,12 +396,14 @@ server_process_rank_lock_order none content
 server_process_search_upkeep none content
 server_process_version_forms none content
 server_processes none issues
+session_history_complete server content
 session_moves server content
 session_owners owned content
 session_projects server content
 session_projects_filled none content
 session_reached_projects server content
 session_titles owned content
+session_tuple_marks server content
 spec_check_results project content
 spec_check_run_reads project content
 spec_sources project content
@@ -435,6 +441,8 @@ workflow_step_fill server repositories
 workflow_step_groups asker repositories
 workflow_step_order project repositories
 workflow_task_attempt_inputs open repositories
+workflow_task_attempt_keys link repositories
+workflow_task_attempt_keys_fill server repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories

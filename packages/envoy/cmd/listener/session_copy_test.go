@@ -381,7 +381,7 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 
 	var answer limitedAnswer
 	stored, _ := rig.storedBy(t, func() {
-		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject})
+		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "message": logTextWords})
 	})
 
 	answer.requireStatus(t, "the send", http.StatusOK)
@@ -389,10 +389,14 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 		t.Fatalf("the send stored %d messages, want one, on the session's agent subject", len(stored))
 	}
 	item := decodeStored(t, stored[0])
+	if item.PayloadSummary != logTextWords {
+		t.Fatalf("the copy's summary is %q, want the marked %q", item.PayloadSummary, logTextWords)
+	}
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
 	}
 	if lines := linesIn(rig.harness.logs.String(), "listener send stays on the session's agent subject: Dispatch's form cannot name the session", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d WARN lines that name the session and event %s, want one", len(lines), item.EventID)
 	}
+	requireNoLogText(t, map[string]string{"own logger": rig.harness.logs.String()})
 }

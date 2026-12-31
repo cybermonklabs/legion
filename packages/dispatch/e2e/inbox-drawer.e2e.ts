@@ -1,4 +1,5 @@
 /** @stack real answers an ask in the drawer */
+import { CONTROL } from "../web/src/components/control-names";
 import {
   createAsk,
   createIssue,
@@ -8,10 +9,12 @@ import {
   patchIssue,
   setAgentStreamResponder,
 } from "./api";
-import { listOf, listTrigger, pickFromList } from "./filters";
+import { control, controlRow, listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { holdReadMarks, seedCommentThread } from "./inbox-threads";
+import { answerTo } from "./keyed-writes";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -26,6 +29,7 @@ import {
   watchShown,
   watchText,
 } from "./pick-writes";
+import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -61,6 +65,50 @@ test("a half-typed message in a live conversation survives opening the drawer, a
     await expect(drawer(page)).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/agents/${sessionID}/live$`));
     await expect(composer).toHaveValue("half a thought about the rollout");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it seeds thirteen rows, picks a filter in the drawer and waits for the drawer's read mark of the reply.
+test("with a filter on and a reply unread, every control of the Inbox drawer's bar ends inside the bar at 640 px", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedAsk("Which mirror runs first?");
+  for (let index = 1; index < 12; index += 1) {
+    await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
+  }
+  const thread = await seedCommentThread(
+    issueKey,
+    "Is the mirror still nightly?",
+    "It moved to the weekend."
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
+    await page.setViewportSize({ height: 900, width: 673 });
+    await page.goto(`/issues/${issueKey}`);
+    await openInboxDrawer(page);
+    const bar = controlRow(drawer(page));
+    await pickInboxField(page, "project", /^CORE,/, drawer(page));
+    await readMark;
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+    await expect(control(bar, CONTROL.moreMenu)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await nextFrames(page);
+    expect(
+      await bar.evaluate((row) => {
+        const { right, width } = row.getBoundingClientRect();
+        const past = [...row.querySelectorAll("button")].flatMap((button) => {
+          const over = button.getBoundingClientRect().right - right;
+          return over > 0.5 ? [`"${button.textContent?.trim()}" ends ${over} px past the bar`] : [];
+        });
+        return { past, width };
+      })
+    ).toEqual({ past: [], width: 640 });
   } finally {
     await context.close();
   }

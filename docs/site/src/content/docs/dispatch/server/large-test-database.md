@@ -22,7 +22,7 @@ The seed disables `statement_timeout` on its connections because it loads a data
 
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
-A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the recount of the coverage counts, so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
+A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index, the recount of the coverage counts and the activation of the search upkeep (it has ended once `select activated_at from search_upkeep_state` answers a time), so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
 The text tree fill stores no tree for the seeded texts, because the seed dates its rows in 2025 and the fill takes only texts created in the last 30 days.
 So the first read of a seeded text also parses it: before you time a read, make the same read once untimed.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and a `worker` process's `/healthz` answers `decisions_step_owed` 0 once the step has counted.

@@ -20,7 +20,7 @@ const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
 const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
-var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
+var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
@@ -30,6 +30,7 @@ var notGitHubLoopSettings = map[string]string{
 	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
 	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
 	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
+	"DISPATCH_BROKER_SERVICE_ACCOUNT":    "the secrets broker's writer identity: this release accepts it and reads none of it, no loop",
 }
 
 var testSuppliedSettings = map[string]string{

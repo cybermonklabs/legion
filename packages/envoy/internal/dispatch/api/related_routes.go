@@ -107,7 +107,9 @@ func (s *server) requireProjectIssue(r *http.Request, project, key string) error
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue %q is not an issue key", key)
 	}
 	var issueProject string
+	stop := core.AuthTimeOf(r.Context()).Span()
 	err := s.Deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&issueProject)
+	stop()
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !core.ProjectSeen(r.Context())(issueProject) {
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue issue %s not found", key)
 	}

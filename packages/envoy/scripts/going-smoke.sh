@@ -376,7 +376,7 @@ api() {
 
 capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
   refuse 'the capability route could not be read'
-want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}'
+want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}'
 [[ "$capability" == "$want_capability" ]] ||
   refuse "the capability route answered ${capability}, want ${want_capability}"
 printf 'going-smoke: capability %s\n' "$capability"

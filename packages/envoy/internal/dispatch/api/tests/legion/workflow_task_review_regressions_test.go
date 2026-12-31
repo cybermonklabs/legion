@@ -583,8 +583,8 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
 			client := socket(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); !start.ReplayComplete {
-				t.Fatalf("resumed event pulse did not reach the already written plan: %+v", start)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the project was private began with %+v, want a complete replay only for the reader who still sees it, approved=%t", start, authorized)
 			}
 			checkEvents(t, readSocket(t, client, replayAfter), authorized, original.ID, current.ID)
 		}
@@ -1170,6 +1170,14 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 				checkAuthors(t, path, versions, foreign, wantAuthors)
 				checkAuthors(t, path, versions, local, control.Payload.Version.Authors)
 			}
+
+			t.Run("v1 project artifacts", func(t *testing.T) {
+				path := "/api/v1/projects/" + sourceProject + "/artifacts"
+				rows := apitest.DecodeBody[[]artifactAttributionRead](t, read(t, path))
+				plan := findArtifact(t, rows, document.ID)
+				checkPlanAuthors(t, path, plan.Versions)
+				checkCreator(t, findArtifact(t, rows, note.ID).Artifact, note.ID, wantNoteCreator)
+			})
 
 			for _, readForm := range []struct{ name, query string }{
 				{"v1 issue artifacts default", ""},

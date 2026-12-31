@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,7 +118,7 @@ func TestConcurrentProofsOfTheSamePersonWriteOneTie(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hold.Rollback(ctx)
-	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, login); err != nil {
+	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, login); err != nil {
 		t.Fatalf("hold the person's session-owner lock: %v", err)
 	}
 	finished := make(chan error, 2)

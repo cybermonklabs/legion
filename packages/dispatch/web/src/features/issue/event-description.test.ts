@@ -1009,3 +1009,80 @@ test("an event of a type this build does not know reads as its type", () => {
     "Event recorded: artifact.archived",
   ]);
 });
+
+type NodeChangedEvent = Extract<DispatchEvent, { type: "node.changed" }>;
+type ChangedNode = NodeChangedEvent["payload"]["nodes"][number];
+
+const requirementAddress = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+const checkAddress = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+function changedNode(
+  act: string,
+  kind: "requirement" | "check",
+  text = "Writes keep their order."
+): ChangedNode {
+  return {
+    act,
+    address: kind === "requirement" ? requirementAddress : checkAddress,
+    author: { id: "s1", kind: "session" },
+    kind,
+    state_after: "proposed",
+    state_before: null,
+    text,
+    text_cut: false,
+    under: "dispatch://CORE-1/message/m-1",
+  } as ChangedNode;
+}
+
+function nodeChangedEvent(nodes: readonly object[]): NodeChangedEvent {
+  return {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-12-30T00:00:00Z",
+    id: 13,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: { by_person: true, nodes },
+    seq: 13,
+    type: "node.changed",
+  } as NodeChangedEvent;
+}
+
+test("a node.changed reads as one sentence: its act, its kind and its first words, or a count of each", () => {
+  const verbs: Readonly<Record<ChangedNode["act"], string>> = {
+    proposed: "proposed",
+    accepted: "accepted",
+    edited: "edited",
+    rejected: "rejected",
+    withdrawn: "withdrew",
+    restored: "restored",
+    moved: "moved",
+  };
+  for (const [act, verb] of Object.entries(verbs)) {
+    expect(activityDescription(nodeChangedEvent([changedNode(act, "check")]))).toEqual([
+      `${verb} a check: "Writes keep their order."`,
+    ]);
+  }
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        changedNode("accepted", "requirement", "One two three four five six seven eight nine ten."),
+      ])
+    )
+  ).toEqual(['Accepted a requirement: "One two three four five six seven eight…"']);
+  expect(
+    activityDescription(
+      nodeChangedEvent([
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "check"),
+        changedNode("rejected", "check"),
+      ])
+    )
+  ).toEqual(["proposed 2 requirements and a check and rejected a check"]);
+  expect(activityDescription(nodeChangedEvent([changedNode("split", "requirement")]))).toEqual([
+    'changed a requirement: "Writes keep their order."',
+  ]);
+  expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
+    "Moved a check",
+  ]);
+});

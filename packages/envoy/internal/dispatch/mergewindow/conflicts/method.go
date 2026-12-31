@@ -108,7 +108,7 @@ func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftS
 	args := append([]string{"merge-tree", "--write-tree", "-z"}, options...)
 	args = append(args, "--", leftName, rightName)
 	out, err := g.run(ctx, nil, args...)
-	if err != nil && !exitOne(err) {
+	if err != nil && !ExitedOne(err) {
 		return mergeResult{}, err
 	}
 	fields := bytes.Split(out, []byte{0})
@@ -663,7 +663,7 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 	return r.protMeta.get(ctx, key, func() (*protSummary, error) {
 		out, err := g.run(ctx, nil, "merge-base", "--all", "--", parent, protected)
 		if err != nil {
-			if exitOne(err) {
+			if ExitedOne(err) {
 				return &protSummary{eligible: false}, nil
 			}
 			return nil, err
