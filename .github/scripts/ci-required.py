@@ -365,7 +365,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    if mode == 'rules':
+    if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
@@ -391,6 +391,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             loaded.add(package)
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
+        elif entry['type'] == 'RULE' and mode == 'test rules':
+            if rule['ruleClass'].endswith('_test'):
+                labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if (package in changed or label in related or extra) and not any(
@@ -434,13 +437,14 @@ def check_demotions(missing, packages):
 
 
 def check_kept(omitted, packages):
-    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'rules')
+    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'test rules')
     gone = sorted(omitted - present)
     for label in gone:
-        print(f'Removed or renamed a check that every pull request runs: {label}', file=sys.stderr)
+        print(f'No test rule in the merge for a check that every pull request runs: {label}', file=sys.stderr)
     if gone:
-        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone. '
-                 'For an intentional change, first merge a selector that no longer adds it to every pull request.')
+        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone or no longer '
+                 'a test. For an intentional change, first merge a selector that no longer adds it to every pull '
+                 'request.')
 
 
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
