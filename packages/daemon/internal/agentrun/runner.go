@@ -307,6 +307,14 @@ func (r *runner) owesReport() bool {
 }
 
 func (r *runner) recover(ctx context.Context) error {
+	if taking := r.journal.Taking(); len(taking) > 0 {
+		r.mu.Lock()
+		err := r.takeBack(taking)
+		r.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 	debt, _ := r.journal.Owed()
 	for _, open := range debt.Calls {
 		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
