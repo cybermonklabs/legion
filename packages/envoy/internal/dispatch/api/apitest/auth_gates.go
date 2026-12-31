@@ -21,7 +21,7 @@ var namedByTheirCaller = []string{
 	"issues.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
 	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "core.HeldV2", "core.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "api.askFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
-	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole",
+	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole", "core.seenIssueKeysOf",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)
