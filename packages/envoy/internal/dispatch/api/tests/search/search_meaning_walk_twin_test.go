@@ -275,22 +275,37 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store, needs w
 		exactOptions.MeaningVectorExactWindows = 1 << 30
 		world.exact, _, _, _ = testserver.NewRegisteredTestServer(t, exactOptions)
 	}
-	if needs.unmerged {
-		unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-		unmergedServer.MeaningWalkSettings = walkTwinWalkLowered
-		unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-			kind = walkTwinTuning(kind)
-			kind.D = 2 * walkTwinWalkDepth
-			return kind
-		}
-		world.unmerged = unmerged
-	}
 	return world
 }
 
 func (w *walkTwinWorld) beside(t *testing.T, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
-	own := walkTwinServersOn(t, w.side, w.database, needs)
+	own := walkTwinServersOn(t, w.side, w.database, walkTwinServerNeeds{})
+	handler := own.production
+	exactWindows := own.served.MeaningVectorExactWindows
+	withMode := func(settings []core.MeaningSettingForTest, tuning func(store.MeaningGraphKind) store.MeaningGraphKind, windows int64) http.Handler {
+		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			(*api.ServerReadWorkersForTest(own.served)).Wait()
+			own.served.MeaningWalkSettings = settings
+			own.served.MeaningGraphTuning = tuning
+			own.served.MeaningVectorExactWindows = windows
+			handler.ServeHTTP(response, request)
+		})
+	}
+	own.production = withMode(nil, walkTwinTuning, exactWindows)
+	if needs.lowered {
+		own.lowered = withMode(walkTwinWalkLowered, walkTwinTuning, exactWindows)
+	}
+	if needs.exact {
+		own.exact = withMode(nil, nil, 1<<30)
+	}
+	if needs.unmerged {
+		own.unmerged = withMode(walkTwinWalkLowered, func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+			kind = walkTwinTuning(kind)
+			kind.D = 2 * walkTwinWalkDepth
+			return kind
+		}, exactWindows)
+	}
 	own.cut, own.hidden = w.cut, w.hidden
 	return own
 }
