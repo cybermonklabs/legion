@@ -11,6 +11,6 @@
  	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
 -	if err != nil {
 +	if err = errors.Join(err, asking.Err()); err != nil {
- 		return rights.MemberUnknown, err
+ 		return rights.MemberUnknown, &projectaccess.UnreadKindError{Err: err}
  	}
  	return found, nil
