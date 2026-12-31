@@ -192,11 +192,12 @@ export const inboxKey = ["inbox"] as const;
 export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
   queryOptions({
     queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
-    queryFn: async ({ client }) => {
+    queryFn: async ({ client, queryKey }) => {
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;
       try {
         asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
+        asks = client.getQueryData<InboxRow[]>(queryKey) ?? asks;
         inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
