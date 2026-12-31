@@ -1,0 +1,15 @@
+# nats-private-projects-marked-beside-a-refused-private-key: the list is marked complete although the key of a private project was refused.
+# package: ./internal/bus/
+# must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys/no_completion_marker_and_the_key_of_a_private_project_refused
+# must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys/no_completion_marker_and_a_refused_key_that_no_switch_explains
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -234,7 +234,7 @@
+ 			if unnumbered {
+ 				pass.Refused = append(pass.Refused, project)
+ 			}
+-			complete = complete && unnumbered && says.public()
++			complete = complete && unnumbered
+ 			continue
+ 		}
+ 		if err != nil {

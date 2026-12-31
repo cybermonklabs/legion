@@ -1,0 +1,15 @@
+# nats-private-projects-copied-deletion-not-named: the database is not asked about a deletion that only another copy gives, so it never says that its project is public.
+# package: ./internal/bus/
+# must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys/the_list_is_remembered_with_its_refused_keys
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -348,9 +348,6 @@
+ 
+ func (s privateProjectsStanding) named() map[string]int64 {
+ 	named := make(map[string]int64, len(s.keys)+len(s.copied)+len(s.foreign))
+-	for _, project := range slices.Concat(s.copied, s.foreign) {
+-		named[project] = 0
+-	}
+ 	for project, key := range s.keys {
+ 		named[project] = key.revision
+ 	}
