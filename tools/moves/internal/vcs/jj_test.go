@@ -44,7 +44,6 @@ func jjHistory(t *testing.T, colocate bool) history {
 		template = &jjHistoryTemplates[1]
 	}
 	template.Do(func() {
-		// A case's TempDir can disappear while another case still needs the template.
 		dir, err := os.MkdirTemp("", "moves-jj-history-")
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +195,8 @@ func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
 // The no-identity remedy gets copied into scripts and test sandboxes whose HOME and
 // XDG_CONFIG_HOME are temporary while JJ_CONFIG still names the person's own config. jj writes
 // `config set --user` into the first file that JJ_CONFIG names and that exists, whatever HOME is,
-// and -R does not scope it, so the remedy names a level that stays with the checkout.
+// and -R does not scope it, so the remedy names --repo, which writes this repository's own config
+// and ignores JJ_CONFIG.
 func TestJJNoIdentityRemedyLeavesThePersonsOwnConfig(t *testing.T) {
 	// Not parallel: t.Setenv of HOME, XDG_CONFIG_HOME and JJ_CONFIG, and JJ_USER and JJ_EMAIL unset.
 	testrepo.RequireJJ(t)
@@ -250,11 +250,23 @@ func TestJJNoIdentityRemedyLeavesThePersonsOwnConfig(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", command, err, out)
 		}
 	}
-	if got, err := os.ReadFile(person); err != nil || string(got) != own {
-		t.Fatalf("following the no-identity remedy %q changed the person's own jj config %s, which JJ_CONFIG named while HOME and XDG_CONFIG_HOME were a sandbox's; it now holds:\n%s(read error: %v)", refusal.Next, person, got, err)
+	got, err := os.ReadFile(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != own {
+		t.Fatalf("following the no-identity remedy %q changed the person's own jj config %s, which JJ_CONFIG named while HOME and XDG_CONFIG_HOME were a sandbox's; it now holds:\n%s", refusal.Next, person, got)
 	}
 	if err := co.WriteClean(ctx, m, false); err != nil {
 		t.Fatalf("the carry still refuses after the person follows its no-identity remedy: %v", err)
+	}
+	control := exec.Command("jj", "-R", h.dir, "config", "set", "--user", "user.name", "control")
+	control.Dir = sandbox
+	if out, err := control.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", control, err, out)
+	}
+	if got, err := os.ReadFile(person); err != nil || !strings.Contains(string(got), `name = "control"`) {
+		t.Fatalf("a --user write in this sandbox did not reach %s, so this test cannot see the remedy write the person's config: %q, %v", person, got, err)
 	}
 }
 
