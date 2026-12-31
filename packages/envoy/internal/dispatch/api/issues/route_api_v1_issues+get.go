@@ -75,8 +75,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.WholeDurationUnits(core.RouteRosterTimeout, time.Second),
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listIssues(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listIssues(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the issues that existed then, each as it stood, under the same filters and order as now, paged by limit and offset alone: after is 400 INVALID_QUERY at a cut, from as_of or from a token, and no page at a cut carries next_after. At a cut, from as_of or from a token, route_status and pinned are 400 " + contracts.DispatchAsOfNotServed + " whatever their value, because the route roster and a person's pins keep no history."},

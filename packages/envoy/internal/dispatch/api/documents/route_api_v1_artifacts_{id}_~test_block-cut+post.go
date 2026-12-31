@@ -22,8 +22,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"refusal stores nothing. The hook is a fixture writer: a cut that is no prefix of its block's text, and a block " +
 		"with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment " +
 		"answers all the same.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).seedBlockCut(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).seedBlockCut(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeProjectForAPI,

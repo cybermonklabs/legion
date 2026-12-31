@@ -14,6 +14,6 @@ import (
 
 func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }
 
-var ServerRunGitHubSnippetEvictionsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 <-chan struct{}) {
-	(&github.Server{Server: apiMoveServer.Server}).RunGitHubSnippetEvictions(arg0, arg1)
+var ServerRunGitHubSnippetEvictionsForTest = func(s *server, arg0 context.Context, arg1 <-chan struct{}) {
+	(&github.Server{Server: s.Server}).RunGitHubSnippetEvictions(arg0, arg1)
 }

@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"contains that block. The referenced_by list includes each visible item or document that cites the " +
 		"artifact or any current block of the artifact. It lists each source once, not the block in that " +
 		"source that contains the link.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getArtifactReferences(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getArtifactReferences(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/references"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

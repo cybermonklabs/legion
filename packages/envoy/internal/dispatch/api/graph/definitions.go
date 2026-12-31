@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -226,7 +225,7 @@ func heldWords(own string, words []string) []string {
 	return held
 }
 
-func (s *Server) definedText(ctx context.Context, where apiMoveCore.DefineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
+func (s *Server) definedText(ctx context.Context, where core.DefineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
 	wording := where.Block
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
@@ -375,7 +374,7 @@ func defineDeployment(chosen reviewer.Model) string {
 	return cmp.Or(chosen.Model.Endpoint.Deployment, chosen.Model.ID)
 }
 
-func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where apiMoveCore.DefineSubject, words []string, deployment string) error {
+func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where core.DefineSubject, words []string, deployment string) error {
 	return s.Deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
 		DefinitionID: id, Person: person, Project: where.Project, Words: words, Answers: where.Answers, Model: lineending.ToLF(deployment),
 		At: s.Clock().Now(),
