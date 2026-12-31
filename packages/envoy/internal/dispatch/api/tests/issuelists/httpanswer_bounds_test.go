@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package issues_test
+package issuelists_test
 
 import (
 	"context"

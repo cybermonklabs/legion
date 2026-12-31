@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package issues_test
+package issuelists_test
 
 import (
 	"bufio"
@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -79,7 +80,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 	const issues, versions = 300, 320
 	seedSmallStreamIssues(t, database, "OWN", issues)
 	setIssueStreamBlockSize(served, 20)
-	seedProjectArtifactStreamHistory(t, handler, database, "OWNA")
+	issuestest.SeedProjectArtifactStreamHistory(t, handler, database, "OWNA")
 	apitest.SeedExec(t, database, "double the document's history, with long summaries", `
 		insert into artifact_versions (artifact_id, number, markdown, authors, summary, created_at)
 		select artifact_id, number + 160, markdown, authors, repeat('Summary ', 256), created_at
@@ -147,7 +148,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 			if aborted, _ := horizontest.Field(line, "aborted"); aborted == "true" {
 				t.Fatalf("the finished listing's line is aborted: %s", line)
 			}
-			requireStreamPoolClean(t, database, 0)
+			issuestest.RequireStreamPoolClean(t, database, 0)
 		})
 
 		t.Run(listing.name+": a stalled reader is cut at the listing's bound from its start", func(t *testing.T) {
@@ -187,7 +188,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 			if status, _ := horizontest.Field(line, "status"); status == "499" {
 				t.Errorf("the cut listing logged status=499 (client close), want the server's cut: %s", line)
 			}
-			requireStreamPoolClean(t, database, 0)
+			issuestest.RequireStreamPoolClean(t, database, 0)
 		})
 	}
 }
