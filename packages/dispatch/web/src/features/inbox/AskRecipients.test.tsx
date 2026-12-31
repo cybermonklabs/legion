@@ -1046,6 +1046,48 @@ test.each([
   }
 );
 
+test("Escape on the open Reaches list closes it and puts the focus on Reaches before the page hears it, the next Escape is the page's, and an open Unfollow dialog keeps its own Escape", async () => {
+  const page = await renderRecipients({ props: { disclosure: true } });
+  const heard: boolean[] = [];
+  const hear = (event: KeyboardEvent) => {
+    if (event.key === "Escape") heard.push(event.defaultPrevented);
+  };
+  window.addEventListener("keydown", hear);
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const reaches = within(section).getByRole("button", { name: "Reaches 2" });
+    const unfollow = () => within(section).getAllByRole("button", { name: "Unfollow" })[0];
+    await page.user.click(reaches);
+    unfollow()?.focus();
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape from inside the list").toHaveAttribute("aria-expanded", "false");
+    expect(reaches).toHaveFocus();
+    expect(within(section).queryByRole("list", { name: "Followers" })).not.toBeInTheDocument();
+    expect(heard, "the Escapes the page heard").toEqual([]);
+
+    await page.user.keyboard("{Escape}");
+    expect(heard, "the list closed: the next Escape is the page's").toEqual([false]);
+
+    await page.user.click(reaches);
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape on Reaches itself").toHaveAttribute("aria-expanded", "false");
+    expect(reaches).toHaveFocus();
+    expect(heard).toEqual([false]);
+
+    await page.user.click(reaches);
+    const button = unfollow();
+    if (button === undefined) throw new Error("the open list drew no Unfollow");
+    await page.user.click(button);
+    expect(screen.getByRole("dialog", { name: "Unfollow" })).toBeTruthy();
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape in the dialog").toHaveAttribute("aria-expanded", "true");
+    expect(heard, "the dialog's Escape goes on to the page's keys").toEqual([false, false]);
+  } finally {
+    window.removeEventListener("keydown", hear);
+    page.unmount();
+  }
+});
+
 test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
