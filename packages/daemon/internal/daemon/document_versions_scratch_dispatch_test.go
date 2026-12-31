@@ -43,7 +43,7 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		var created struct {
 			Key string `json:"key"`
 		}
-		dispatchCall(t, d.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": title}, &created)
+		dispatchCall(t, d.base, http.MethodPost, "/api/v2/issues", map[string]any{"project": "LEGION", "title": title, "force": true}, &created)
 		if created.Key == "" {
 			t.Fatalf("seed: Dispatch created the issue %q with no key", title)
 		}
@@ -62,14 +62,14 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 	convertPlanFile(t, d.base, lostIssue, lostPlan, contentType, empty)
 
 	status, header, body := scratchVersionAnswer(t, d, jsonPlan, 1)
-	t.Logf("GET /api/v1/artifacts/%s/versions/1, the plan's file saved as JSON: status %d, Content-Type %q, Content-Disposition %q, body %s",
+	t.Logf("GET /api/v2/artifacts/%s/versions/1, the plan's file saved as JSON: status %d, Content-Type %q, Content-Disposition %q, body %s",
 		jsonPlan, status, header.Get("Content-Type"), header.Get("Content-Disposition"), body)
 	if status != http.StatusOK || header.Get("Content-Type") != "application/json" ||
 		!strings.HasPrefix(header.Get("Content-Disposition"), "attachment;") || string(body) != storedJSONFile {
 		t.Fatalf("seed: version 1 of the plan %s is not served as the JSON file it stores", jsonPlan)
 	}
 	status, header, body = scratchVersionAnswer(t, d, textPlan, 1)
-	t.Logf("GET /api/v1/artifacts/%s/versions/1, the plan's file saved as text: status %d, Content-Type %q, Content-Disposition %q, body %q",
+	t.Logf("GET /api/v2/artifacts/%s/versions/1, the plan's file saved as text: status %d, Content-Type %q, Content-Disposition %q, body %q",
 		textPlan, status, header.Get("Content-Type"), header.Get("Content-Disposition"), body)
 
 	transport := &http.Transport{}
@@ -183,7 +183,7 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+"/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+"/api/v2/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("seed: build the upload onto %s: %v", issueKey, err)
 	}
@@ -219,7 +219,7 @@ func scratchVersionAnswer(t *testing.T, d *scratchDispatch, artifactID string, n
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodGet, fmt.Sprintf("%s/api/v1/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, fmt.Sprintf("%s/api/v2/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
 	if err != nil {
 		t.Fatalf("build the read of version %d of %s: %v", number, artifactID, err)
 	}

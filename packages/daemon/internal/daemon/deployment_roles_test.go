@@ -59,7 +59,7 @@ type deploymentStepsRead struct {
 	Tasks []struct {
 		Task  string               `json:"task"`
 		Steps []deploymentStepRead `json:"steps"`
-	} `json:"tasks"`
+	} `json:"items"`
 }
 
 type deploymentStepRead struct {
@@ -73,7 +73,7 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 	var last error
 	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var read deploymentStepsRead
-		if last = r.personRead("/api/v1/issues/"+r.key+"/steps", &read); last != nil {
+		if last = r.personRead(stepTasksPath(r.key), &read); last != nil {
 			return false
 		}
 		last = deploymentStepsHold(read, task, want, exact)

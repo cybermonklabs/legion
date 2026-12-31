@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -52,7 +53,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Blocked issues"}, nil)
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]any{"repo": "acme/widgets"}, nil)
@@ -80,7 +81,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Helper()
 		artifact := fixture.uploadDocument(issue, "verification.md", ":::check{#delivery when=\"default_branch\"}\nThe default branch contains the agreed document.\n:::\n")
 		fixture.approve(artifact)
-		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/results", map[string]any{
 			"check": "delivery", "verdict": "pass", "commit": blockersDefaultHead,
 			"observed":         "The default branch at the reported revision contains the agreed document.",
 			"negative_control": "Remove handover.md from the default branch tree. The document check must fail.",
@@ -311,7 +312,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		BlockedBy []string `json:"blocked_by"`
 		LastSeq   int64    `json:"last_seq"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"blocked_by": []string{pending}}, &linked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+free, map[string]any{"blocked_by": []string{pending}}, &linked)
 	if !slices.Equal(linked.BlockedBy, []string{pending}) {
 		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", free, pending, linked.BlockedBy)
 	}
@@ -429,7 +430,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
-	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, nil, asSession)
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}, nil, asSession)
 	_, body = settled(t, d, "record the child's wait on "+blocked, func(s api.State) bool {
 		waits, held := blockedOn(s, child)
 		issue := s.Issues[child]
@@ -665,7 +666,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		BlockedBy []string `json:"blocked_by"`
 	}
 	noPlannerYet("before its links were taken off", unlinked)
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
 	if len(unlinking.BlockedBy) != 0 {
 		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)
 	}
@@ -747,7 +748,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		BlockedBy []string `json:"blocked_by"`
 		LastSeq   int64    `json:"last_seq"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
 	if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
 		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", child, elsewhere, relinked.BlockedBy)
 	}
@@ -757,7 +758,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var reopened struct {
 		LastSeq int64 `json:"last_seq"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, &reopened)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}, &reopened)
 	settled(t, d, "keep Dispatch's blocker answer for "+child+"'s todo", func(api.State) bool {
 		return keptBlockers(t, pool, cfg.Project)[child].Revision >= reopened.LastSeq
 	})
@@ -783,7 +784,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	childStartsNothingNew("after its todo", body)
 	for _, key := range []string{unlinked, free} {
-		dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+		dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
 		if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
 			t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", key, elsewhere, relinked.BlockedBy)
 		}
@@ -1120,7 +1121,9 @@ func createDispatchIssue(t *testing.T, baseURL, title string, body map[string]an
 	var created struct {
 		Key string `json:"key"`
 	}
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues", body, &created, identity)
+	body = maps.Clone(body)
+	body["force"] = true
+	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues", body, &created, identity)
 	if created.Key == "" {
 		t.Fatalf("Dispatch created %q without a key", title)
 	}
@@ -1129,7 +1132,7 @@ func createDispatchIssue(t *testing.T, baseURL, title string, body map[string]an
 
 func setDispatchStatus(t *testing.T, baseURL, key, status string) {
 	t.Helper()
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}, nil)
 }
 
 func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
@@ -1139,7 +1142,7 @@ func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
 		var read struct {
 			Status string `json:"status"`
 		}
-		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 		last = read.Status
 		return read.Status == status
 	})
@@ -1153,7 +1156,7 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 	var read struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	if read.PrimaryArtifactID == "" {
 		t.Fatalf("Dispatch shows no primary document for %s", key)
 	}

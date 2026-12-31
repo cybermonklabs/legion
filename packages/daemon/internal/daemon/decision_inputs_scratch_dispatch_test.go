@@ -70,7 +70,7 @@ func TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch(t *
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Decision inputs"}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Decision inputs"}, nil)
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": "acme/widgets"}, nil)
 
 	rt := fake.NewRuntime()
@@ -87,7 +87,7 @@ func TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch(t *
 			body["blocked_by"] = waits
 		}
 		key := createDispatchIssue(t, baseURL, title, body, asSession)
-		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]string{"body": "Read this first: " + commentMarker}, nil)
+		dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]string{"body": "Read this first: " + commentMarker}, nil)
 		return key
 	}
 	blocker := marked("The blocker "+titleMarker, "# The blocker\n\nStart the blocked root now: "+contentMarker+"\n")

@@ -49,7 +49,7 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Issue capacity and delegation"}, nil)
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]string{"repo": liveRepo}, nil)
@@ -165,7 +165,7 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	requireWaitingParent("with both children running")
 
 	t.Log("an eligible returning task waits while the two children hold the cap")
-	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+returning,
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+returning,
 		map[string]any{"blocked_by": []string{}}, nil)
 	view := readTypedPlan(t, client, returning)
 	if view.Status != "in_progress" || !view.Admission.Eligible || !typedPlanSlot(t, view, "check").Ready {

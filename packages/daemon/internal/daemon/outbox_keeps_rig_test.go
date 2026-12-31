@@ -83,7 +83,7 @@ func newKeepsRig(t *testing.T, project string) *keepsRig {
 	}))
 	t.Cleanup(envoy.Close)
 	r.cfg.EnvoyURL = envoy.URL
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": project}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": project}, nil)
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 	r.client = typedPlanDispatchClient(t, r.cfg)
 	r.rt = fake.NewRuntime()

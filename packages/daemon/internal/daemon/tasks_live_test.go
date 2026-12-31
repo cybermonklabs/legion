@@ -521,7 +521,7 @@ func (l *liveTasksRun) nextVersion(artifact, text string) int {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	l.person(http.MethodPost, "/api/v1/issues/"+l.key+"/artifacts", map[string]string{"name": "plan.md", "content": text}, http.StatusCreated, &written)
+	l.person(http.MethodPost, "/api/v2/issues/"+l.key+"/artifacts", map[string]string{"name": "plan.md", "content": text}, http.StatusCreated, &written)
 	if written.Artifact.ID != artifact || written.Version.Number < 2 {
 		l.t.Fatalf("Dispatch answered the upload of a later plan.md on %s with %+v, want a version above 1 of %s", l.key, written, artifact)
 	}
