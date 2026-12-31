@@ -4,25 +4,10 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
-deadline() {
-  local label=$1 limit=$2 started=$SECONDS status=0
-  shift 2
-  timeout -k 10 --verbose "$limit" "$@" || status=$?
-  if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; }; then
-    printf 'host-records-pod-kind: %s did not finish within %ss\n' "$label" "$limit" >&2
-  fi
-  return "$status"
-}
-bounded() { deadline "${*:2}" "$@"; }
-bounded_call() {
-  deadline "${*:2}" "$1" bash -c "$(declare -p kind_bin kind_cluster kind_context kind_kubeconfig)
-$(declare -f kind_k "$2")
-\"\$@\"" "$2" "${@:2}"
-}
 remove_container() {
   local name=$1 said left
-  said=$(bounded 60 docker rm -f -v "$name" 2>&1 >/dev/null) || said="docker rm -f -v $name exited $?: $said"
-  if ! left=$(bounded 60 docker ps -aq --no-trunc --filter "name=^/$name\$"); then
+  said=$(kind_sandbox_deadline 60 docker rm -f -v "$name" 2>&1 >/dev/null) || said="docker rm -f -v $name exited $?: $said"
+  if ! left=$(kind_sandbox_deadline 60 docker ps -aq --no-trunc --filter "name=^/$name\$"); then
     printf 'host-records-pod-kind: could not list containers, so container %s may remain; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
     return 1
   fi
@@ -34,7 +19,7 @@ remove_container() {
 cluster_gone() {
   local clusters
   [ -n "$kind_cluster" ] || return 0
-  if ! clusters=$(bounded 60 "$kind_bin" get clusters 2>&1); then
+  if ! clusters=$(kind_sandbox_deadline 60 "$kind_bin" get clusters 2>&1); then
     printf 'host-records-pod-kind: could not list kind clusters (%s), so kind cluster %s may remain; delete it with: %s delete cluster --name %s\n' "$clusters" "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
     return 1
   fi
@@ -74,9 +59,9 @@ if [ -n "$local_image" ]; then
 else
   image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$head")} || refuse "no exact-head image; use release.yaml or supply a source-bound local image"
   [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || refuse 'LEGION_E2E_IMAGE must be an immutable image digest'
-  bounded 1800 docker pull "$image" >"$evidence/images/pull.log" 2>&1 || fail "pull the candidate image; its log is $evidence/images/pull.log"
+  kind_sandbox_deadline 1800 docker pull "$image" >"$evidence/images/pull.log" 2>&1 || fail "pull the candidate image; its log is $evidence/images/pull.log"
 fi
-bounded 60 docker image inspect "$image" >"$evidence/images/inspect.json" || fail "inspect the candidate image $image"
+kind_sandbox_deadline 60 docker image inspect "$image" >"$evidence/images/inspect.json" || fail "inspect the candidate image $image"
 image_id=$(jq -er 'if length == 1 then .[0].Id | select(test("^sha256:[0-9a-f]{64}$")) else empty end' "$evidence/images/inspect.json") ||
   refuse "the inspection of $image names no single image ID"
 label() { jq -r --arg name "$1" '.[0].Config.Labels[$name] // ""' "$evidence/images/inspect.json"; }
@@ -92,7 +77,7 @@ reader=host-records-read-$$
 image_read() {
   local out=$1 entrypoint=$2
   shift 2
-  if ! bounded 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
+  if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
     remove_container "$reader" || true
     fail "the candidate image $image_id did not answer $entrypoint $*"
   fi
@@ -150,12 +135,12 @@ cleanup() {
   trap ':' INT TERM
   rm -f -- "$work/postgres.env" || { printf 'host-records-pod-kind: could not remove %s\n' "$work/postgres.env" >&2; status=1; }
   if [ -n "$kind_cluster" ]; then
-    bounded_call 120 kind_k -n legion get pods -o json |
+    kind_k_within 120 -n legion get pods -o json |
       jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
   fi
-  bounded_call 600 kind_sandbox_teardown 0 "$evidence" || status=1
+  kind_sandbox_teardown 0 "$evidence" || status=1
   cluster_gone || status=1
-  if [ -s "$evidence/postgres-container.txt" ]; then bounded 60 docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
+  if [ -s "$evidence/postgres-container.txt" ]; then kind_sandbox_deadline 60 docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
   remove_container "$pg" || status=1
   rm -rf -- "$work" || { printf 'host-records-pod-kind: could not remove the work directory %s\n' "$work" >&2; status=1; }
   printf 'Evidence: %s\n' "$evidence"
@@ -169,12 +154,12 @@ kind_sandbox_create "host-records-$$" "$work"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 if [ -n "$local_image" ]; then
-  "$kind_bin" load docker-image "$image" --name "$kind_cluster"
+  kind_sandbox_deadline 1800 "$kind_bin" load docker-image "$image" --name "$kind_cluster"
   export HOST_RECORDS_VERIFIED_LOCAL_IMAGE="$image"
 else
   kind_sandbox_load_image "$image"
 fi
-bounded 120 docker exec "$kind_node" crictl inspecti "$image" >"$evidence/images/node-image.json" || fail "read $image on the kind node $kind_node"
+kind_sandbox_deadline 120 docker exec "$kind_node" crictl inspecti "$image" >"$evidence/images/node-image.json" || fail "read $image on the kind node $kind_node"
 jq -e --arg id "$image_id" --slurpfile inspected "$evidence/images/inspect.json" \
   '$inspected[0][0] as $docker | .info.imageSpec as $spec |
     ([.status.id] + [.status.repoDigests[]? | sub("^.*@"; "")] | any(. == $id)) or
@@ -185,7 +170,7 @@ printf '%s\n' "cluster=$kind_cluster" "image=$image" "image_id=$image_id" "commi
 if [ -n "$base_image" ]; then kind_sandbox_load_image "$base_image"; fi
 pg_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$pg_password" >"$work/postgres.env")
-bounded 600 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
+kind_sandbox_deadline 600 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
   --env-file "$work/postgres.env" \
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt" || fail 'start the isolated PostgreSQL container'
@@ -194,19 +179,19 @@ ready_by=$((SECONDS + 90))
 while :; do
   left=$((ready_by - SECONDS))
   if [ "$left" -le 0 ]; then
-    bounded 60 docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
-    bounded 60 docker logs --tail 100 "$pg" >&2 || true
+    kind_sandbox_deadline 60 docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
+    kind_sandbox_deadline 60 docker logs --tail 100 "$pg" >&2 || true
     fail 'isolated PostgreSQL did not become ready within 90 seconds'
   fi
-  if bounded "$((left < 10 ? left : 10))" docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
+  if kind_sandbox_deadline "$((left < 10 ? left : 10))" docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-bounded 60 docker network inspect kind >"$evidence/kind-network.json" || fail 'inspect the kind network'
-bounded 60 docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json" ||
+kind_sandbox_deadline 60 docker network inspect kind >"$evidence/kind-network.json" || fail 'inspect the kind network'
+kind_sandbox_deadline 60 docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json" ||
   fail "read the kind-network endpoint of $pg"
 pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'
 host_ip=$(jq -er '.Gateway | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the kind endpoint has no host gateway'
-pg_port=$(bounded 60 docker port "$pg" 5432/tcp) || fail "read the host port of $pg"
+pg_port=$(kind_sandbox_deadline 60 docker port "$pg" 5432/tcp) || fail "read the host port of $pg"
 pg_port=${pg_port##*:}
 export HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_IMAGE="$image" HOST_RECORDS_ADVERTISE_HOST="$host_ip"
 export HOST_RECORDS_KUBECONFIG="$kind_kubeconfig" HOST_RECORDS_KUBE_CONTEXT="$kind_context"

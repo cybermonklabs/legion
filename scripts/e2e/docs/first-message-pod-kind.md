@@ -37,6 +37,7 @@ Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; 
 
 The script installs its exit cleanup as soon as it has made the work directory.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
+An INT or TERM to the run's process group reaches a command that runs under a deadline at once, so the cleanup starts then and not at that command's deadline.
 The cleanup first removes both credential files, before any step that can fail.
 After a failure it saves the pods' logs, and it always saves the fake broker's log.
 It deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
@@ -49,37 +50,50 @@ If that container fails, the script removes it by name, and the run fails and na
 
 ## Deadlines
 
-Each Docker, kind and kubectl command of the script, except the driver, runs under `timeout -k 10 --verbose` with its own deadline.
-A command past its deadline fails with a message that names the command and the deadline:
+Every Docker, kind and kubectl command of the script and of the libraries it sources has a deadline, the driver and the cluster setup included, and so has every download and Bun command of the setup.
+Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose`, or its `kind_k_within` for `kubectl`;
+the broker's `/healthz` checks are `curl --max-time 5` instead.
+A command past its deadline gets TERM and, 10 seconds later, KILL.
+It fails with a message that names the command and the deadline, and the cleanup runs as after any other failure.
+The script's own deadlines are:
 
-- 600 seconds to start PostgreSQL, for `kind_sandbox_teardown` and for the `chown` container.
+- 7200 seconds for the driver container.
+  That is the 90 minutes of its `-test.timeout`, `LIVE_RIG_TEST_TIMEOUT`'s default, which the script does not change, and 30 minutes for the container to start and build the daemon's test driver.
+  The attached Docker CLI does not stop on TERM, so KILL ends it and the run fails with status 137;
+  the cleanup then removes the driver container by name.
+
+- 600 seconds to start PostgreSQL and for the `chown` container.
 
 - 300 seconds for the pods' logs after a failure.
-
-- 120 seconds for each read of the fake broker's log: the count of registrations after the driver, and the copy at exit.
 
 - 60 seconds for `psql`, `docker inspect`, `docker rm`, `docker ps` and `kind get clusters`.
 
 - 10 seconds for each `pg_isready` probe, and never past the 90 seconds the run waits for PostgreSQL.
 
-The driver has no deadline of its own.
-It builds the daemon's test driver and runs it under `-test.timeout`, 90 minutes unless `LIVE_RIG_TEST_TIMEOUT` is set in the container.
-The cluster setup in `lib/kind-sandbox.sh` and `lib/kind-broker.sh` has no deadline either.
+The cluster setup has the deadlines of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#deadlines) and [`lib/kind-broker.sh`](./lib/kind-broker.md#deadlines).
+Among them are 1200 seconds for `kind create cluster`, 1800 seconds for the worker image's pull into the node, 900 seconds for the broker's `bun install`, and 120 seconds for each read of the fake broker's log: the count of registrations after the driver, and the copy at exit.
+The teardown has a deadline for each command, so a hung read of the cluster's failure record does not keep the cluster from its deletion.
 
 ## Unit test
 
 `bash scripts/first-message-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl` and `timeout` commands, with no Docker.
 It keeps the real teardown and log helpers of `lib/kind-sandbox.sh` and `lib/kind-broker.sh`.
 Bazel runs it as `//scripts:first_message_pod_kind_test`.
-The stand-in `timeout` records the deadline of each call and waits at most a few seconds.
+The stand-in `timeout` records the deadline of each call and whether it has `--foreground`, and waits at most a few seconds.
 The test checks that:
 
-- a passing run gives every Docker command but the driver a deadline, writes both env files with mode 600, proves both containers gone by an exact-name listing, and deletes the cluster and the work directory;
+- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers gone by an exact-name listing, and deletes the cluster and the work directory;
 
-- an evidence directory that cannot be made, a failed driver and an INT during the driver each leave no work directory, container or cluster;
+- an evidence directory that cannot be made and a failed driver each leave no work directory, container or cluster;
+
+- an INT during the driver or during the PostgreSQL start exits 130 within 10 seconds, not at the command's deadline, and leaves no work directory, container or cluster;
 
 - a work directory that cannot be removed holds no credential file;
 
 - a `docker rm` that fails or leaves the container, and a container listing that fails, fail the run and name the container;
 
-- a hung PostgreSQL start, readiness probe, ownership repair or kubectl call ends at its deadline, and a cluster that the teardown could not delete fails the run by name.
+- a hung driver, PostgreSQL start, readiness probe, ownership repair or kubectl call ends at its deadline and is named, and the cleanup removes the containers, the cluster and the work directory;
+
+- with the library's own `kind_sandbox_create`, a hung probe of the Docker host's `/dev` or a hung `kind create cluster` ends at its deadline and is named, and the cleanup leaves no cluster, container or work directory;
+
+- a hung `kind get clusters` in the teardown is named, and the cluster is deleted all the same.

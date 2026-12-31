@@ -51,6 +51,7 @@ case $1 in
   run)
     case " $* " in
       *' run -d '*) key=pg ;;
+      *' --userns=host '*) key=probe ;;
       *' chown '*) key=cleanup ;;
       *' --entrypoint /bin/bash '*) key=driver ;;
       *) echo "unexpected container: $*" >&2; exit 99 ;;
@@ -59,6 +60,7 @@ case $1 in
     name=${name:-unnamed-$key}
     envfile=$(option --env-file "$@")
     if [ -n "$envfile" ]; then printf '%s %s %s\n' "$(stat -c %a "$envfile")" "${envfile##*/}" "$name" >>"$fx/envfiles.log"; fi
+    if [ "$key" = probe ]; then apply probe; echo present; exit 0; fi
     : >"$fx/containers/$name"
     apply "$key"
     if [ "$key" = pg ]; then echo 5e1f0c0ffee5e1f0c0ffee5e1f0c0ffee5e1f0c0ffee5e1f0c0ffee5e1f0c0f; exit 0; fi
@@ -89,8 +91,17 @@ cat >"$bin/kind" <<'SH'
 set -eu
 fx=$FIXTURE
 printf '%s|%s\n' "${BOUNDED_LIMIT:--}" "$*" >>"$fx/kind.log"
+apply() {
+  case $(if [ -e "$fx/fault.$1" ]; then cat "$fx/fault.$1"; fi) in
+    hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
+    hang-once) rm -f "$fx/fault.$1"; printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
+  esac
+}
 case "$1 $2" in
+  'create cluster') : >"$fx/clusters/$4"; apply create ;;
+  'version ') echo 'kind v0.33.0 stand-in' ;;
   'get clusters')
+    apply clusters
     found=
     for cluster in "$fx"/clusters/*; do
       [ -e "$cluster" ] || continue
@@ -113,16 +124,24 @@ SH
 cat >"$bin/timeout" <<'SH'
 #!/bin/sh
 set -eu
+foreground=
+if [ "${3:-}" = --foreground ]; then
+  foreground=--foreground
+  kill_flag=$1 kill_after=$2
+  shift 3
+  set -- "$kill_flag" "$kill_after" "$@"
+fi
 if [ "$#" -lt 5 ] || [ "$1" != -k ] || [ "$2" != 10 ] || [ "$3" != --verbose ]; then
-  echo "timeout stand-in: want -k 10 --verbose LIMIT COMMAND, got: $*" >&2
+  echo "timeout stand-in: want -k 10 [--foreground] --verbose LIMIT COMMAND, got: $*" >&2
   exit 125
 fi
 asked=$4
 shift 4
 { printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
+printf '%s|%s\n' "${foreground:-none}" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
-exec "$REAL_TIMEOUT" -k 1 --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
+exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
 SH
 chmod +x "$bin"/*
 
@@ -132,9 +151,11 @@ setup() {
   cp "$script" "$fx/repo/scripts/e2e/first-message-pod-kind.sh"
   {
     cat "$sandbox_lib"
+    printf '%s\n' 'kind_sandbox_install_kind() { kind_bin=$(command -v kind); }'
+    if [ "${2:-}" != real-create ]; then
+      printf '%s\n' 'kind_sandbox_create() { kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane; : >"$FIXTURE/clusters/$1"; }'
+    fi
     printf '%s\n' \
-      'kind_sandbox_install_kind() { kind_bin=$(command -v kind); }' \
-      'kind_sandbox_create() { kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane; : >"$FIXTURE/clusters/$1"; }' \
       'kind_sandbox_install_agent_sandbox() { :; }' \
       'kind_sandbox_install_gvisor() { :; }' \
       'kind_sandbox_load_image() { :; }' \
@@ -201,8 +222,13 @@ check "full run: passes" "$(is "$status" 0)"
 check "full run: PostgreSQL was named first-message-pod-pg-<pid>" "$(contains "$pg" '^first-message-pod-pg-[0-9][0-9]*$')"
 if [ "$total" -eq 0 ]; then echo "UNKNOWN: no docker call was logged in $fx/docker.log"; fi
 check "full run: Docker was called" "$([ "$total" -gt 0 ] && echo true || echo false)"
-check "full run: the driver is the one Docker call without a deadline" \
-  "$(is "$(lines "$fx/docker.log" '^-|')$(lines "$fx/docker.log" '^-|run --rm --name first-message-pod-[0-9]*-driver ')" 11)"
+check "full run: every Docker, kind and kubectl call has a deadline" \
+  "$(is "$(lines "$fx/docker.log" '^-|')$(lines "$fx/kind.log" '^-|')$(lines "$fx/kubectl.log" '^-|')" 000)"
+check "full run: the driver's deadline is 7200s" "$(is "$(lines "$fx/docker.log" '^7200|run --rm --name first-message-pod-[0-9]*-driver ')" 1)"
+bounded_calls=$(lines "$fx/foreground.log" '.')
+if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
+check "full run: every deadline lets INT and TERM reach the call (--foreground)" \
+  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^--foreground|')" -eq "$bounded_calls" ] && echo true || echo false)"
 check "full run: both env files were mode 600" \
   "$(is "$(sort "$fx/envfiles.log" | sed 's/ [^ ]*$//' | tr '\n' ' ')" '600 driver.env 600 postgres.env ')"
 check "full run: removal of each container was proven by an exact-name listing" \
@@ -291,25 +317,77 @@ echo fail >"$fx/fault.psql"
 touch "$fx/fault.kubectl"
 run_case
 check "hung kubectl after a failure: the run fails" "$(is "$status" 1)"
-check "hung kubectl after a failure: the pod logs had a deadline" "$(contains "$(<"$fx/evidence/pod-logs.txt")" 'kind_k -n legion logs .* did not finish within 300s')"
-check "hung kubectl after a failure: the broker log had a deadline" "$(contains "$(<"$fx/err")" 'kind_broker_logs .* did not finish within 120s')"
-check "hung kubectl after a failure: the teardown had a deadline" "$(contains "$(<"$fx/err")" 'kind_sandbox_teardown 1 .* did not finish within 600s')"
-check "hung kubectl after a failure: names the cluster left behind" "$(contains "$(<"$fx/err")" 'kind cluster first-message-pod-[0-9]* is still present')"
+check "hung kubectl after a failure: the pod logs had a deadline" "$(contains "$(<"$fx/evidence/pod-logs.txt")" '^kubectl --kubeconfig .* -n legion logs .* did not finish within 300s$')"
+check "hung kubectl after a failure: the broker log had a deadline" "$(contains "$(<"$fx/evidence/fake-broker.log")" '^kubectl --kubeconfig .* -n legion-broker logs deployment/broker .* did not finish within 120s$')"
+check "hung kubectl after a failure: each read of the teardown's failure record had a deadline" \
+  "$(is "$(lines "$fx/evidence/cluster-at-failure.txt" '^kubectl --kubeconfig .* did not finish within 120s$')" 5)"
+check "hung kubectl after a failure: the cluster is still deleted" "$(empty_dir "$fx/clusters")"
 check "hung kubectl after a failure: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+check "hung kubectl after a failure: the work directory is gone" "$(no_work_dir)"
 
-setup interrupt
+setup clusters-hang
+short=2
+echo hang-once >"$fx/fault.clusters"
+run_case
+check "hung cluster listing in the teardown: the run passes" "$(is "$status" 0)"
+check "hung cluster listing in the teardown: names the listing and its deadline" \
+  "$(contains "$(<"$fx/err")" '^could not list kind clusters (.*kind get clusters did not finish within 60s), so kind cluster first-message-pod-[0-9]* is deleted all the same$')"
+check "hung cluster listing in the teardown: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+
+setup driver-hang
+short=2
 echo hang >"$fx/fault.driver"
-start
-tenths=0
-until [ "$(lines "$fx/docker.log" '|run --rm --name first-message-pod-[0-9]*-driver ')" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-  sleep 0.1
-  tenths=$((tenths + 1))
+run_case
+check "hung driver: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
+check "hung driver: names the driver and its deadline" \
+  "$(contains "$(<"$fx/err")" '^docker run --rm --name first-message-pod-[0-9]*-driver .* did not finish within 7200s$')"
+check "hung driver: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
+check "hung driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
+check "hung driver: the work directory is gone" "$(no_work_dir)"
+
+for stuck in probe create; do
+  setup "setup-$stuck-hang" real-create
+  short=2
+  echo hang >"$fx/fault.$stuck"
+  run_case
+  case $stuck in
+    probe) said='docker run --rm --cpus 0.1 --memory 64m --userns=host .* did not finish within 300s' ;;
+    create) said='kind create cluster --name first-message-pod-[0-9]* .* did not finish within 1200s' ;;
+  esac
+  check "hung $stuck in the shared setup: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
+  check "hung $stuck in the shared setup: names the call and its deadline" "$(contains "$(<"$fx/err")" "$said")"
+  check "hung $stuck in the shared setup: the cluster is gone" "$(empty_dir "$fx/clusters")"
+  check "hung $stuck in the shared setup: no container remains" "$(empty_dir "$fx/containers")"
+  check "hung $stuck in the shared setup: the work directory is gone" "$(no_work_dir)"
 done
-kill -INT -- "-$pid" 2>/dev/null || true
-finish
-check "INT during the driver: exits 130" "$(is "$status" 130)"
-check "INT during the driver: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
-check "INT during the driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
-check "INT during the driver: the work directory is gone" "$(no_work_dir)"
+
+interrupt() {
+  local pattern=$1 tenths=0
+  start
+  until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  sleep 0.5
+  sent=$SECONDS
+  kill -INT -- "-$pid" 2>/dev/null || true
+  finish
+  took=$((SECONDS - sent))
+}
+
+for during in driver pg; do
+  setup "interrupt-$during"
+  echo hang >"$fx/fault.$during"
+  case $during in
+    driver) interrupt '|run --rm --name first-message-pod-[0-9]*-driver ' ;;
+    pg) interrupt '|run -d --init --name first-message-pod-pg-' ;;
+  esac
+  check "INT during the $during call: exits 130" "$(is "$status" 130)"
+  check "INT during the $during call: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
+    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  check "INT during the $during call: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
+  check "INT during the $during call: the cluster is gone" "$(empty_dir "$fx/clusters")"
+  check "INT during the $during call: the work directory is gone" "$(no_work_dir)"
+done
 
 summary "first-message-pod-kind.sh deadlines and cleanup"

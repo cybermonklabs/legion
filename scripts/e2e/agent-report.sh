@@ -103,10 +103,9 @@ judge() {
 }
 
 self_test() {
-  local work faults=0
-  work=$(mktemp -d)
-  # shellcheck disable=SC2064 # the directory of now
-  trap "rm -rf '$work'" EXIT
+  self_test_work=$(mktemp -d)
+  trap 'rm -rf "$self_test_work"' EXIT
+  local work=$self_test_work faults=0
   local waits='{"key":"k","attempt":"a","launch":1,"answer":null}' other='{"key":"other","attempt":"a","launch":1,"answer":'
   local keyless='{"pod":"p","reports":[{"attempt":"a","launch":1,"answer":null}]}'
   local answer='{\"code\":\"REPORT_INVALID\",\"error\":\"no head\"}' done_=',"receipt":"r","from":1,"status":"applied"}'

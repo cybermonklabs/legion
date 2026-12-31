@@ -120,7 +120,8 @@ case "$1 $2" in
   'delete cluster')
     if [ -e "$fx/fault.kind-delete" ]; then printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60; fi
     rm -f "$fx/clusters/$4" ;;
-  'load docker-image') ;;
+  'load docker-image')
+    if [ -e "$fx/fault.kind-load" ]; then printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60; fi ;;
   *) echo "unexpected kind call: $*" >&2; exit 99 ;;
 esac
 SH
@@ -161,16 +162,24 @@ SH
 cat >"$bin/timeout" <<'SH'
 #!/bin/sh
 set -eu
+foreground=
+if [ "${3:-}" = --foreground ]; then
+  foreground=--foreground
+  kill_flag=$1 kill_after=$2
+  shift 3
+  set -- "$kill_flag" "$kill_after" "$@"
+fi
 if [ "$#" -lt 5 ] || [ "$1" != -k ] || [ "$2" != 10 ] || [ "$3" != --verbose ]; then
-  echo "timeout stand-in: want -k 10 --verbose LIMIT COMMAND, got: $*" >&2
+  echo "timeout stand-in: want -k 10 [--foreground] --verbose LIMIT COMMAND, got: $*" >&2
   exit 125
 fi
 asked=$4
 shift 4
 { printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
+printf '%s|%s\n' "${foreground:-none}" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
-exec "$REAL_TIMEOUT" -k 1 --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
+exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
 SH
 
 for tool in go npm psql curl python3 socat setsid sha256sum sha512sum tar zstd; do
@@ -360,7 +369,13 @@ check "full run: removal was proven by an exact-name listing" "$(is "$(lines "$f
 check "full run: no container remains" "$(empty_dir "$fx/containers")"
 check "full run: the cluster is deleted" "$(empty_dir "$fx/clusters")"
 check "full run: kind deleted the run's cluster once" "$(is "$(lines "$fx/kind.log" '|delete cluster --name host-records-[0-9]* ')" 1)"
-check "full run: kind teardown and listing had deadlines" "$(is "$(lines "$fx/kind.log" '^-|\(get\|delete\) cluster')" 0)"
+check "full run: every kind and kubectl call had a deadline" \
+  "$(is "$(lines "$fx/kind.log" '^-|')$(lines "$fx/kubectl.log" '^-|')" 00)"
+check "full run: kind load had a deadline of 1800s" "$(is "$(lines "$fx/kind.log" '^1800|load docker-image host-records-worker:')" 1)"
+bounded_calls=$(lines "$fx/foreground.log" '.')
+if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
+check "full run: every deadline lets INT and TERM reach the call (--foreground)" \
+  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^--foreground|')" -eq "$bounded_calls" ] && echo true || echo false)"
 check "full run: the work directory is gone" "$(no_work_dir)"
 check "full run: the teardown ran under 600s" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name host-records-[0-9]* ')" 1)"
 
@@ -421,8 +436,41 @@ short=2
 touch "$fx/fault.kind-delete"
 run_case --host pi
 check "hung kind delete: the run fails" "$(is "$status" 1)"
+check "hung kind delete: names the delete and its deadline" \
+  "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
 check "hung kind delete: names the cluster" "$(contains "$(<"$fx/err")" 'kind cluster host-records-[0-9]* is still present')"
 check "hung kind delete: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+
+setup load-hang
+short=2
+touch "$fx/fault.kind-load"
+run_case --host pi
+check "hung kind load: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
+check "hung kind load: names the load and its deadline" \
+  "$(contains "$(<"$fx/err")" '^.*kind load docker-image host-records-worker:[0-9a-f]* --name host-records-[0-9]* did not finish within 1800s$')"
+check "hung kind load: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+check "hung kind load: no container remains" "$(empty_dir "$fx/containers")"
+check "hung kind load: the work directory is gone" "$(no_work_dir)"
+
+setup term-pg
+echo hang >"$fx/fault.pg"
+start --host pi
+tenths=0
+until [ "$(lines "$fx/docker.log" '|run -d --name host-records-pg-')" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+  sleep 0.1
+  tenths=$((tenths + 1))
+done
+sleep 0.5
+sent=$SECONDS
+kill -TERM -- "-$pid" 2>/dev/null || true
+finish
+took=$((SECONDS - sent))
+check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
+check "TERM during the PostgreSQL start: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
+  "$([ "$took" -lt 10 ] && echo true || echo false)"
+check "TERM during the PostgreSQL start: no container remains" "$(empty_dir "$fx/containers")"
+check "TERM during the PostgreSQL start: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+check "TERM during the PostgreSQL start: the work directory is gone" "$(no_work_dir)"
 
 setup term
 touch "$fx/fault.relay"

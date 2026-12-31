@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `issue-create-production-kind.sh` source it.
+`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh` and `issue-create-production-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -35,7 +35,19 @@ Each item below names a function, then what it does.
 
 - `kind_k ARGS…`
 
-  `kubectl` against that kubeconfig and context alone, so the caller's kubeconfig and its current context are never read
+  `kubectl` against that kubeconfig and context alone, so the caller's kubeconfig and its current context are never read.
+  It has no deadline of its own: callers use it for a `kubectl exec` or a wait that lasts as long as their proof needs
+
+- `kind_sandbox_deadline LIMIT COMMAND…`
+
+  runs `COMMAND` under `timeout -k 10 --foreground --verbose LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
+  The call then fails with the status `timeout` gives, 124 or 137, and prints `COMMAND… did not finish within LIMITs` on standard error.
+  `--foreground` keeps `COMMAND` in the caller's process group, so an INT or TERM to that group reaches it at once and the caller's trap runs then, not at the deadline.
+  The deadline signals `COMMAND` alone, not the processes it started; a node or container a killed `kind` or `docker` leaves is the caller's cleanup's to remove
+
+- `kind_k_within LIMIT ARGS…`
+
+  `kind_k ARGS…` under `kind_sandbox_deadline LIMIT`
 
 - `kind_sandbox_install_agent_sandbox WORK`
 
@@ -74,5 +86,32 @@ Each item below names a function, then what it does.
 
   when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
   It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
-  a listing that fails says neither, and the cluster is deleted all the same.
+  a listing that fails says neither, so the teardown names the failed listing on standard error and deletes the cluster all the same.
+  A delete that fails names what kind said last and the command that deletes the cluster.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone
+
+## Deadlines
+
+Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline` or `kind_k_within`, with these limits in seconds:
+
+- `kind_sandbox_install_kind`: 600 for the download.
+
+- `kind_sandbox_create`: 300 for the probe of the Docker host's `/dev`, 1200 for `kind create cluster`, whose own `--wait` is 180, 60 for `kind version`, and 120 for each `kubectl` call.
+
+- `kind_sandbox_install_agent_sandbox`: 600 for the download, 120 for the apply, and 360 for the rollout, whose own `--timeout` is 300.
+
+- `kind_sandbox_install_gvisor`: 600 for the download;
+  300 for each `docker cp` and for the `docker exec` that restarts containerd;
+  180 for the node's readiness wait and 240 for the check pod's, whose own timeouts are 120 and 180;
+  60 for `runsc --version`, and 120 for each other `kubectl` call.
+
+- `kind_sandbox_load_image`: 1800 for `crictl pull`, and 120 for `crictl inspecti`.
+
+- `kind_sandbox_internal_kubeconfig`: 60.
+
+- `kind_sandbox_worker_image`: 60 for each `curl`.
+
+- `kind_sandbox_teardown`: 60 for `kind get clusters`, 120 for each `kubectl` read of the failure record, and 600 for `kind delete cluster`.
+
+`kind_sandbox_on_kind`'s `docker run` has no deadline of this library's: it runs a caller's launch driver for as long as that caller's proof runs.
+`kind_k` has none either.

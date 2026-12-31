@@ -2049,9 +2049,13 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
  *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. Bazel sets TEST_SRCDIR to a copy of these files, so a
- *  script is read as it runs outside Bazel. */
-const assumptions = { programs: ["LEGION_E2E_KIND"], unset: ["TEST_SRCDIR"] } as const;
+ *  and not `source` of a file named create. AGENT_REPORT_FAULT names the fault program of
+ *  agent-report.sh, which refuses to start unless it is an executable file. Bazel sets TEST_SRCDIR
+ *  to a copy of these files, so a script is read as it runs outside Bazel. */
+const assumptions = {
+  programs: ["LEGION_E2E_KIND", "AGENT_REPORT_FAULT"],
+  unset: ["TEST_SRCDIR"],
+} as const;
 
 /** The files of the tree that a source command names by the text that ends its word, read from the
  *  tree's root and from the directory of the unit's file; undefined for any other command. */
@@ -2471,6 +2475,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        refused: [
+          'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {

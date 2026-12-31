@@ -73,3 +73,20 @@ each script calls it from its `EXIT` trap before the teardown, so the evidence h
 `kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
 each script fails the run when it is zero, since then the proof did not go through the broker.
 `first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other scripts name it `broker-registrations`.
+
+## Deadlines
+
+Each Docker, kubectl and Bun command of this library runs under [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline` or `kind_k_within`, with these limits in seconds:
+
+- 900 for `bun install` and 300 for `bun build`.
+
+- 60 for the `docker inspect` of the node's address and for the `docker exec` that makes the real broker's directory on the node, and 300 for the `docker cp` of its binary.
+
+- 360 for each rollout and pod readiness wait, whose own `--timeout` is 300.
+
+- 120 for each other `kubectl` call: the namespaces, Secrets, ConfigMaps, ServiceAccounts, applies, tokens, the cluster's discovery document, and each read of the broker's log.
+
+The tokens that the background loop writes again every 20 minutes have the same 120 seconds each.
+The `/healthz` checks are `curl --max-time 5`, 30 tries a second apart.
+A read of the broker's log past its deadline leaves the deadline's message in `kind_broker_logs`'s `FILE`;
+`kind_broker_registrations` prints it on standard error and counts no registration.
