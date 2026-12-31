@@ -141,6 +141,10 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != row.copies {
 				t.Fatalf("the kept lane has %d copies of %s, want %d", copies, item.EventID, row.copies)
 			}
+			testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
+				pending := rig.relays.lines.pending()
+				return pending, pending == 0
+			})
 			if n := publishes.Load(); n != row.receipts {
 				t.Fatalf("the relay attempted %d receipt publishes, want %d", n, row.receipts)
 			}
