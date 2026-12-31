@@ -505,7 +505,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
   Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/access/credential.go`).
-  The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue.
+  The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue other than its project's outage issue.
   A token of no person sees the private projects it lists.
 
 - Remove a route in the release after its last caller stops using it.

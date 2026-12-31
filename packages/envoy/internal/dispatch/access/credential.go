@@ -15,8 +15,9 @@ import (
 // run it was minted for (api's withinProjectScope).
 //
 // Unseen is whether the person the credential acts for does not see the project it lists, so its
-// list lets it reach no private project. It stays false for a credential of no person and for the
-// two that write by their list whoever their entry's person is (WritesByItsListAlone).
+// list lets it reach no private project. It is false for a credential of no person. For the two that
+// write by their list whoever their entry's person is (WritesByItsListAlone), the request holds the
+// project they list as seen (api's HoldListed), which leaves it false where the request holds one.
 type Credential struct {
 	Listed     []string
 	Restricted bool
