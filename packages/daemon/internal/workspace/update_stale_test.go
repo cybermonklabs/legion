@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -268,7 +270,7 @@ func TestProvisionMakesNoNewCloneForACopyWhoseCloneIsGone(t *testing.T) {
 func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"issue", "task", "native task"} {
-		for _, state := range []string{"fresh", "same tree", "stale", "overlapping stale", "snapshotted overlap"} {
+		for _, state := range []string{"fresh", "same tree", "stale", "overlapping stale", "snapshotted overlap", "rebased parent"} {
 			t.Run(route+"/"+state, func(t *testing.T) {
 				t.Parallel()
 				ctx := t.Context()
@@ -313,19 +315,36 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 				previous := commitOf(t, copy.Dir, "@")
 				previousParent := commitOf(t, copy.Dir, "@-")
 				overlap := state == "overlapping stale" || snapshotted
+				rebasedParent := state == "rebased parent"
+				legacy := ""
+				if rebasedParent {
+					legacy = commitOf(t, copy.Dir, "main@origin")
+					runSetup(t, copy.Clone, "git", "update-ref", "refs/legion/workspace-recovery/"+legacy, legacy)
+					writeFiles(t, copy.Dir, map[string]string{".jj/legion-stale-recovery-" + legacy: legacy + "\n"})
+				}
 				stale := state != "fresh"
 				if state != "fresh" {
 					writer := filepath.Join(t.TempDir(), "writer")
 					parent := commitOf(t, copy.Dir, "@-")
 					runSetup(t, copy.Dir, "jj", "workspace", "add", "--name", "parent-writer", "-r", parent, writer)
-					runSetup(t, writer, "jj", "edit", parent)
-					if state != "same tree" {
-						writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
+					if rebasedParent {
+						runSetup(t, writer, "jj", "new", "main@origin")
+						writeFiles(t, writer, map[string]string{"destination.txt": "sibling rebase destination\n"})
+						runSetup(t, writer, "jj", "commit", "-m", "sibling rebase destination")
+						runSetup(t, writer, "jj", "rebase", "-r", parent, "-d", "@-")
+						if commitOf(t, copy.Dir, "@") == previous || commitOf(t, copy.Dir, "@-") == previousParent {
+							t.Fatal("rebasing only the parent did not rewrite the retained change and its parent")
+						}
+					} else {
+						runSetup(t, writer, "jj", "edit", parent)
+						if state != "same tree" {
+							writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
+						}
+						if overlap {
+							writeFiles(t, writer, map[string]string{"tracked.txt": "changed upstream\n"})
+						}
+						runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
 					}
-					if overlap {
-						writeFiles(t, writer, map[string]string{"tracked.txt": "changed upstream\n"})
-					}
-					runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
 				}
 				if stale && state != "same tree" {
 					cmd := exec.CommandContext(ctx, "jj", "--color=never", "status")
@@ -366,6 +385,12 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 						t.Errorf("the copy moved from unpublished parent %s to %s", previousParent, parent)
 					}
 					revisions := strings.Fields(runSetup(t, copy.Clone, "git", "for-each-ref", "--format=%(objectname)", "refs/legion/workspace-recovery/"))
+					if legacy != "" {
+						if !slices.Contains(revisions, legacy) {
+							t.Fatalf("the existing recovery ref for %s was lost: %q", legacy, revisions)
+						}
+						revisions = slices.DeleteFunc(revisions, func(revision string) bool { return revision == legacy })
+					}
 					if len(revisions) != 1 {
 						t.Fatalf("retained commits = %q, want the one recovery commit", revisions)
 					}
@@ -373,8 +398,13 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 					if snapshotted && recovered != previous {
 						t.Errorf("the retained commit is %s, want the existing snapshot %s", recovered, previous)
 					}
-					if notices, err := RecoveryNotices(copy.Dir, req.Issue); err != nil || len(notices) != 0 {
-						t.Errorf("the edits stayed on disk, but the next role would see %q (%v)", notices, err)
+					notices, err := RecoveryNotices(copy.Dir, req.Issue)
+					if legacy == "" {
+						if err != nil || len(notices) != 0 {
+							t.Errorf("the edits stayed on disk, but the next role would see %q (%v)", notices, err)
+						}
+					} else if err != nil || len(notices) != 1 || !strings.Contains(notices[0], legacy) {
+						t.Errorf("the next role's legacy recovery notice for %s = %q (%v)", legacy, notices, err)
 					}
 					if snapshotted && commitOf(t, copy.Dir, "@") != previous {
 						t.Errorf("the existing snapshot %s is not the working revision", previous)
@@ -414,19 +444,32 @@ func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
 func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []struct {
-		name                                string
-		integrated, afterEdit, afterPublish bool
+		name                                            string
+		integrated, afterEdit, afterPublish             bool
+		afterSnapshot, beforeEdit, later                bool
+		committed, afterUpdate, afterApply              bool
+		beforeApply, duringApply, laterCommitAfterApply bool
 	}{
 		{name: "integrated=false"},
 		{name: "integrated=true", integrated: true},
-		{name: "after-snapshot-publish"},
+		{name: "after-snapshot-publish", afterSnapshot: true},
+		{name: "after-snapshot-publish-later-edit", afterSnapshot: true, later: true},
+		{name: "after-update-later-edit", integrated: true, beforeEdit: true, later: true},
+		{name: "after-update-later-commit", integrated: true, beforeEdit: true, later: true, committed: true},
+		{name: "after-update-before-checkpoint-later-commit", integrated: true, afterUpdate: true, later: true, committed: true},
+		{name: "after-repeated-interruption-with-later-removal", integrated: true, beforeEdit: true, later: true, committed: true, afterApply: true, laterCommitAfterApply: true},
+		{name: "after-repeated-interruption-with-raw-undo", integrated: true, beforeEdit: true, later: true, committed: true, afterApply: true},
+		{name: "after-first-replay-write-with-raw-undo", integrated: true, beforeEdit: true, later: true, committed: true, afterApply: true, duringApply: true},
+		{name: "before-replay-apply", integrated: true, beforeEdit: true, later: true, committed: true, beforeApply: true},
 		{name: "after-edit", integrated: true, afterEdit: true},
 		{name: "after-edit-publish", integrated: true, afterEdit: true, afterPublish: true},
+		{name: "after-edit-publish-later-edit", integrated: true, afterEdit: true, afterPublish: true, later: true},
 		{name: "after-edit-next-snapshot", integrated: true, afterEdit: true},
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
 			run, req := newLocalRunner(t), provisionRequest(t)
+			run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", fixturegit.PinnedJJ(t))
 			working, err := Provision(t.Context(), run, req)
 			if err != nil {
 				t.Fatal(err)
@@ -456,7 +499,7 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 				".jj/legion-stale-pending": old[1] + "\n" + previous + "\n" + nonce + "\n",
 			})
 			priorCheckout := map[string]string{}
-			if cut.name == "after-snapshot-publish" {
+			if cut.afterSnapshot {
 				for _, name := range []string{".jj/working_copy/checkout", ".jj/working_copy/tree_state"} {
 					body, err := os.ReadFile(filepath.Join(working.Dir, name))
 					if err != nil {
@@ -470,7 +513,7 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 			if kept == previous {
 				t.Fatal("the fixture must snapshot the interrupted edit")
 			}
-			if cut.name == "after-snapshot-publish" {
+			if cut.afterSnapshot {
 				writeFiles(t, working.Dir, priorCheckout)
 				t.Logf("published snapshot %s from %s with the original checkout metadata restored", kept, previous)
 			}
@@ -480,11 +523,23 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 			if cut.integrated {
 				runSetup(t, working.Dir, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "--limit=1", "-T", "id")
 			}
-			if cut.afterEdit {
-				const stopped = "provisioning stopped after reopening the retained commit"
+			if cut.afterUpdate || cut.beforeEdit || cut.afterEdit {
+				const stopped = "provisioning stopped before recording the retained checkout"
 				interrupted := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+					if cut.afterUpdate {
+						if !commandWith(command.Argv, "jj", "workspace", "update-stale") {
+							return Result{}, false
+						}
+						if result, err := run.Run(t.Context(), command); err != nil || result.ExitCode != 0 {
+							t.Fatalf("update the stale workspace before interruption: %+v (%v)", result, err)
+						}
+						return Result{ExitCode: 1, Stderr: stopped}, true
+					}
 					if !commandWith(command.Argv, "jj", "edit") {
 						return Result{}, false
+					}
+					if cut.beforeEdit {
+						return Result{ExitCode: 1, Stderr: stopped}, true
 					}
 					priorFiles := map[string]string{}
 					if cut.afterPublish {
@@ -508,10 +563,73 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 					return Result{ExitCode: 1, Stderr: stopped}, true
 				}}
 				if _, err := Provision(t.Context(), interrupted, req); err == nil || !strings.Contains(err.Error(), stopped) {
-					t.Fatalf("the first provision should stop after the real checkout: %v", err)
+					t.Fatalf("the first provision should stop at the selected interruption: %v", err)
 				}
 			}
 			wantTracked := "unrecorded local edit\n"
+			const laterText = "a file written after the interruption\n"
+			laterCommit := ""
+			if cut.later {
+				writeFiles(t, working.Dir, map[string]string{"later.txt": laterText})
+				if cut.committed {
+					runSetup(t, working.Dir, "jj", "commit", "-m", "later user work")
+					laterCommit = commitOf(t, working.Dir, "@-")
+					if got := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "file", "show", "-r", laterCommit, "later.txt"); got != laterText {
+						t.Fatalf("the later commit %s does not contain the later file: %q", laterCommit, got)
+					}
+				}
+			}
+			if cut.afterApply || cut.beforeApply {
+				baseline, err := os.ReadFile(filepath.Join(working.Dir, "tracked.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				interrupted := replayInterruption{Context: ctx, stop: stop, reached: func() bool {
+					if cut.beforeApply {
+						jj := filepath.Join(working.Dir, ".jj")
+						names, _ := os.ReadDir(jj)
+						for _, name := range names {
+							if !name.IsDir() || !strings.HasPrefix(name.Name(), replayWorkspaceRecovery+nonce+"-") || strings.Contains(name.Name(), "-preparing-") {
+								continue
+							}
+							_, err := os.Stat(filepath.Join(jj, name.Name(), "replay.json"))
+							return err == nil
+						}
+						return false
+					}
+					added, addErr := os.ReadFile(filepath.Join(working.Dir, "new.txt"))
+					tracked, trackedErr := os.ReadFile(filepath.Join(working.Dir, "tracked.txt"))
+					expectedTracked := wantTracked
+					if cut.duringApply {
+						expectedTracked = string(baseline)
+					}
+					return addErr == nil && string(added) == "unrecorded added file\n" && trackedErr == nil && string(tracked) == expectedTracked
+				}}
+				if _, err := Provision(interrupted, run, req); t.Context().Err() != nil || !errors.Is(err, context.Canceled) {
+					t.Fatalf("the first retry must stop at the selected live replay state: %v", err)
+				}
+				if cut.beforeApply || cut.duringApply {
+					writeFiles(t, working.Dir, map[string]string{"outside-patch.txt": "later unrelated file\n"})
+				}
+				if cut.afterApply {
+					if cut.laterCommitAfterApply {
+						runSetup(t, working.Dir, "jj", "commit", "-m", "record restored files")
+					}
+					if err := os.Remove(filepath.Join(working.Dir, "new.txt")); err != nil {
+						t.Fatal(err)
+					}
+					if !cut.duringApply {
+						wantTracked = string(baseline)
+						writeFiles(t, working.Dir, map[string]string{"tracked.txt": wantTracked})
+					}
+					if cut.laterCommitAfterApply {
+						runSetup(t, working.Dir, "jj", "commit", "-m", "remove recovered edits")
+						laterCommit = commitOf(t, working.Dir, "@-")
+					}
+				}
+			}
 			if cut.name == "after-edit-next-snapshot" {
 				wantTracked = "an edit made after recovery\n"
 				writeFiles(t, working.Dir, map[string]string{"tracked.txt": wantTracked})
@@ -525,19 +643,308 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 			if _, err := Provision(t.Context(), run, req); err != nil {
 				t.Fatalf("resume the interrupted stale update: %v", err)
 			}
-			if actual := commitOf(t, working.Dir, "@"); actual != kept {
-				t.Errorf("the recovered working copy is at %s, want the retained commit %s", actual, kept)
+			if laterCommit == "" {
+				if actual := commitOf(t, working.Dir, "@"); actual != kept {
+					t.Errorf("the recovered working copy is at %s, want the retained commit %s", actual, kept)
+				}
+			}
+			if cut.later {
+				if got, err := os.ReadFile(filepath.Join(working.Dir, "later.txt")); err != nil || string(got) != laterText {
+					t.Errorf("post-interruption later.txt on disk = %q (%v), want %q", got, err, laterText)
+				}
+				if laterCommit != "" {
+					got := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "log", "--no-graph",
+						"-r", laterCommit+" & ::@", "-T", "commit_id")
+					if got != laterCommit {
+						t.Errorf("the recovered working copy no longer descends from the later user's commit %s", laterCommit)
+					}
+				}
+			}
+			if cut.beforeApply || cut.duringApply {
+				if body, err := os.ReadFile(filepath.Join(working.Dir, "outside-patch.txt")); err != nil || string(body) != "later unrelated file\n" {
+					t.Errorf("outside-patch.txt after reopening = %q (%v)", body, err)
+				}
 			}
 			if got, err := os.ReadFile(filepath.Join(working.Dir, "tracked.txt")); err != nil || string(got) != wantTracked {
 				t.Errorf("recovered tracked.txt on disk = %q (%v)", got, err)
 			}
-			if got, err := os.ReadFile(filepath.Join(working.Dir, "new.txt")); err != nil || string(got) != "unrecorded added file\n" {
+			if got, err := os.ReadFile(filepath.Join(working.Dir, "new.txt")); cut.afterApply {
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("recovery restored a file the user later removed: %q (%v)", got, err)
+				}
+			} else if err != nil || string(got) != "unrecorded added file\n" {
 				t.Errorf("recovered new.txt on disk = %q (%v)", got, err)
 			}
-			if notices, err := RecoveryNotices(working.Dir, req.Issue); err != nil || len(notices) != 0 {
+			notices, err := RecoveryNotices(working.Dir, req.Issue)
+			if cut.afterApply {
+				if err != nil || len(notices) != 1 || !strings.Contains(notices[0], kept) {
+					t.Errorf("the displaced older snapshot %s has no recovery notice: %q (%v)", kept, notices, err)
+				}
+				ref := "refs/legion/workspace-recovery/" + kept
+				if got := strings.TrimSpace(runSetup(t, working.Clone, "git", "rev-parse", ref)); got != kept {
+					t.Errorf("the recovery ref points to %s, want %s", got, kept)
+				}
+			} else if err != nil || len(notices) != 0 {
 				t.Errorf("the resumed copy has its edits on disk but reports %q (%v)", notices, err)
 			}
 		})
+	}
+}
+
+type replayInterruption struct {
+	context.Context
+	stop    context.CancelFunc
+	reached func() bool
+}
+
+func (ctx replayInterruption) Err() error {
+	if ctx.Context.Err() == nil && ctx.reached() {
+		ctx.stop()
+	}
+	return ctx.Context.Err()
+}
+
+func TestProvisionKeepsAnExistingCopyWhenUnrelatedOperationsDiverge(t *testing.T) {
+	t.Parallel()
+	t.Run("before initial read", func(t *testing.T) { checkUnrelatedOperationHeads(t, false) })
+	t.Run("after initial read", func(t *testing.T) { checkUnrelatedOperationHeads(t, true) })
+}
+
+func checkUnrelatedOperationHeads(t *testing.T, late bool) {
+	t.Helper()
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	copy, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, copy.Dir, map[string]string{"tracked.txt": "unpushed parent\n"})
+	runSetup(t, copy.Dir, pin, "commit", "-m", "unpushed parent")
+	revision, parent := commitOf(t, copy.Dir, "@"), commitOf(t, copy.Dir, "@-")
+	diverge := func() {
+		head := strings.TrimSpace(runSetup(t, copy.Clone, pin, "--ignore-working-copy", "op", "log", "--limit=1", "--no-graph", "-T", "id"))
+		runSetup(t, copy.Clone, pin, "--ignore-working-copy", "bookmark", "create", "first", "-r", "main@origin")
+		runSetup(t, copy.Clone, pin, "--ignore-working-copy", "--at-op", head, "bookmark", "create", "second", "-r", "main@origin")
+		probe := exec.CommandContext(t.Context(), pin, "--ignore-working-copy", "--at-op=@", "op", "log", "--limit=1")
+		probe.Dir, probe.Env = copy.Dir, setupEnvironment()
+		if output, err := probe.CombinedOutput(); err == nil || !strings.Contains(string(output), `The "@" expression resolved to more than one operation`) {
+			t.Fatalf("the fixture must present two operation heads to this copy, got %s (%v)", output, err)
+		}
+	}
+	runner := Runner(run)
+	if late {
+		readCheckout, created := false, false
+		runner = answeringRunner{Runner: run, answer: func(cmd Command) (Result, bool) {
+			if readCheckout && !created && slices.Contains(cmd.Argv, "op") && slices.Contains(cmd.Argv, "log") {
+				diverge()
+				created = true
+			}
+			readCheckout = readCheckout || slices.Contains(cmd.Argv, "working-copy")
+			return Result{}, false
+		}}
+		t.Cleanup(func() {
+			if !created {
+				t.Error("no operation heads were injected after the first read")
+			}
+		})
+	} else {
+		diverge()
+	}
+	if _, err := os.Stat(filepath.Join(copy.Dir, ".jj", pendingWorkspaceRecovery)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the existing copy should have no pending recovery, got %v", err)
+	}
+	edits := map[string]string{"tracked.txt": "later on disk\n", "added.txt": "new file on disk\n"}
+	writeFiles(t, copy.Dir, edits)
+	reopened, err := Provision(t.Context(), runner, req)
+	if err != nil || reopened.Dir != copy.Dir {
+		t.Fatalf("reopen = %s (%v), want %s", reopened.Dir, err, copy.Dir)
+	}
+	if got, gotParent := commitOf(t, copy.Dir, "@"), commitOf(t, copy.Dir, "@-"); got != revision || gotParent != parent {
+		t.Errorf("reopened revision and parent are %s and %s, want %s and %s", got, gotParent, revision, parent)
+	}
+	for path, want := range edits {
+		if body, err := os.ReadFile(filepath.Join(copy.Dir, path)); err != nil || string(body) != want {
+			t.Errorf("%s in the reopened copy is %q (%v), want %q", path, body, err, want)
+		}
+	}
+}
+
+func TestProvisionKeepsLaterCommitAfterUntaggedStaleCheckout(t *testing.T) {
+	t.Parallel()
+	checkUntaggedStaleCheckout(t, "", false)
+}
+
+func TestProvisionRetainsTheCopyAfterAnotherUntaggedSiblingRewrite(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"snapshot", "squash"} {
+		t.Run(operation+"/saved target", func(t *testing.T) { checkUntaggedStaleCheckout(t, operation, false) })
+		t.Run(operation+"/legacy marker", func(t *testing.T) { checkUntaggedStaleCheckout(t, operation, true) })
+	}
+}
+
+func checkUntaggedStaleCheckout(t *testing.T, siblingRewrite string, legacyMarker bool) {
+	t.Helper()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"first.txt": "first parent\n"})
+	runSetup(t, working.Dir, pin, "commit", "-m", "first parent")
+	first := commitOf(t, working.Dir, "@-")
+	writer := filepath.Join(t.TempDir(), "second-parent")
+	runSetup(t, working.Dir, pin, "workspace", "add", "--name", "second-parent", "-r", "main@origin", writer)
+	writeFiles(t, writer, map[string]string{"second.txt": "second parent\n"})
+	runSetup(t, writer, pin, "commit", "-m", "second parent")
+	second := commitOf(t, writer, "@-")
+	runSetup(t, working.Dir, pin, "new", first, second)
+	writeFiles(t, working.Dir, map[string]string{"original.txt": "original task work\n"})
+	runSetup(t, working.Dir, pin, "status")
+	previous := commitOf(t, working.Dir, "@")
+	gitHead := runSetup(t, working.Dir, "git", "rev-parse", "HEAD")
+	runSetup(t, writer, pin, "describe", "-r", second, "-m", "rewritten second parent")
+	if rewritten := commitOf(t, working.Dir, "@"); rewritten == previous {
+		t.Fatal("the sibling's change did not rewrite the task")
+	}
+	const stopped = "provision stopped after the untagged checkout"
+	interrupted := answeringRunner{Runner: run, answer: func(cmd Command) (Result, bool) {
+		if !commandWith(cmd.Argv, "jj", "workspace", "update-stale") {
+			return Result{}, false
+		}
+		if siblingRewrite != "" {
+			prior := commitOf(t, working.Dir, "@")
+			latestSecond := commitOf(t, writer, "@-")
+			if legacyMarker {
+				path := filepath.Join(working.Dir, ".jj", pendingWorkspaceRecovery)
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fields := strings.Fields(string(body))
+				if len(fields) != 5 {
+					t.Fatalf("missing frozen update target in %q", body)
+				}
+				writeFiles(t, working.Dir, map[string]string{filepath.Join(".jj", pendingWorkspaceRecovery): strings.Join(fields[:3], "\n") + "\n"})
+			}
+			if siblingRewrite == "squash" {
+				runSetup(t, writer, pin, "new", latestSecond)
+			} else {
+				runSetup(t, writer, pin, "edit", latestSecond)
+			}
+			writeFiles(t, writer, map[string]string{"from-sibling.txt": "present only in the second sibling rewrite\n"})
+			if siblingRewrite == "squash" {
+				runSetup(t, writer, pin, "squash", "--use-destination-message")
+			} else {
+				runSetup(t, writer, pin, "status")
+			}
+			if after := commitOf(t, working.Dir, "@"); after == prior || after == previous {
+				t.Fatalf("the second sibling operation did not rewrite the task: %s -> %s", prior, after)
+			}
+		}
+		if result, err := run.Run(t.Context(), cmd); err != nil || result.ExitCode != 0 {
+			t.Fatalf("update the stale checkout: %+v (%v)", result, err)
+		}
+		return Result{ExitCode: 1, Stderr: stopped}, true
+	}}
+	if _, err := Provision(t.Context(), interrupted, req); err == nil || !strings.Contains(err.Error(), stopped) {
+		t.Fatalf("the repair must stop after the real stale update: %v", err)
+	}
+	pending, err := os.ReadFile(filepath.Join(working.Dir, ".jj", pendingWorkspaceRecovery))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(pending))
+	if len(fields) < 3 {
+		t.Fatalf("the pending update has no recovery nonce: %q", pending)
+	}
+	nonce := fields[2]
+	template := fmt.Sprintf(`if((description == "reset git head" || description == "reconcile divergent operations") && attributes.contains(%q), id ++ "\n")`, nonce)
+	if tagged := runSetup(t, working.Dir, pin, "--ignore-working-copy", "op", "log", "--no-graph", "-T", template); tagged != "" {
+		t.Fatalf("this checkout must finish without a tagged reset or reconciliation: %s", tagged)
+	}
+	if got := runSetup(t, working.Dir, "git", "rev-parse", "HEAD"); got != gitHead {
+		t.Fatalf("the first Git parent changed from %s to %s", gitHead, got)
+	}
+	if siblingRewrite != "" {
+		if body, err := os.ReadFile(filepath.Join(working.Dir, "from-sibling.txt")); err != nil || string(body) != "present only in the second sibling rewrite\n" {
+			t.Fatalf("native Jujutsu did not check out the sibling's tree before interruption: %q (%v)", body, err)
+		}
+		if reopened, err := Provision(t.Context(), run, req); err != nil || reopened.Dir != working.Dir {
+			t.Fatalf("reopen the same workspace: %s (%v)", reopened.Dir, err)
+		}
+		if actual := commitOf(t, working.Dir, "@"); actual != previous {
+			t.Errorf("the sibling's inherited rewrite moved the retained task from %s to %s", previous, actual)
+		}
+		if _, err := os.Stat(filepath.Join(working.Dir, "from-sibling.txt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("sibling file remained in the retained checkout: %v", err)
+		}
+		if body, err := os.ReadFile(filepath.Join(working.Dir, "original.txt")); err != nil || string(body) != "original task work\n" {
+			t.Errorf("original.txt after reopening = %q (%v)", body, err)
+		}
+		return
+	}
+	writeFiles(t, working.Dir, map[string]string{"later.txt": "later committed work\n"})
+	runSetup(t, working.Dir, pin, "commit", "-m", "later user work")
+	later := commitOf(t, working.Dir, "@-")
+	if reopened, err := Provision(t.Context(), run, req); err != nil || reopened.Dir != working.Dir {
+		t.Fatalf("reopen the same workspace: %s (%v)", reopened.Dir, err)
+	}
+	if got := commitOf(t, working.Dir, "@-"); got != later {
+		t.Errorf("reopening moved the workspace off the later commit %s to %s", later, got)
+	}
+	for file, want := range map[string]string{"original.txt": "original task work\n", "later.txt": "later committed work\n"} {
+		if body, err := os.ReadFile(filepath.Join(working.Dir, file)); err != nil || string(body) != want {
+			t.Errorf("%s after reopening = %q (%v), want %q", file, body, err, want)
+		}
+	}
+}
+
+func TestProvisionRetainsTheExplicitRewriteBeforeAnInheritedRewrite(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"first.txt": "previous parent\n"})
+	writer := parentWriter(t, working)
+	writeFiles(t, working.Dir, map[string]string{"original.txt": "snapshotted task edit\n"})
+	runSetup(t, working.Dir, pin, "status")
+	before := commitOf(t, working.Dir, "@")
+	runSetup(t, writer, pin, "new", "main@origin")
+	writeFiles(t, writer, map[string]string{"destination.txt": "explicit destination\n"})
+	runSetup(t, writer, pin, "commit", "-m", "explicit destination")
+	destination := commitOf(t, writer, "@-")
+	runSetup(t, writer, pin, "rebase", "-r", before, "-d", destination)
+	directed := commitOf(t, working.Dir, "@")
+	if directed == before || commitOf(t, working.Dir, "@-") != destination {
+		t.Fatalf("the direct rebase did not move the task from %s to %s", before, destination)
+	}
+	runSetup(t, writer, pin, "describe", "-r", destination, "-m", "sibling rewrite of the destination")
+	if changed := commitOf(t, working.Dir, "@"); changed == directed || commitOf(t, working.Dir, "@-") == destination {
+		t.Fatalf("the ancestor rewrite did not change the task revision and parent after %s", directed)
+	}
+	writeFiles(t, working.Dir, map[string]string{"later.txt": "later edit on disk\n"})
+	for range 2 {
+		if reopened, err := Provision(t.Context(), run, req); err != nil || reopened.Dir != working.Dir {
+			t.Fatalf("reopen the same workspace: %s (%v)", reopened.Dir, err)
+		}
+		if got, parent := commitOf(t, working.Dir, "@"), commitOf(t, working.Dir, "@-"); got != directed || parent != destination {
+			t.Errorf("reopening selected %s with parent %s, want the explicit rewrite %s and parent %s", got, parent, directed, destination)
+		}
+		for file, want := range map[string]string{
+			"original.txt": "snapshotted task edit\n", "later.txt": "later edit on disk\n", "destination.txt": "explicit destination\n",
+		} {
+			if body, err := os.ReadFile(filepath.Join(working.Dir, file)); err != nil || string(body) != want {
+				t.Errorf("%s after reopening = %q (%v), want %q", file, body, err, want)
+			}
+		}
 	}
 }
 
