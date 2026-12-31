@@ -4,9 +4,11 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
+  alwaysUnderKey,
   api,
   goesUnderKey,
   removedEvenIfGone,
+  type SentRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -166,7 +168,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: (refusal: unknown) => boolean;
+  readonly alreadyDone?: false | ((refusal: unknown) => boolean);
   readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
 }
@@ -428,7 +430,7 @@ export function signedInLogin(client: QueryClient): string | undefined {
 let watcher: ((store: Writes) => void) | undefined;
 
 export class Writes {
-  readonly #carried = new Map<string, WriteMethod>();
+  readonly #carried = new Map<string, SentRequest>();
   readonly #client: QueryClient;
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
@@ -558,7 +560,9 @@ export class Writes {
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
-        keyed: spec.keyed ?? goesUnderKey(request ?? { method: spec.method }),
+        keyed:
+          spec.keyed ??
+          (request === undefined ? alwaysUnderKey(spec.method) : goesUnderKey(request)),
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -917,7 +921,9 @@ export class Writes {
     for (const loaded of this.#kept.load(login)) {
       if (held.has(loaded.key)) continue;
       const kept = adoptedByItsKind(loaded);
-      if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
+      if (kept.carried !== null) {
+        this.#carried.set(kept.key, { method: kept.carried, path: kept.request?.path ?? "" });
+      }
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
         this.#kept.forget(kept.key);
@@ -1010,13 +1016,13 @@ export class Writes {
       this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
       return;
     }
-    const carried = this.#carried.get(kept.key);
     const refusal = refusalFrom(
       refused ?? { kind: "interrupted" },
       kept.key,
-      carried === undefined ? null : { ...request, method: carried },
+      this.#carried.get(kept.key) ?? null,
       now,
-      entry.write.unseen
+      entry.write.unseen,
+      kept.keyed ? kept.request : null
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
     this.#entries.set(entry.write.id, entry);
@@ -1118,9 +1124,9 @@ export class Writes {
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
     const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
-        ? entry.attempt(bounds)
-        : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+      typeof alreadyDone === "function"
+        ? removedEvenIfGone(entry.attempt(bounds), alreadyDone)
+        : entry.attempt(bounds);
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
@@ -1131,12 +1137,14 @@ export class Writes {
         },
         planned: entry.request ?? undefined,
         sent: (request) => {
-          this.#carried.set(entry.write.key, request.method);
+          this.#carried.set(entry.write.key, request);
           if (!current()) return;
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);
-          if (entry.write.sent && issue === entry.write.issue) this.#update(entry, entry.write);
-          else this.#update(entry, { ...entry.write, issue, sent: true });
+          const keyed = goesUnderKey(request);
+          const { write } = entry;
+          const told = write.sent && issue === write.issue && keyed === write.keyed;
+          this.#update(entry, told ? write : { ...write, issue, keyed, sent: true });
           this.#goOut(entry);
         },
         uploading: (loaded, total) => {
@@ -1178,7 +1186,7 @@ export class Writes {
             const fellBack = this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
-              refusal = endingOf(new SendStoppedError(), entry.write.unseen);
+              refusal = endingOf(new SendStoppedError(), entry.write.unseen, entry.request);
             }
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
             else {
@@ -1422,7 +1430,7 @@ export class Writes {
     }
     const kind = kinds.get(write.kind);
     const kept = this.#kept.keep({
-      carried: this.#carried.get(write.key) ?? null,
+      carried: this.#carried.get(write.key)?.method ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
       issue: write.issue ?? null,
       key: write.key,
