@@ -88,7 +88,7 @@ type laneReReadStandIn struct {
 	reads  atomic.Int32
 }
 
-func (r *laneReReadStandIn) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (r *laneReReadStandIn) StoredMessageAt(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
 	r.reads.Add(1)
 	return r.answer(subject, seq)
 }
@@ -105,8 +105,8 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		"a re-read that fails": func(string, uint64) (bus.StoredMessage, error) {
 			return bus.StoredMessage{}, errors.New("the stream did not answer the read")
 		},
-		"a re-read that lands at another sequence": func(subject string, seq uint64) (bus.StoredMessage, error) {
-			return bus.StoredMessage{Sequence: seq + 1, Subject: subject, Data: data, HeaderBlock: writersBlock(msgID)}, nil
+		"a re-read that answers a message on another subject": func(_ string, seq uint64) (bus.StoredMessage, error) {
+			return bus.StoredMessage{Sequence: seq, Subject: brokerWakeOf(t, other), Data: data, HeaderBlock: writersBlock(msgID)}, nil
 		},
 	}
 	writers := func(subject string, seq uint64) (bus.StoredMessage, error) {
@@ -255,7 +255,7 @@ type laneServer struct {
 
 func startLaneServer(t *testing.T) *laneServer {
 	t.Helper()
-	grants := []natsgrant.Permissions{natsgrant.Host("lane-box"), natsgrant.Daemon(), natsgrant.Listener("lane-writer")}
+	grants := []natsgrant.Permissions{natsgrant.Host("lane-box"), natsgrant.Daemon(), natsgrant.Listener("lane-writer", storeWords)}
 	seeds := make([]string, len(grants))
 	users := make([]testnats.GrantedUser, len(grants))
 	for i, grant := range grants {
