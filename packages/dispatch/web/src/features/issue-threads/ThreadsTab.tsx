@@ -33,6 +33,7 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
+import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
@@ -205,7 +206,13 @@ function useSingleView(
     rowOfNow.current = rowOf;
   });
   const listPlace = useRef<
-    { readonly offset: number; readonly row: string | undefined; readonly top: number } | undefined
+    | {
+        readonly offset: number;
+        readonly page: number;
+        readonly row: string | undefined;
+        readonly top: number;
+      }
+    | undefined
   >(undefined);
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
@@ -215,9 +222,11 @@ function useSingleView(
     const was = left.current;
     left.current = record;
     if (record === undefined) {
+      const covered = single && placed.current !== undefined;
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
+      if (covered) putTheBoxAt(null, back?.page ?? 0);
       const from = was === NEW_THREAD ? opener.current : undefined;
       opener.current = undefined;
       const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
@@ -287,6 +296,7 @@ function useSingleView(
           : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
       listPlace.current = {
         offset: scroller === null || row === null ? 0 : offsetIn(scroller, row),
+        page: whereTheReaderIs(null),
         row: row === null ? undefined : id,
         top: scroller?.scrollTop ?? 0,
       };
