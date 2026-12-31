@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
+import { declaredAt, without } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -273,7 +273,9 @@ const askV2 = {
   issue: { key: "DEMO-1", title: issue.title, status: "todo", assignee: null },
   last_reply: null,
   priority: null,
+  priority_from: null,
   ref: "dispatch://DEMO-1/ask/ask-1",
+  resolved_priority: 2,
   scope_artifact_id: "art-1",
 };
 const {
@@ -458,7 +460,13 @@ test("the reads the skills name are answered from the addresses a recording hold
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {
   await using server = await standIn(recording);
-  for (const route of ["/api/v1/issues/DEMO-1/comments", "/api/v2/artifacts/art-1"]) {
+  for (const route of [
+    "/api/v1/issues/DEMO-1/comments",
+    "/api/v2/issues/DEMO-1/comments",
+    "/api/v2/issues/DEMO-1",
+    "/api/v2/asks/ask-1",
+    "/api/v2/artifacts/art-1",
+  ]) {
     const plain = await server.get(route);
     expect(await server.get(`${route}?as_of=${at}`)).toEqual({ ...plain, cut: at });
     expect(plain).toMatchObject({ status: 200, cut: null });
@@ -467,7 +475,7 @@ test("a read at the case's cut names the cut at both addresses, where the route 
     status: 404,
     body: { code: "REBUILD_NOT_CAPTURED" },
   });
-  expect(await server.get(`/api/v2/issues/DEMO-1/comments?as_of=${at}`)).toMatchObject({
+  expect(await server.get(`/api/v2/issues/DEMO-1/handoffs?as_of=${at}`)).toMatchObject({
     status: 400,
     body: { code: "QUERY_KEY_UNKNOWN" },
   });
@@ -783,6 +791,12 @@ const GAPS: readonly {
     ]),
     answer: { items: [{ id: "ask-2", state: "resolved" }], total: 1 },
   })),
+  ...["resolved_priority", "priority_from"].map((member) => ({
+    read: "/api/v2/asks/ask-1?include=thread",
+    partial: replaced(issueRoute, without(issue, [member])),
+    whole: replaced(issueRoute, { ...issue, resolved_priority: 1, priority_from: "DEMO-9" }),
+    answer: { priority: null, resolved_priority: 1, priority_from: "DEMO-9" },
+  })),
   {
     read: "/api/v2/asks?from=2026-02-01T00:00:00Z",
     partial: [
@@ -1088,7 +1102,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v1/issues/DEMO-3/comments"]
   );
   const refused: readonly (readonly [string, number, string, boolean])[] = [
-    ["/api/v2/issues/DEMO-1?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
+    ["/api/v2/issues/DEMO-1/handoffs?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1?blocks=true", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1/text", 404, "NO_ROUTE", true],
     ["/api/v2/issues/DEMO-1/comments?limit=0", 400, "INVALID_LIMIT", true],
