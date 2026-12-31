@@ -103,7 +103,9 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	if slices.ContainsFunc(request.Topics, store.TopicOfRole) {
 		return "", nil, errBadEndpointRequest("a role's topic is no follow: its removal hands the role back")
 	}
-	removal, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{})
+	removal, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{
+		Elsewhere: d.roleReleaserFor(new(http.Request).WithContext(ctx), request.SessionID, "", false),
+	})
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
