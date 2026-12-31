@@ -245,6 +245,18 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 				" is in the variant b of the experiment planning",
 		},
 		{
+			name: "reply lost, then a later generation",
+			answer: func(w http.ResponseWriter, _ dispatch.TaskPlanWrite) {
+				http.Error(w, "the reply was lost", http.StatusInternalServerError)
+			},
+			failFirst: true,
+			after: func(held dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
+				held.Plan = &dispatch.WorkflowPlan{ID: workflow.PlanID(custodyTestIssue, 2), Generation: 2, Source: record.PlanSourceDefault,
+					Group: string(config.PlanGroupDefault), Tasks: []dispatch.WorkflowTask{{ID: "implement", Role: "implementer"}}}
+				return held
+			},
+		},
+		{
 			name: "kept by Dispatch",
 			answer: func(w http.ResponseWriter, write dispatch.TaskPlanWrite) {
 				document, version := ownerPlanDocument, ownerPlanVersion
@@ -295,9 +307,17 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 				}
 			}
 			told := writtenNotices(t, work.pool, custodyTestIssue, "plan-not-taken")
-			if writes.Load() != first || !noticesBegin(told, []string{arm.want}) || ownerPlanSelected(t, work) != arm.selected {
-				t.Fatalf("after three reconciles of %s, Dispatch got %d plan writes (want %d), the plan-not-taken notices are %+v (want one to the architect that begins %q), and the owner plan's selection is recorded: %v (want %v)",
-					custodyTestIssue, writes.Load(), first, told, arm.want, ownerPlanSelected(t, work), arm.selected)
+			want := []string{}
+			if arm.want != "" {
+				want = append(want, arm.want)
+			}
+			var markers int
+			if err := work.pool.QueryRow(t.Context(), `select count(*) from processed_events where source = $1`, planPassingOverSource).Scan(&markers); err != nil {
+				t.Fatal(err)
+			}
+			if writes.Load() != first || !noticesBegin(told, want) || markers != 0 || ownerPlanSelected(t, work) != arm.selected {
+				t.Fatalf("after three reconciles of %s, Dispatch got %d plan writes (want %d), the plan-not-taken notices are %+v (want %q, each to the architect), %d pass-over markers remain (want 0), and the owner plan's selection is recorded: %v (want %v)",
+					custodyTestIssue, writes.Load(), first, told, want, markers, ownerPlanSelected(t, work), arm.selected)
 			}
 		})
 	}

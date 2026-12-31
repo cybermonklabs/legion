@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2258,7 +2259,7 @@ type taskIssueFacts struct {
 	releasedForWait bool
 	group           string
 	keptPlans       []string
-	passingOver     bool
+	passingOver     []string
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -2309,8 +2310,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if facts.Runnable && facts.Admitted && keepsOwnerPlan(snapshot, local) && !slices.Contains(local.keptPlans, planChoiceKey(*snapshot.Plan)) {
 		failures = append(failures, w.tellOwnerPlanKept(ctx, snapshot.Issue, *snapshot.Plan, ownerPlanKeptWhy(snapshot), uint64(max(1, local.generation))))
 	}
-	if local.passingOver && snapshot.Plan != nil && snapshot.Plan.Source == record.PlanSourceDefault && snapshot.Plan.Group == string(config.PlanGroupDefault) {
-		failures = append(failures, w.tellPassedOverPlans(ctx, snapshot.Issue))
+	if held := snapshot.Plan; held != nil && held.Source == record.PlanSourceDefault && held.Group == string(config.PlanGroupDefault) &&
+		slices.ContainsFunc(local.passingOver, func(body string) bool {
+			generation, _ := passingOverMarker(body)
+			return generation <= held.Generation
+		}) {
+		failures = append(failures, w.tellPassedOverPlans(ctx, snapshot.Issue, *held))
 	}
 	closed := false
 	for _, action := range taskgraph.Decide(facts) {
@@ -2747,7 +2752,8 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 			                 where issue_key = target.key and plan <> '' order by experiment limit 1), ''),
 			       array(select substr(event_id, length(target.key) + 2) from processed_events
 			             where source = $2 and starts_with(event_id, target.key || ' ')),
-			       exists (select 1 from processed_events where source = $3 and starts_with(event_id, target.key || ' '))
+			       array(select substr(event_id, length(target.key) + 2) from processed_events
+			             where source = $3 and starts_with(event_id, target.key || ' '))
 			from (values ($1::text)) as target(key)
 			left join issues using (key)`, issue, planKeptSource, planPassingOverSource).Scan(&local.admitted, &local.generation, &local.stoppedBy,
 			&local.releasedForWait, &local.group, &local.keptPlans, &local.passingOver)
@@ -2827,6 +2833,15 @@ func ownerPlanOfDefaultIssue(snapshot dispatch.WorkflowSnapshot, group string) b
 
 func planChoiceKey(plan dispatch.WorkflowPlan) string {
 	return fmt.Sprintf("%s/%s/%d", plan.ID, *plan.ArtifactID, *plan.Version)
+}
+
+func passingOverMarker(body string) (int64, string) {
+	generation, choice, _ := strings.Cut(body, " ")
+	parsed, err := strconv.ParseInt(generation, 10, 64)
+	if err != nil {
+		return 0, ""
+	}
+	return parsed, choice
 }
 
 func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
@@ -3047,7 +3062,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	var passesOver *int
 	marker := ""
 	if passing {
-		passesOver, marker = snapshot.Plan.Version, issue+" "+planChoiceKey(*snapshot.Plan)
+		passesOver, marker = snapshot.Plan.Version, fmt.Sprintf("%s %d %s", issue, generation, planChoiceKey(*snapshot.Plan))
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2::text) and event_id <> $3`,
 				planPassingOverSource, issue+" ", marker); err != nil {
@@ -3067,7 +3082,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	case err != nil || !passing:
 		return err
 	case written.Source == record.PlanSourceDefault:
-		return w.tellPassedOverPlans(ctx, issue)
+		return w.tellPassedOverPlans(ctx, issue, written)
 	case written.Source == record.PlanSourceOwner && written.ArtifactID != nil && written.Version != nil &&
 		planChoiceKey(written) == planChoiceKey(*snapshot.Plan):
 		return w.tellOwnerPlanKept(ctx, issue, written, ownerPlanKeptWhy(snapshot), generation)
@@ -3084,15 +3099,33 @@ const (
 	planKeptSource        = "task-plan-kept"
 )
 
-func (w *workflowRuntime) tellPassedOverPlans(ctx context.Context, issue string) error {
+func (w *workflowRuntime) tellPassedOverPlans(ctx context.Context, issue string, selected dispatch.WorkflowPlan) error {
 	return w.tellPlanChoice(ctx, issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		rows, err := tx.Query(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2::text)
-			returning substr(event_id, length($2::text) + 1)`, planPassingOverSource, issue+" ")
+		rows, err := tx.Query(ctx, `select substr(event_id, length($2::text) + 1) from processed_events
+			where source = $1 and starts_with(event_id, $2::text)`, planPassingOverSource, issue+" ")
 		if err != nil {
 			return false, err
 		}
-		passed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || len(passed) == 0 {
+		markers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return false, err
+		}
+		var settled, passed []string
+		for _, body := range markers {
+			generation, choice := passingOverMarker(body)
+			if generation > selected.Generation {
+				continue
+			}
+			settled = append(settled, issue+" "+body)
+			if generation == selected.Generation && selected.ID == workflow.PlanID(issue, uint64(generation)) {
+				passed = append(passed, choice)
+			}
+		}
+		if len(settled) == 0 {
+			return false, nil
+		}
+		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = any($2)`,
+			planPassingOverSource, settled); err != nil || len(passed) == 0 {
 			return false, err
 		}
 		assignments, err := w.records.AssignmentsFor(ctx, tx, []string{issue})
