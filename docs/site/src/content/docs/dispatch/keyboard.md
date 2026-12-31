@@ -213,7 +213,7 @@ Otherwise they act on the **focused** row.
 | `h` | Move the focus to **Snooze** on the open question |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
-| `Escape` | Leave the open thread or its answer box for the row, or the search box for the list. In the single-item layout, return to the list, unless the caret is in a text field. A reply box keeps the caret |
+| `Escape` | Leave the open thread, or a question's answer or Reply box, for the row, or the search box for the list. The words stay in the box. The reply box of any other thread keeps the caret. In the single-item layout, return to the list, unless the caret is in a text field |
 
 The keys of an open question, such as `n` to decline it, also work with the focus in the list.
 The exception is `1`–`9`: outside the question, `0`–`3` set the issue's priority.

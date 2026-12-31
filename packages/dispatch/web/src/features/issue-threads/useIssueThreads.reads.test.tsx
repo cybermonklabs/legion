@@ -3061,6 +3061,30 @@ test("Escape from a question's answer box goes to its row beside the list, and t
   }
 });
 
+test.each([
+  { focus: "ask-1", layout: "beside the list, goes to its row", width: 1_440 },
+  { focus: "TEXTAREA", layout: "in the single-item layout, keeps the caret", width: 700 },
+])(
+  "Escape in an answered question's Reply box, $layout, and keeps the words",
+  async ({ focus, width }) => {
+    const page = await drawKeyedThreads(width, {
+      asks: [{ ...othersAsk("ask-1", 6), state: "answered" }],
+      record: "ask-1",
+    });
+    try {
+      const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      await page.user.click(box);
+      await page.user.keyboard("jkrolfyh{Escape}");
+      expect(page.focused()).toBe(focus);
+      expect(box.isConnected).toBe(true);
+      expect(box.value).toBe("jkrolfyh");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+    } finally {
+      page.restore();
+    }
+  }
+);
+
 test("once the open thread has left the list, j and k go on from the place where it stood", async () => {
   const page = await drawKeyedThreads(1_440);
   try {
