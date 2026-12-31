@@ -40,6 +40,8 @@ export interface RecordsHost {
   readonly rows: () => Promise<readonly string[]>;
   /** The notices that the host has queued for the agent. */
   readonly queued: () => string | Promise<string>;
+  /** Where a notice waits for a tool call or the next prompt, so that an idle agent has not read it yet. */
+  readonly noticesWait?: true;
   /** Brings the agent to the point where it reads the queued notices. */
   readonly agentReads: () => Promise<void>;
   /** How often the host has asked its records to do `operation`. */
@@ -301,7 +303,8 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   await nothingShown(session, old, waiting);
   await session.capture("removed-while-running");
   const goneShown = holding(await session.rows(), GONE);
-  const goneWaits = (await session.queued()).split(GONE).length - 1;
+  const goneWaits =
+    session.noticesWait === true ? (await session.queued()).split(GONE).length - 1 : 0;
   await session.stop();
   const isGone = !existsSync(recordsFile);
   await session.start();

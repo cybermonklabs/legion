@@ -37,6 +37,7 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
   const isRead = (words: string): boolean => model.requests.some((each) => reads(each, words));
   const stuck: string[] = [];
   let came = 0;
+  let stuckRounds = 0;
   for (let round = 0; round < ROUNDS; round += 1) {
     await Bun.sleep(QUIET_MS);
     const from = model.toldByThePlugin.length;
@@ -52,6 +53,8 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
         : relay.person(host.id, words[2]!, "steer")
     );
     await Promise.all(sending);
+    const deliveredAt: number[] = [];
+    for (const each of words) deliveredAt.push((await relay.delivery(host.id, each)).at as number);
     const sentAt = Date.now();
     while (!words.every(isRead) && Date.now() - sentAt < COMES_MS) await Bun.sleep(20);
     const missing = words.filter((each) => !isRead(each));
@@ -61,6 +64,8 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
       round,
       pauses,
       sentAt,
+      deliveredAt,
+      requestedAt: words.map((each) => model.requests.find((one) => reads(one, each))?.at ?? null),
       missing,
       held: heldNotes(transcript).filter((each) => missing.some((one) => each.includes(one))).length,
       rows: missing.map((each) =>
@@ -73,6 +78,7 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
     };
     if (missing.length > 0) {
       stuck.push(...missing);
+      stuckRounds += 1;
       const prompt = tag(`late-${round}-prompt`);
       const typed = model.requests.length;
       await host.prompt(prompt);
@@ -84,12 +90,12 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
     }
     record(join(own, "rounds.jsonl"), seen);
   }
-  record(join(own, "end.json"), { rounds: ROUNDS, came, stuck: stuck.length });
-  if (came < ROUNDS) throw new Refusal(`Only ${came} messages reached the agent in ${ROUNDS} rounds`);
+  record(join(own, "end.json"), { rounds: ROUNDS, stuckRounds, came, stuck: stuck.length });
+  if (came === 0) throw new Refusal("No message reached the agent by itself, so the row drove no agent");
   assert.deepEqual(
     stuck,
     [],
-    `In ${stuck.length} of ${ROUNDS} rounds a message of ${lastFrom === "agent" ? "an agent" : "an agent or a person"} waited ${COMES_MS} ms in an idle session, and nothing woke the agent`
+    `In ${stuckRounds} of ${ROUNDS} rounds a message of ${lastFrom === "agent" ? "an agent" : "an agent or a person"} waited ${COMES_MS} ms in an idle session, and nothing woke the agent`
   );
 }
 

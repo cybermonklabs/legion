@@ -673,6 +673,7 @@ export class CodexScenarios {
       handle: (label) => this.handled(host, marker(label)),
       rows: async () => host.shown("").map(({ text }) => text),
       queued: () => host.waitingItems(),
+      noticesWait: true,
       agentReads: async () => {
         await this.busyWithTool(host, 1);
         await host.idle();

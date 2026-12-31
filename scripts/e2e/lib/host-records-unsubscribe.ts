@@ -395,6 +395,8 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
     const [from, to] = [withBare(followed(issue)), withBare(other(issue))];
     const wrote = await relay.renameTopics(session, new Map(from.map((topic, at) => [topic, to[at]!])));
     note({ issue, wrote });
+    if (!wrote.includes("envoy_interests"))
+      throw new Refusal(`The listener stores no topic of the session to rename: ${JSON.stringify(seen)}`);
     await until("the listener to hold the other spelling alone", async () => {
       const follows = await host.interests();
       return to.every((topic) => follows.includes(topic)) &&
@@ -414,7 +416,19 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   await host.comeBack();
   const confirmed = [];
   for (const { issue } of pairs) confirmed.push(await confirmedAfterMs(host, issue));
-  note({ confirmed, followsAtTheReport: await host.interests() });
+  const requested = pairs.map(({ issue }) =>
+    relay.deliveries.findLast(
+      ({ session: to, data }) =>
+        to === session && data.includes("subscription.removed") && data.includes(issue)
+    )
+  );
+  const isNamed = (at: number, topics: readonly string[]): boolean =>
+    topics.some((topic) => requested[at]?.data.includes(topic) === true);
+  const inTheRequests = pairs.map(({ issue, followed, named: other }, at) => ({
+    followed: isNamed(at, withBare(followed(issue))),
+    other: isNamed(at, withBare(other(issue))),
+  }));
+  note({ confirmed, inTheRequests, followsAtTheReport: await host.interests() });
 
   const words: string[] = [];
   const look = async (name: string): Promise<Json> => {
@@ -452,6 +466,8 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
     looks.every(({ follows }) => withBare(topicOf(kept)).every((topic) => follows.includes(topic))),
     `The follow that nobody ended is gone: ${JSON.stringify(seen)}`
   );
+  if (inTheRequests.some(({ followed, other }) => followed || !other))
+    throw new Refusal(`A request did not name the other spelling alone: ${JSON.stringify(seen)}`);
   for (const { issue, followed } of pairs) {
     await host.follow(followed(issue));
     await comes(issue, "followed-again");
@@ -501,26 +517,34 @@ export async function unsubscribeRefusedAtTheKill(
   await askToEnd(host, issue);
   const saved: { kind: string; state?: string }[] = [];
   let isRefusalSaved = false;
+  let besideTheRefusal = 0;
   for (let saves = 0; saves < MOST_SAVES_OF_A_REFUSAL && !isRefusalSaved; saves += 1) {
     if (!(await reached("append", from))) break;
     from = (await host.points()).length;
     await host.hold("after-append");
     if (!(await reached("after-append", from))) break;
-    await Bun.sleep(SIDE_BY_SIDE_MS);
-    const points = (await host.points()).slice(from);
+    let points: Json[] = [];
+    for (let seenPoints = -1; seenPoints !== points.length; ) {
+      seenPoints = points.length;
+      await Bun.sleep(SIDE_BY_SIDE_MS);
+      points = (await host.points()).slice(from);
+    }
     from += points.length;
+    const sideBySide = points.filter(({ operation }) => operation === "after-append").length;
     const ids = points.flatMap((point) =>
       point.operation === "after-append" ? ((point.recordIds ?? []) as string[]) : []
     );
     const records = (await host.records()).filter(({ id }) => ids.includes(id));
     saved.push(...records.map(({ kind, payload }) => ({ kind, state: payload?.state })));
     isRefusalSaved = saved.some(({ kind, state }) => kind === "removal" && state === "refused");
-    if (!isRefusalSaved) await host.hold("append");
+    if (isRefusalSaved) besideTheRefusal = sideBySide - 1;
+    else await host.hold("append");
   }
   await host.leave();
   const notice = "asked to end this session";
   const seen: Json = {
     saved,
+    besideTheRefusal,
     refusedBeforeTheKill: gate.refusals(forms),
     toldBeforeTheKill: await host.rows(notice),
   };
@@ -537,7 +561,7 @@ export async function unsubscribeRefusedAtTheKill(
   await host.follow(topicOf(later));
   await Bun.sleep(QUIET_MS);
   note({ refused: gate.refusals(forms), told: await host.rows(notice) });
-  if (seen.refusedBeforeTheKill === 0)
+  if (seen.refused === 0)
     throw new Refusal(`The listener was not asked to end the follow: ${JSON.stringify(seen)}`);
   assert(
     seen.told >= 1 && seen.told <= 2,
@@ -565,4 +589,8 @@ export async function unsubscribeRefusedAtTheKill(
   );
   if (!isRefusalSaved)
     throw new Refusal(`The refusal was not saved before the kill: ${JSON.stringify(seen)}`);
+  if (besideTheRefusal > 0)
+    throw new Refusal(
+      `Another save ran beside the refusal, so no kill came between the two: ${JSON.stringify(seen)}`
+    );
 }

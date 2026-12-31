@@ -181,7 +181,11 @@ export async function codexLeftInAnOutage(scenarios: CodexScenarios, dir: string
   };
   look("opened-another-conversation");
   await Bun.sleep(GIVEN_BACK_MS);
-  look("before-the-repair");
+  assert.equal(
+    endsIn(look("before-the-repair").left),
+    0,
+    "The end of the outage was told while the place could still not be read"
+  );
   place.giveBack();
   let isBack = false;
   let servedUntilTheReturn = false;
@@ -196,6 +200,7 @@ export async function codexLeftInAnOutage(scenarios: CodexScenarios, dir: string
     await asSetup(host.prompt(leaving));
     look("after-the-repair");
     servedUntilTheReturn = sameProcess(server);
+    note("before-the-return", { servedUntilTheReturn });
     await asSetup(nativeResume(host, left, lastWords, leaving));
     isBack = true;
     look("back-in-the-first-conversation");
