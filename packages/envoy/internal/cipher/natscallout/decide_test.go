@@ -674,7 +674,8 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 // is on: under a held row its entry is answered with noTagOperatorGrant whole, ENVOY_MEASURE's
 // create among them, while a listener listed beside it is answered without any stream call
 // (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
-// holds no stream create or update at all.
+// holds no stream create or update at all, and of the deletes only those of the role service's
+// stores (natsgrant.RoleServiceStores).
 func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -694,7 +695,11 @@ func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
-	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
+	var deletes []string
+	for _, store := range natsgrant.RoleServiceStores() {
+		deletes = append(deletes, "$JS.API.STREAM.DELETE."+store)
+	}
+	require.Equal(t, deletes, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds another stream call than the deletes of the role service's stores")
 }
 
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, the user the hub is answered (admit) is held to both
@@ -1509,7 +1514,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		{"released", rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")), natsgrant.OperatorPhaseReleased, true},
 		{"prepare", rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1")), natsgrant.OperatorPhasePrepare, true},
 		{"held", rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")), natsgrant.OperatorPhaseHeld, true},
-		{"unknown: no row", holdAnswer{}, natsgrant.OperatorPhaseReleased, false},
+		{"unknown: no row", holdAnswer{}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stub.set(row.answer)
