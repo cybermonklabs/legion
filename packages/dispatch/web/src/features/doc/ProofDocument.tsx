@@ -1322,7 +1322,9 @@ export function ProofDocument({
     if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
     if (admission !== undefined && !newerContent) return "closed";
     if (editorHandle === undefined || refusing) return "coming back";
-    return editorAccess(page, isClosed, schemaReadOnly) === "edit" ? "there" : "closed";
+    if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
+    const boxIsBack = openBlockAsks.some((ask) => ask.block_id === heldKeys?.question);
+    return boxIsBack ? "there" : "closed";
   })();
 
   return (

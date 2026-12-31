@@ -8,6 +8,7 @@ export const HELD_KEYS_LINE = "data-held-keys";
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
+const QUESTION = "data-dispatch-ask-block";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
 const NATIVE_MODAL = "dialog[open]";
@@ -23,6 +24,8 @@ export interface LeftCursor {
 export interface HeldKeys {
   readonly at: LeftCursor["at"];
   readonly document: string;
+  /** The block of the question whose answer box had the cursor. */
+  readonly question: string | undefined;
 }
 
 interface Page {
@@ -35,6 +38,7 @@ type Phase = "typing" | "sent" | "Escape" | "Tab" | "lost" | "lost, Tab leaves";
 interface Typing {
   readonly document: string;
   readonly field: Element;
+  readonly question: string | undefined;
   readonly text: Element;
   readonly place: HTMLElement | undefined;
   cursor: LeftCursor | undefined;
@@ -59,8 +63,8 @@ function setTyping(next: Typing | undefined): void {
   show(undefined);
 }
 
-function showHeldKeys({ cursor, document }: Typing): void {
-  if (heldKeys === undefined) show({ at: cursor?.at, document });
+function showHeldKeys({ cursor, document, question }: Typing): void {
+  if (heldKeys === undefined) show({ at: cursor?.at, document, question });
 }
 
 function pageNow(): Page {
@@ -90,6 +94,7 @@ function typingAt(field: Element | null): Typing | undefined {
     field,
     phase: "typing",
     place,
+    question: field.closest(`[${QUESTION}]`)?.getAttribute(QUESTION) ?? undefined,
     text,
   };
 }

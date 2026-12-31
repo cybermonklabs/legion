@@ -10,11 +10,14 @@ import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
+  createQueryClient,
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
+import type { Ask } from "../../api/types";
+import { anchoredAsk } from "../margin/margin-fixture";
 import { UNSAVED_HOLD_WORDS } from "../shell/save-before-reload";
 import { heldKeysNow, holdKeysOfALostText } from "../shell/typing-hold";
 
@@ -24,12 +27,15 @@ let stop: () => void;
 beforeEach(() => {
   asked = 0;
   liveBuild = "/assets/index-current.js";
+  questions = [];
   answerRequests(
     http.get("/api/v1/dashboard/builds", () => {
       asked += 1;
       return Response.json({ live: [liveBuild], serving: liveBuild });
     }),
-    ...documentSurfaceHandlers()
+    ...documentSurfaceHandlers({
+      asks: () => questions.map((ask) => ({ ...ask, last_reply: null })),
+    })
   );
   stop = holdKeysOfALostText();
 });
@@ -54,15 +60,35 @@ function press(key: string, init: KeyboardEventInit = {}): void {
 
 let liveBuild: string;
 let asked: number;
+let questions: Ask[];
+
+function question(block: string, state: "open" | "answered"): Ask {
+  return {
+    ...anchoredAsk,
+    answer:
+      state === "open"
+        ? null
+        : { at: "2026-12-31T04:00:00Z", selected: [], text: "Yes.", user: "bob" },
+    block_artifact: { id: artifact.id, primary: artifact.primary, slug: artifact.slug },
+    block_id: block,
+    id: `ask-${block}`,
+    state,
+  };
+}
 
 async function buildsRead(): Promise<void> {
   await waitFor(() => expect(asked).toBeGreaterThan(0));
   await act(async () => {});
 }
 
-async function drawnDocument(surface?: "page" | "pane") {
+async function drawnDocument(
+  shown: Pick<
+    NonNullable<Parameters<typeof renderProofDocument>[0]>,
+    "queryClient" | "surface"
+  > = {}
+) {
   const fake = fakeDocumentRuntime({ editableText: true, text: "Some text." });
-  const drawn = renderProofDocument({ fake, ...(surface === undefined ? {} : { surface }) });
+  const drawn = renderProofDocument({ fake, ...shown });
   await drawn.sync();
   await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
   const root = fake.editors[0]?.root;
@@ -188,7 +214,7 @@ test("the line stands where the cursor was in the copy that had it, also where a
 });
 
 test("in a reading pane, whose text takes no keys, the line says so once somebody else's answer took the answer box away", async () => {
-  const { root } = await drawnDocument("pane");
+  const { root } = await drawnDocument({ surface: "pane" });
   const box = root.appendChild(document.createElement("textarea"));
   act(() => box.focus());
   press("a");
@@ -196,6 +222,39 @@ test("in a reading pane, whose text takes no keys, the line says so once somebod
   press("a");
   expect(line().textContent).toBe(CLOSED);
 });
+
+for (const { name, state, words } of [
+  { name: "is still open, waits for a click", state: "open", words: THERE },
+  {
+    name: "somebody else has answered while another is open, takes no text",
+    state: "answered",
+    words: CLOSED,
+  },
+] as const) {
+  test(`a reading pane that is built again with the question that the person was answering, which ${name}`, async () => {
+    questions = [question("b-1", "open"), question("b-2", "open")];
+    const queryClient = createQueryClient();
+    const { fake, root } = await drawnDocument({ queryClient, surface: "pane" });
+    const block = root.appendChild(document.createElement("section"));
+    block.dataset.dispatchAskBlock = "b-1";
+    const box = block.appendChild(document.createElement("textarea"));
+    act(() => box.focus());
+    press("a");
+    await act(async () => {
+      fake.refuse();
+      block.remove();
+    });
+    press("a");
+    expect(line().textContent).toBe(COMING);
+
+    questions = [question("b-1", state), question("b-2", "open")];
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["asks"] }));
+    await waitFor(() => expect(fake.connections).toHaveLength(2));
+    await act(async () => fake.callbacks[1]?.onSynced());
+    await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+    expect(line().textContent).toBe(words);
+  });
+}
 
 test("while the server's answer to a refused edit is out the line says that the text is coming back", async () => {
   const { fake } = await documentWithCursor();
