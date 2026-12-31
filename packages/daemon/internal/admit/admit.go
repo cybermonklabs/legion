@@ -3439,7 +3439,7 @@ func (a *operation) rememberWithdrawals(ctx context.Context, tx pgx.Tx, withdraw
 		if applied, found := unrecorded[summary.Key]; found && applied < summary.Seq {
 			readings = append(readings, record.DispatchReading{
 				Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
-				CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
+				CancelledCloseSeq: summary.CancelledCloseSeq, Applied: false,
 			})
 		}
 	}
