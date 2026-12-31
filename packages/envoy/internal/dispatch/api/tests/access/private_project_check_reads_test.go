@@ -5,7 +5,6 @@ package access_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -40,9 +39,11 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 	}
 	const list = "/api/v1/near-copy-checks?project="
+	listV2 := func(project string) string { return "/api/v2/projects/" + project + "/near-copy-checks" }
 	for _, route := range []struct{ name, private, missing, public string }{
 		{"the list", list + apitest.PrivateTestProject, list + apitest.MissingProject, list + apitest.BrokerTestProject},
 		{"the list after a row", list + apitest.PrivateTestProject + "&after=" + private, list + apitest.MissingProject + "&after=" + absent, ""},
+		{"the v2 list", listV2(apitest.PrivateTestProject), listV2(apitest.MissingProject), listV2(apitest.BrokerTestProject)},
 		{"v1 by id", "/api/v1/near-copy-checks/" + private, "/api/v1/near-copy-checks/" + absent, "/api/v1/near-copy-checks/" + public},
 		{"v2 by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
 	} {
@@ -79,32 +80,40 @@ func TestRelatedCheckCountsLeaveOutAPrivateProject(t *testing.T) {
 			insert into related_checks (created_at, project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, search, total_ms)
 			select '2026-01-10T01:00:00Z', $1, 'issue', $2, 'user', 'alice', 'none', 'keywords_only', 100 from generate_series(1, $3::int)`,
 			project, issue, checks)
+		apitest.SeedExec(t, rig.Database, "an offer to an ask of "+project, `
+			insert into write_suggestions (created_at, source_kind, source_issue_key, source_ask_id, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
+			values ('2026-01-10T01:00:00Z', 'ask', $1, $2::uuid, 'user', 'alice', 'other_project', 0, 'ask', 'offered')`,
+			issue, rig.OpenAsk(t, issue))
 	}
-	total := func(login, path string) int {
+	type counts struct {
+		Total  int
+		Offers int `json:"other_project_offers"`
+	}
+	countsOf := func(login, path string) counts {
 		t.Helper()
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 		apitest.RequireTaken(t, path, response, http.StatusOK)
-		return apitest.DecodeBody[struct{ Total int }](t, response).Total
+		return apitest.DecodeBody[counts](t, response)
 	}
 	for _, path := range []string{"/api/v1/related-checks?" + window, "/api/v2/related-check-stats?" + window} {
-		if got := total(apitest.UnlistedPerson, path); got != 5 {
-			t.Fatalf("%s before a project is private counts %d checks, want 5", path, got)
+		if got := countsOf(apitest.UnlistedPerson, path); got != (counts{5, 2}) {
+			t.Fatalf("%s before a project is private counts %+v, want 5 checks and 2 offers", path, got)
 		}
 	}
 	rig.MakePrivate(t)
 	for _, read := range []struct {
 		path          string
-		outsider, own int
+		outsider, own counts
 	}{
-		{"/api/v1/related-checks?" + window, 2, 5},
-		{"/api/v1/related-checks?" + window + "&project=" + apitest.PrivateTestProject, 0, 3},
-		{"/api/v1/related-checks?" + window + "&project=" + apitest.BrokerTestProject, 2, 2},
-		{"/api/v2/related-check-stats?" + window, 2, 5},
-		{"/api/v2/related-check-stats?" + window + "&project=" + apitest.PrivateTestProject, 0, 3},
-		{"/api/v2/related-check-stats?" + window + "&project=" + apitest.PrivateTestProject + "&project=" + apitest.BrokerTestProject, 2, 5},
+		{"/api/v1/related-checks?" + window, counts{2, 1}, counts{5, 2}},
+		{"/api/v1/related-checks?" + window + "&project=" + apitest.PrivateTestProject, counts{}, counts{3, 1}},
+		{"/api/v1/related-checks?" + window + "&project=" + apitest.BrokerTestProject, counts{2, 1}, counts{2, 1}},
+		{"/api/v2/related-check-stats?" + window, counts{2, 1}, counts{5, 2}},
+		{"/api/v2/related-check-stats?" + window + "&project=" + apitest.PrivateTestProject, counts{}, counts{3, 1}},
+		{"/api/v2/related-check-stats?" + window + "&project=" + apitest.PrivateTestProject + "&project=" + apitest.BrokerTestProject, counts{2, 1}, counts{5, 2}},
 	} {
-		if got := []int{total(apitest.UnlistedPerson, read.path), total(apitest.BrokerTestPerson, read.path)}; !slices.Equal(got, []int{read.outsider, read.own}) {
-			t.Errorf("%s counts %v checks for an outsider and the owner, want %v", read.path, got, []int{read.outsider, read.own})
+		if outsider, own := countsOf(apitest.UnlistedPerson, read.path), countsOf(apitest.BrokerTestPerson, read.path); outsider != read.outsider || own != read.own {
+			t.Errorf("%s counts %+v for an outsider and %+v for the owner, want %+v and %+v", read.path, outsider, own, read.outsider, read.own)
 		}
 	}
 	for _, path := range []string{"/api/v1/related-checks?project=", "/api/v2/related-check-stats?project="} {
