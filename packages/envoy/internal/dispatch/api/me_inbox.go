@@ -395,7 +395,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 		return nil, nil, err
 	}
 	for index := range shown {
-		reads[index].Ask = inboxAskOf(shown[index])
+		reads[index].Ask = inboxAskOf(ctx, shown[index])
 	}
 	return reads, ranks, nil
 }

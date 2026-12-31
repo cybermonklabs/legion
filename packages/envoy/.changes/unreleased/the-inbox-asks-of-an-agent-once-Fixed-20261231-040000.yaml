@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, `GET /api/v2/me/inbox` asks once for each agent whether the person may read their conversations with it, and no longer once for each conversation. For a person with more than a thousand conversations with 300 agents, that takes about 70 milliseconds more than while no project is private; it took up to half a second more before. What the Inbox holds and counts stays as it is.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-7291
