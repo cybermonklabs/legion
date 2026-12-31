@@ -781,6 +781,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
+	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
+		launch.Session == heldSession && c.HoldsSession(heldSession)
+	if resumeHeldSession {
+		binding.Session = heldSession
+	}
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
@@ -828,7 +834,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	if binding.Session != "" || awaitingProcessSession {
+	attachToProcess := binding.Session != "" && !resumeHeldSession
+	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
@@ -865,7 +872,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		adopted = ""
 		c = m.View().Claim
 	}
-	if binding.Session != "" {
+	if attachToProcess {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
