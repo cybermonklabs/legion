@@ -13,7 +13,7 @@ func TestAQuestionOutsideAnyProjectPassesItsPersonAtTheSignInAndTheSessionThatAs
 		name, kind, madeBy, viewer string
 		passes                     bool
 	}{
-		{"the person at the sign-in", "interaction", bySession, `{"person": "alice@example.com", "at_sign_in": true, "open": true, "sees": ["PUB"], "private": true}`, true},
+		{"the person at the sign-in", "interaction", bySession, `{"person": "alice@example.com", "own_sign_in": true, "open": true, "sees": ["PUB"], "private": true}`, true},
 		{"the session that asked", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, true},
 		{"another session", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-other", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, false},
 		{"a session that is named like the login of the person who asked", "interaction", byPerson, `{"person": "alice@example.com", "session": "alice@example.com", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, false},
