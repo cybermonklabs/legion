@@ -268,12 +268,16 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 	polled := func(kind, at string) string {
 		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"response_item","payload":{"type":"` + kind + `_output","call_id":"call_2","output":""}}`
 	}
+	other := strings.Replace(strings.Replace(poll, "write_stdin", "exec_command", 1), `\"chars\":\"\"`, `\"cmd\":\"ls\"`, 1)
+	runsOnSays := `{"timestamp":"2026-12-30T22:30:41.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Wall time: 1.0 seconds\nProcess running with session ID 45447\n"}}`
 	over := []string{status("idle")}
 	for name, tc := range map[string]struct {
 		rows []string
 		over []string
 		said bool
 	}{
+		"left out, and another call names it":         {[]string{left(3, `{}`), answered("37.000"), other, end, polled("function_call", "40.700")}, over, true},
+		"left out, and it ended beside a longer call": {[]string{left(3, `{}`), end, runsOnSays, answered("41.100")}, over, true},
 		"left out":                              {[]string{left(3, `{}`), answered("37.000"), end, answered("41.000")}, over, true},
 		"left out, and the model waited for it": {[]string{left(3, `{}`), end, answered("40.700")}, over, false},
 		"left out, and so short that the model waited for it":              {[]string{left(3, `{}`), answered("36.200"), end}, over, false},

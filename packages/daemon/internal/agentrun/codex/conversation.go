@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -175,29 +176,33 @@ func (c *Codex) heard(agent string) map[string]bool {
 	heard := make(map[string]bool)
 	for job, e := range ends {
 		status := last[e.process]
-		heard[job] = status == "Exited" || status == "" && (omitted == 0 || !said.outlasted(e.began, e.ended) || !said.asked[e.process].Before(e.ended))
+		outlasted := said.named[e.process] || said.outlasted(e.began, e.ended)
+		heard[job] = status == "Exited" || status == "" && (omitted == 0 || !outlasted || !said.asked[e.process].Before(e.ended))
 	}
 	return heard
 }
 
-// calls says when all calls of a request had their answers, for each request, and when a call that names a command's
-// process had its last answer.
+// calls says when all calls of a request had their answers, for each request, and when a call that collects the
+// output of a command's process had its last answer. The answers of some calls name processes, each of which ran on.
 type calls struct {
 	answered []time.Time
 	asked    map[string]time.Time
+	named    map[string]bool
 }
 
 func readCalls(files []string) (calls, error) {
 	type call struct {
 		Timestamp time.Time `json:"timestamp"`
 		Payload   struct {
-			Type      string `json:"type"`
-			Call      string `json:"call_id"`
-			Arguments string `json:"arguments"`
-			Script    string `json:"input"`
+			Type      string          `json:"type"`
+			Call      string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments string          `json:"arguments"`
+			Script    string          `json:"input"`
+			Output    json.RawMessage `json:"output"`
 		} `json:"payload"`
 	}
-	said, names := calls{asked: make(map[string]time.Time)}, make(map[string][][]string)
+	said, names := calls{asked: make(map[string]time.Time), named: make(map[string]bool)}, make(map[string][][]string)
 	var err error
 	for i := 0; i < len(files) && err == nil; i++ {
 		_, err = rows.Read(files[i], 0, asks, func(line call) bool {
@@ -205,10 +210,15 @@ func readCalls(files []string) (calls, error) {
 			case "token_count":
 				said.answered = append(said.answered, line.Timestamp)
 			case "function_call", "custom_tool_call":
-				names[line.Payload.Call] = process.FindAllStringSubmatch(line.Payload.Arguments+line.Payload.Script, -1)
+				if strings.Contains(line.Payload.Name+line.Payload.Script, "write_stdin") {
+					names[line.Payload.Call] = process.FindAllStringSubmatch(line.Payload.Arguments+line.Payload.Script, -1)
+				}
 			default:
 				for _, name := range names[line.Payload.Call] {
 					said.asked[name[1]] = line.Timestamp
+				}
+				for _, name := range process.FindAllSubmatch(line.Payload.Output, -1) {
+					said.named[string(name[1])] = true
 				}
 			}
 			return true
@@ -217,8 +227,8 @@ func readCalls(files []string) (calls, error) {
 	return said, err
 }
 
-// outlasted says whether a command ran on after its first answer. Codex gives that answer after 250 ms at the
-// least, when the command did not end before.
+// outlasted says whether a command ran on while the model got the answers of a request. Codex gives the first answer
+// of a command after 250 ms at the least, when the command did not end before.
 func (c calls) outlasted(began, ended time.Time) bool {
 	return slices.ContainsFunc(c.answered, func(at time.Time) bool {
 		return at.Sub(began) >= 250*time.Millisecond && at.Before(ended)
@@ -310,5 +320,5 @@ var (
 	results  = []string{`"type":"agent_message"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`}
 	asks     = []string{`"type":"token_count"`, `"type":"function_call`, `"type":"custom_tool_call`}
-	process  = regexp.MustCompile(`session_id\W+(\d+)`)
+	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 )
