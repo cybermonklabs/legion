@@ -22,7 +22,6 @@ type bootConfig struct {
 	PoolSizes                     store.PoolSizes
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
-	ControllerFeedWrites          bool
 	ControllerDeliveryGate        bool
 	WorkerOutboxHold              bool
 	EnvoyURL                      string

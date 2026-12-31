@@ -38,7 +38,6 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
-	built.ControllerFeedWrites = boot.ControllerFeedWrites
 	built.ControllerDeliveryGate = boot.ControllerDeliveryGate
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)

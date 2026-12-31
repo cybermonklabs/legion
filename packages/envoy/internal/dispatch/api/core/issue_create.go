@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -216,7 +215,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changesGraph := len(blockers) > 0 || parentKey != "" || (s.Deps.ControllerFeedWrites && len(advances) > 0)
+	changesGraph := len(blockers) > 0 || parentKey != ""
 	if changesGraph {
 		MarkDependencyWrite(r.Context())
 	}
@@ -541,21 +540,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var feed ControllerFeed
-	if s.Deps.ControllerFeedWrites {
-		feed.created = &issue
-		feed.Add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
-		if len(advances) > 0 || parentKey != "" {
-			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
-				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
-			}
-		}
-	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := IssueEdgeChanges(r.Context(), tx, UnsetIssue, issue, false)
@@ -626,10 +610,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	if err := s.queueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -644,7 +624,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if outageComment != nil {
 		s.Publish(r.Context(), *outageComment)
 	}
-	s.PublishControllerFeed(&feed)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return

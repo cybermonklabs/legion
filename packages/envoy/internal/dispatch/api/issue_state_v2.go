@@ -612,7 +612,7 @@ func (run *issueStateRun) apply(
 			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
-	ranks, err := s.LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor, planned.joined.RankAlso...)
+	ranks, err := s.LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -738,11 +738,6 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) {
 	s := run.server
 	s.Publish(ctx, core.AppendedEvents(planned.appended...)...)
-	for _, written := range planned.results {
-		if written.ControllerFeed != nil {
-			s.PublishControllerFeed(written.ControllerFeed)
-		}
-	}
 	if planned.message != nil {
 		s.Publish(ctx, planned.message.Event)
 		if payload, ok := planned.message.Event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
