@@ -330,7 +330,7 @@ the version to read, and the reason you wrote is kept. Read that version, then c
 **Request changes** again. The same holds for a **Retry** of a review that Dispatch did not confirm.
 When a request covers several documents, this check is for the document whose header you used.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
