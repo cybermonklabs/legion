@@ -102,6 +102,7 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 	}
 	for _, refused := range []struct{ raw, key, reason string }{
 		{"title=a;limit=5", "limit", "limit is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"machine=", "machine", "machine takes a host or machine_id, not an empty value"},
 		{"machine=%ZZ", "machine", "machine is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
 		{"title=a;subagents=false", "subagents", "subagents is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
 		{"title=a;untitled=false", "untitled", "untitled is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
