@@ -981,6 +981,9 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
 			return err
 		}
+		if err := l.carryStoredAskAuthors(ctx, write); err != nil {
+			return err
+		}
 		var plan appendPlan
 		queueGoneAskAuthors(ctx, l.tx, &plan, artifactID, slices.Collect(maps.Keys(write.goneAskBlockIDs)))
 		if err := queueAskAuthors(ctx, l.tx, &plan, askAuthorsStatement, artifactID, writtenAskAuthors(write)); err != nil {
@@ -1009,6 +1012,25 @@ func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
 	}
 	maps.Copy(authors, write.carriedAskAuthors)
 	return authors
+}
+
+func (l *Ledger) carryStoredAskAuthors(ctx context.Context, write *liveWrite) error {
+	var recorded map[string]model.Actor
+	for minted, previous := range write.renamedAskBlockIDs {
+		if _, named := write.carriedAskAuthors[minted]; named || !storableID(previous) {
+			continue
+		}
+		if recorded == nil {
+			var err error
+			if recorded, err = transactionRecordedAskAuthors(ctx, l.tx, write.artifactID); err != nil {
+				return err
+			}
+		}
+		if author, stored := recorded[previous]; stored {
+			mergeInto(&write.carriedAskAuthors, map[string]model.Actor{minted: author})
+		}
+	}
+	return nil
 }
 
 func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {

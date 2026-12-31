@@ -153,7 +153,7 @@ type observedWrite struct {
 	Actor             *model.Actor
 	Edited            bool
 	Added             map[string]struct{}
-	Renamed           map[string]struct{}
+	Renamed           map[string]string
 	Carried           map[string]model.Actor
 }
 

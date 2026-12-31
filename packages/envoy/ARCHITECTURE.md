@@ -463,6 +463,7 @@ The three share one module, which pins their dependency versions, and one image;
 - An edit that removes a question deletes the author stored for it, in the append of a browser's edit and in the transaction of an agent's.
   An append never replaces a stored author, so the next question under the same block id would otherwise be credited to the author of the removed one.
   A room keeps the authors of its own questions in memory, and forgets each one that is stored once another process's update reaches it, since that update can hold both the removal and the new question.
+  So an agent's write that gives a question a new id reads the stored author of the old id where memory has none, before it deletes that row.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
   A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.

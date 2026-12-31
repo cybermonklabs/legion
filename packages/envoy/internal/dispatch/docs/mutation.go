@@ -245,6 +245,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		})
 		for id := range made.gone {
 			delete(op.write.addedAskBlockIDs, id)
+			delete(op.write.renamedAskBlockIDs, id)
+			delete(op.write.carriedAskAuthors, id)
 		}
 		mergeInto(&op.write.goneAskBlockIDs, made.gone)
 		mergeInto(&op.write.addedAskBlockIDs, added)
@@ -2364,9 +2366,12 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		return
 	}
 	write := joinedLiveWrite(ctx, room)
-	renamed := make(map[string]struct{}, len(stamped))
+	renamed := make(map[string]string, len(stamped))
 	for _, ask := range stamped {
-		renamed[ask.minted] = struct{}{}
+		renamed[ask.minted] = ask.previous
+		if ask.copied {
+			renamed[ask.minted] = ""
+		}
 	}
 	state := s.lockState(room)
 	carried := state.carriedAskAuthors(stamped)

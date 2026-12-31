@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -302,6 +303,46 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAServerThatIsBehindSettlesIt(t *
 	}
 }
 
+func TestAQuestionAnAgentsWriteRenamesKeepsTheAuthorThatOnlyTheStoreHolds(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	const question = "Who signs off on the launch?"
+	for _, test := range []struct {
+		name    string
+		settles func(pair processPair) *Service
+	}{
+		{"the server that wrote it settles", func(pair processPair) *Service { return pair.taskA }},
+		{"the other server settles", func(pair processPair) *Service { return pair.taskB }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n"))
+			waitForLandedAppends(t, pair.taskA, pair.artifactID)
+			editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
+			waitForLandedAppends(t, pair.taskB, pair.artifactID)
+			if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+			}
+			if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			recorded := recordedAskAuthors(t, pair.database, pair.artifactID)
+			if _, kept := recorded["shared"]; kept || len(recorded) != 1 {
+				t.Errorf("after the agent's write the recorded authors are %v, want bob's under the question's new id alone", recorded)
+			}
+
+			settler := test.settles(pair)
+			settleCurrentGeneration(t, settler, pair.artifactID)
+			if author := askAuthorByQuestion(t, settler, pair.artifactID, question); author != bob {
+				t.Errorf("the question opened with author %+v, want bob", author)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
+}
+
 func TestAnEditDeletesTheRecordedAuthorsOfTheQuestionsItRemovesAlone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -361,14 +402,23 @@ Ship it.
 		step.edit(t)
 		waitForLandedAppends(t, service, artifactID)
 		step.change()
-		if stored := recordedAskAuthors(t, service.store, artifactID); !maps.Equal(stored, recorded) {
-			t.Errorf("%s: the recorded authors are %v, want %v", step.name, stored, recorded)
-		}
-		deletes := 0
+		deletes, reads := 0, 0
 		for _, trip := range recorder.recorded() {
-			if !trip.prepare && slices.Contains(trip.sql, deleteGoneAskAuthorsStatement) {
+			if trip.prepare {
+				continue
+			}
+			if slices.Contains(trip.sql, deleteGoneAskAuthorsStatement) {
 				deletes++
 			}
+			if slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, "actor from doc_ask_block_authors") }) {
+				reads++
+			}
+		}
+		if reads != 0 {
+			t.Errorf("%s: the edit read the question authors %d times, though it renames no question", step.name, reads)
+		}
+		if stored := recordedAskAuthors(t, service.store, artifactID); !maps.Equal(stored, recorded) {
+			t.Errorf("%s: the recorded authors are %v, want %v", step.name, stored, recorded)
 		}
 		if deletes != step.deletes {
 			t.Errorf("%s: the edit sent %d deletions of question authors, want %d", step.name, deletes, step.deletes)

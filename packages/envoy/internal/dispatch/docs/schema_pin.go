@@ -94,7 +94,7 @@ type stagedWrites struct {
 	removals  map[string]map[string]heldRemoval
 	captured  map[string]map[string]heldRemoval
 	capturing bool
-	renamed   map[string]map[string]struct{}
+	renamed   map[string]map[string]string
 	carried   map[string]map[string]model.Actor
 	losses    map[string]*lossCheck
 	marks     map[string]*stagedMarks
@@ -165,14 +165,14 @@ func (l *Ledger) stageRemovals(removals map[string]map[string]heldRemoval) {
 	}
 }
 
-func (l *Ledger) stageRenamedAsks(write *liveWrite, renamed map[string]struct{}, carried map[string]model.Actor) {
+func (l *Ledger) stageRenamedAsks(write *liveWrite, renamed map[string]string, carried map[string]model.Actor) {
 	if !l.stepping {
 		mergeInto(&write.renamedAskBlockIDs, renamed)
 		mergeInto(&write.carriedAskAuthors, carried)
 		return
 	}
 	if l.staged.renamed == nil {
-		l.staged.renamed = map[string]map[string]struct{}{}
+		l.staged.renamed = map[string]map[string]string{}
 		l.staged.carried = map[string]map[string]model.Actor{}
 	}
 	held := l.staged.renamed[write.artifactID]
