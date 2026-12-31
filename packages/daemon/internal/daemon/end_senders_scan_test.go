@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,16 +21,23 @@ var endsNamedByStopCarried = map[string]int{
 // endSenderDirs are the packages whose production code sends ends of a claim's session.
 var endSenderDirs = []string{".", "../api"}
 
+// endNamers are the supervise requests that name the run of the claim they were decided on, with the methods that
+// name it.
+var endNamers = map[string][]string{
+	"RequestEnd":       {"Of", "AnyRun"},
+	"RequestTreeClose": {"In"},
+}
+
 type unnamedEnd struct{ function, at string }
 
-// unnamedEnds lists the supervise.RequestEnd literals of file that name no run: none is the receiver of a call to
-// its Of or AnyRun. ends counts every RequestEnd literal of file.
+// unnamedEnds lists the literals of file of a request in endNamers that name no run: none is the receiver of a call
+// to a method that names it. ends counts every such request's literal of file.
 func unnamedEnds(fset *token.FileSet, file *ast.File) (unnamed []unnamedEnd, ends int) {
 	named := map[*ast.CompositeLit]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && (sel.Sel.Name == "Of" || sel.Sel.Name == "AnyRun") {
-				if lit, ok := ast.Unparen(sel.X).(*ast.CompositeLit); ok {
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				if lit, ok := ast.Unparen(sel.X).(*ast.CompositeLit); ok && slices.Contains(endNamers[endRequest(lit.Type)], sel.Sel.Name) {
 					named[lit] = true
 				}
 			}
@@ -38,7 +46,7 @@ func unnamedEnds(fset *token.FileSet, file *ast.File) (unnamed []unnamedEnd, end
 	})
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
-		if !ok || !isRequestEnd(lit.Type) {
+		if !ok || endNamers[endRequest(lit.Type)] == nil {
 			return true
 		}
 		ends++
@@ -50,13 +58,16 @@ func unnamedEnds(fset *token.FileSet, file *ast.File) (unnamed []unnamedEnd, end
 	return unnamed, ends
 }
 
-func isRequestEnd(expr ast.Expr) bool {
+// endRequest is the name of the supervise request expr names, or "".
+func endRequest(expr ast.Expr) string {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return ""
 	}
-	pkg, ok := sel.X.(*ast.Ident)
-	return ok && pkg.Name == "supervise" && sel.Sel.Name == "RequestEnd"
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "supervise" {
+		return ""
+	}
+	return sel.Sel.Name
 }
 
 func enclosingFunc(file *ast.File, at token.Pos) string {
@@ -131,8 +142,8 @@ func TestEverySenderOfAnEndNamesTheRunItWasDecidedOn(t *testing.T) {
 	for _, end := range unnamed {
 		counts[end.function]++
 		if _, handed := endsNamedByStopCarried[end.function]; !handed {
-			t.Errorf("%s: %s sends an end that names no run; build it with supervise.RequestEnd{...}.Of(c) on the claim c it was decided on, or AnyRun() for an end of whatever the claim runs",
-				end.at, end.function)
+			t.Errorf("%s: %s sends an end that names no run; build it with supervise.RequestEnd{...}.Of(c) on the claim c it was decided on, "+
+				"AnyRun() for an end of whatever the claim runs, or supervise.RequestTreeClose{...}.In(tree) on the tree it closes", end.at, end.function)
 		}
 	}
 	for function, want := range endsNamedByStopCarried {
@@ -153,6 +164,9 @@ func sends(ctx context.Context, m *supervise.Machine, c supervise.Claim) {
 	_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "names no run"})
 	_ = m.Handle(ctx, supervise.RequestEnd{Reason: "names its run"}.Of(c))
 	_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "ends any run"}.AnyRun())
+	_ = m.Handle(ctx, supervise.RequestTreeClose{Claim: c.Token}.In(c.Tree))
+	_ = m.Handle(ctx, supervise.RequestTreeClose{Claim: c.Token})
+	_ = m.Handle(ctx, supervise.RequestStop{Claim: c.Token}.In(c.Tree))
 }
 `
 		fset := token.NewFileSet()
@@ -161,8 +175,9 @@ func sends(ctx context.Context, m *supervise.Machine, c supervise.Claim) {
 			t.Fatal(err)
 		}
 		found, n := unnamedEnds(fset, file)
-		if n != 3 || len(found) != 1 || found[0].function != "sends" || !strings.HasPrefix(found[0].at, "fixture.go:4:") {
-			t.Fatalf("the scan of the fixture read %d ends and found %+v unnamed, want 3 ends and the one on line 4 of sends", n, found)
+		if n != 5 || len(found) != 2 || found[0].function != "sends" || !strings.HasPrefix(found[0].at, "fixture.go:4:") ||
+			!strings.HasPrefix(found[1].at, "fixture.go:8:") {
+			t.Fatalf("the scan of the fixture read %d ends and found %+v unnamed, want 5 ends and the ones on lines 4 and 8 of sends", n, found)
 		}
 	})
 }
