@@ -253,8 +253,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		recordTesterBuildBase(t, r, withNUL())
 		r.step(t)
 		finish(r.first(t), withNUL())
-		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 6)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
 
