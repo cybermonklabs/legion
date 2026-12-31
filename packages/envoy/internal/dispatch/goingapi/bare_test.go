@@ -107,3 +107,24 @@ func TestACallTheCatalogueDoesNotHoldKeepsNoStringOfItsBody(t *testing.T) {
 		t.Errorf("an unknown call becomes %s, want its path and no string of its query or body", raw)
 	}
 }
+
+func TestANewIssueKeepsTheProjectItsRowShowsAndHidesItsTitle(t *testing.T) {
+	t.Parallel()
+	made := Operation{Name: "POST /api/v2/issues", Method: http.MethodPost, Pattern: "/api/v2/issues", Kept: KeptMade,
+		Body: json.RawMessage(`{"type":"object","properties":{"project":{"type":"string"},"title":{"type":"string"}}}`)}
+	catalogue, err := New([]Operation{made}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := catalogue.Bare(Call{Method: http.MethodPost, Path: "/api/v2/issues", Body: map[string]any{"project": "FERRY", "title": "SECRET"}}, bareHidden).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "SECRET") || !strings.Contains(string(raw), `"project":"FERRY"`) {
+		t.Errorf("the bare new issue reads %s, want its project and no words of its title", raw)
+	}
+	made.Kept = ""
+	if kept := catalogue.BareObject(made, json.RawMessage(`{"project":"FERRY"}`), bareHidden); strings.Contains(string(kept), "FERRY") {
+		t.Errorf("a route that makes no kept issue keeps the member named project: %s", kept)
+	}
+}

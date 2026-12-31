@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -173,6 +174,7 @@ func (a *AgentListener) carryOutCall(
 	call goingplan.Call,
 	lookups goingplan.Lookups,
 	busy *time.Duration,
+	guard *goingWordsGuard,
 ) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	landing := goingplan.Landing{Plan: plan, Row: row.Number, Step: request.Step, Call: request.Call}
@@ -181,7 +183,26 @@ func (a *AgentListener) carryOutCall(
 			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	answer, code, wait := a.S.ServeGoingCall(ctx, caller, call, goingCallRequestKey(request.Run, plan, row))
+	serving := ctx
+	if guard != nil {
+		serving = store.WithBeforeCommit(ctx, guard.check)
+	}
+	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row))
+	if guard != nil && guard.lost.Load() {
+		if guard.passed.Load() {
+			return a.finishUnknownCall(ctx, request, landing)
+		}
+		if !call.Keyed {
+			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
+				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, goingRowWordsLost)}
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
+	}
 	if wait > 0 && !a.Plans {
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
@@ -236,6 +257,32 @@ func (a *AgentListener) carryOutCall(
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
 	return a.keepCallLanding(ctx, request, landing, "failed")
+}
+
+type goingWordsGuard struct {
+	check        store.BeforeCommit
+	lost, passed atomic.Bool
+}
+
+func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWordsGuard {
+	guard := &goingWordsGuard{}
+	guard.check = func(ctx context.Context, tx pgx.Tx) error {
+		backend, err := a.S.GoingPlanReader(ctx, tx, reader)
+		if err != nil {
+			return err
+		}
+		lost, err := backend.hidesWordsOf(ctx, run)
+		switch {
+		case err != nil:
+			return err
+		case lost:
+			guard.lost.Store(true)
+			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
+		}
+		guard.passed.Store(true)
+		return nil
+	}
+	return guard
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
