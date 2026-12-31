@@ -159,9 +159,13 @@ fn a_unit_is_not_kept_where_a_link_on_its_way_was_turned_and_turned_back() {
 #[test]
 fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
     let orders = "a read r/l/m; a write r/d2/m 1; a read r/l/m; a remove r/d2/m; b stat r/k";
-    let scratch = project();
-    run(&scratch, orders);
-    assert_eq!(saw(&scratch)[2], "entity not found");
+    // A process that comes too late to its order on a busy machine says so between the others, and begins again.
+    let in_time = |_| {
+        let scratch = project();
+        run(&scratch, orders);
+        (saw(&scratch) == ["entity not found", "", "entity not found", ""]).then_some(scratch)
+    };
+    let scratch = (0..20).find_map(in_time).expect("it never saw what this is about, so this shows nothing");
     assert_eq!(run(&scratch, orders)["a"], "kept", "the control: the link leads where it led");
     std::fs::remove_file(scratch.path("r/l")).unwrap();
     symlink("d2", scratch.path("r/l")).unwrap();

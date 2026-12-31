@@ -10,6 +10,7 @@ use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Question, Seen, Used};
 use incremental::world::{World, files_read};
 use std::fs::{self, File};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::thread::{sleep, spawn};
@@ -26,6 +27,20 @@ fn is_layered(path: &Path) -> bool {
     let mut of: libc::statfs = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::statfs(path.as_ptr(), &raw mut of) }, 0);
     of.f_type == libc::OVERLAYFS_SUPER_MAGIC
+}
+
+/// Waits until nobody has the file open for writing, by the word of the system. A program that another test of this process is
+/// starting has each open file of the process too, until it is itself. Where the file system does not say it, this ends as well.
+fn until_nobody_has_it(path: &Path) {
+    let file = File::open(path).unwrap();
+    let lease = |kind: libc::c_int| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, kind) };
+    for _ in 0..200 {
+        if lease(libc::F_RDLCK) == 0 {
+            assert_eq!(lease(libc::F_UNLCK), 0);
+            return;
+        }
+        sleep(Duration::from_millis(10));
+    }
 }
 
 fn first(path: &Path) -> String {
@@ -475,6 +490,7 @@ fn a_file_that_somebody_holds_open_is_read_once_in_each_run(scratch: &Scratch) {
     scratch.write("own", "2");
     assert_eq!(reads(), (false, 2), "once for the units, and once after `one` ended");
     drop(holder);
+    until_nobody_has_it(&scratch.path("in"));
     assert_eq!(reads(), (true, 1), "nobody has it open, and what was read before that is not enough");
     let again = usize::from(is_layered(&scratch.path("in")));
     assert_eq!(reads(), (true, again), "nobody has it open");
@@ -492,6 +508,7 @@ fn a_file_is_told_as_open_until_it_was_read_while_nobody_had_it() {
     let content = world.answer(&file("in"));
     assert_eq!(world.held_open(), [scratch.path("in")]);
     drop(holder);
+    until_nobody_has_it(&scratch.path("in"));
     // A unit ended.
     world.moved();
     assert_eq!(world.answer_after(&file("in")), content);
