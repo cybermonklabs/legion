@@ -10,6 +10,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func AgentsToAskFor(viewer model.Viewer, agents []contracts.DispatchWorkflowActor) []string {
+	var asked []string
+	for _, agent := range agents {
+		if agent.ID != "" && !isCaller(viewer, agent) && !namesHiddenProject(viewer, agent) {
+			asked = append(asked, agent.ID)
+		}
+	}
+	slices.Sort(asked)
+	return slices.Compact(asked)
+}
+
+func AgentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
+	return func(agent contracts.DispatchWorkflowActor) bool {
+		return !isCaller(viewer, agent) && (namesHiddenProject(viewer, agent) || !seen[agent.ID])
+	}
+}
+
+func isCaller(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
+	return agent.ID != "" && agent.ID == viewer.Session
+}
+
+func namesHiddenProject(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
+	return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
+}
+
 func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {
 	if viewer, held := ViewerFrom(ctx); held {
 		seen, err := s.ProjectVisibleSessions(ctx, q, ids, viewer)
@@ -26,21 +51,8 @@ func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string)
 // can work in more projects than the one it names. Where the question fails, it hides all that it
 // asked for and answers the failure too.
 func (s *Server) HiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	own := func(agent contracts.DispatchWorkflowActor) bool { return agent.ID != "" && agent.ID == viewer.Session }
-	namesHidden := func(agent contracts.DispatchWorkflowActor) bool {
-		return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
-	}
-	var asked []string
-	for _, agent := range agents {
-		if agent.ID != "" && !own(agent) && !namesHidden(agent) {
-			asked = append(asked, agent.ID)
-		}
-	}
-	slices.Sort(asked)
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
-	return func(agent contracts.DispatchWorkflowActor) bool {
-		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
-	}, err
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), AgentsToAskFor(viewer, agents), viewer)
+	return AgentsHiddenFrom(viewer, seen), err
 }
 
 func (s *Server) WarnOriginsUnread(ctx context.Context, err error) {
