@@ -259,6 +259,50 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
+// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
+// names a slot of the pod's own.
+func taskSlotName(agent string) string {
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
+		sum := sha256.Sum256([]byte(agent))
+		return fmt.Sprintf("task-%x", sum[:12])
+	}
+	return agent
+}
+
+// expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
+// as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
+// planned task its slot, rather than one replacement for each new task agent.
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+	if w.bootStore == nil {
+		return
+	}
+	planned := map[string]dispatch.WorkflowTask{}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			planned[task.ID] = task
+		}
+	}
+	agents := map[claim.Agent]claim.Role{}
+	for _, slot := range snapshot.Tasks {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if definition, ok := planned[slot.ID]; !found && ok {
+			// A task no team took yet: its first attempt runs the plan's definition under the slot's key.
+			attempt, found = dispatch.WorkflowAttempt{TaskKey: slot.Key, Definition: definition}, true
+		}
+		if slot.Cancelled || slot.ClosedAt != nil || !found || attempt.Report != nil ||
+			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+			continue
+		}
+		// A task of the architect runs in the architect's own slot, which every issue pod has.
+		agent := taskAgentKey(snapshot, attempt)
+		if agent == string(claim.RoleArchitect) {
+			continue
+		}
+		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+}
+
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		return string(claim.RoleArchitect)
@@ -312,10 +356,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		role = claim.RoleArchitect
 	}
 	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
-	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
-		sum := sha256.Sum256([]byte(agent))
-		name = fmt.Sprintf("task-%x", sum[:12])
-	}
+	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
@@ -448,10 +489,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
+		if supervise.IsGone(c.State) && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
 		}
-		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
+		if supervise.ClaimOver(&c) || outsideTask && supervise.IsGone(c.State) {
 			return nil
 		}
 		if outsideTask && !c.ProcessEndedAt().IsZero() {
@@ -639,6 +680,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		c = m.View().Claim
 	}
 	if c.State == supervise.StateWorking {
+		return nil
+	}
+	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
+		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
+		// that pod, so a start now meets the same refusal. The round's end asks for this task again; the
+		// bounded reoffer stays for a pod that goes without a round.
+		if w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 		return nil
 	}
 	var recoverNotice func(supervise.Claim) bool
@@ -1040,8 +1090,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) {
-		if productionInPod && !outsideTask && w.taskIssues != nil {
+	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
@@ -1079,10 +1129,11 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 }
 
 // taskStartDue reads the claim's task issue again: the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
-// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
-// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
-// queue does not take now waits for that retry (deferRead), as the held pod start does.
+// (supervise.ErrTaskStartPaced) and its turn has come, or the update round its start waited for ended. The
+// read is offered at once, since the reconcile loop runs a deferred read only at its retry interval, which is
+// longer than a turn of the pacing. It runs on the claim's machine, so it offers the read on its own goroutine
+// and does not wait for it. A read the queue does not take now waits for that retry (deferRead), as the held
+// pod start does.
 func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 	q := w.taskIssues
 	if q == nil || c.Issue == "" {
@@ -1095,6 +1146,21 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 			q.deferRead(hint)
 		}
 	}()
+}
+
+// waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
+// is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
+	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return false
+	}
+	awaited, _ := m.AwaitsPod()
+	pods, ok := rt.(runtime.IssuePodReader)
+	if awaited == nil || !ok {
+		return false
+	}
+	live, read := pods.IssuePod(c.Issue)
+	return read && live != "" && live == podOf(awaited)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
@@ -1153,7 +1219,7 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 	for _, run := range source.Runs {
 		if run.Kind == "merge" && run.State == "open" && run.ID(issue) == attempt {
 			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
-			return found && c.Issue == issue && c.State == supervise.StateFailed, err
+			return found && c.Issue == issue && supervise.IsGone(c.State), err
 		}
 	}
 	return false, nil
@@ -1504,13 +1570,18 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 				launch.BindingID != "" && previous.BindingID == launch.BindingID &&
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
-		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
-			strings.EqualFold(live.Repository, repository)
+		return live != nil && strings.EqualFold(live.Repository, repository) &&
+			(live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
+				issueWorkspace(*live, snapshot.Issue, previous.Task) && issueWorkspace(want, snapshot.Issue, attempt.TaskKey))
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && (want.PlaceKey == snapshot.Issue || want.PlaceKey == claim.IssueBranch(snapshot.Issue) ||
-		attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
+		issueWorkspace(want, snapshot.Issue, attempt.TaskKey) &&
 		(c.WorkingRepository != nil || repository == "")
+}
+
+func issueWorkspace(place report.Placement, issue, task string) bool {
+	return place.Workspace == "issue" && place.PlaceKey != "" &&
+		(place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue) || place.PlaceKey == task)
 }
 
 // issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its
@@ -2243,7 +2314,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if !exists {
 		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
+	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
 			return err
