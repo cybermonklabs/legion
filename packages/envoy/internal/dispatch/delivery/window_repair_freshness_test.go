@@ -591,6 +591,7 @@ func TestACompleteReadEndsTheRepairsItRead(t *testing.T) {
 func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.clock = &passedSleeps{Clock: r.clock}
 	ctx := t.Context()
 	r.WithEventFeed(caughtUpFeed())
 	if err := r.Repair(ctx); err != nil {

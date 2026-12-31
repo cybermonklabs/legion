@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
 )
@@ -115,7 +116,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		defer release()
 		if err != nil {
 			log.Printf("github body read failed delivery=%s event=%s content_length=%d read=%d elapsed=%s: %v",
-				r.Header.Get("X-GitHub-Delivery"), r.Header.Get("X-GitHub-Event"), r.ContentLength,
+				githubLogBodyField(r.Header.Get("X-GitHub-Delivery")), githubLogBodyField(r.Header.Get("X-GitHub-Event")), r.ContentLength,
 				counted.n, time.Since(start).Round(time.Millisecond), err)
 			return
 		}
@@ -654,9 +655,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 }
 
 func githubLogBodyField(value string) string {
-	if len(value) > 256 {
-		return value[:256]
-	}
+	value, _ = credentialform.MaskCut(value, 256)
 	return value
 }
 

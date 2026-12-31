@@ -333,6 +333,8 @@ Ordinary indexing does not touch this list, so it can hold documents that were e
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
 Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds comments and documents by meaning too; a search at a past time still finds them by their words alone.
+The header `Dispatch-Meaning-Vector-Arms: on` does for its own search, of the present or at a past time, what the setting does for every search.
+The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
 Where the fill's record cannot be read, a search leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
@@ -453,8 +455,8 @@ Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvec
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
-With `DISPATCH_MEANING_VECTOR_ARMS` off, a search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-With the setting off it also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
+With `DISPATCH_MEANING_VECTOR_ARMS` off and without its header, a search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+Such a search also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
@@ -468,7 +470,7 @@ A search that names a project its reader may not see searches by keywords alone,
 At a past time its time does not tell how many texts the project holds either.
 At the present its time still grows with the number of the project's texts that match the words, because the search counts and ranks them before it drops them.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
-With the setting on, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
+With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a graph of `embeddings` that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 On the graphs of `meaning_vectors`, a search of either time makes that check for issues, asks and messages, and keeps a short walk's rows for comments and documents.
@@ -560,7 +562,7 @@ When paging search records to a window's end, keep that end at least the search'
 Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
-The hit's read also takes a search that named no project and no issue key when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that named a project its maker may no longer see still gets the `404`.
+The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
 A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets

@@ -21,7 +21,7 @@ func (rig *PrivateProjectRig) CascadeBelow(t *testing.T, name string) (apitest.C
 
 func (rig *PrivateProjectRig) CascadeIssue(t *testing.T, key string) model.Issue {
 	t.Helper()
-	read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+	read := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+key, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
 	}

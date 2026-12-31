@@ -28,6 +28,7 @@ readonly measure
 
 workdir="$(mktemp -d)"
 server_pid=""
+facts_prepared=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local status=$?
@@ -36,6 +37,7 @@ cleanup() {
     status=2
   fi
   stop_server
+  remove_facts || printf 'the schema by_hand stays in the database: drop it before the next load\n' >&2
   rm -rf "$workdir"
   exit "$status"
 }
@@ -47,6 +49,13 @@ stop_server() {
     wait "$server_pid" 2>/dev/null || true
     server_pid=""
   fi
+}
+
+remove_facts() {
+  [[ -n "$facts_prepared" ]] || return 0
+  facts_prepared=""
+  pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -c 'drop schema by_hand cascade' >"${workdir}/facts.log" 2>&1 ||
+    { cat "${workdir}/facts.log" >&2; return 1; }
 }
 
 unknown() {
@@ -150,14 +159,23 @@ case "$command" in
     prepare_binary
     start_server "${corpus}/load-migrate.log"
     stop_server
-    python3 "$measure" load-plan --corpus "$corpus" >"${workdir}/load-plan.jsonl"
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
+    one_source="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select t.name from unnest(array['refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)
+       where to_regclass('public.' || t.name) is not null" 2>"${workdir}/one-source.err")" ||
+      { cat "${workdir}/one-source.err" >&2; unknown "the read of which one-source tables the database has failed"; }
+    # shellcheck disable=SC2086 # one_source is a list of table names, one argument each
+    python3 "$measure" load-plan --corpus "$corpus" --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
     accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
+        pg_url_run "$DATABASE_URL" psql -X -q -1 -v ON_ERROR_STOP=1 \
+          -f "${root}/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql" >"${workdir}/facts.log" 2>&1 ||
+          { cat "${workdir}/facts.log" >&2; unknown "the facts of the corpus's rows could not be prepared"; }
+        facts_prepared=1
         if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
           "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
           tail -n 20 "${corpus}/load.log" >&2
@@ -165,6 +183,7 @@ case "$command" in
             unknown "the database has the version accessor, and the binary has no load-card-corpus to write through it"
           unknown "the corpus could not be loaded; the end of its log is above"
         fi
+        remove_facts || unknown "what gave the corpus's rows their facts could not be removed"
         ;;
       false)
         python3 "$measure" plan-sql --plan "${workdir}/load-plan.jsonl" >"${workdir}/corpus.sql"

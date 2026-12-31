@@ -15,6 +15,8 @@ import (
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
+	deliveries := answersDeliveries(route)
+	tagsCut := deliveries && route.Method == http.MethodGet
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
 		if !admitted {
@@ -23,21 +25,31 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		r = core.RequestWithViewer(r, caller)
 		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
-		next(answer, r)
+		asked := r
+		if tagsCut {
+			asked = s.askedByNoTag(r)
+		}
+		next(answer, asked)
 		if answer.held != nil {
-			s.writeWithoutHiddenOrigins(answer, r)
+			s.writeWithoutHiddenAgents(answer, r, deliveries, tagsCut)
 			releaseAnswer(answer.held)
 		}
 	}
 }
 
-func (s *server) writeWithoutHiddenOrigins(answer *originWriter, r *http.Request) {
+func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request, deliveries, tagsCut bool) {
 	ctx, header := r.Context(), answer.Header()
 	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
+	if err == nil && deliveries {
+		body, err = s.withoutHiddenReasons(ctx, header, body)
+	}
 	if err != nil {
 		header.Del("Content-Length")
 		header.Del("ETag")
 		s.WriteHandlerError(answer.ResponseWriter, r, fmt.Errorf("read the agents that the answer names: %w", err))
+		return
+	}
+	if tagsCut && answer.status == http.StatusOK && s.answeredByTagOfCut(answer.ResponseWriter, r, body) {
 		return
 	}
 	answer.ResponseWriter.WriteHeader(answer.status)
