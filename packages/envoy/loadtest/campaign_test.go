@@ -395,7 +395,7 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 			err, copyOfState(st, 1, tableCopyPrepared), st.Stops, st.Outcome, &tc.out)
 	}
 	next := func(at time.Time) []string {
-		return []string{"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(at) + "/", "-dump-snapshot", stampUTC(at)}
+		return []string{"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(at) + "/", "-dump-snapshot", stampUTC(at), "-title-check-accept", testTitleColumns}
 	}
 	second := tc.clock.now().Truncate(time.Second)
 	err = dies(2, append([]string{"-state", tc.state, "-resume"}, next(second)...)...)
@@ -538,7 +538,7 @@ func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
 	snapshot := tc.clock.now().Truncate(time.Second)
 	before := len(tc.tools.plans)
 	_ = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339))
+		"-dump-snapshot", snapshot.Format(time.RFC3339), "-title-check-accept", testTitleColumns)
 	previous := ""
 	for _, args := range tc.tools.plans[before:] {
 		previous = cmp.Or(previous, argAfter(args, "-previous"))
