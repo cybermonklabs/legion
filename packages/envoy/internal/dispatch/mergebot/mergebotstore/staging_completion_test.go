@@ -35,7 +35,8 @@ func TestStagingCompletionObservationKeepsTheFirstDatabaseStamp(t *testing.T) {
 }
 
 // A wait at a completed run's conclusion is a database-time stamp on that push alone: no stamp
-// before the completion, for another run or for an older push, and each later wait moves it on.
+// before the completion, for another run, for an older push or for a push whose lost work is
+// stored, and each later wait moves it on.
 func TestStagingWaitStampsOnlyTheCompletedRunOfTheNewestPush(t *testing.T) {
 	t.Parallel()
 	s, _, st := pushStaging(t)
@@ -73,5 +74,15 @@ func TestStagingWaitStampsOnlyTheCompletedRunOfTheNewestPush(t *testing.T) {
 	}
 	if ok, err := s.RecordStagingWait(t.Context(), st.Repo, st.ID, 1, 101); err != nil || ok {
 		t.Fatalf("a wait at an older push was recorded: %v %v", ok, err)
+	}
+	lost, _, lostStaging := pushStaging(t)
+	if ok, err := lost.RecordStagingCompletion(t.Context(), lostStaging.Repo, lostStaging.ID, 1, 101); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, ok, err := lost.ObserveCancels(t.Context(), lostStaging.Repo, lostStaging.ID, 1, 101, []string{"start"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := lost.RecordStagingWait(t.Context(), lostStaging.Repo, lostStaging.ID, 1, 101); err != nil || ok {
+		t.Fatalf("a wait at a push whose lost work is stored was recorded: %v %v", ok, err)
 	}
 }
