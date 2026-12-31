@@ -108,18 +108,24 @@ export function pansSideways(target: EventTarget | null, item: Element): boolean
  * does - carries no place to read there.
  */
 export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): () => void {
+  const listeners = new AbortController();
+  let finger = new AbortController();
   let landed: Touch | undefined;
   let moved: Touch | undefined;
   const forget = () => {
+    finger.abort();
     landed = undefined;
     moved = undefined;
   };
   const onStart = (event: TouchEvent) => {
-    landed =
-      event.touches.length === 1 && !pansSideways(event.target, item)
-        ? event.touches[0]
-        : undefined;
+    forget();
+    if (event.touches.length !== 1 || pansSideways(event.target, item)) return;
+    landed = event.touches[0];
     moved = landed;
+    const landedOn = event.target as (EventTarget & GlobalEventHandlers) | null;
+    if (landedOn === null || landedOn === item) return;
+    finger = new AbortController();
+    follow(landedOn, AbortSignal.any([listeners.signal, finger.signal]));
   };
   const onMove = (event: TouchEvent) => {
     if (landed === undefined) return;
@@ -147,12 +153,18 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
     if (step !== undefined) steps()[step]?.(event);
   };
   // Capture even where a child stops bubbling. Only move may cancel the browser's gesture.
-  const listeners = new AbortController();
-  const options = { capture: true, passive: true, signal: listeners.signal };
-  item.addEventListener("touchstart", onStart, options);
-  item.addEventListener("touchmove", onMove, { ...options, passive: false });
-  item.addEventListener("touchend", onEnd, options);
-  item.addEventListener("touchcancel", forget, options);
+  const follow = (on: GlobalEventHandlers, signal: AbortSignal) => {
+    const options = { capture: true, passive: true, signal };
+    on.addEventListener("touchmove", onMove, { ...options, passive: false });
+    on.addEventListener("touchend", onEnd, options);
+    on.addEventListener("touchcancel", forget, options);
+  };
+  item.addEventListener("touchstart", onStart, {
+    capture: true,
+    passive: true,
+    signal: listeners.signal,
+  });
+  follow(item, listeners.signal);
   return () => listeners.abort();
 }
 
