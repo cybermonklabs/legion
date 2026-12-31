@@ -2745,11 +2745,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		checked, rules := m.sourceVerdict(msg, checked, refusal)
 		mail := m.takeExpiry(run, streamID, msg, checked, rules.reason, again)
 		if refusal != "" {
-			role := ""
-			if rules.source != nil {
-				role = rules.source.role
-			}
-			m.refuse(run, streamID, msg, role, rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules), held)
+			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules), held)
 			return readyFrame{}, false
 		}
 		if m.answersRepeat(run, held, msg) {
@@ -3656,7 +3652,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.replyCountedLocked(answered, record, identity, reply, live, edge, countedWithheld, reason)
 	}
 	if reply == bus.RelayReplyDone && !takenSince {
-		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(sent) {
+		if m.expiryAnswerCountsLocked(sessionID, completed) || m.markedElsewhere(sent) {
 			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
 			write = m.writeAnswerLocked(sessionID, completed, word)
 		}
