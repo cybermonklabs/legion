@@ -96,11 +96,14 @@ export type IssueRecord = {
   /** The events by a person or an agent session, and the document versions they wrote. */
   work: { at: number; ref: Ref }[];
   /**
-   * The pull requests the issue names now, each with when the issue first named it: the first
-   * record of its links that holds it (its creation, or an update of its links) or an attribution
-   * to it. `null` when no record shows it: its time on this issue is not known.
+   * The pull requests the issue names now or named before. `links` holds each span in which the
+   * issue named it: from a record of its links that holds it (its creation, or an update of its
+   * links) or an attribution to it, to the first later record in which neither holds it (a record
+   * of its links without it, or an attribution to another issue); `to` is null while it still
+   * names it. `linkedAt` is when the first span began. With no record that shows when, `linkedAt`
+   * is null and `links` is empty: its time on this issue is not known.
    */
-  pulls: { id: string; linkedAt: number | null }[];
+  pulls: { id: string; linkedAt: number | null; links: { from: number; to: number | null }[] }[];
   children: string[];
   /**
    * When each issue that is under this one now was put under it after it was created: the last
@@ -252,9 +255,18 @@ export function issueRecord(
   const approvals: IssueRecord["approvals"] = [];
   const comments: IssueRecord["comments"] = [];
   const pulls = new Set<string>();
-  const named = new Map<string, number>();
-  const name = (id: string, at: number) => {
-    if (!named.has(id)) named.set(id, at);
+  // Which pull requests a record of the issue's links holds, and which are attributed to it, now;
+  // and the spans in which either held each.
+  const byLinks = new Set<string>();
+  const byAttribution = new Set<string>();
+  const spans = new Map<string, { from: number; to: number | null }[]>();
+  const settle = (id: string, at: number) => {
+    const list = spans.get(id) ?? [];
+    const last = list.at(-1);
+    const named = byLinks.has(id) || byAttribution.has(id);
+    if (named && (!last || last.to !== null)) list.push({ from: at, to: null });
+    if (!named && last && last.to === null) last.to = at;
+    spans.set(id, list);
   };
   const idOf = (match: RegExpExecArray) => `${match[1]}/${match[2]}#${match[3]}`;
   for (const link of issue.external_links) {
@@ -295,23 +307,35 @@ export function issueRecord(
         },
       });
     }
-    // Each record of the issue's links (its creation, or an update of its links) lists them all:
-    // a pull request counts from the first that holds it.
+    // Each record of the issue's links (its creation, or an update of its links) lists them all: a
+    // pull request is named from the first that holds it, until one leaves it out.
     if (
       (item.type === "issue.created" || item.type === "issue.updated") &&
       Array.isArray(payload.external_links)
-    )
+    ) {
+      const listed = new Set<string>();
       for (const url of payload.external_links) {
         const match = pullLink.exec(text(url));
-        if (match) name(idOf(match), at);
+        if (match) listed.add(idOf(match));
       }
+      for (const id of [...byLinks, ...listed]) {
+        if (listed.has(id)) byLinks.add(id);
+        else byLinks.delete(id);
+        settle(id, at);
+      }
+    }
     if (item.type === "issue.pull_request_attribution_changed") {
       const [owner, repo] = text(payload.repo).split("/");
       const id = `${payload.repo}#${payload.number}`;
       if (payload.to === key && owner && repo) {
         pulls.add(id);
-        name(id, at);
-      } else if (payload.from === key) pulls.delete(id);
+        byAttribution.add(id);
+        settle(id, at);
+      } else if (payload.from === key) {
+        pulls.delete(id);
+        byAttribution.delete(id);
+        settle(id, at);
+      }
     }
   }
 
@@ -353,7 +377,14 @@ export function issueRecord(
     approvals,
     comments,
     work: work.sort((a, b) => a.at - b.at),
-    pulls: [...pulls].map((id) => ({ id, linkedAt: named.get(id) ?? null })),
+    // A pull request moved to another issue stays here with its spans: its time here was this
+    // issue's.
+    pulls: [
+      ...new Set([...pulls, ...[...spans].filter(([, list]) => list.length > 0).map(([id]) => id)]),
+    ].map((id) => {
+      const links = spans.get(id) ?? [];
+      return { id, linkedAt: links[0]?.from ?? null, links };
+    }),
     children: issue.children.map((child) => child.key),
     childJoins,
     sessions: [...sessions].map(([id, times]) => ({ id, times })),

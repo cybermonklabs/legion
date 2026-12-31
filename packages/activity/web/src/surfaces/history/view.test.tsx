@@ -132,7 +132,7 @@ function fixture({
         createdAt: h(20),
         status: "done",
         closes: [{ at: h(60), closed: true }],
-        pulls: [{ id: merged, linkedAt: h(20) }],
+        pulls: [{ id: merged, linkedAt: h(20), links: [{ from: h(20), to: null }] }],
       }),
     ],
     [
@@ -142,8 +142,8 @@ function fixture({
         title: "Try another parser",
         createdAt: h(30),
         pulls: [
-          { id: unmerged, linkedAt: h(30) },
-          { id: unread, linkedAt: h(65) },
+          { id: unmerged, linkedAt: h(30), links: [{ from: h(30), to: null }] },
+          { id: unread, linkedAt: h(65), links: [{ from: h(65), to: null }] },
         ],
       }),
     ],

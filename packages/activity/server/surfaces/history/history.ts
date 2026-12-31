@@ -267,14 +267,22 @@ export function assembleHistory({
     for (const link of record.pulls) {
       const found = pulls.get(link.id);
       if (!found) continue;
-      // A pull request's waits count only from when the issue named it: before that, what it
-      // waited on was not this issue's. When the records do not show that time, none count.
-      const linkedAt = link.linkedAt;
-      if (linkedAt !== null)
-        for (const item of pullWaits(found, now, linkedAt)) {
-          const from = Math.max(item.from, linkedAt);
-          if (item.to === null || item.to > from) waits.push({ ...item, from });
-        }
+      // A pull request's waits count only while the issue named it: before that, or after it moved
+      // to another issue, what it waited on was not this issue's. When the records do not show
+      // when the issue named it, none count.
+      if (link.linkedAt !== null)
+        for (const item of pullWaits(found, now, link.linkedAt))
+          for (const span of link.links) {
+            const from = Math.max(item.from, span.from);
+            const to =
+              span.to === null ? item.to : item.to === null ? span.to : Math.min(item.to, span.to);
+            if (to === null || to > from)
+              waits.push(
+                span.to !== null && to === span.to && item.to !== span.to
+                  ? { ...item, from, to, ended: "the pull request moved to another issue" }
+                  : { ...item, from, to }
+              );
+          }
       work.push(...pullWork(found));
       const end = pullEnd(found);
       if (end !== null && found.node) {

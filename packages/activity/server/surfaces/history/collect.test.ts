@@ -1043,8 +1043,8 @@ describe("readTree: pull requests", () => {
       cacheDir: cache,
     });
     expect(read.issues.get("EX-1")?.pulls).toEqual([
-      { id: early, linkedAt: t0 },
-      { id: late, linkedAt: t0 + 30 * 60_000 },
+      { id: early, linkedAt: t0, links: [{ from: t0, to: null }] },
+      { id: late, linkedAt: t0 + 30 * 60_000, links: [{ from: t0 + 30 * 60_000, to: null }] },
     ]);
     // The cache keeps the pull request links of the creation and the update of the links only.
     const cached = JSON.parse(

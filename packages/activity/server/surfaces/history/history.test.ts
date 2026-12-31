@@ -102,7 +102,7 @@ function demo() {
         createdAt: h(20),
         closes: [{ at: h(60), closed: true }],
         status: "done",
-        pulls: [{ id: "acme/app#7", linkedAt: h(20) }],
+        pulls: [{ id: "acme/app#7", linkedAt: h(20), links: [{ from: h(20), to: null }] }],
       }),
     ],
     [
@@ -110,7 +110,7 @@ function demo() {
       issue("DEMO-3", {
         parent: "DEMO-1",
         createdAt: h(30),
-        pulls: [{ id: "acme/app#8", linkedAt: h(30) }],
+        pulls: [{ id: "acme/app#8", linkedAt: h(30), links: [{ from: h(30), to: null }] }],
       }),
     ],
   ]);
@@ -689,8 +689,8 @@ describe("assembleHistory", () => {
         issue("DEMO-1", {
           children: ["DEMO-2", "DEMO-3"],
           pulls: [
-            { id: unreadable, linkedAt: h(5) },
-            { id: long, linkedAt: h(5) },
+            { id: unreadable, linkedAt: h(5), links: [{ from: h(5), to: null }] },
+            { id: long, linkedAt: h(5), links: [{ from: h(5), to: null }] },
           ],
         }),
       ],
@@ -754,8 +754,8 @@ describe("assembleHistory", () => {
         "DEMO-1",
         issue("DEMO-1", {
           pulls: [
-            { id: "acme/app#7", linkedAt: h(1) },
-            { id: "acme/wiki#3", linkedAt: h(1) },
+            { id: "acme/app#7", linkedAt: h(1), links: [{ from: h(1), to: null }] },
+            { id: "acme/wiki#3", linkedAt: h(1), links: [{ from: h(1), to: null }] },
           ],
         }),
       ],
@@ -851,8 +851,8 @@ describe("assembleHistory", () => {
         "DEMO-5",
         issue("DEMO-5", {
           pulls: [
-            { id: "acme/docs#3", linkedAt: h(10) },
-            { id: "acme/app#4", linkedAt: h(10) },
+            { id: "acme/docs#3", linkedAt: h(10), links: [{ from: h(10), to: null }] },
+            { id: "acme/app#4", linkedAt: h(10), links: [{ from: h(10), to: null }] },
           ],
         }),
       ],
@@ -934,8 +934,8 @@ describe("assembleHistory: pull requests read and not read", () => {
         "DEMO-9",
         issue("DEMO-9", {
           pulls: [
-            { id: "acme/app#5", linkedAt: h(30) },
-            { id: "acme/app#6", linkedAt: h(10) },
+            { id: "acme/app#5", linkedAt: h(30), links: [{ from: h(30), to: null }] },
+            { id: "acme/app#6", linkedAt: h(10), links: [{ from: h(10), to: null }] },
           ],
         }),
       ],
@@ -972,10 +972,10 @@ describe("assembleHistory: pull requests read and not read", () => {
         issue("DEMO-9", {
           children: ["DEMO-10"],
           pulls: [
-            { id: "acme/app#5", linkedAt: null },
-            { id: "acme/app#6", linkedAt: h(10) },
+            { id: "acme/app#5", linkedAt: null, links: [] },
+            { id: "acme/app#6", linkedAt: h(10), links: [{ from: h(10), to: null }] },
             // GitHub did not return it: it is named once, for that.
-            { id: "acme/app#8", linkedAt: null },
+            { id: "acme/app#8", linkedAt: null, links: [] },
           ],
         }),
       ],
@@ -985,7 +985,7 @@ describe("assembleHistory: pull requests read and not read", () => {
           parent: "DEMO-9",
           // Its event log was not read: its open time is unknown already, and no link time shows.
           unread: "Dispatch did not return its event log",
-          pulls: [{ id: "acme/app#7", linkedAt: null }],
+          pulls: [{ id: "acme/app#7", linkedAt: null, links: [] }],
         }),
       ],
     ]);
@@ -1021,7 +1021,12 @@ describe("assembleHistory: pull requests read and not read", () => {
       assembleHistory({
         root: "DEMO-9",
         issues: new Map([
-          ["DEMO-9", issue("DEMO-9", { pulls: ids.map((id) => ({ id, linkedAt: h(10) })) })],
+          [
+            "DEMO-9",
+            issue("DEMO-9", {
+              pulls: ids.map((id) => ({ id, linkedAt: h(10), links: [{ from: h(10), to: null }] })),
+            }),
+          ],
         ]),
         pulls: new Map(
           ids.map((id, index): [string, PullRecord] => [
@@ -1118,5 +1123,54 @@ describe("assembleHistory: pull requests read and not read", () => {
         .map((item) => [item.from, item.to]);
     expect(reviews("acme/app#3")).toEqual([[iso(1), null]]);
     expect(reviews("acme/app#8")).toEqual([[iso(5), null]]);
+  });
+
+  test("from Dispatch's own records: a pull request moved to another issue while open waits here only while the issue named it", () => {
+    const raw: RawIssue = {
+      key: "DEMO-9",
+      title: "Title of DEMO-9",
+      status: "in_progress",
+      parent: null,
+      assignee: "avery.lee@example.test",
+      created_at: iso(0),
+      closed_at: null,
+      primary_artifact_id: null,
+      plan_artifact_id: null,
+      external_links: [],
+      pull_request: { repo: "acme/app", number: 4 },
+      children: [],
+      artifacts: [],
+    };
+    const system = { kind: "system", id: "dispatch" };
+    const moved = (seq: number, at: number, from: string | null, to: string | null) => ({
+      seq,
+      type: "issue.pull_request_attribution_changed",
+      created_at: iso(at),
+      actor: system,
+      payload: { from, to, repo: "acme/app", number: 4 },
+    });
+    // Attributed here at hour 1, moved to DEMO-10 at hour 3, back here at hour 6.
+    const events = [
+      moved(1, 1, null, "DEMO-9"),
+      moved(2, 3, "DEMO-9", "DEMO-10"),
+      moved(3, 6, "DEMO-10", "DEMO-9"),
+    ].map(trimEvent);
+    const record = issueRecord(raw, events, "https://dispatch.example.test");
+    // Ready from hour 0, and nobody reviews it.
+    const history = assembleHistory({
+      root: "DEMO-9",
+      issues: new Map([["DEMO-9", record]]),
+      pulls: new Map([["acme/app#4", pull("acme/app#4", { createdAt: iso(0) })]]),
+      now: h(10),
+      workHours: 2,
+    });
+    expect(
+      (history.rows[0]?.waits ?? [])
+        .filter((item) => item.ref.label === "acme/app#4" && item.state === "review")
+        .map((item) => [item.from, item.to, item.ended ?? null])
+    ).toEqual([
+      [iso(1), iso(3), "the pull request moved to another issue"],
+      [iso(6), null, null],
+    ]);
   });
 });

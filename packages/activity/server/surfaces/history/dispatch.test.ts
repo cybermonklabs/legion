@@ -309,7 +309,7 @@ describe("issueRecord", () => {
     ]);
   });
 
-  test("pull requests come from links, the issue's pull request and attribution, minus those moved away; one no record names has no link time", () => {
+  test("pull requests come from links, the issue's pull request and attribution; one moved away keeps the span the issue named it in; one no record names has no link time", () => {
     const record = issueRecord(
       issue({
         created_at: t(0),
@@ -342,10 +342,12 @@ describe("issueRecord", () => {
       origin
     );
     // #3 and #5 are on the issue now, but no record of its links or attribution names them.
+    // acme/lib#8 moved to DEMO-2: it stays, with the span in which DEMO-1 named it.
     expect(record.pulls).toEqual([
-      { id: "acme/app#3", linkedAt: null },
-      { id: "acme/app#5", linkedAt: null },
-      { id: "acme/app#7", linkedAt: ms(2) },
+      { id: "acme/app#3", linkedAt: null, links: [] },
+      { id: "acme/app#5", linkedAt: null, links: [] },
+      { id: "acme/app#7", linkedAt: ms(2), links: [{ from: ms(2), to: null }] },
+      { id: "acme/lib#8", linkedAt: ms(3), links: [{ from: ms(3), to: ms(4) }] },
     ]);
   });
 
@@ -392,10 +394,59 @@ describe("issueRecord", () => {
       origin
     );
     expect(record.pulls).toEqual([
-      { id: "acme/app#3", linkedAt: ms(0) },
-      { id: "acme/app#4", linkedAt: ms(5) },
-      { id: "acme/app#6", linkedAt: ms(3) },
-      { id: "acme/app#9", linkedAt: null },
+      { id: "acme/app#3", linkedAt: ms(0), links: [{ from: ms(0), to: null }] },
+      { id: "acme/app#4", linkedAt: ms(5), links: [{ from: ms(5), to: null }] },
+      { id: "acme/app#6", linkedAt: ms(3), links: [{ from: ms(3), to: null }] },
+      { id: "acme/app#9", linkedAt: null, links: [] },
+    ]);
+  });
+
+  test("a link ends when the pull request moves to another issue or a record of the links leaves it out, and starts again when it comes back", () => {
+    const link = (number: number) => `https://github.com/acme/app/pull/${number}`;
+    const snapshot = (numbers: number[]) => ({
+      changed: ["external_links"],
+      status: "in_progress",
+      closed_at: null,
+      external_links: numbers.map(link),
+    });
+    const moved = (number: number, from: string | null, to: string | null, at: number) =>
+      event("issue.pull_request_attribution_changed", at, system, {
+        to,
+        from,
+        repo: "acme/app",
+        number,
+      });
+    const record = issueRecord(
+      issue({
+        created_at: t(0),
+        external_links: [],
+        pull_request: { repo: "acme/app", number: 7 },
+      }),
+      [
+        event("issue.created", 0, person, snapshot([3])),
+        moved(7, null, "DEMO-1", 1),
+        // #7 moves to a child issue while open, then back.
+        moved(7, "DEMO-1", "DEMO-2", 4),
+        event("issue.updated", 5, agent, snapshot([])),
+        moved(7, "DEMO-2", "DEMO-1", 6),
+        // A link record that holds #7 while it is attributed here changes nothing.
+        event("issue.updated", 8, agent, snapshot([7])),
+        // Attributed away while the issue's links still hold it, the issue still names it.
+        moved(7, "DEMO-1", "DEMO-3", 9),
+      ],
+      origin
+    );
+    // #7 was attributed away at the end, but the issue's links still hold it, so it is named now.
+    expect(record.pulls).toEqual([
+      { id: "acme/app#3", linkedAt: ms(0), links: [{ from: ms(0), to: ms(5) }] },
+      {
+        id: "acme/app#7",
+        linkedAt: ms(1),
+        links: [
+          { from: ms(1), to: ms(4) },
+          { from: ms(6), to: null },
+        ],
+      },
     ]);
   });
 
