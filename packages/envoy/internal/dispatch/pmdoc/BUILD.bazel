@@ -126,6 +126,7 @@ go_library(
         "marks.go",
         "marks_order.go",
         "membership.go",
+        "misread_blocks.go",
         "multiblock.go",
         "nesting.go",
         "neutral_carry.go",
