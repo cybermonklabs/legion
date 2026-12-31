@@ -1223,11 +1223,8 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
-		if err := st.openAttempts(); err != nil {
+		if err := st.openAttempts(a); err != nil {
 			return err
-		}
-		if st.mix.attempts != nil {
-			a.client.Timeout = commandDeadline
 		}
 	}
 	if cfg.replay != nil {
@@ -1370,7 +1367,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
 		st.setWindow(winStart)
 	}
-	st.placeSteps()
+	st.placeSteps(a)
 	stalled := make(chan error, 1)
 	go func() { stalled <- st.runStalls(ctx) }()
 	go st.closeLivePages(ctx, live)
@@ -1527,7 +1524,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
 	}
-	if err := errors.Join(st.closeAttempts(), <-stalled); err != nil {
+	if err := errors.Join(a.closeAttempts(), <-stalled); err != nil {
 		lg.Print(err)
 		return err
 	}

@@ -16,7 +16,8 @@
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
 #   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file and its UTC hour (default: 30 November, 22)
 #   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
-#   OVERLOAD_BURST         the burst's multiple of the mean rate (default 1.5)
+#   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
+#                          10 s of the peak hour of 24 to 31 December 2026)
 #   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
 #   OVERLOAD_CPUS          CPUs of each part (default "server=9 postgres=32 generator=16 address=4 proxy=4 rest=4")
 #   OVERLOAD_MEMORY_GIB    memory limit of each server (default 24)
@@ -377,11 +378,11 @@ cmd_four() {
   note "at the reference load $rate the head held in $heads of 2 runs"
 }
 
-mean_rate() { times "$(state .reference)" "$(awk -v b="${OVERLOAD_BURST:-1.5}" 'BEGIN { print 1 / b }')"; }
+mean_rate() { times "$(state .reference)" "$(awk -v b="${OVERLOAD_BURST:-4.6}" 'BEGIN { print 1 / b }')"; }
 
 cmd_burst() {
   cmd_install "$1"
-  held "burst-$1" "$(mean_rate)" "before=$(minutes 2)@1,burst=$(minutes 10)@${OVERLOAD_BURST:-1.5},after=$(minutes 5)@1" || true
+  held "burst-$1" "$(mean_rate)" "before=$(minutes 2)@1,burst=$(minutes 10)@${OVERLOAD_BURST:-4.6},after=$(minutes 5)@1" || true
 }
 
 # cmd_overload: twice the highest load, raised until 5 % of the answers are refusals.

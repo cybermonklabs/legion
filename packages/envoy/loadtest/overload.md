@@ -1,0 +1,59 @@
+# The overload check
+
+`overload.sh` runs INFRA-7287's checks `c-overload` and `c-live` on one machine.
+It starts two Dispatch servers of one build behind one address, loads them with production's mix, and judges what the clients and the servers saw.
+
+It needs Linux without gVisor, since it pins each part to CPUs of its own and reads the machine's counters.
+`OVERLOAD_CPUS` says how many CPUs each part gets; the default needs 78.
+
+## Run it
+
+```bash
+export OVERLOAD_BASE_SRC=/path/to/base OVERLOAD_HEAD_SRC=/path/to/head
+packages/envoy/loadtest/overload.sh all
+```
+
+`overload.sh --help` lists the parts, which can also run one by one, and the settings.
+The report is *overload/report.md* under `LOADTEST_ROOT`.
+
+## What each part does
+
+| Part | What it does |
+| --- | --- |
+| `prepare` | Builds both servers, writes the rig's made-up rows, copies them, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. |
+| `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
+| `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
+| `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
+| `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. |
+| `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
+| `stalls` | Stalls the commits for 60 s, then freezes the way to Postgres for 90 s, without live pages. |
+| `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
+
+## The overload step against another installation
+
+The overload step needs no part of this script.
+It runs against any installation that is already up, such as a copy on a cluster:
+
+```bash
+loadgen run -source mix -allow-foreign <the endpoints and credentials of a replay> \
+  -mix-hour 22 -rate-multiple "$reference" -warmup 5m -repeats clients \
+  -steps reference=5m@1,overload=3m@2.2223,after=5m@1 -out "$run"
+loadgen overload-judge -run "$run" -pods-events pods.jsonl -samples samples.jsonl -logs server-0.log,server-1.log
+```
+
+On a cluster, the pods' events and the readings come from its own records, in the form that `loadgen pods` and `loadgen overload-sample` write.
+
+## How the verdict is reached
+
+- **One table.** Each try of a request carries a `User-Agent` of its own, so the judge joins what the client saw with the server's own request line.
+- **Response times** are the server's own. A try without a request line counts as slower than the limit.
+- **Failures** are counted for each try: a 5xx answer, a refusal or no answer.
+- **Successful answers** are counted in the minute in which they arrive.
+- **A void run** is named with its reason, kept beside the others and made again once.
+
+## What stands in for production
+
+- **Kubernetes:** `loadgen pods` asks production's three probes, takes a server that is not ready out of the address, and starts one again that is not alive, has ended or uses more memory than its limit.
+- **The front door:** while no server is ready, the address answers 503 at once.
+- **A disk that stalls:** each commit waits for a standby that does not exist. PostgreSQL would end that wait for a cancel request, which a stalled disk does not do, so the proxy holds the cancel requests back.
+- **A database that nobody reaches:** the proxy before Postgres passes nothing on and closes nothing.

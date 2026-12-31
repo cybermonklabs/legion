@@ -27,6 +27,7 @@ type api struct {
 	forms       *http.Client
 	conditional conditionalReads
 	journal     *writeJournal
+	attempts    *attemptLog
 }
 
 const (

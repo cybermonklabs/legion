@@ -100,11 +100,11 @@ func (o *overloadRun) schedule(mixPath, hour string) (*mixScheduleInput, string,
 	return overloadSchedule(o.steps, at), hour, nil
 }
 
-func (st *step) closeAttempts() error {
-	if st.mix == nil || st.mix.attempts == nil {
+func (a *api) closeAttempts() error {
+	if a.attempts == nil {
 		return nil
 	}
-	return st.mix.attempts.close()
+	return a.attempts.close()
 }
 
 func (st *step) closeLivePages(ctx context.Context, d *dashboard) {

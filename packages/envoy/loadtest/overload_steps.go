@@ -127,7 +127,7 @@ func (o *overloadRun) check(duration time.Duration) error {
 	return nil
 }
 
-func (st *step) openAttempts() error {
+func (st *step) openAttempts(a *api) error {
 	o := st.cfg.overload
 	if o == nil || st.mix == nil {
 		return nil
@@ -143,17 +143,17 @@ func (st *step) openAttempts() error {
 		return err
 	}
 	l.until.Store(math.MaxInt64)
-	st.mix.attempts = l
+	a.attempts, a.client.Timeout = l, commandDeadline
 	return nil
 }
 
-func (st *step) placeSteps() {
+func (st *step) placeSteps(a *api) {
 	o := st.cfg.overload
 	if o == nil {
 		return
 	}
-	if st.mix != nil && st.mix.attempts != nil {
-		st.mix.attempts.until.Store(st.winEnd.UnixNano())
+	if a.attempts != nil {
+		a.attempts.until.Store(st.winEnd.UnixNano())
 	}
 	if len(o.steps) > 0 {
 		writeJSONFile(filepath.Join(st.cfg.out, overloadStepsFile), placeOverloadSteps(o.steps, st.winStart), 0o644, st.lg)

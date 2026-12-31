@@ -265,8 +265,8 @@ func (r *repeatedRequest) record(got sentTry, again bool) {
 
 // sendRepeated sends one request of the mix as its client does: again after a refusal, a failure or a
 // silence, by the client's own rule. It answers the last try. Without an attempt log it sends once.
-func (mr *mixRun) sendRepeated(ctx context.Context, a *api, req mixRequest, path, contentType string, payload []byte, key string, opts sendOptions) callResult {
-	l := mr.attempts
+func (a *api) sendRepeated(ctx context.Context, req mixRequest, path, contentType string, payload []byte, key string, opts sendOptions) callResult {
+	l := a.attempts
 	if l == nil {
 		return a.send(ctx, req.method, path, req.who, contentType, payload, key, opts)
 	}
