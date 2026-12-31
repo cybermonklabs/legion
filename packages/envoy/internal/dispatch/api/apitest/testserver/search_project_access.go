@@ -184,14 +184,14 @@ type ProjectAccessCall struct {
 	Body                  any
 }
 
-// ServeAtOnce serves calls side by side, projectAccessServedAtOnce at a time, and answers their
+// ServeAtOnce serves calls side by side, atOnce at a time, and answers their
 // responses in their order. It builds each call's request as a place frees, so an agent's proof is
 // signed just before the handler reads it.
-func (f ProjectAccessFixture) ServeAtOnce(t *testing.T, calls []ProjectAccessCall) []*httptest.ResponseRecorder {
+func (f ProjectAccessFixture) ServeAtOnce(t *testing.T, atOnce int, calls []ProjectAccessCall) []*httptest.ResponseRecorder {
 	t.Helper()
 	responses := make([]*httptest.ResponseRecorder, len(calls))
-	free := make(chan struct{}, projectAccessServedAtOnce)
-	for range projectAccessServedAtOnce {
+	free := make(chan struct{}, atOnce)
+	for range atOnce {
 		free <- struct{}{}
 	}
 	done := make(chan struct{}, len(calls))
@@ -210,8 +210,6 @@ func (f ProjectAccessFixture) ServeAtOnce(t *testing.T, calls []ProjectAccessCal
 	}
 	return responses
 }
-
-const projectAccessServedAtOnce = 8
 
 // SearchAnswerOwnFields are the fields of a search's answer that differ between two searches by their
 // nature: the id of the search's own record and the time the search took.
