@@ -100,7 +100,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it for the experiment group, the reason is "the recorded plan experiment allows only the default work task's text to change". |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names no plan: each variant of an experiment that sets plan names how its issues are done` | An experiment that names `plan` in one arm names it in every arm, so that each issue it draws is in a group: write `plan` in each arm, or in none. |
 | `projects.<KEY>.experiments.<NAME> sets plan and is unit <unit>: an experiment that sets how an issue is done draws for each issue, so write unit: issue` | Each issue keeps the group of its own draw for its whole life, so an experiment that sets `plan` draws for each issue: write `unit: issue`. |
 | `projects.<KEY>.experiments.<NAME> and projects.<KEY>.experiments.<NAME> both set plan: one experiment sets how an issue is done` | Each issue would hold two words on how it is done, which may disagree, and one experiment would be measured under the other's arms: keep `plan` in one experiment of the project. |
@@ -956,9 +956,15 @@ launcher sends twice is still one line. The command that was ended fails in the 
 An `eval` cell of the controller that answered `Kernel died during execution` or
 `kernel died mid-cell` at that moment is that kill.
 
-When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
-own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+When a worker's or the controller's budget runs out (launches that failed, deaths with work
+outstanding, prompts it never took a turn on) the supervisor stops relaunching it on its own and
+ends its claim `exhausted`. A provider error that cannot clear ends its claim `failed`. An
+architect, root or child, has no such budget: it keeps launching, spaced by the backoff and the
+hour hold below, until it starts or a stop ends it. Each time its failed launches in a row reach a
+multiple of `launch_failure_limit`, its issue gets one `worker-died` notice that names the
+failure. A child architect's notice goes to its current parent and is dropped if the child starts
+first. A root architect's notice waits on its own issue for the architect that starts next. No copy
+goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
@@ -973,12 +979,12 @@ Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
-to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
+to look for is the error whose `msg` is `supervise: claim exhausted`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
 out`):
 
 ```text
-{"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
+{"level":"ERROR","msg":"supervise: claim exhausted","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
 ```
 
 The log is no longer the only place that cause lives. The daemon keeps it on the claim itself, as
@@ -1003,7 +1009,7 @@ deployment that names no check runs none: the daemon logs `daemon: the deploymen
 not configured` once at boot, and no launch is refused for the check and no claim carries this
 sentence.
 A start whose check could not be installed is not sent, and it is charged as a launch failure, so
-a claim that keeps meeting it fails with `launch failures ran out: <the refusal>` and the cause
+a worker's claim that keeps meeting it ends exhausted with `launch failures ran out: <the refusal>` and the cause
 word `launch_refused`, or `died` where the refused launches were the relaunch of a process that
 died. The sentence is the reason:
 
@@ -1064,14 +1070,14 @@ claim and the launch step that measured the frame, and its `lastStartFailure` ca
 sentence, both read with `read_state`. Cut the prompt: the deployment's instructions, the role's
 prompt, or an experiment arm's instructions.
 
-Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
+Once the cause is fixed, `legion claims retry --claim <token>` starts a failed or exhausted claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
 The controller's `stop`, `retry`, `compact` and `fresh_session` each take `claim`, the agent token from `read_state`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
-Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
+Before the `supervise: claim exhausted` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
 next launch`: the tries are spaced by
 a backoff (1–2 s, then 2–4 s), so a fault that lasts a moment cannot spend the whole budget. Under
@@ -1085,8 +1091,10 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, architect, workers}'
 ```
 
-A failed worker does not change its issue's phase. The claim's `state` is `failed to start` with its
-`failure` beside it until the workflow starts it again. If the same step run reaches its restart
+A failed or exhausted worker does not change its issue's phase. The claim's `state` is `exhausted`
+when its budget ran out and `failed to start` for any other failure, with its `failure` beside it
+until the workflow starts it again. A reader older than the `claims-exhausted` contract entry sees
+`failed to start` for both. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed to start` on the root) leaves nobody to act on the
@@ -1727,13 +1735,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 6 minutes at the
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them
-  the claim fails. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
-  this retirement counts and the limit it counts toward. A daemon-launched controller that cannot
-  claim its Envoy role for that long at its start, because the listener is not reached, does not
-  answer or answers `503`, or because its session has no relay subject, lands here, and its waits
-  are in the Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused
-  when it registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its
-  recorded session.
+  the claim of a worker or the controller ends exhausted, and an architect keeps launching. The line
+  carries `claim`, and `launchFailure` with `limit`, the launch failure this retirement counts and
+  the limit it counts toward. A daemon-launched controller that cannot claim its Envoy role for that
+  long at its start, because the listener is not reached, does not answer or answers `503`, or
+  because its session has no relay subject, lands here, and its waits are in the Oh My Pi log of its
+  session; a controller whose Oh My Pi session changed is refused when it registers the new session
+  (`SameAgentRefusal`, `409`), exits, and is relaunched on its recorded session.
   While the tree's cleanup is reserved (the tree is closing), the retirement waits: the process is
   kept, nothing is counted, and the deadline is tried again at the probe interval
   (`probe_interval_seconds`, 30 seconds at the default). Each try logs **`supervise: timer`** at
@@ -1871,9 +1879,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   it under the id memory holds; the claim decides every event after the one the refusal cost, and
   no restart is needed to bring the row and memory together. A person's decision the other row
   held is not lost: the tree's next start or catch-up names it again, at worst a second time.
-- **`supervise: a claim write the database did not take was made`** at Info, with `store=` (the
-  store method that landed), is the close of that story: the owed write landed, and the row says
-  what the daemon holds again. The reports that write carried — a turn that started, a claim that
+- **`supervise: a claim write landed, so the claim write the database did not take is owed no
+  longer`** at Info, with `store=` (the store method that landed) and `state=` (the claim's state
+  that write put in the row), is the close of that story: a write of the claim landed, and the row
+  says what the daemon holds again. That write is the owed one made again, or another write of the
+  whole claim that took its place, such as the admission of a spawn; `store=` and `state=` tell
+  which. The reports the owed write carried — a turn that started, a claim that
   went ready or failed — are made right behind it, oldest first and before the report of the
   decision whose write landed, except one of a generation the claim has left (`supervise: an owed
   report is dropped; the claim has left the generation it was owed at`, at Info with its `state=`
@@ -1971,7 +1982,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.
   A start with no end means the turn is running, or that it ended another way: look for
-  `supervise: process died`, `supervise: claim failed`, `supervise: the agent reported its exit`,
+  `supervise: process died`, `supervise: claim failed`, `supervise: claim exhausted`,
+  `supervise: the agent reported its exit`,
   `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
