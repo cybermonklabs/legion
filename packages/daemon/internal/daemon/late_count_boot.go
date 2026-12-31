@@ -202,7 +202,6 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 			case !found:
 				remote = append(remote, count)
 			case end.IsZero():
-				count.expiry = time.Time{}
 				pending = append(pending, count)
 				diagnostics = errors.Join(diagnostics, fmt.Errorf("read %s's retained step ends: ambiguous end for step %s", issue.key, count.Record.ID))
 			default:
@@ -268,7 +267,9 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 			}
 			if result.Pending {
 				count := proof.legacyEndCount
-				count.expiry = result.Expiry
+				if !result.Expiry.IsZero() {
+					count.expiry = result.Expiry
+				}
 				waiting = append(waiting, count)
 			}
 			if result.Dropped {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestBoundaryCheckedAwaitsRequireABoundaryAwareReader(t *testing.T) {
@@ -133,4 +134,91 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			t.Fatalf("the LEGION drop left %d OTHER-project counts, want the one it aged untouched", others)
 		}
 	})
+}
+
+func TestLegacyStepEndExpiryUsesTheClockAfterWaitingForItsRow(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	count := LateCount{Project: "LEGION", Issue: "LEGION-209", StartedAt: time.Now().UTC(),
+		Awaits: []AwaitedEnd{{Generation: 2}}, Record: StepRecord{
+			ID: "5be053cd-8f04-5cef-a880-505f7b4ef93b", Agent: "legion-legion-legion-209-planner",
+			Task: "default", Step: 1, Kind: "step", Role: "planner", Generation: 1,
+		}}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.KeepLateCount(ctx, tx, count))
+	})
+	var expiry time.Time
+	must(t, st.Pool().QueryRow(ctx, `update step_late_counts
+		set kept_at = clock_timestamp() - make_interval(secs => $1 - 2)
+		where id = $2 returning kept_at + make_interval(secs => $1)`, LateCountKept.Seconds(), count.Record.ID).Scan(&expiry))
+	held, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = held.Rollback(ctx) }()
+	var holder int32
+	must(t, held.QueryRow(ctx, `select pg_backend_pid() from step_late_counts where id = $1 for update`, count.Record.ID).Scan(&holder))
+
+	type outcome struct {
+		resolution LegacyStepEndResolution
+		err        error
+	}
+	transactionStart := make(chan time.Time, 1)
+	done := make(chan outcome, 1)
+	go func() {
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var started time.Time
+		if err := tx.QueryRow(ctx, "select now()").Scan(&started); err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		transactionStart <- started
+		result, err := records.ResolveLegacyStepEnd(ctx, tx, count, time.Time{})
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		done <- outcome{resolution: result, err: err}
+	}()
+	select {
+	case started := <-transactionStart:
+		if !started.Before(expiry) {
+			t.Fatalf("resolver transaction started at %s after expiry %s", started, expiry)
+		}
+	case result := <-done:
+		t.Fatalf("resolver returned before it could wait for the locked row: %+v", result)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	testwait.Eventually(t, "the resolver to wait for the exact pending row", func() bool {
+		var waiting bool
+		must(t, st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting))
+		return waiting
+	})
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the locked row to reach its expiry", func() bool {
+		var expired bool
+		must(t, st.Pool().QueryRow(ctx, "select clock_timestamp() >= $1::timestamptz", expiry).Scan(&expired))
+		return expired
+	})
+	must(t, held.Commit(ctx))
+	result := testwait.Receive(t, "the resolver to take the row after expiry", done)
+	if result.err != nil || !result.resolution.Pending || result.resolution.Expiry.IsZero() || result.resolution.Expiry.After(time.Now()) {
+		t.Fatalf("resolver waited through expiry %s but produced %+v, error %v, want a fresh retry due now", expiry, result.resolution, result.err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		fresh, err := records.ResolveLegacyStepEnd(ctx, tx, count, time.Time{})
+		if err != nil || !fresh.Dropped {
+			t.Fatalf("a fresh absence after expiry returned %+v, error %v, want the count dropped", fresh, err)
+		}
+	})
+	var left int
+	must(t, st.Pool().QueryRow(ctx, "select count(*) from step_late_counts where id = $1", count.Record.ID).Scan(&left))
+	if left != 0 {
+		t.Fatalf("expired count still has %d rows after the resolver committed", left)
+	}
 }

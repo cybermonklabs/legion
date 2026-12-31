@@ -288,6 +288,93 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 	t.Log("one 503 at the first expiry retained the later expiry; the third HTTP read resolved both pending rows")
 }
 
+func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	issue := r.issues[0].key
+	count := seedDeliveredRecoveryCount(t, r, issue, "505d47c9-89ee-55be-8799-b8af898d4e20", "fixture/ambiguous-expiry", 5)
+	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
+
+	var ends []record.OutboxRow
+	for _, end := range []time.Time{count.endedAt, count.endedAt.Add(time.Second)} {
+		payload := count.Record
+		payload.StartedAt, payload.EndedAt, payload.Result = &count.StartedAt, &end, new("passed")
+		ends = append(ends, mustOutboxRow(t, issue, payload, end))
+	}
+	insertEnds := func(ctx context.Context) ([]int64, error) {
+		var ids []int64
+		err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			for _, row := range ends {
+				id, err := r.records.EnqueueID(ctx, tx, row)
+				if err != nil {
+					return err
+				}
+				ids = append(ids, id)
+			}
+			return nil
+		})
+		return ids, err
+	}
+	var insertDuringRead atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+			http.NotFound(w, req)
+			return
+		}
+		if insertDuringRead.Load() {
+			if _, err := insertEnds(req.Context()); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+	}))
+	t.Cleanup(server.Close)
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatchProject: r.cfg.Project, log: quietLogger(),
+		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	reader := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	recover := func(counts []legacyEndCount) ([]legacyEndCount, error) {
+		return recovery.recoverLegacyIssue(t.Context(), t.Context(), reader, legacyEndIssue{key: issue, counts: counts})
+	}
+	known, err := recover([]legacyEndCount{{LateCount: count.LateCount}})
+	if len(known) != 1 || !known[0].expiry.After(time.Now()) || err == nil {
+		t.Fatalf("first empty step response left counts %+v and error %v, want one known future expiry", known, err)
+	}
+	requireKnownExpiry := func(t *testing.T, diagnostic string) {
+		t.Helper()
+		pending, err := recover(known)
+		if err == nil || !strings.Contains(err.Error(), diagnostic) {
+			t.Fatalf("recovery returned %v, want %q", err, diagnostic)
+		}
+		if len(pending) != 1 || !pending[0].expiry.Equal(known[0].expiry) || count.pending(t, r) != 1 {
+			t.Fatalf("buffered count after ambiguity = %+v, want the exact count still pending with expiry %s", pending, known[0].expiry)
+		}
+	}
+	t.Run("before the Dispatch read", func(t *testing.T) {
+		ids, err := insertEnds(t.Context())
+		if err != nil || len(ids) != 2 || ids[0] == ids[1] {
+			t.Fatalf("enqueue ambiguous ends: ids %v, error %v", ids, err)
+		}
+		defer func() {
+			tag, err := r.st.Pool().Exec(t.Context(), "delete from outbox where id = any($1::bigint[])", ids)
+			if err != nil || tag.RowsAffected() != 2 {
+				t.Errorf("remove the two retained end records, deleted %d, error %v", tag.RowsAffected(), err)
+			}
+		}()
+		requireKnownExpiry(t, "retained step ends: ambiguous end")
+	})
+	t.Run("between the Dispatch read and the row lock", func(t *testing.T) {
+		insertDuringRead.Store(true)
+		requireKnownExpiry(t, "is still waiting for an end or expiry")
+	})
+}
+
 type deadlineStepEndReader struct {
 	*dispatch.HTTPClient
 	heldIssue string

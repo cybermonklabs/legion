@@ -191,10 +191,10 @@ type LegacyStepEndResolution struct {
 // Dispatch confirms its end is absent and the outbox still has no end.
 func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) (LegacyStepEndResolution, error) {
 	var current LateCount
-	var secondsLeft float64
+	var secondsLeftAtRead float64
 	err := tx.QueryRow(ctx, `select count, extract(epoch from (`+lateCountKeptAt+` - now()))::float8 + $5
 		from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4 for update`,
-		old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&current, &secondsLeft)
+		old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&current, &secondsLeftAtRead)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LegacyStepEndResolution{}, nil
 	}
@@ -215,9 +215,16 @@ func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old Late
 		switch {
 		case err != nil:
 			return LegacyStepEndResolution{}, err
-		case !retained && secondsLeft <= 0:
+		case !retained && secondsLeftAtRead <= 0:
 			return LegacyStepEndResolution{Dropped: true}, s.DropLateCount(ctx, tx, current.Record.ID)
 		case !retained:
+			var secondsLeft float64
+			err := tx.QueryRow(ctx, `select extract(epoch from (`+lateCountKeptAt+` - clock_timestamp()))::float8 + $5
+				from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4`,
+				old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&secondsLeft)
+			if err != nil {
+				return LegacyStepEndResolution{}, err
+			}
 			return LegacyStepEndResolution{Pending: true, Expiry: time.Now().Add(time.Duration(secondsLeft * float64(time.Second)))}, nil
 		case end.IsZero():
 			return LegacyStepEndResolution{Pending: true}, nil
