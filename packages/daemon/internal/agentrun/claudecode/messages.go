@@ -108,6 +108,8 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		State   string `json:"state"`
 		Command string `json:"command_uuid"`
 		Status  int    `json:"error_status"`
+		Reason  string `json:"reason"`
+		Ambient bool   `json:"ambient"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -124,6 +126,8 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+	case message.Subtype == "task_notification":
+		return agentrun.Signal{LostWork: message.Reason != "" && !message.Ambient}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

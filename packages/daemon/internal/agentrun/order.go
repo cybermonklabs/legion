@@ -29,6 +29,10 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
+	if signal.LostWork {
+		r.losesWork()
+		return
+	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
 		r.program.Ending(acp.PromptResponse{}, nil)
 		return
@@ -54,6 +58,17 @@ func (r *runner) heard(signal Signal) {
 	if signal.Result {
 		r.resulted()
 	}
+	r.notify()
+}
+
+func (r *runner) losesWork() {
+	if end, known := r.journal.LastEnd(); known && end.Reason == launcherwire.EndReasonStopped {
+		return
+	}
+	if err := r.failure(r.journal.LoseWork(r.settings.Conversation)); err != nil {
+		r.log.Error("the journal does not say that work of the agent is gone", "error", err)
+	}
+	r.lostWork = r.turn == nil || r.turn.kind != journal.KindWork
 	r.notify()
 }
 

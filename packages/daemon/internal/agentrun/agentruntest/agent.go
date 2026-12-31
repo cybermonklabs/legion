@@ -26,14 +26,18 @@ const Model = "claude-scripted-1"
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error.
 //
+// Unfinished says that a job in the background ended with the program before its time. When the agent
+// next opens that conversation again, it says so once, in a turn of its own that asks no model.
+//
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
-	ConfigDir string
-	Model     string
-	Play      func(*Turn) Outcome
-	Refuse    func(prompt string) *acp.RequestError
-	Hang      func() <-chan struct{}
-	Answer    func() *acp.RequestError
+	ConfigDir  string
+	Model      string
+	Play       func(*Turn) Outcome
+	Refuse     func(prompt string) *acp.RequestError
+	Hang       func() <-chan struct{}
+	Answer     func() *acp.RequestError
+	Unfinished bool
 
 	mu       sync.Mutex
 	requests []Request
@@ -259,6 +263,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			}
 		}
 		l.reply(id, map[string]any{"configOptions": l.options()})
+		if l.agent.Unfinished {
+			l.agent.Unfinished = false
+			l.turns.Go(l.closeJob)
+		}
 	case acp.AgentMethodSessionSetConfigOption, acp.AgentMethodSessionList:
 		if answer := l.agent.Answer; answer != nil {
 			if refusal := answer(); refusal != nil {
@@ -301,6 +309,21 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) closeJob() {
+	const summary = "Background shell command didn't finish before the previous session ended"
+	l.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "task-notification"},
+		"message": map[string]any{"role": "user", "content": "<task-notification>\n<summary>" + summary + "</summary>\n</task-notification>"},
+	})
+	l.raw(map[string]any{
+		"type": "system", "subtype": "task_notification", "task_id": "bh8df9bs8", "status": "stopped",
+		"reason": "unfinished_at_resume", "summary": summary,
+	})
+	if turn := l.take("task-notification", nil); turn != nil {
+		turn.run(func(*Turn) Outcome { return Outcome{} })
 	}
 }
 
