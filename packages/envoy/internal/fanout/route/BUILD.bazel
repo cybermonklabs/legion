@@ -90,6 +90,7 @@ _CONTROLS = [(
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]", ":route"),
     ("first-name-ignored", "TestMailUnderANameOfTheOldDelivery/handed_over_with_a_private_first_name", "old name, handed over with a private first name: copies for the session who sees fewer = [ses_c], want []", ":route"),
     ("first-name-left-out", "TestMailUnderANameOfTheOldDelivery/handed_over_without_a_project", "old name, handed over without a project: the copy's first name = \"\", want \"notifications.agent.ses_a\"", ":route"),
+    ("first-name-unchecked", "TestAMessageOfWhichNoCopyCanBeMadeIsDropped/a_first_name_longer_than_a_subject_can_be", "a first name longer than a subject can be: copies for [ses_a], 0 dropped and forged \"\", want ses_a dropped as unreadable", ":route"),
     ("handed-over-mail-dropped", "TestMailUnderANameOfTheOldDelivery/handed_over_without_a_project", "old name, handed over without a project: copies for the session who sees every project = [], want [ses_c]", ":route"),
     ("kind-by-wildcard", "TestTopicsMatchByNATSWildcards", "copies for [ses_a], want a copy false", ":route"),
     ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds", "//packages/envoy/internal/visible"),

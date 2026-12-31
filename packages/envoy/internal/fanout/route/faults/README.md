@@ -2,7 +2,7 @@
 
 Each patch breaks one rule of `route`, or one rule of `internal/visible` or `internal/copyrules` that `route` relies on.
 Apply it to a private repository copy with `patch --batch --forward --fuzz=0 -p1`, then run `go test ./internal/fanout/route/` from `packages/envoy`.
-The faults of a message's id and body are those of `internal/copyform`.
+The faults of a message's id, of its body and of the word `too_large` are those of `internal/copyform`.
 Each identity control must fail in `TestMessageIDs`, at the row named below; the release source contains no fault switch.
 
 `copy-id-per-mailbox.patch` gives each copy main's per-mailbox copy id in place of the message's id.
@@ -59,6 +59,11 @@ Each of these must fail in `TestMailUnderANameOfTheOldDelivery`, at the row name
 `role-copy-copied.patch` copies a role's message that its mailbox holds too: `role message that its mailbox holds too`.
 `role-by-text.patch` leaves out each message whose text names a role: `role message without its first name`.
 `unplaced-text-shown.patch` shows a text whose project cannot be read: `direct message with an unknown field`.
+
+## Messages of which no copy can be made
+
+`first-name-unchecked.patch` makes a copy with a first name that the header of a copy cannot hold.
+`TestAMessageOfWhichNoCopyCanBeMadeIsDropped` must fail at both of its rows about a first name.
 
 ## Messages whose project nobody can tell
 

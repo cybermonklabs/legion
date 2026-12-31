@@ -16,9 +16,9 @@ func messageID(message Message, eventID string) (string, native.PublicationDiges
 	if ids := message.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
 		msgID = ids[0]
 	}
-	sender := native.StatedSender(message.Data)
+	sender := native.StatedSender(message.Frame.Data())
 	publication, _ := native.SourcePublicationID(msgID, message.LogID, message.Seq)
-	digest, err := native.ComputePublicationDigest(sender, publication, message.Subject)
+	digest, err := native.ComputePublicationDigest(sender, publication, message.Frame.Subject())
 	if err != nil {
 		return "", digest, err
 	}
@@ -26,7 +26,7 @@ func messageID(message Message, eventID string) (string, native.PublicationDiges
 		return digest.String(), digest, nil
 	}
 	w := NewIDWriter(messageIDTag)
-	w.Text(message.Subject)
+	w.Text(message.Frame.Subject())
 	w.Text(eventID)
 	return w.Sum(), digest, nil
 }

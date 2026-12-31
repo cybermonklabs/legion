@@ -1,6 +1,8 @@
 package route
 
 import (
+	"fmt"
+
 	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -26,7 +28,7 @@ func (msg *mail) load() error {
 	if !msg.read {
 		msg.read = true
 		msg.form, msg.err = copyform.Read(copyform.Message{
-			LogID: msg.LogID, Seq: msg.Seq, StoredAt: msg.StoredAt, Subject: msg.frame.Subject(), Header: msg.Header, Data: msg.frame.Data(),
+			LogID: msg.LogID, Seq: msg.Seq, StoredAt: msg.StoredAt, Header: msg.Header, Frame: msg.frame,
 		}, msg.First)
 	}
 	return msg.err
@@ -42,8 +44,27 @@ func (msg *mail) firstName() string {
 	return msg.First
 }
 
+// checkFirstName finds out here what the writer would find out too late: a name that the header of no copy
+// holds. The other fields are only ones that the header takes, so its answer is about the name alone.
+func (msg *mail) checkFirstName() error {
+	if msg.firstName() == "" {
+		return nil
+	}
+	header := native.CopyHeader{
+		MailboxID: "mailbox", LogID: "log", LogSeq: 1, ListSeq: 1, LogTime: 1,
+		MessageID: native.PublicationDigest{}.String(), Kind: KindMessage, FirstSubject: msg.firstName(),
+	}
+	if _, err := header.Encode(); err != nil {
+		return fmt.Errorf("route: the first name of the message at %d: %w", msg.Seq, err)
+	}
+	return nil
+}
+
 func (msg *mail) copyFor(id string, judge *ListEntry, cut bool, text []byte) (Copy, error) {
 	if err := msg.load(); err != nil {
+		return Copy{}, err
+	}
+	if err := msg.checkFirstName(); err != nil {
 		return Copy{}, err
 	}
 	b := msg.shown(cut, text)

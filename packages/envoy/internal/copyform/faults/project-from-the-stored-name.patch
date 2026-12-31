@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -72,7 +72,7 @@
+@@ -79,7 +79,7 @@
  	if err != nil {
  		return Form{}, err
  	}
 -	project, _, _ := contracts.SubjectProject(first)
-+	project, _, _ := contracts.SubjectProject(message.Subject)
++	project, _, _ := contracts.SubjectProject(message.Frame.Subject())
  	if project == contracts.NoProject {
  		project = ""
  	}
