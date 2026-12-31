@@ -294,6 +294,13 @@ FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
 		t.Fatal(err)
 	}
 	_, written := readTimelineRefreshLog(t, store, 1, 2)
+	// PLANT (point 1, second comparison): the mark check's refresh stored a wrong row for TL-1, one
+	// visit more (same computed_at, inserted last, so FINAL takes it).
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows "+
+		"SELECT * REPLACE (arrayPushBack(visits, visits[1]) AS visits) FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND issue_key = 'TL-1'"); err != nil {
+		t.Fatalf("plant: store a wrong row for TL-1: %v", err)
+	}
+	markRefreshReads(t, store)
 	if got := lastComputed("TL-2"); got != behind {
 		t.Errorf("a change behind the global timeline mark rewrote TL-2: computation time went from %s to %s", behind, got)
 	}
