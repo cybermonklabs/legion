@@ -837,7 +837,7 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 	}
 	sql := fmt.Sprintf("copy %s (%s) from stdin", pgx.Identifier{"public", step.Table}.Sanitize(), strings.Join(cols, ", "))
 	if _, err = conn.PgConn().CopyFrom(ctx, f, sql); err != nil {
-		return withoutRowText(err)
+		return err
 	}
 	return nil
 }
