@@ -3754,17 +3754,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
 		}
-		if r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
-				return err
-			}
-			releasedOutside = true
-		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
 			if errors.Is(err, supervise.ErrEndOutdated) {
 				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
 			}
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+		}
+		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+		if r.releaseOutsideForTeam != nil {
+			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+				return err
+			}
+			releasedOutside = true
 		}
 		r.forgetIssuePods(ctx, row.Issue)
 		return nil
@@ -3971,8 +3972,14 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
+	// The end stands only while the issue is still in the tree the row read: an issue that moved back to payload.Tree
+	// since keeps its claim's run there, and the row runs again on what it reads then.
+	still, stopped, err := r.stopCarried(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), machine, issue, supervise.RequestEnd{Reason: payload.Reason,
 		Release: payload.Release})
+	if errors.Is(err, supervise.ErrStepLeft) {
+		return wait.Routine(wait.Errorf("%s of tree %s: %s left tree %s after the row read it; the row runs again on where it is then: %w",
+			payload.Op, payload.Tree, issue.Key, issue.Tree, err))
+	}
 	if err != nil {
 		return err
 	}
@@ -4021,11 +4028,6 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	if !reserved {
 		return false, nil
 	}
-	if r.releaseOutsideForTeam != nil {
-		if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
-			return true, err
-		}
-	}
 	left := false
 	if machine, found := r.supervisor.Machine(token); found {
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
@@ -4039,6 +4041,12 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		}
 	}
 	if !left {
+		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+		if r.releaseOutsideForTeam != nil {
+			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+				return true, err
+			}
+		}
 		r.forgetIssuePods(ctx, row.Issue)
 	}
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
