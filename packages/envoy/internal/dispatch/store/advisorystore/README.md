@@ -179,10 +179,13 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
-- A caller's own statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row in one statement, exclusive and shared mixed, and learns which key was busy.
+- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row in one statement, and learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
-  Right after its statement returns, the caller reports what it did (`Report`) once for each row and mode the statement covered, in the order Postgres granted them, with whether it tried and whether it took the keys, on the client's clock from its send to its answer.
-  The registry times and records each report as one statement of its own: one wait for the row, and, where the statement took the keys on a connection with the registry's tracer, one hold that the transaction's end ends and one take on the lock-order record, which holds the rows reported before it.
+  The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
+  A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and the owner rows also try shared.
+  A wait sorts its keys by their numbers, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed, so two waits over the same keys take them in one order.
+  The caller queues the statement on its own batch (`QueueKeys`, store's `LockBatch.QueueKeys`), under the statement_timeout in force, which it sets around the statement itself; the statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took.
+  The registry times, holds and records the keys as one take of its own in a batch: one wait for the row, and, on a connection with the registry's tracer, one hold for the keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one take on the lock-order record, tried or not.
 
 ## Timing a take in a batch
 
@@ -209,6 +212,12 @@ A take's start is the clock that the lift just before a take that waits answers,
 Its wait runs from its start to its grant, and its hold starts at its grant, also when a later statement of the batch fails.
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
+
+A statement over keys (`QueueKeys`) goes out on the caller's batch with no statement of the registry's around it, so its own rows carry the server's clock.
+The clock of its first row is its T0 and its start, against the S of the write that carries it, which the statement's own `pgx.QueryRewriter` arms, or shares with a statement queued before it in the same write: its start on the client's clock is that write's start, so the time the statements queued before it in that write ran is missing from the client's clock of its grant, and its hold starts that much early.
+The clock of each row that answers a grant is that grant's, and its wait runs from its start to its last grant, or to its failure's arrival.
+Its callback reads its rows; a statement over keys whose callback did not run when its pgx batch ends is cancelled where the batch's context ended it, and otherwise observes no wait, starts no hold and adds no take to the recorder.
+A try of keys that took none answers no row, and observes no wait.
 
 On a TLS connection the clock's carrier sits beneath TLS, so the final connection remains a `*tls.Conn` for pgx's SCRAM channel binding.
 Only direct `ExecBatch` captures use the carrier's writes, and beneath TLS only a record that can carry T0, as Go's TLS client writes records in go1.27.3.

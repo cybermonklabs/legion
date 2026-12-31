@@ -175,6 +175,16 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
 }
 
+// QueueKeys queues on b the lock registry's statement s over keys of takes of one row
+// (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it takes, which its callback
+// fills as SendBatch reads it, before the callback of the statement b queues after it: a read
+// that the keys guard reads the answer in its own callback. A wait runs under the
+// statement_timeout in force, which the caller sets around it (QueueStatementTimeout, or a lift
+// and its restore); s's failure is SendBatch's, and the answer's Err.
+func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
+	return advisorystore.QueueKeys(&b.batch, s)
+}
+
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what

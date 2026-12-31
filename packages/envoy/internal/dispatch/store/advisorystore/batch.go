@@ -265,6 +265,10 @@ func (p *sentPart) readS(final net.Conn) {
 	for i, a := range p.attempts {
 		locks[i] = a.take.row.Name
 	}
+	noWriteClock(locks)
+}
+
+func noWriteClock(locks []string) {
 	slog.Error("advisorystore: a batch's connection has no write clock (TraceConn), so its takes observe no wait and no hold", "locks", locks)
 }
 
