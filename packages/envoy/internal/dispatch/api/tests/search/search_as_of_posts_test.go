@@ -281,7 +281,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			untouched := asof.IssueUnchangedAfter("present_issue", cut.Literal())
 			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked(nil).Encode(), cut), cut.String(),
-				"statements that take an untouched issue from its row", func(sql string) bool { return strings.Contains(sql, untouched) },
+				"page statements that take an untouched issue from its row",
+				func(sql string) bool {
+					return strings.Contains(sql, untouched) && !strings.Contains(sql, wordsStatement)
+				},
 				func(displaymodel.SearchResponse) string { return "" })
 			sent.SQL = strings.ReplaceAll(sent.SQL, untouched, "true")
 			owners := map[string]string{}
