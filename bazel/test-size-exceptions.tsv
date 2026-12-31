@@ -813,7 +813,6 @@
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	medium	long	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	medium	moderate	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/events:events_test	medium	moderate	-
 //packages/envoy/internal/dispatch/files:files_test	medium	moderate	-
 //packages/envoy/internal/dispatch/githubapi:githubapi_test	medium	moderate	-
