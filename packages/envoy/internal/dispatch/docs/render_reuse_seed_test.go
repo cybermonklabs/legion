@@ -137,7 +137,7 @@ func fillRenderReuseSeed(ctx context.Context, t *testing.T, key string, database
 	if err != nil {
 		return err
 	}
-	seeded := seedServiceText(t, service, artifactID, renderReuseDocument())
+	seeded := seedServiceText(t, service, artifactID, renderReuseDocument()+"\nA paragraph no own seed holds.\n")
 	seed := &renderReuseSeeded{artifactID: artifactID, tree: seeded.Tree,
 		service: dumpServiceState(service, artifactID), shadow: dumpShadow(sh)}
 	seed.stored, err = storedState(ctx, database.Pool, nil)
