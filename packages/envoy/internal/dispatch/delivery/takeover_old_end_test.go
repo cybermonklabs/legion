@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,131 +29,25 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const pastServerClocks = 10 * time.Second
-
 type threeCopies struct {
+	*testnats.ThreeCopies
 	url string
 
-	mu         sync.Mutex
-	last       uint64
-	answeredIn time.Duration
-	laterFrom  uint64
-	laterAt    time.Time
-	handled    *uint64
-	reading    func()
+	mu      sync.Mutex
+	handled *uint64
 }
 
 func startThreeCopies(t *testing.T, target string) *threeCopies {
 	t.Helper()
-	s := &threeCopies{url: target, laterFrom: math.MaxUint64}
-	conn, ctx := testnats.Connect(t, target), testnats.Context(t)
-	t.Cleanup(conn.Close)
-	for _, question := range []struct {
-		subject, asked string
-		change         func(request []byte, answer map[string]any) error
-	}{
-		{"$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream, "test.copies.state", s.state},
-		{"$JS.API.STREAM.MSG.GET." + testnatsstream.NotificationsStream, "test.copies.message", s.message},
-		{"$JS.API.CONSUMER.INFO." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable, "test.copies.consumer", s.consumer},
-	} {
-		if _, err := conn.Subscribe(question.asked, func(request *natsgo.Msg) {
-			reply, err := conn.RequestWithContext(ctx, question.subject, request.Data)
-			if err != nil {
-				return
-			}
-			var answer map[string]any
-			if err := json.Unmarshal(reply.Data, &answer); err != nil {
-				t.Errorf("read the server's answer on %s: %v", question.subject, err)
-				return
-			}
-			if err := question.change(request.Data, answer); err != nil {
-				t.Errorf("change the server's answer on %s: %v", question.subject, err)
-				return
-			}
-			data, err := json.Marshal(answer)
-			if err != nil {
-				t.Errorf("encode the answer on %s: %v", question.subject, err)
-				return
-			}
-			_ = request.Respond(data)
-		}); err != nil {
-			t.Fatalf("subscribe the stand-in for %s: %v", question.subject, err)
-		}
-		relay := testnats.StartUnansweredRelayOn(t, s.url, question.subject)
-		relay.Misdirect(0, math.MaxInt, question.asked)
-		s.url = relay.URL()
-	}
-	if err := conn.FlushWithContext(ctx); err != nil {
-		t.Fatalf("flush the stand-in for the stream of three copies: %v", err)
-	}
+	s := &threeCopies{ThreeCopies: testnats.StartThreeCopies(t, target, testnatsstream.NotificationsStream)}
+	s.url = testnats.ChangeAnswersOn(t, s.URL(), "$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable, s.consumer)
 	return s
-}
-
-func (s *threeCopies) nameEnd(last uint64, answeredIn time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.last, s.answeredIn = last, answeredIn
-}
-
-func (s *threeCopies) nameTrueEnd() { s.nameEnd(0, pastServerClocks) }
-
-func (s *threeCopies) storeLaterFrom(seq uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.laterFrom, s.laterAt = seq, time.Now().Add(pastServerClocks)
-}
-
-func (s *threeCopies) beforeEachMessageRead(hook func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reading = hook
 }
 
 func (s *threeCopies) nameHandled(last uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.handled = &last
-}
-
-func shifted(value any, by time.Duration) (string, error) {
-	text, _ := value.(string)
-	at, err := time.Parse(time.RFC3339Nano, text)
-	return at.Add(by).Format(time.RFC3339Nano), err
-}
-
-func (s *threeCopies) state(_ []byte, answer map[string]any) (err error) {
-	config, named := answer["config"].(map[string]any)
-	state, held := answer["state"].(map[string]any)
-	if !named || !held {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	config["num_replicas"] = 3
-	if s.last != 0 {
-		state["last_seq"] = s.last
-	}
-	answer["ts"], err = shifted(answer["ts"], s.answeredIn)
-	return err
-}
-
-func (s *threeCopies) message(request []byte, answer map[string]any) error {
-	message, held := answer["message"].(map[string]any)
-	var asked struct {
-		Seq uint64 `json:"seq"`
-	}
-	if !held || json.Unmarshal(request, &asked) != nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reading != nil {
-		s.reading()
-	}
-	if asked.Seq >= s.laterFrom {
-		message["time"] = s.laterAt.Format(time.RFC3339Nano)
-	}
-	return nil
 }
 
 func (s *threeCopies) consumer(_ []byte, answer map[string]any) error {
@@ -239,8 +133,8 @@ func TestATakeOverThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 			copies := startThreeCopies(t, testnats.URL(t))
 			process := newTakeOverProcess(t, pool, copies.url)
 
-			for i, answeredIn := range []time.Duration{0, pastServerClocks} {
-				copies.nameEnd(2, answeredIn)
+			for i, answeredIn := range []time.Duration{0, testnats.PastServerClocks} {
+				copies.NameEnd(2, answeredIn)
 				process.intake.attempt(ctx)
 				if process.delivers() != "" {
 					t.Fatalf("take-over %d on the old end 2 delivers from %s, want no delivery before the true end is named", i+1, consumerState(publisher))
@@ -256,7 +150,7 @@ func TestATakeOverThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 				t.Errorf("two take-overs on an old end within %s wrote %d ERROR lines that name the position %d and the end 2, want 1: %v", standbyLogEvery, got, position, logs())
 			}
 
-			copies.nameTrueEnd()
+			copies.NameTrueEnd()
 			process.intake.attempt(ctx)
 			created := deliveryDurable(t, publisher)
 			if created == nil || !created.PushBound || created.Config.OptStartSeq != position {
@@ -299,7 +193,7 @@ func TestATakeOverAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 				if process.delivers() != "" || recordedStart(t, ctx, pool) != position {
 					t.Fatalf("the first take-over after the loss delivers from %q with the recorded start %d, want nothing changed before a second answer", process.delivers(), recordedStart(t, ctx, pool))
 				}
-				copies.storeLaterFrom(1)
+				copies.StoreLaterFrom(1)
 				if row.grows {
 					passPosition(t, publisher, position)
 				}
@@ -365,7 +259,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	tuningFor(t).retrying.Store(&retrying)
 
 	process.intake.attempt(ctx)
-	copies.storeLaterFrom(1)
+	copies.StoreLaterFrom(1)
 	passPosition(t, publisher, position)
 	process.intake.attempt(ctx)
 	if !createGivenUp(logs) || deliveryDurable(t, publisher) != nil {
@@ -436,7 +330,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseDeleteFails(t *testing
 			tuningFor(t).retrying.Store(&retrying)
 
 			process.intake.attempt(ctx)
-			copies.storeLaterFrom(1)
+			copies.StoreLaterFrom(1)
 			process.intake.attempt(ctx)
 			if got := deliveryDurable(t, publisher); got == nil || !got.Created.Equal(found.Created) || deletes.Sent() == 0 || recordedStart(t, ctx, pool) != 1 {
 				t.Fatalf("control: the attempt that chose the start sent %d deletes, recorded the start %d and left %s; want its delete failed, the start 1 recorded and the consumer in place: %v",
@@ -600,22 +494,22 @@ func TestAProcessThatWaitedOutAnOldEndKeepsItsConsumerAtTheNextOne(t *testing.T)
 	ackWaitPastTheRun(t)
 	logs, ctx := captureIntakeLogs(t), testwait.Context(t)
 	q := queueWithAnOpenMessage(t, ctx)
-	q.copies.nameEnd(2, 0)
+	q.copies.NameEnd(2, 0)
 	q.process.intake.attempt(ctx)
-	q.copies.nameEnd(0, 0)
+	q.copies.NameEnd(0, 0)
 	q.process.intake.attempt(ctx)
 	if kept := deliveryDurable(t, q.publisher); kept == nil || kept.Config.OptStartSeq != q.position {
 		t.Fatalf("control: the process that waited out the old end left the consumer %+v, want it created at %d", kept, q.position)
 	}
-	q.copies.storeLaterFrom(q.position + 1)
+	q.copies.StoreLaterFrom(q.position + 1)
 	kept := q.handlePastTheOpenMessage(t, ctx)
 
-	q.copies.nameEnd(q.position+2, pastServerClocks)
+	q.copies.NameEnd(q.position+2, testnats.PastServerClocks)
 	q.process.intake.attempt(ctx)
 	if q.process.delivers() != "" {
 		t.Fatalf("the take-over on an old end among the handled messages delivers from %q, want nothing changed: %v", q.process.delivers(), logs())
 	}
-	q.copies.nameTrueEnd()
+	q.copies.NameTrueEnd()
 	q.process.intake.attempt(ctx)
 	after := deliveryDurable(t, q.publisher)
 	if q.process.delivers() == "" || after == nil || !after.PushBound || !after.Created.Equal(kept.Created) {
@@ -635,13 +529,13 @@ func TestATakeOverAfterALossPastItsPositionHandsOutEachMessageStoredSince(t *tes
 	before := q.handlePastTheOpenMessage(t, ctx)
 	handed, end := before.Delivered.Stream, q.position+2
 
-	q.copies.nameEnd(end, 0)
+	q.copies.NameEnd(end, 0)
 	q.process.intake.attempt(ctx)
 	if got := deliveryDurable(t, q.publisher); q.process.delivers() != "" || got == nil || !got.Created.Equal(before.Created) {
 		t.Fatalf("the take-over on the end %d, before the last message %d that the consumer was handed, left %s, want nothing changed: %v", end, handed, consumerState(q.publisher), logs())
 	}
-	q.copies.storeLaterFrom(end + 1)
-	q.copies.nameTrueEnd()
+	q.copies.StoreLaterFrom(end + 1)
+	q.copies.NameTrueEnd()
 	q.process.intake.attempt(ctx)
 	created := deliveryDurable(t, q.publisher)
 	if created == nil || !created.PushBound || created.Created.Equal(before.Created) || created.Config.OptStartSeq != q.position {
@@ -734,10 +628,10 @@ func TestACIIntakeThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 	before := r.lanePosition(cievidence.NotificationsDurable)
 	copies := r.throughThreeCopies()
 	lane, client := r.newLane(cievidence.NotificationsDurable)
-	for i, answeredIn := range []time.Duration{0, pastServerClocks} {
-		copies.nameEnd(1, answeredIn)
-		if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, errOldEnd) {
-			t.Fatalf("take-over %d of the CI intake on the old end 1 = %v, want %v", i+1, err, errOldEnd)
+	for i, answeredIn := range []time.Duration{0, testnats.PastServerClocks} {
+		copies.NameEnd(1, answeredIn)
+		if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, bus.ErrOldStreamEnd) {
+			t.Fatalf("take-over %d of the CI intake on the old end 1 = %v, want %v", i+1, err, bus.ErrOldStreamEnd)
 		}
 		if info, position := r.laneDurable(cievidence.NotificationsDurable), r.lanePosition(cievidence.NotificationsDurable); info != nil || position != before {
 			t.Fatalf("take-over %d on the old end 1 left the consumer %+v and the position %+v, want no consumer and %+v", i+1, info, position, before)
@@ -746,7 +640,7 @@ func TestACIIntakeThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 	if got := errorLines(loggedRecords(r.logs), cievidence.NotificationsDurable, map[string]uint64{"fetched_seq": handled, "stream_last_seq": 1}); got != 1 {
 		t.Errorf("two take-overs on an old end within %s wrote %d ERROR lines that name the position %d and the end 1, want 1: %s", standbyLogEvery, got, handled, r.logs.String())
 	}
-	copies.nameTrueEnd()
+	copies.NameTrueEnd()
 	r.run(lane, client)
 	created := testwait.Until(t, "the CI intake to create its durable again", func() (*natsgo.ConsumerInfo, bool) {
 		info := r.laneDurable(cievidence.NotificationsDurable)
@@ -779,10 +673,10 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 			r.moveNotificationsPosition(fetched)
 			direct, copies := r.url, r.throughThreeCopies()
 			lane, client := r.newLane(cievidence.NotificationsDurable)
-			if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, errOldEnd) || r.laneDurable(cievidence.NotificationsDurable) != nil {
-				t.Fatalf("the first take-over after the loss = %v, want %v and nothing changed before a second answer: %s", err, errOldEnd, r.logs.String())
+			if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, bus.ErrOldStreamEnd) || r.laneDurable(cievidence.NotificationsDurable) != nil {
+				t.Fatalf("the first take-over after the loss = %v, want %v and nothing changed before a second answer: %s", err, bus.ErrOldStreamEnd, r.logs.String())
 			}
-			copies.storeLaterFrom(1)
+			copies.StoreLaterFrom(1)
 			last := held
 			for i := 0; i == 0 || row.grows && last <= fetched; i++ {
 				last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
@@ -844,7 +738,7 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 		said := errorLines(loggedRecords(r.logs), cievidence.NotificationsDurable, map[string]uint64{"fetched_seq": fetched, "stream_last_seq": held})
 		return said, said == 1
 	})
-	copies.storeLaterFrom(1)
+	copies.StoreLaterFrom(1)
 	last := held
 	for i := 0; last <= fetched; i++ {
 		last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
@@ -871,11 +765,11 @@ func TestACIIntakeWhosePositionMovedSinceItsReadChangesNothing(t *testing.T) {
 	r.moveNotificationsPosition(fetched)
 	copies := r.throughThreeCopies()
 	lane, _ := r.newLane(cievidence.NotificationsDurable)
-	if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, errOldEnd) {
-		t.Fatalf("control: the first take-over after the loss = %v, want %v", err, errOldEnd)
+	if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, bus.ErrOldStreamEnd) {
+		t.Fatalf("control: the first take-over after the loss = %v, want %v", err, bus.ErrOldStreamEnd)
 	}
-	copies.storeLaterFrom(1)
-	copies.beforeEachMessageRead(func() { r.moveNotificationsPosition(next) })
+	copies.StoreLaterFrom(1)
+	copies.BeforeEachMessageRead(func() { r.moveNotificationsPosition(next) })
 	err := lane.ensureCIDurable(t.Context())
 	if info, position := r.laneDurable(cievidence.NotificationsDurable), r.lanePosition(cievidence.NotificationsDurable); err == nil || info != nil || position.fetchedSeq != next || position.lastAppliedSeq != next {
 		t.Fatalf("the take-over whose position the next holder moved to %d = %v, and left the consumer %+v and the position %+v; want an error, no consumer and the position as it is", next, err, info, position)
@@ -903,7 +797,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 		t.Fatalf("store octo-org/octo-repo#44: %v", err)
 	}
 	copies := r.throughThreeCopies()
-	copies.nameTrueEnd()
+	copies.NameTrueEnd()
 	intake, _ := r.newLane(ciRigDurable)
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("control: the watch on the true end: %v", err)
@@ -918,7 +812,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 		}
 		return n
 	}
-	copies.nameEnd(1, 0)
+	copies.NameEnd(1, 0)
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch on the old end 1: %v", err)
 	}
@@ -928,7 +822,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	if got := errorLines(loggedRecords(r.logs), ciRigDurable, map[string]uint64{"fetched_seq": last, "stream_last_seq": 1}); got != 1 {
 		t.Errorf("the watch wrote %d ERROR lines that name the position %d and the end 1, want 1: %s", got, last, r.logs.String())
 	}
-	copies.nameTrueEnd()
+	copies.NameTrueEnd()
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch once the true end is named: %v", err)
 	}

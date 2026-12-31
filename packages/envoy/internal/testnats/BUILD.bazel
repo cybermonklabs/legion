@@ -64,6 +64,7 @@ go_library(
         "stream_delete_cleanup.go",
         "streams.go",
         "strip_commit_relay.go",
+        "three_copies.go",
         "timing.go",
         "unanswered_relay.go",
     ],

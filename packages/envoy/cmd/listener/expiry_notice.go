@@ -38,6 +38,14 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
 }
 
+func (m *sessionRelays) frontConfirmed(sessionID, streamID string, front uint64) bool {
+	if m.cfg.known == nil {
+		return false
+	}
+	record, _ := m.cfg.known.Get(sessionID)
+	return record.Expiry.ConfirmedPosition(streamID) >= front
+}
+
 func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, told *session.ToldResumePoint) bool {
 	if told == nil || *told != point {
 		return false

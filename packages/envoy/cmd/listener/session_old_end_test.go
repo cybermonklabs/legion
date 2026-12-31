@@ -1,0 +1,401 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// questionClock tells when a relay waits for its next question about the stream's end. A call of the
+// relay ends as long after its start as that wait lasts, so the time armed on the clock does not tell
+// the two apart.
+type questionClock struct {
+	*clocktest.Fake
+	waits chan struct{}
+}
+
+func (c *questionClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d != relaySettleEvery {
+		return c.Fake.Sleep(ctx, d)
+	}
+	timer := c.NewTimer(d)
+	defer timer.Stop()
+	c.waits <- struct{}{}
+	select {
+	case <-timer.C():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *questionClock) awaitQuestionArmed(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, "the relay to wait for its next question about the stream's end", c.waits)
+}
+
+func relayRigOverThreeCopies(t *testing.T) (*relayRig, *testnats.ThreeCopies, *questionClock) {
+	t.Helper()
+	url := testnats.URL(t)
+	copies := testnats.StartThreeCopies(t, url, bus.Stream)
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, copies.URL(), nil, nil)
+	consumers.deps.known = openKnownSessionsOn(t, consumers.harness.client.Conn, time.Now)
+	consumers.harness.config.known = consumers.deps.known
+	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	clk := &questionClock{Fake: clocktest.New(time.Unix(0, 0)), waits: make(chan struct{}, 64)}
+	rig.relays.clock = clk
+	holdRouteBounds(rig.deps)
+	return rig, copies, clk
+}
+
+func handOverDirectly(t *testing.T, rig *relayRig, sessionID string, n int) (items []contracts.Envelope, seqs []uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
+	}
+	defer pull.Stop()
+	for range n {
+		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		msg, err := pull.Next(ctx)
+		if err != nil || msg.StreamSeq != seq {
+			t.Fatalf("the consumer of %s handed over seq %d, %v; want %d", sessionID, msg.StreamSeq, err, seq)
+		}
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("ack %d: %v", seq, err)
+		}
+		items, seqs = append(items, item), append(seqs, seq)
+	}
+	return items, seqs
+}
+
+func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(t *testing.T) {
+	t.Parallel()
+	rig, copies, clk := relayRigOverThreeCopies(t)
+	const sessionID = "ses_old_end_relay"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	handled, seqs := handOverDirectly(t, rig, sessionID, 3)
+	awaitAcked(t, rig.consumers, sessionID, seqs[2])
+	made, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+
+	copies.NameEnd(seqs[0], 0)
+	rig.relays.setOwned(true)
+	clk.awaitQuestionArmed(t)
+	meanwhile, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), meanwhile)
+	awaitAcked(t, rig.consumers, sessionID, seq)
+
+	for _, answered := range []time.Duration{time.Minute, 150 * time.Second} {
+		copies.NameEnd(seqs[0], answered)
+		clk.Advance(relaySettleEvery)
+		clk.awaitQuestionArmed(t)
+	}
+	if info, err := rig.consumers.Info(testwait.Context(t), sessionID); err != nil || !info.Created.Equal(made.Created) {
+		t.Fatalf("the consumer over the old end is %+v, %v; want the one created at %s", info, err, made.Created)
+	}
+
+	copies.StoreLaterFrom(seqs[0])
+	copies.NameEnd(seqs[0], testnats.PastServerClocks)
+	clk.Advance(relaySettleEvery)
+	again := standIn.receive(t, 4)
+	requireFrames(t, again, append(handled, meanwhile)...)
+	for i, frame := range again {
+		requireFrameGap(t, frame, i == 0)
+	}
+	rig.requireOneLogLine(t, "WARN", clampedStartLine, sessionID, map[string]any{"asked_start": seq + 1, "stream_last_seq": seqs[0]})
+}
+
+func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		newMessages bool
+		settle      func(copies *testnats.ThreeCopies, seqs []uint64)
+		lost        bool
+	}{
+		{"the consumer hands over nothing and the end does not move for two minutes", false,
+			func(copies *testnats.ThreeCopies, seqs []uint64) { copies.NameEnd(seqs[0], 2*time.Minute) }, true},
+		{"new messages come and the stream lost nothing", true,
+			func(copies *testnats.ThreeCopies, _ []uint64) { copies.NameTrueEnd() }, false},
+		{"new messages come and the stream grew past the position after a loss", true,
+			func(copies *testnats.ThreeCopies, seqs []uint64) {
+				copies.StoreLaterFrom(seqs[1])
+				copies.NameTrueEnd()
+			}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, copies, clk := relayRigOverThreeCopies(t)
+			const sessionID = "ses_old_end_asks"
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			handled, seqs := handOverDirectly(t, rig, sessionID, 3)
+			awaitAcked(t, rig.consumers, sessionID, seqs[2])
+			copies.NameEnd(seqs[0], 0)
+			rig.relays.setOwned(true)
+			clk.awaitQuestionArmed(t)
+			looks := []time.Duration{time.Minute}
+			if row.newMessages {
+				looks = append(looks, 2*time.Minute, 3*time.Minute)
+			}
+			for _, answered := range looks {
+				if row.newMessages {
+					item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+					requireFrames(t, standIn.receive(t, 1), item)
+					awaitAcked(t, rig.consumers, sessionID, seq)
+					handled = append(handled, item)
+				}
+				copies.NameEnd(seqs[0], answered)
+				clk.Advance(relaySettleEvery)
+				clk.awaitQuestionArmed(t)
+			}
+			row.settle(copies, seqs)
+			clk.Advance(relaySettleEvery)
+			if !row.lost {
+				awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
+				rig.noneThroughMarker(t, standIn, sessionID)
+				return
+			}
+			again := standIn.receive(t, len(handled))
+			requireFrames(t, again, handled...)
+			for i, frame := range again {
+				requireFrameGap(t, frame, i == 0)
+			}
+		})
+	}
+}
+
+func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lost bool
+	}{{"the stream lost nothing", false}, {"new messages filled the sequences that the stream lost", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, copies, clk := relayRigOverThreeCopies(t)
+			const sessionID = "ses_old_end_heard"
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.relays.setOwned(true)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			var sent []contracts.Envelope
+			var seqs []uint64
+			relay := func() {
+				t.Helper()
+				item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+				requireFrames(t, standIn.receive(t, 1), item)
+				awaitAcked(t, rig.consumers, sessionID, seq)
+				sent, seqs = append(sent, item), append(seqs, seq)
+			}
+			for range 3 {
+				relay()
+			}
+
+			copies.NameEnd(seqs[0], 0)
+			requireAnswerGap(t, rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), seqs[2])), false)
+			clk.awaitQuestionArmed(t)
+			relay()
+			if row.lost {
+				copies.StoreLaterFrom(seqs[1])
+			}
+			copies.NameTrueEnd()
+			clk.Advance(relaySettleEvery)
+			if !row.lost {
+				awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
+				rig.noneThroughMarker(t, standIn, sessionID)
+				return
+			}
+			again := standIn.receive(t, len(sent))
+			requireFrames(t, again, sent...)
+			for i, frame := range again {
+				requireFrameGap(t, frame, i == 0)
+			}
+		})
+	}
+}
+
+func TestARelayGoesOnWithItsConsumerOnceTheTrueEndIsNamed(t *testing.T) {
+	t.Parallel()
+	rig, copies, clk := relayRigOverThreeCopies(t)
+	const sessionID = "ses_true_end_relay"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	_, seqs := handOverDirectly(t, rig, sessionID, 3)
+	awaitAcked(t, rig.consumers, sessionID, seqs[2])
+
+	copies.NameEnd(seqs[0], 0)
+	rig.relays.setOwned(true)
+	clk.awaitQuestionArmed(t)
+	copies.NameTrueEnd()
+	clk.Advance(relaySettleEvery)
+	awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
+	rig.noneThroughMarker(t, standIn, sessionID)
+	if lines := rig.logLines(t, clampedStartLine, sessionID); len(lines) != 0 {
+		t.Fatalf("the relay created the consumer again: %v", lines)
+	}
+}
+
+func TestARegistrationWithoutAConsumerIsRefusedWhileNATSNamesAnOldEnd(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	copies := testnats.StartThreeCopies(t, url, bus.Stream)
+	rig := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, copies.URL(), nil, nil)
+	const sessionID = "ses_old_end_registered"
+	var last uint64
+	for range 3 {
+		last = rig.store(t, contracts.LegacyAgentSubject("ses_old_end_bystander"))
+	}
+	registration := consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), last)
+
+	copies.NameEnd(last-2, 0)
+	rig.refusedSubscribe(t, registration).requireRefused(t, http.StatusServiceUnavailable, string(refusedConsumerError))
+	rig.requireNothingWritten(t, sessionID)
+	if info, err := rig.consumers.Info(testwait.Context(t), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the refused registration left the consumer %+v, %v; want none", info, err)
+	}
+
+	copies.NameTrueEnd()
+	answer := rig.subscribe(t, registration)
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != last+1 || answer.Delivery.Gap == nil || *answer.Delivery.Gap {
+		t.Fatalf("the registration once the true end is named answered %s; want a consumer at %d and no gap", answer.raw, last+1)
+	}
+}
+
+func TestTheGapOfARelaysOwnStartIsKeptUntilAMessageComes(t *testing.T) {
+	t.Parallel()
+	rig, copies, clk := relayRigOverThreeCopies(t)
+	const sessionID = "ses_old_end_gap"
+	first := rig.store(t, contracts.LegacyAgentSubject("ses_old_end_bystander"))
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: sessionID, SelfSubscribed: true, Topics: []string{},
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1", ConfirmsGap: true}})
+	if err != nil {
+		t.Fatalf("encode the registration of %s: %v", sessionID, err)
+	}
+	rig.subscribe(t, string(registration))
+	_, seqs := handOverDirectly(t, rig, sessionID, 3)
+	awaitAcked(t, rig.consumers, sessionID, seqs[2])
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		t.Fatalf("purge the messages of %s: %v", sessionID, err)
+	}
+
+	copies.NameEnd(first, 0)
+	rig.relays.setOwned(true)
+	clk.awaitQuestionArmed(t)
+	copies.StoreLaterFrom(first)
+	copies.NameEnd(first, testnats.PastServerClocks)
+	clk.Advance(relaySettleEvery)
+	testwait.Until(t, "the gap of the relay's own start to be on the session's record", func() (*session.KnownExpiry, bool) {
+		record, _ := rig.deps.known.Get(sessionID)
+		return record.Expiry, record.Expiry != nil && len(record.Expiry.Reports) == 1
+	})
+	copies.NameTrueEnd()
+	rig.relays.setOwned(false)
+	whole, _ := relayHandOverLines(relayCancelTermEnded)
+	awaitLines(t, rig, whole, sessionID, 1)
+	rig.relays.setOwned(true)
+
+	for range 100 {
+		rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		header := standIn.receive(t, 1)[0].msg.Header
+		if header.Get(bus.RelayHeaderGap) != "true" {
+			continue
+		}
+		if stream, seq := header.Get(bus.RelayHeaderGapStreamID), header.Get(bus.RelayHeaderGapStreamSeq); stream != session.FrontKeyStream(rig.streamID(t)) || seq != strconv.FormatUint(max(first, 2)-1, 10) {
+			t.Fatalf("the gap's key is %s %s; want the stream's front before %d", stream, seq, first)
+		}
+		return
+	}
+	t.Fatal("none of 100 frames of the relay's next run carries the gap")
+}
+
+func TestARegistrationThatFindsItsConsumerTellsAGapOnlyOnceTheStreamIsKnownToHaveLostMessages(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer func(copies *testnats.ThreeCopies, end uint64)
+		gap    bool
+	}{
+		{"the true end is named", func(copies *testnats.ThreeCopies, _ uint64) { copies.NameTrueEnd() }, false},
+		{"the stream stored a later message before the position", func(copies *testnats.ThreeCopies, end uint64) { copies.StoreLaterFrom(end) }, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, copies, _ := relayRigOverThreeCopies(t)
+			const sessionID = "ses_old_end_standing"
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			_, seqs := handOverDirectly(t, rig, sessionID, 3)
+			awaitAcked(t, rig.consumers, sessionID, seqs[2])
+			made, err := rig.consumers.Info(testwait.Context(t), sessionID)
+			if err != nil {
+				t.Fatalf("read the consumer of %s: %v", sessionID, err)
+			}
+			registration := consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), seqs[2])
+			for _, answered := range []time.Duration{0, testnats.PastServerClocks} {
+				copies.NameEnd(seqs[0], answered)
+				requireAnswerGap(t, rig.subscribe(t, registration), false)
+			}
+			row.answer(copies, seqs[0])
+			requireAnswerGap(t, rig.subscribe(t, registration), row.gap)
+			if info, err := rig.consumers.Info(testwait.Context(t), sessionID); err != nil || !info.Created.Equal(made.Created) {
+				t.Fatalf("the consumer after the registrations is %+v, %v; want the one created at %s", info, err, made.Created)
+			}
+		})
+	}
+}
+
+func TestASignOffWhileNATSNamesAnOldEndLeavesTheConsumerToTheNextSweep(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lost bool
+	}{{"the stream lost nothing", false}, {"the stream grew past the position after a loss", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, copies, _ := relayRigOverThreeCopies(t)
+			const sessionID = "ses_old_end_signed_off"
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			_, seqs := handOverDirectly(t, rig, sessionID, 3)
+			awaitAcked(t, rig.consumers, sessionID, seqs[2])
+
+			copies.NameEnd(seqs[0], 0)
+			rig.deregister(t, sessionID, "")
+			rig.requireConsumer(t, sessionID)
+			want := seqs[2] + 1
+			if row.lost {
+				stream, err := rig.harness.client.JS().StreamInfo(bus.Stream)
+				if err != nil {
+					t.Fatalf("read the stream: %v", err)
+				}
+				want = stream.State.FirstSeq
+				copies.StoreLaterFrom(seqs[1])
+			}
+			copies.NameTrueEnd()
+			rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps)
+			rig.requireNoConsumer(t, sessionID)
+
+			if answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-2")); answer.Delivery.ConsumerStart != want {
+				t.Fatalf("the registration after the sign-off answered %s; want a consumer at %d", answer.raw, want)
+			}
+		})
+	}
+}

@@ -148,6 +148,8 @@ type SessionConsumers struct {
 	trailUntil    time.Time
 	trailBy       uint64
 	pastEndWait   time.Duration
+	endsMu        sync.Mutex
+	ends          map[endOf]sessionEnd
 
 	fresh *freshSessions
 }
@@ -346,6 +348,7 @@ type SessionConsumerStart struct {
 	Redeliver      bool
 	FirstSeq       uint64
 	Requeued       int
+	Unsettled      bool
 	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
@@ -454,10 +457,12 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // consumer and has the server put those messages back by a short AckWait, since a create at an old
 // sequence, and a CONSUMER.RESET, make nats-server count the messages pending from there: the count
 // can read each later block of the stream while writes to the stream wait for its lock. It deletes
-// the consumer and creates it at the sequence after its ack floor where the consumer has delivered
-// past the stream's end, where the server answers an update that the consumer is gone, and where a
+// the consumer and creates it at the sequence after its ack floor where the stream lost messages that
+// the consumer was past, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
-// or while the filter changes.
+// or while the filter changes. While NATS names an end of the stream before the consumer's position
+// and nothing tells an old answer from a loss, it keeps the consumer and answers Unsettled, and the
+// caller asks again (SettleEnd).
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -713,12 +718,14 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, "", nil, err
 	}
 	startSeq := ackFloor(info) + 1
-	state, past, err := s.pastStreamEnd(ctx, sessionID, state, max(startSeq, info.Delivered.Stream+1))
-	if err != nil {
+	judged, err := s.judgeEnd(ctx, endOf{sessionID: sessionID}, state, StreamPlace{Start: startSeq, Handed: max(startSeq-1, info.Delivered.Stream)})
+	unsettled := errors.Is(err, ErrOldStreamEnd)
+	if err != nil && !unsettled {
 		return SessionConsumerStart{}, "", nil, err
 	}
-	if past {
-		if startSeq <= state.lastSeq+1 {
+	state = judged.state
+	if judged.lost {
+		if judged.reached(startSeq) {
 			return SessionConsumerStart{}, recreatePastStreamEnd, nil, nil
 		}
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
@@ -741,7 +748,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	s.setPendingStart(name, 0)
 	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
+	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, Unsettled: unsettled}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
 }
@@ -749,47 +756,6 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 type judgedEnd struct {
 	seq  uint64
 	read sessionStreamState
-}
-
-func (s *SessionConsumers) pastStreamEnd(ctx context.Context, sessionID string, read sessionStreamState, seq uint64) (sessionStreamState, bool, error) {
-	if seq <= read.lastSeq+1 {
-		return read, false, nil
-	}
-	clk := s.client.ownClock()
-	began := clk.Now()
-	end := began.Add(s.pastEndWaitWithin(ctx))
-	pause := pastEndRereadFirst
-	for {
-		newer, err := s.streamState(ctx)
-		if err != nil {
-			return sessionStreamState{}, false, err
-		}
-		if seq <= newer.lastSeq+1 {
-			s.logger.Info("session consumer position past one stream read, caught up by a later read",
-				slog.String("session_id", sessionID),
-				slog.Uint64("position", seq),
-				slog.Uint64("stream_last_seq", read.lastSeq),
-				slog.Uint64("caught_up_last_seq", newer.lastSeq),
-				slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
-			return newer, false, nil
-		}
-		left := end.Sub(clk.Now())
-		if left <= 0 {
-			return newer, true, nil
-		}
-		if err := clk.Sleep(ctx, min(pause, left)); err != nil {
-			return sessionStreamState{}, false, namedOn(ctx, s.client.Connection(), err)
-		}
-		pause = min(2*pause, pastEndRereadMost)
-	}
-}
-
-func (s *SessionConsumers) pastEndWaitWithin(ctx context.Context) time.Duration {
-	wait := cmp.Or(s.pastEndWait, pastEndWait)
-	if deadline, ok := ctx.Deadline(); ok {
-		wait = min(wait, time.Until(deadline)/2)
-	}
-	return wait
 }
 
 func (state sessionStreamState) firstStart() uint64 {
@@ -905,6 +871,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
+		s.forgetEnd(endOf{sessionID: sessionID})
 	}
 	return answer, err
 }
@@ -1067,13 +1034,13 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // start's AckFloor, the stream's identity, gap and last sequence, from a stream read shared as
 // streamState shares it, and info as the prior consumer) and true, with no API call of its own.
 // Otherwise it returns false and the caller restarts the consumer (RestartAtFloor), which creates
-// a consumer past the stream's end again at that next sequence, and create clamps that start to
-// the stream's first sequence.
+// it again where the stream lost messages that it was past. It also returns false while the session
+// has an old end to settle (judgeEnd).
 //
 // The stream read begins after this call, and so after the list that read info, so it cannot trail
 // the consumer as listed the way keepAtFloor's joined read can. It can still come from a server
 // whose copy of the stream trails the consumer's; KeepListed then answers not kept, and the
-// restart the caller makes reads the stream again until it catches up (pastStreamEnd) and keeps
+// restart the caller makes reads the stream again until it catches up (judgeEnd) and keeps
 // the consumer there. The caller holds the session's lock, as for RestartAtFloor.
 //
 // A consumer whose ack floor, as the server reports it (AckFloor.Stream), is above the stream's
@@ -1105,7 +1072,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 {
+	if startSeq > state.lastSeq+1 || s.unsettledEnd(sessionID) {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq}.withPrior(info), true, nil
@@ -1136,15 +1103,6 @@ func (s *SessionConsumers) StreamIDAndSequences(ctx context.Context) (string, ui
 func (s *SessionConsumers) StreamIDAndFirstSequence(ctx context.Context) (string, uint64, error) {
 	id, first, _, err := s.StreamIDAndSequences(ctx)
 	return id, first, err
-}
-
-// StreamIDAndLastSequence is StreamIDAndSequences without the first sequence, as
-// Client.StreamIDAndLastSequence answers it: a registration reads it again after its consumer
-// call, to hold a resume point past the stream's end to a read begun after that call
-// (cmd/listener consumerFor).
-func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
-	id, _, last, err := s.StreamIDAndSequences(ctx)
-	return id, last, err
 }
 
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
@@ -1465,10 +1423,13 @@ type consumerStart struct {
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
-// the wait's bound has passed (pastStreamEnd), and is set to the last read's first sequence
-// (firstStart) only when it is past that read's end too. A restart's start that its keep check
-// already judged that way (start.judged) is set to the first sequence of the read that judged it,
-// with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
+// the wait's bound has passed, and is set to the last read's first sequence (firstStart) only once
+// the stream is known to have lost messages (judgeEnd). Until then the create fails with
+// ErrOldStreamEnd and sends nothing. A stream of one copy lost them where its end is before the
+// start. A stream of more copies lost them where it stored a message later than its first answer at
+// a sequence before the start, or where the end that it names has not moved for two minutes. A
+// restart's start that its keep check already judged that way (start.judged) is set to the first
+// sequence of the read that judged it, with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
 // and LastSeq come from. A start that is not past the stream's real end is never moved. A clamped
 // create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
 // true, for which a registration is answered gap: true (cmd/listener consumerFor).
@@ -1615,6 +1576,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	s.forgetEnd(endOf{sessionID: c.sessionID})
 	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
