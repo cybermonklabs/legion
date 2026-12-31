@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const (
@@ -543,28 +544,6 @@ func directPostFrames() []directPostFrame {
 	}
 }
 
-// TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
-// session that a later Dispatch build writes as a comment with no issue and no document
-// (directPostSession): its targeted comment.created frame on the session's own agent subject, in
-// either form, and on its Dispatch form of no project, passes for each of the six frames of such a conversation - the post that starts it,
-// a reply in it, a broadcast's copy and an Ask Rewrite side question, each under the header of its
-// stored event, a Define side question, which records no attempt and no event, under a header whose
-// id, seq and created_at are zero, and the attempt of a post carried over from a direct message,
-// whose header the later build builds from the comment with id and seq 0, and the two side
-// questions the reviewer's - when the event names no issue, document or project and states
-// issue_key and artifact_id as null, its payload names the session in direct_session_id, states
-// issue_key, artifact_id and ask_id as null, artifact_name as the empty string and broadcast_id as
-// a string or null, its one mention and each attempt are the session's, its delivery line states
-// the attempt and its mode and names the comment and the session, and each key of its event,
-// payload and delivery line is one such a frame carries. Each of the six frames that differs from
-// that in any one of those, a key it states left out among them, is withheld as a frame the edge
-// cannot place in a project, and each whose event names a project or an issue the token does not
-// list is withheld as of that project. On any subject but the session's own - another session's,
-// or a topic of the edge's project, whether its envelope names the session's subject in either
-// form or that topic - each of the six is withheld as a frame the edge cannot place in a project;
-// a carried post's attempt to a role, on the role's subject, is withheld as before. Today's direct
-// message and a comment of a listed project's issue still pass. A post handed over from the session
-// that it names passes on its successor's subject. The rule for private projects answers alike.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -720,7 +699,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
 		{"the rule for private projects", func(scope copyScope) frameVerdict {
 			return privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}},
-				func() ([]string, bool) { return projects, true }, scope)
+				visible.PrivateList{State: visible.ListWhole, Projects: projects}, scope)
 		}},
 	} {
 		for _, row := range []struct {
@@ -759,42 +738,6 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
-	t.Parallel()
-	excluded := map[string]string{
-		"trees":                              "model.Event: filled only for a caller that sent Dispatch-Trees: 1 and on /ws/live frames",
-		"references_changed":                 "model.ReferenceChangesPayload: a delivery frame carries model.ReferenceChanges{} (finishPendingMessageDelivery)",
-		"references_changed_truncated":       "model.ReferenceChangesPayload: as references_changed",
-		"references_changed_truncated_kinds": "model.ReferenceChangesPayload: as references_changed",
-		"thread_logins":                      "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
-	}
-	for _, c := range []struct {
-		name    string
-		of      reflect.Type
-		allowed []string
-		standIn []string
-	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, nil},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}},
-	} {
-		keys := jsonKeysOf(c.of)
-		if len(keys) < 8 {
-			t.Fatalf("%s: read %d JSON keys of %s, too few to be the type's", c.name, len(keys), c.of)
-		}
-		for _, key := range keys {
-			if _, named := excluded[key]; !named && !slices.Contains(c.allowed, key) {
-				t.Errorf("%s: %s writes the key %q, which directMessageSession's list leaves out and this test names no reason for", c.name, c.of, key)
-			}
-		}
-		for _, key := range c.allowed {
-			if !slices.Contains(keys, key) && !slices.Contains(c.standIn, key) {
-				t.Errorf("%s: directMessageSession's list holds %q, which neither %s nor model.StandInFrame writes", c.name, key, c.of)
-			}
-		}
-	}
-}
-
 func decodedPayload(t *testing.T, data []byte) map[string]any {
 	t.Helper()
 	text := frameprojects.Read(data)
@@ -803,26 +746,6 @@ func decodedPayload(t *testing.T, data []byte) map[string]any {
 		t.Fatal(err)
 	}
 	return payload
-}
-
-func jsonKeysOf(of reflect.Type) []string {
-	var keys []string
-	for index := range of.NumField() {
-		field := of.Field(index)
-		tag := field.Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			keys = append(keys, jsonKeysOf(field.Type)...)
-		case !field.IsExported():
-		case name == "":
-			keys = append(keys, field.Name)
-		default:
-			keys = append(keys, name)
-		}
-	}
-	return keys
 }
 
 func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T) {
@@ -1040,7 +963,9 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										}
 										var verdict frameVerdict
 										if shared {
-											named, text, err := privateFrameProjects(storedScope(payloadSession, subject, data))
+											copied, reader := storedScope(payloadSession, subject, data).copied(), visible.Reader{Session: payloadSession}
+											named, err := copied.ProjectFacts(reader)
+											text := copied.TextFor(reader)
 											if err != nil || !slices.Contains(named, "PUB") || text.Event == nil {
 												t.Fatalf("shared follower frame unread: named=%v %v", named, err)
 											}

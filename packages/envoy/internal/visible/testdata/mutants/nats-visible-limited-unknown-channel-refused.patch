@@ -1,0 +1,16 @@
+# nats-visible-limited-unknown-channel-refused: a limited member loses an event for good whose projects could not be told.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-channel-not-known
+# must fail: TestJudge/limited-team-topic-not-known
+# must fail: TestJudge/limited-meeting-not-known
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -388,7 +388,7 @@
+ func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
+ 	worst, public := seen, r.seesBeyondRights()
+ 	if copied.isOf(contracts.ChannelEvents) {
+-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
++		if !slices.ContainsFunc(copied.Projects, r.names) {
+ 			worst = public
+ 		}
+ 		public = seen

@@ -1,0 +1,15 @@
+# nats-visible-cut-does-not-wait: a mention that cannot be judged yet is cut out for good.
+# package: ./internal/visible/
+# must fail: TestJudge/mention-list-unread
+# must fail: TestJudge/mention-rights-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -268,7 +268,7 @@
+ 	waits, quoteWaits := false, false
+ 	shown, hides, err := event.cut(frameprojects.Reader{
+ 		Session: reader.Session, Replaced: reader.Replaced,
+-		Sees:             func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
++		Sees:             func(project string) bool { return reader.seesMentioned(project, private) == seen },
+ 		SeesResult:       func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
+ 		SeesUnplaced:     func() bool { return reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnknownQuote: func() bool { return reader.seesEvery(private).now(&quoteWaits) },

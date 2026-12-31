@@ -518,7 +518,7 @@ func handedOverMsgID(successor, eventID string) string {
 func addressedSubject(message bus.StoredMessage) string {
 	origin := message.Keep.Origin
 	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
-	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+	if handedOn && origin == contracts.LegacyAgentSubject(contracts.SubjectSession(origin)) {
 		return ""
 	}
 	return origin
