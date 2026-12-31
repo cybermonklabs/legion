@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -49,11 +51,14 @@ type remote struct {
 
 func (r remote) steps() Steps { return StepsOf(r.stepClock) }
 
-func (r remote) scrub(text string) string {
-	if r.token == "" {
+func (r remote) scrub(text string) string { return scrubToken(text, r.token) }
+
+func scrubToken(text, token string) string {
+	if token == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, r.token, "***")
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return strings.ReplaceAll(strings.ReplaceAll(text, basic, "***"), token, "***")
 }
 
 func newProvisioningCredential(parent, token string) (remote, error) {
@@ -310,8 +315,18 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		if err := migrateIssueAgentMaintenance(ctx, run, Workspace{Clone: temporary}); err != nil {
 			return err
 		}
-	} else if err := steps.run(ctx, run, []string{"jj", "git", "clone", remote, temporary}, source.env); err != nil {
-		return err
+	} else {
+		format, err := cloneOriginFormat(ctx, run, steps, temporary, remote)
+		if err != nil {
+			return err
+		}
+		clone := []string{"jj", "git", "clone"}
+		if format != "" && format != commitid.SHA1 {
+			clone = append(clone, "--object-hash", format)
+		}
+		if err := steps.run(ctx, run, append(clone, remote, temporary), source.env); err != nil {
+			return err
+		}
 	}
 	complete, err := pathExists(filepath.Join(temporary, ".jj"))
 	if err != nil {
@@ -330,6 +345,27 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		return fmt.Errorf("rename cloned repository into place: %w", err)
 	}
 	return nil
+}
+
+func cloneOriginFormat(ctx context.Context, run Runner, steps cloneSteps, temporary, remote string) (string, error) {
+	if limit := steps.clock.Now().Add(time.Minute); limit.Before(steps.deadline) {
+		steps.deadline = limit
+	}
+	for _, patterns := range [][]string{{"HEAD"}, nil} {
+		argv := slices.Concat([]string{"git", "--git-dir=" + temporary, "ls-remote", "--symref", remote}, patterns)
+		result, err := steps.outputIn(ctx, run, steps.dir, argv, steps.credential.env)
+		if err != nil {
+			return "", fmt.Errorf("read the clone origin's object format: %w", err)
+		}
+		listing, err := parseRemoteListing(result.Stdout)
+		if err != nil {
+			return "", fmt.Errorf("read the clone origin's object format: %s", steps.credential.scrub(err.Error()))
+		}
+		if format, known := listing.Format(); known {
+			return format, nil
+		}
+	}
+	return "", nil
 }
 
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {
@@ -457,7 +493,11 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		return 0, 0, nil, fmt.Errorf("GitHub names no default branch for %s", issue.repository)
 	}
 	defaultBranch := defaults[0]
-	configured := issuePodRefspecs(defaultBranch, issue.bookmark)
+	refsBefore, err := repositoryRefs(ctx, run, gitDir)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	configured := issuePodRefspecsFor(refsBefore, defaults, issue.bookmark)
 	fetchRefs := append([]string{}, configured...)
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
@@ -467,10 +507,6 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	refsBefore, err := repositoryRefs(ctx, run, gitDir)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -577,6 +613,22 @@ func issueDefaults(repository ghrepo.Repository, head string, branches map[strin
 }
 
 func issuePodRefspecs(defaultBranch, bookmark string) []string {
+	return append(issuePodRefspecsBeforeKept(defaultBranch, bookmark), "^refs/heads/"+bookmark+"-kept-*")
+}
+
+func issuePodRefspecsFor(refs map[string]string, defaults []string, bookmark string) []string {
+	kept := bookmark + "-kept-"
+	keepsKept := slices.ContainsFunc(defaults, func(branch string) bool { return strings.HasPrefix(branch, kept) })
+	for ref := range refs {
+		keepsKept = keepsKept || strings.HasPrefix(ref, "refs/remotes/origin/"+kept)
+	}
+	if keepsKept {
+		return issuePodRefspecsBeforeKept(defaults[0], bookmark)
+	}
+	return issuePodRefspecs(defaults[0], bookmark)
+}
+
+func issuePodRefspecsBeforeKept(defaultBranch, bookmark string) []string {
 	branch := "refs/heads/" + bookmark
 	refspecs := []string{
 		"+refs/heads/" + defaultBranch + ":refs/remotes/origin/" + defaultBranch,
@@ -674,14 +726,18 @@ func (s cloneSteps) run(ctx context.Context, run Runner, argv, env []string) err
 }
 
 func (s cloneSteps) runIn(ctx context.Context, run Runner, dir string, argv, env []string) error {
+	_, err := s.outputIn(ctx, run, dir, argv, env)
+	return err
+}
+
+func (s cloneSteps) outputIn(ctx context.Context, run Runner, dir string, argv, env []string) (Result, error) {
 	left, err := remaining(s.clock, s.deadline, "shared clone's", s.bound, strings.Join(argv, " "))
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, left)
 	result.Stderr = s.credential.scrub(result.Stderr)
-	_, err = checkedResult(argv, result, err)
-	return err
+	return checkedResult(argv, result, err)
 }
 
 func pathExists(path string) (bool, error) {

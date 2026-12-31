@@ -4,14 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var issueChecksAtRefusal = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
-		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
@@ -183,8 +184,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueChecksV2,
 		Resource: "checks", Kind: core.KindCollectionForAPI,
-		Query:    issueChecksV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals: core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		Query:       issueChecksV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal)...)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

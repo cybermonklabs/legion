@@ -919,7 +919,6 @@ const (
 	accessAboveHidden          = 1
 	accessPriorityTop          = 2
 	accessHiddenMiddle         = 6
-	accessBesideHiddenLink     = 7
 	accessHiddenLink           = 9
 	accessVisibleChild         = 19
 	accessBelowHiddenLink      = 28
@@ -931,11 +930,6 @@ const (
 	accessHiddenMiddlePriority = int16(2)
 	accessPriorityTopPriority  = int16(3)
 	accessStatingChildPriority = int16(1)
-)
-
-const (
-	accessHiddenMiddleRepo = "hidden-org/hidden-repo"
-	accessPriorityTopRepo  = "visible-org/visible-repo"
 )
 
 func accessTreeLayout() *layout {
@@ -991,6 +985,7 @@ func accessTreeLayout() *layout {
 		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{statingChild}},
 		{id: "access-03", title: "Priority 03 of the access-tree corpus", roots: []int{accessHiddenLink}},
 	})
+	l.derivedInBatches = true
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
 	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority
@@ -998,16 +993,6 @@ func accessTreeLayout() *layout {
 	l.issues[statingChild].priority = accessStatingChildPriority
 	for _, inherits := range []int{accessVisibleChild, accessVisibleGrandchild, accessHiddenLink, accessBelowHiddenLink, accessUnderBelowHiddenLink, belowStatingChild, restatingChild} {
 		l.issues[inherits].priority = nil
-	}
-	for _, states := range []struct {
-		issue     int
-		repo      string
-		component int
-	}{{accessHiddenMiddle, accessHiddenMiddleRepo, 0}, {accessPriorityTop, accessPriorityTopRepo, 1}} {
-		l.issues[states.issue].repo, l.issues[states.issue].components = states.repo, []string{componentID(states.component)}
-	}
-	for _, inherits := range []int{accessVisibleChild, accessHiddenLink, accessBelowHiddenLink, accessBesideHiddenLink} {
-		l.issues[inherits].repo, l.issues[inherits].components = nil, nil
 	}
 	l.blockedBy = map[int][]int{
 		blockedRoots[0]: {accessHiddenMiddle},

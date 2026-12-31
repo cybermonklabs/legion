@@ -9,15 +9,13 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:     http.MethodPatch,
-	Pattern:    "/api/v1/asks/{id}",
-	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:      core.SightPathForAPI,
+	Method:  http.MethodPatch,
+	Pattern: "/api/v1/asks/{id}",
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Reword an open ask (its author, or a credential holding the person scope); a block ask's `:::ask` block is rewritten with it. A block ask whose block is in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" Edit question, options, multiple or urgency on an open ask. A credential with the person scope can " +
 		"edit another author’s open question, but not an approval ask. Dispatch records the person and any " +

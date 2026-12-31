@@ -33,6 +33,7 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		PriorityInvalidRefusal, LabelsInvalidRefusal, ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
+		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
 	), continuationRefusals, more)...)
 }
 
@@ -142,6 +143,8 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside ` +
 	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later " +
 	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
+
+var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
 	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
@@ -291,7 +294,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	parent := strings.TrimSpace(filters.Parent)
 	viewerArg := access.VisibilityArgument(viewer)
 
-	filterSet := v2IssueFilterSet{HidesRows: ViewerHidesRows(r.Context())}
+	var filterSet v2IssueFilterSet
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -361,9 +364,8 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
 		if filterSet.hasFilter() {
 			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
-			read.continued.filters.HidesRows = filterSet.HidesRows && namesPriority
 		} else {
-			read.continued.filters = v2IssueFilterSet{ProjectScan: len(projects) == 1}
+			read.continued.filters.ProjectScan = len(projects) == 1
 			read.continued.index = index && !board
 			read.continued.stored = namesPriority || namesAdvances
 			read.continued.drops = namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
@@ -384,7 +386,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,

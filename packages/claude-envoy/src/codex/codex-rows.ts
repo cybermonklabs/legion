@@ -5,6 +5,7 @@ import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
 import {
   attachmentNote,
   type CodexAttachmentNote,
+  type CodexItemCall,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
 
@@ -26,8 +27,19 @@ export type CodexRowTranscriptEvent = Extract<
   { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
 >
 
+export type CodexNestedCall = Extract<CodexTranscriptEvent, { kind: "tool-item" }> & {
+  readonly call: CodexItemCall
+}
+
+export type CodexItemRowEvent = {
+  readonly kind: "item-call" | "item-result"
+  readonly callId: string
+  readonly call: CodexItemCall
+}
+
 export type CodexRowEvent =
   | CodexRowTranscriptEvent
+  | CodexItemRowEvent
   | { readonly kind: "note"; readonly note: CodexAttachmentNote }
 
 export interface CodexRowMessage {
@@ -57,6 +69,7 @@ export function codexRow(
           origin: event.origin,
           role: "event",
           timestamp,
+          ...(event.eventKind === undefined ? {} : { eventKind: event.eventKind }),
           ...(event.content === undefined
             ? {}
             : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
@@ -69,6 +82,7 @@ export function codexRow(
         dispatchMessageId: undefined,
         message: {
           content: `${note.opening}${filled}${note.closing}`,
+          eventKind: "notice",
           id: note.id,
           origin: "Codex context",
           role: "event",
@@ -145,6 +159,21 @@ export function codexRow(
           toolName: toolName ?? "tool",
         },
       }
+    case "item-call": {
+      const { arguments: args, name } = event.call
+      const call = { arguments: args, at: timestamp, callId: event.callId, id: event.callId, name }
+      return codexRow({ ...call, kind: "tool-call" }, timestamp, context)
+    }
+    case "item-result": {
+      const result = { at: timestamp, callId: event.callId, output: event.call.output }
+      return codexRow(
+        { ...result, kind: "tool-result" },
+        timestamp,
+        context,
+        event.call.name,
+        event.call.failed,
+      )
+    }
   }
 }
 
@@ -162,6 +191,7 @@ export interface CodexRowDrawing {
 export function codexRowDrawing(
   draw: (row: CodexRow, source: CodexRowSource | undefined, place?: number) => void,
   settings: () => void = () => undefined,
+  nested: (event: CodexNestedCall) => void = () => undefined,
 ): CodexRowDrawing {
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -254,6 +284,18 @@ export function codexRowDrawing(
         }
         return
       }
+      case "tool-item": {
+        const { call, callId } = event
+        if (call === undefined || toolNames.has(callId)) return
+        nested({ ...event, call })
+        for (const kind of ["item-call", "item-result"] as const) {
+          draw(
+            codexRow({ call, callId, kind }, at(event.at), context),
+            sourceOf({ id: callId, kind }, read, context, undefined, false),
+          )
+        }
+        return
+      }
       default:
         return
     }
@@ -329,7 +371,10 @@ export function codexRowDrawing(
 
   return {
     event(event, read) {
-      if (event.kind === "subagent" || event.kind === "tool-item") return
+      if (event.kind === "subagent") return
+      if (event.kind === "tool-item" && (event.call === undefined || toolNames.has(event.callId))) {
+        return
+      }
       if (event.kind === "tool-failed") {
         failedCalls.add(event.callId)
         failLate(event.callId)

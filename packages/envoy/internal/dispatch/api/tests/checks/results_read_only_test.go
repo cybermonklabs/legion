@@ -70,7 +70,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	pushed := func(t *testing.T) (*parityPair, string) {
 		t.Helper()
 		pair := newParityPair(t, appKey)
-		issue := pair.Issue(t, "ROB", apitest.SiblingChecks)
+		issue := pair.Issue(t, "ROB", siblingChecks)
 		pair.Record(t, issue, "k1", behindHeadCommit)
 		pair.Record(t, issue, "k3", apitest.HeadCommit)
 		return pair, issue
@@ -436,7 +436,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Run("19 two read-throughs of one request name one pull request, the second with the older updated_at", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
-		issue := pair.Issue(t, "ROP", apitest.SiblingChecks)
+		issue := pair.Issue(t, "ROP", siblingChecks)
 		pair.Record(t, issue, "k1", apitest.HeadCommit)
 		pair.Record(t, issue, "k3", apitest.NewHeadCommit)
 		pair.github.answersPulls(func(sha string) string {
@@ -495,7 +495,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Run("21 a pull request stored at one result's commit, which the other result's read-through names at a third commit", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
-		issue := pair.Issue(t, "ROQ", apitest.SiblingChecks)
+		issue := pair.Issue(t, "ROQ", siblingChecks)
 		var other string
 		pair.each(func(stack *parityStack) {
 			response := apitest.DispatchRequest(t, stack.rig.Handler, http.MethodPost, "/api/v1/issues",
@@ -567,7 +567,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		}
 		serial := newParityPair(t, appKey)
 		serial.clock.Set(pair.clock.Now())
-		serialIssue := serial.Issue(t, "ROB", apitest.SiblingChecks)
+		serialIssue := serial.Issue(t, "ROB", siblingChecks)
 		serial.Record(t, serialIssue, "k1", behindHeadCommit)
 		serial.github.answersPulls(func(string) string { return "[" + parityOpenPullMentioning(61, apitest.HeadCommit, serialIssue) + "]" })
 		serial.writersRead(t, serialIssue, "the one-fetch serial state")

@@ -313,7 +313,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"ask"`
 		}](t, request(http.StatusCreated, "request approval")).Ask.ID
-		summary, err := asks.ApprovalSummary(testserver.ReadBlockAsk(t, handler, askID))
+		summary, err := asks.ApprovalSummary(asks.Ask(testserver.ReadBlockAsk(t, handler, askID)))
 		if err != nil {
 			t.Fatalf("read the summary of approval request %s: %v", askID, err)
 		}

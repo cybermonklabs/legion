@@ -38,6 +38,9 @@ var (
 	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
 	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
 	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
+	// GoingReversalMetAnotherWrite is a reversal that Postgres ended for another write after it had
+	// reversed some of the run's rows, or whose write of one row met others at each of its attempts.
+	GoingReversalMetAnotherWrite = Condition{"going reversal that met another write in the database"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.

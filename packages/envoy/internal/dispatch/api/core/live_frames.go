@@ -99,7 +99,7 @@ type viewReads int
 
 const (
 	viewReadsDelivery viewReads = iota + 1
-	ViewReadsLegion
+	viewReadsLegion
 )
 
 func (r viewReads) refusal(err error) (code apicode.Code, message string, refused bool) {
@@ -107,7 +107,7 @@ func (r viewReads) refusal(err error) (code apicode.Code, message string, refuse
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
 		return apicode.DeliveryNotConfigured, deliveryNotConfigured(ApiV2), true
-	case r == ViewReadsLegion && errors.Is(err, legion.ErrNoSettings):
+	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
 		return apicode.LegionNotConfigured, LegionNotConfigured(ApiV2), true
 	case errors.As(err, &answered):
 		return answered.Code, answered.Message, true
@@ -124,7 +124,7 @@ type deliveryLiveClasses struct {
 	withChanges []string
 	out         []string
 
-	Reads     viewReads `json:"-" dispatch:"private"`
+	reads     viewReads
 	unownedP0 bool
 	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError
 	read      func(h *DeliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
@@ -139,7 +139,7 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 		whole:       map[string][]string{"waiting": nil, "measures": {"computed_at", "window", "freshness"}},
 		withChanges: []string{"window"},
 		out:         []string{"freshness"},
-		Reads:       viewReadsDelivery,
+		reads:       viewReadsDelivery,
 		unownedP0:   true,
 		parse:       parseDeliveryWindowView,
 		read:        (*DeliveryHub).readDeliveryView,
@@ -149,7 +149,7 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 		whole:       map[string][]string{"measures": nil, "flags_source": nil, "unowned_p0": nil, "targets": nil, "status": nil},
 		withChanges: []string{"window"},
 		out:         []string{"computed_at", "freshness"},
-		Reads:       viewReadsDelivery,
+		reads:       viewReadsDelivery,
 		unownedP0:   true,
 		parse:       parseDeliveryWindowView,
 		read:        (*DeliveryHub).readDeliveryView,
@@ -161,7 +161,7 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 			"merge_to_production": nil, "opened_to_merge": nil, "targets": nil,
 		},
 		out:   []string{"computed_at", "freshness"},
-		Reads: viewReadsDelivery,
+		reads: viewReadsDelivery,
 		parse: parsePipelineLiveView,
 		read:  (*DeliveryHub).readPipelineView,
 	},
@@ -171,7 +171,7 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 			"project": nil, "header": nil, "columns": nil, "telemetry": {"window"}, "settings": nil,
 		},
 		out:   []string{"computed_at"},
-		Reads: ViewReadsLegion,
+		reads: viewReadsLegion,
 		parse: parseLegionLiveView,
 		read:  (*DeliveryHub).readLegionBoardView,
 	},
@@ -180,11 +180,15 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 		whole: map[string][]string{
 			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
 		},
-		Reads: ViewReadsLegion,
+		reads: viewReadsLegion,
 		parse: parseLegionIssueLiveView,
 		read:  (*DeliveryHub).readLegionIssueView,
 	},
 }
+
+// LegionLiveView reports whether kind is a live view of what Dispatch recorded of Legion, which is
+// served only to a subscriber who sees the project of the board or the issue that it names.
+func LegionLiveView(kind string) bool { return DeliveryLiveKinds[kind].reads == viewReadsLegion }
 
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return DeliveryLiveKinds[spec.kind]

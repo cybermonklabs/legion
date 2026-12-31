@@ -89,7 +89,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESCW", "acme/widgets", "Currency")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 
 	first := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -108,7 +108,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	currencyIs(t, read, "k3", failed.Result.ID,
 		"a fail at the new head", model.CommitAtBasis, false, false, "current")
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 	read = readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest)
 	currencyIs(t, read, "k1", moved.Result.ID,
 		"a result at the head under words that moved", model.CommitAtBasis, true, false, "older")
@@ -121,7 +121,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		"a retracted result at the head under words that moved", model.CommitAtBasis, true, true, "older")
 	currencyIs(t, read, "k3", failed.Result.ID,
 		"the sibling check's result", model.CommitAtBasis, false, false, "current")
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 
 	retractedAtHead := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key,
 		apitest.ResultBody("k3", "pass", apitest.NewHeadCommit, nil)))
@@ -152,16 +152,16 @@ func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 
 	hidden := testserver.IssueInRepository(t, handler, "RESCX", "acme/hidden", "Unreadable")
 	owner := "/api/v1/issues/" + hidden.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	unplaced := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, hidden.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	currencyIs(t, readRawResults(t, handler, hidden.Key, core.NoCommitNamedForTest), "k1", unplaced.Result.ID,
 		"a result of a repository the App cannot read", model.CommitUnknown, false, false, "")
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 	currencyIs(t, readRawResults(t, handler, hidden.Key, core.NoCommitNamedForTest), "k1", unplaced.Result.ID,
 		"a result of a repository the App cannot read, under words that moved", model.CommitUnknown, true, false, "")
 
 	loose := apitest.CreateInteractionIssue(t, handler, "RESCZ", "No repository", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", siblingChecks)
 	nowhere := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, loose.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	currencyIs(t, readRawResults(t, handler, loose.Key, core.NoCommitNamedForTest), "k1", nowhere.Result.ID,
 		"a result of an issue with no repository", model.CommitOtherCommit, false, false, "older")

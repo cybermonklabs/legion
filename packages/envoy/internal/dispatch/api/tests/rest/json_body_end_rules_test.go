@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
@@ -55,7 +57,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		return state
 	}
 	ruled, heldByTheRoute := 0, 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}
@@ -72,7 +74,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			token := testserver.PersonalTokenHolding(t, database, held...)
 			members := map[string]any{}
 			if arm, union := route.Body.Arms[rule.Value]; union {
-				encoded, err := json.Marshal(arm)
+				encoded, err := json.Marshal(reflect.Zero(arm).Interface())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -138,7 +140,7 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 			request := apitest.RawJSONRequest(http.MethodPost, "/walked", "")
 			request.ContentLength = length
 			err := readBodyAs(route, request, row.delegated)
-			if got := testserver.RefusalCodeOf(err); got != row.want {
+			if got := refusalCodeOf(err); got != row.want {
 				t.Errorf("%s, content length %d: refusal %q (%v), want %q", row.name, length, got, err, row.want)
 			}
 		}
@@ -148,7 +150,7 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest || route.DelegationState == "" {
 			continue
 		}
@@ -163,7 +165,7 @@ func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 			{"another caller's list", `[]`, false, "STATE_INVALID"},
 		} {
 			err := readBodyAs(route, apitest.RawJSONRequest(route.Method, "/walked", row.body), row.delegated)
-			if got := testserver.RefusalCodeOf(err); got != row.want {
+			if got := refusalCodeOf(err); got != row.want {
 				t.Errorf("%s %s, %s: %q (%v), want %q", route.Method, route.Pattern, row.name, got, err, row.want)
 			}
 		}

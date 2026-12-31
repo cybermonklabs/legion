@@ -59,55 +59,6 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
 }
 
-//nolint:paralleltest // it installs a process-wide document writer schema.
-func TestTaskCutoverRefusesACycleThroughAHiddenIssue(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 27)
-	for _, step := range []struct {
-		name string
-		sees int
-	}{{"the daemon sees every issue", http.StatusOK}, {"an issue is hidden from the daemon", http.StatusNotFound}} {
-		t.Run(step.name, func(t *testing.T) {
-			rig := testserver.NewTaskWorkflowRig(t)
-			apitest.ActivateQualifiedNeedFixture(t, rig.Database)
-			needed, between := rig.RouteTour.Issue(t).Key, rig.RouteTour.Issue(t).Key
-			testserver.SetIssueBlockers(t, rig.RouteTour, between, rig.Issue.Key)
-			testserver.SetIssueBlockers(t, rig.RouteTour, needed, between)
-			if step.sees == http.StatusNotFound {
-				testserver.MakeDependencyNoticeProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(between))
-			}
-			apitest.WantStatus(t, "read the issue between them as the daemon",
-				testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: apitest.TourIssue{Key: between}, Daemon: rig.Daemon}.Call(t, http.MethodGet, "", rig.Daemon, nil), step.sees)
-			reference := "dispatch://" + needed
-			importID, planID := uuid.NewString(), uuid.NewString()
-			write := func() *httptest.ResponseRecorder {
-				t.Helper()
-				return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-					"import_id": importID,
-					"plan": map[string]any{
-						"id": planID, "source": "default", "generation": 2,
-						"tasks": []map[string]any{{
-							"id": "work", "role": "implementer", "needs": []string{reference},
-							"qualified_needs": []map[string]any{{"reference": reference, "issue": needed}},
-						}},
-					},
-					"attempts": []map[string]any{},
-				})
-			}
-			before := rig.Snapshot(t)
-			refused := write()
-			apitest.AssertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
-			if strings.Contains(refused.Body.String(), between) {
-				t.Errorf("the refusal names %s, which the import does not name: %s", between, refused.Body)
-			}
-			if after := rig.Snapshot(t); after.Revision != before.Revision {
-				t.Errorf("the refused import moved %s from revision %d to %d", rig.Issue.Key, before.Revision, after.Revision)
-			}
-			testserver.SetIssueBlockers(t, rig.RouteTour, between)
-			apitest.CheckImportReceipt(t, write(), importID, planID, 1)
-		})
-	}
-}
-
 func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	importID, planID := uuid.NewString(), uuid.NewString()
@@ -449,6 +400,14 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 		len(got.Waits) != 1 || got.Waits[0].ID != waitID || got.Waits[0].AskRevision != before.Asks[0].Revision ||
 		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answer != nil {
 		t.Fatalf("import replaced the question, lost its wait, or selected work: %+v", got)
+	}
+	var declared string
+	var whole bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload::text, payload = jsonb_build_object('wait_id', $2::text, 'ask_id', $3::text, 'ask_revision', $4::int)
+		from events where issue_key = $1 and type = 'workflow.wait.declared'
+	`, rig.Issue.Key, waitID, ask.ID, before.Asks[0].Revision).Scan(&declared, &whole); err != nil || !whole {
+		t.Fatalf("the import recorded the declaration %s (%v), want wait %s on the original question alone", declared, err, waitID)
 	}
 	workflow := rig.Snapshot(t)
 	if len(workflow.Plan.Tasks) != 0 || len(workflow.Attempts) != 0 {

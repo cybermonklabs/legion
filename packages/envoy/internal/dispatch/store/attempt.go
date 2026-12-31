@@ -242,11 +242,9 @@ func (a *Attempt) refused(err error, place RefusalPlace) {
 }
 
 // CommitHadNoAnswer is whether err leaves open that the transaction committed: its COMMIT was sent, and
-// neither Postgres nor pgx said how it ended.
+// what came back does not say how it ended.
 func CommitHadNoAnswer(err error) bool {
-	var refused *pgconn.PgError
-	return err != nil && !errors.As(err, &refused) && !CommitWasNotSent(err) &&
-		!errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed)
+	return err != nil && !CommitStoredNothing(err) && !errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed)
 }
 
 func (a *Attempt) bareStatement(sql string, args []any) (string, []any) {

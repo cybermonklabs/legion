@@ -26,17 +26,12 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
-	if j.lock {
-		if err := lockSpecTerms(ctx, j.q, root); err != nil {
+	if j.terms.held {
+		if err := lockSpecTerms(ctx, j.terms.tx, root); err != nil {
 			return approvedSpec{}, err
 		}
 	}
-	var approved approvedSpec
-	err := store.AsOwnerIn(ctx, j.q, store.OwnerJudgesSpecForm, func(q store.Queryer) error {
-		var err error
-		approved, err = j.form.approvedSpecTexts(ctx, q, root)
-		return err
-	})
+	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
 	if err != nil {
 		return approvedSpec{}, err
 	}
@@ -44,8 +39,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	return approved, nil
 }
 
-func lockSpecTerms(ctx context.Context, q Queryer, root string) error {
-	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
+func lockSpecTerms(ctx context.Context, tx pgx.Tx, root string) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil
@@ -120,7 +115,8 @@ var approvedSpecTextsQuery = `
 		order by covered.issue_key, covered.id
 	`
 
-func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root string) (approvedSpec, error) {
+// A parent approval covers the child's work, not shared definitions.
+func (f SpecForm) approvedSpecTexts(ctx context.Context, q Queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, EveryReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
@@ -328,7 +324,7 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
+func definitionJoins(ctx context.Context, q Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil

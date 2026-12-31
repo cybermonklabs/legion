@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -259,7 +258,7 @@ func (s *stopsRun) change() {
 
 func (s *stopsRun) Settle(stop string, at int) bool {
 	s.t.Helper()
-	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(s.t.Context())))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(s.t.Context()))
 	defer cancel()
 	parts, disturbed := 0, false
 	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(s.settler))) = func(string) {
@@ -321,7 +320,7 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 
 func (s *stopsRun) Compare() {
 	s.t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(s.settler, poolguard.WithTransactionTracking(store.WithSystemWork(s.t.Context())), s.rig.Issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(s.settler, poolguard.WithTransactionTracking(s.t.Context()), s.rig.Issue)
 	if err != nil {
 		s.Fail("compute the states: " + err.Error())
 	}

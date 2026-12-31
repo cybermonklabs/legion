@@ -148,8 +148,8 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 			}
 			for target, rows := range v1Lists {
 				at := slices.IndexFunc(rows, func(row v1Row) bool { return string(row["key"]) == strconv.Quote(key) })
-				if at < 0 || (string(rows[at]["blocked_by"]) == "[]") != (!reader.sees && key == f.SeenWaiting) {
-					t.Errorf("GET %s as %s lists no %s with the blockers its reader sees", target, reader.login, key)
+				if at < 0 || string(rows[at]["blocked_by"]) == "[]" {
+					t.Errorf("GET %s as %s lists no blocked %s", target, reader.login, key)
 					continue
 				}
 				requireNoIssueEligibility(t, "GET "+target+" as "+reader.login, rows[at])

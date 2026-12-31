@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -63,7 +64,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 
 func sweepSuggestionOutcomes(t *testing.T, srv *api.ServerForTest) error {
 	t.Helper()
-	_, err := api.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).System.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, 0)
+	_, err := api.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).Store.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, 0)
 	return err
 }
 
@@ -135,7 +136,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	source := apitest.CreateOutcomeIssue(t, handler, project, "Source issue")
 
 	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
-	wake := hub.Wake(core.EventsChannel)
+	wake := hub.Wake(events.EventsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 
@@ -347,7 +348,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	srv := testserver.DirectServer(deps)
 	apitest.CreateSuggestionProject(t, handler, "OPAGE")
@@ -364,7 +365,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for range 4 {
-		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, map[string]any{"body": "Unrelated progress."})
+		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, model.MessageEventPayload{Message: model.Message{Body: "Unrelated progress."}})
 		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append an unrelated event: %v", err)
 		}
@@ -560,7 +561,7 @@ func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 func suggestionOutcomeAt(t *testing.T, srv *api.ServerForTest, sourceIssueKey, suggestedID string) *time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := api.ServerDepsForTest(srv).System.Pool.QueryRow(context.Background(), `
+	if err := api.ServerDepsForTest(srv).Store.Pool.QueryRow(context.Background(), `
 		select outcome_at from write_suggestions where source_issue_key = $1 and suggested_id = $2
 	`, sourceIssueKey, suggestedID).Scan(&at); err != nil {
 		t.Fatalf("read when the suggestion was judged: %v", err)

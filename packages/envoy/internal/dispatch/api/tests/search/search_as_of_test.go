@@ -44,7 +44,6 @@ func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.C
 type searchAtCutWorld struct {
 	handler  http.Handler
 	database *store.Store
-	deps     core.Deps
 	served   *api.ServerForTest
 	embedder *apitest.FakeEmbedder
 	issue    string
@@ -60,10 +59,10 @@ func newSearchAtCutWorldWith(t *testing.T, options testserver.TestServerOptions,
 	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}
 	options.Embedder = embedder
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	issue := apitest.CreateInteractionIssue(t, handler, project, title, spec)
-	return &searchAtCutWorld{handler: handler, database: database, deps: deps, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
+	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }
 
 func (w *searchAtCutWorld) Settle(t *testing.T) {
@@ -365,7 +364,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
 	}
 	w.Settle(t)
-	testserver.WindowOwedOwners(t, w.deps)
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	for index, items := range arms {
 		embedAt := func(id string, similarity float64, axis int) {
 			apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds[items.kind], cutItem{kind: items.kind, id: id}.owner(),
@@ -419,7 +418,7 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	near := apitest.CreateInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
 	w.Settle(t)
-	testserver.WindowOwedOwners(t, w.deps)
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, apitest.AngledVector(0.7, 3))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, apitest.AngledVector(0.9, 4))
 	apitest.ProcessAllPending(t, w.database, w.embedder)

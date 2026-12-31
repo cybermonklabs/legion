@@ -438,14 +438,27 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	return nil
 }
 
+type nativeStepOrdinal struct {
+	generation int64
+	task, kind string
+}
+
+func nativeStepPlacement(taskKey string) (kind string, place int) {
+	if duty, generated := generatedTaskOf(taskKey); generated {
+		switch duty.role {
+		case generatedMerger:
+			return StepKindMerge, 0
+		case generatedRetro:
+			return StepKindRetro, 0
+		}
+	}
+	return StepKindStep, 1
+}
+
 func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
 	type planVersion struct {
 		id      string
 		version int
-	}
-	type stepKey struct {
-		generation int64
-		task, kind string
 	}
 	byID := make(map[string]Plan)
 	byVersion := make(map[planVersion]*report.StepPlanDocument)
@@ -456,7 +469,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			byVersion[planVersion{p.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
 		}
 	}
-	ordinals := make(map[stepKey]int)
+	ordinals := make(map[nativeStepOrdinal]int)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if !expose(a) {
@@ -479,16 +492,8 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if launch == nil || launch.Session == "" {
 			continue
 		}
-		kind, place := StepKindStep, 1
-		if duty, generated := generatedTaskOf(a.TaskKey); generated {
-			switch duty.role {
-			case generatedMerger:
-				kind, place = StepKindMerge, 0
-			case generatedRetro:
-				kind, place = StepKindRetro, 0
-			}
-		}
-		key := stepKey{plan.Generation, a.Task, kind}
+		kind, place := nativeStepPlacement(a.TaskKey)
+		key := nativeStepOrdinal{plan.Generation, a.Task, kind}
 		ordinals[key]++
 		step := model.StepRecord{
 			ID: a.ID, Issue: w.Issue, Task: a.Task, Step: place, Kind: kind,
@@ -770,9 +775,8 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		if err := row.Scan(&id, &input.Attempt, &input.Attests); err != nil {
 			return err
 		}
-		if a := w.Attempt(id); a != nil {
-			a.Inputs = append(a.Inputs, input)
-		}
+		a := w.Attempt(id)
+		a.Inputs = append(a.Inputs, input)
 		return nil
 	}); err != nil {
 		return err
@@ -839,9 +843,6 @@ func (w *TaskWorkflow) readPreparedTaskPlacements(ctx context.Context, q store.Q
 			return err
 		}
 		attempt := w.Attempt(id)
-		if attempt == nil {
-			continue
-		}
 		task := w.PlanTask(attempt.Task)
 		if task != nil && task.TaskKey() == attempt.TaskKey && w.preparedPlacementMatches(*task, &placement) {
 			attempt.PreparedPlacement = &placement
@@ -864,9 +865,7 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 		if err := row.Scan(&id, &review); err != nil {
 			return err
 		}
-		if a := w.Attempt(id); a != nil {
-			a.LegacyReviewID = review
-		}
+		w.Attempt(id).LegacyReviewID = review
 		return nil
 	})
 }

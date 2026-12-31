@@ -6,17 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -262,43 +257,12 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 }
 
 // The reads after a page read the reader's access again, in the snapshot that reads the page's
-// items. So a reader who loses a project once the page is found gets nothing newer of its items.
-// A search of a route starts again then, and its page holds none of them. A search that no request
-// starts again, as an answer run's, keeps them as it found them. In both, the items of every other
-// project get their state. Here bob's search has found an ask of each of two projects and a comment
-// when alice makes one project private, answers both asks and deletes the comment.
+// items. So a reader who loses a project once the page is found gets nothing newer of its items:
+// they stay on the page as it found them, while the items of every other project get their state.
+// Here bob's search has found an ask of each of two projects and a comment when alice makes one
+// project private, answers both asks and deletes the comment.
 func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		again bool
-	}{{"of a route", true}, {"that no request starts again", false}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			readerLosesAProjectDuringASearch(t, row.again)
-		})
-	}
-}
-
-func searchOnce(t *testing.T, handler http.Handler, target, login string) searchAnswer {
-	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
-	ctx := context.WithValue(request.Context(), apitest.ExpectsLateSnapshots{}, new(atomic.Int64))
-	ctx = context.WithValue(ctx, core.ReadAttemptKeyForTest{}, core.NewReadAttemptForTest(core.ReadAttemptFieldsForTest{Began: true}))
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request.WithContext(ctx))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s that no request starts again: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	answer := searchAnswer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, response)}
-	if err := json.Unmarshal(response.Body.Bytes(), &answer.raw); err != nil {
-		t.Fatalf("GET %s: decode the answer: %v", target, err)
-	}
-	return answer
-}
-
-func readerLosesAProjectDuringASearch(t *testing.T, again bool) {
-	t.Helper()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	lost := apitest.CreateInteractionIssue(t, handler, "VAULT", "Orrery restoration", "Gear notes.")
@@ -306,43 +270,27 @@ func readerLosesAProjectDuringASearch(t *testing.T, again bool) {
 	lostAsk := apitest.CreateSearchAsk(t, handler, lost.Key, "Which orrery metal?", "Brass", "Steel")
 	keptAsk := apitest.CreateSearchAsk(t, handler, kept.Key, "Which orrery oil?", "Light", "Heavy")
 	lostComment := apitest.SearchComment(t, handler, lost.Key, "alice", "The orrery needs a new gear.")
-	pages := 0
 	(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error {
-		if pages++; pages > 1 {
-			return nil
-		}
 		testserver.MakeMessageProjectPrivate(t, deps)
 		apitest.AnswerSearchAsk(t, handler, lostAsk, map[string]any{"text": "Keep the brass."})
 		apitest.AnswerSearchAsk(t, handler, keptAsk, map[string]any{"text": "Use the light oil."})
 		apitest.DeleteThreadComment(t, handler, lostComment, "alice")
 		return nil
 	}
-	var page displaymodel.SearchResponse
-	if again {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?"+apitest.Keywords("orrery").Encode(), nil, "bob")
-		if response.Code != http.StatusOK {
-			t.Fatalf("bob's search: status=%d body=%s", response.Code, response.Body.String())
-		}
-		if strings.Contains(response.Body.String(), "Keep the brass.") {
-			t.Errorf("bob's page holds the answer that alice gave after he lost VAULT: %s", response.Body.String())
-		}
-		page = apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-		if pages != 2 {
-			t.Errorf("bob's search found %d pages, want 2: it starts again once his grants changed", pages)
-		}
-		for _, item := range []struct{ kind, id string }{{"issue", lost.Key}, {"ask", lostAsk}, {"comment", lostComment}} {
-			if hit := apitest.SearchResultOf(page, item.kind, item.id); hit != nil {
-				t.Errorf("bob's page holds the %s %s of the project he lost: %+v", item.kind, item.id, hit)
-			}
-		}
-	} else {
-		page = searchOnce(t, handler, "/api/v1/search/results?"+apitest.Keywords("orrery").Encode(), "bob").SearchResponse
-		if hit := searchHit(t, page, "ask", lostAsk); hit.Ask != nil || hit.Author != nil {
-			t.Errorf("the ask of the project bob lost holds the state %+v and the author %+v, want neither", hit.Ask, hit.Author)
-		}
-		if hit := searchHit(t, page, "comment", lostComment); hit.DeletedAt != nil || hit.DeletedBy != nil || hit.Author != nil {
-			t.Errorf("the comment of the project bob lost is marked deleted at %v by %+v, with the author %+v, want none of them", hit.DeletedAt, hit.DeletedBy, hit.Author)
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?"+apitest.Keywords("orrery").Encode(), nil, "bob")
+	(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
+	if response.Code != http.StatusOK {
+		t.Fatalf("bob's search: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "Keep the brass.") {
+		t.Errorf("bob's page holds the answer that alice gave after he lost VAULT: %s", response.Body.String())
+	}
+	page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+	if hit := searchHit(t, page, "ask", lostAsk); hit.Ask != nil || hit.Author != nil {
+		t.Errorf("the ask of the project bob lost holds the state %+v and the author %+v, want neither", hit.Ask, hit.Author)
+	}
+	if hit := searchHit(t, page, "comment", lostComment); hit.DeletedAt != nil || hit.DeletedBy != nil || hit.Author != nil {
+		t.Errorf("the comment of the project bob lost is marked deleted at %v by %+v, with the author %+v, want none of them", hit.DeletedAt, hit.DeletedBy, hit.Author)
 	}
 	if hit := searchHit(t, page, "ask", keptAsk); hit.Ask == nil || hit.Ask.Answer == nil || hit.Ask.Answer.Text == nil ||
 		*hit.Ask.Answer.Text != "Use the light oil." || hit.Author == nil {
@@ -350,11 +298,10 @@ func readerLosesAProjectDuringASearch(t *testing.T, again bool) {
 	}
 }
 
-// At a past time an ask of a project that the reader loses while the search runs is not on the page of
-// a route, which starts again. On the page of a search that no request starts again it stays without its
-// link and its text, since the reads that say whether each stood so then are the reads after the page,
-// which no longer find it. The ask of the project he still reads keeps both, and so do both asks of the
-// same search with nothing lost, the control.
+// At a past time an ask of a project that the reader loses while the search runs stays on the page
+// without its link and its text, since the reads that say whether each stood so then are the reads
+// after the page, which no longer find it. The ask of the project he still reads keeps both, and so do
+// both asks of the same search with nothing lost, the control.
 func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "VAULT", "Orrery restoration", "Gear notes.")
@@ -370,32 +317,17 @@ func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *te
 	if lost, stays := whole.askLacks(t, lostAsk), whole.askLacks(t, keptAsk); len(lost) != 0 || len(stays) != 0 {
 		t.Fatalf("control: with nothing lost the page leaves out %v and %v of the two asks, want nothing", lost, stays)
 	}
-	pages := 0
 	(*api.ServerBeforeSearchAskStatesForTest(w.served)) = func(context.Context) error {
-		if pages++; pages == 1 {
-			testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
-		}
+		testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
 		return nil
 	}
-	once := searchOnce(t, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), "bob")
-	if lost := once.askLacks(t, lostAsk); !slices.Equal(lost, []string{"href", "snippet"}) {
+	answer := w.searchAtAs(t, query, cut, "bob")
+	(*api.ServerBeforeSearchAskStatesForTest(w.served)) = nil
+	if lost := answer.askLacks(t, lostAsk); !slices.Equal(lost, []string{"href", "snippet"}) {
 		t.Errorf("the page leaves out %v of the ask whose project bob lost, want its link and its text", lost)
 	}
-	if stays := once.askLacks(t, keptAsk); len(stays) != 0 {
-		t.Errorf("the page leaves out %v of the ask whose project bob still reads, want nothing", stays)
-	}
-
-	apitest.AccessWrite(t, w.deps.System, "make VAULT public again", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
-	pages = 0
-	answer := w.searchAtAs(t, query, cut, "bob")
-	if hit := answer.hit("ask", lostAsk); pages != 2 || hit != nil {
-		t.Errorf("the route found %d pages and answers the ask whose project bob lost as %+v, want a second page without it", pages, hit)
-	}
 	if stays := answer.askLacks(t, keptAsk); len(stays) != 0 {
-		t.Errorf("the route's page leaves out %v of the ask whose project bob still reads, want nothing", stays)
+		t.Errorf("the page leaves out %v of the ask whose project bob still reads, want nothing", stays)
 	}
 }
 
@@ -425,14 +357,14 @@ func (a searchAnswer) askLacks(t *testing.T, id string) []string {
 // control.
 func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 	t.Parallel()
-	world := func(t *testing.T) (*searchAtCutWorld, *testserver.AfterTheViewerRead) {
+	world := func(t *testing.T) (*searchAtCutWorld, *apitest.AfterTheViewerRead) {
 		t.Helper()
-		hook := &testserver.AfterTheViewerRead{}
+		hook := &apitest.AfterTheViewerRead{}
 		w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
 		testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 		return w, hook
 	}
-	during := func(t *testing.T, w *searchAtCutWorld, hook *testserver.AfterTheViewerRead, write func(), search func() searchAnswer) searchAnswer {
+	during := func(t *testing.T, w *searchAtCutWorld, hook *apitest.AfterTheViewerRead, write func(), search func() searchAnswer) searchAnswer {
 		t.Helper()
 		hook.Act = func() {
 			testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
@@ -503,26 +435,12 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 // A keyword search at a past time reads its page in the snapshot that its reader's access was read
 // in. So a reader who loses a project right after that read is told nothing of what is written there
 // next. Bob's search at a time when VAULT held two comments has read that he may read VAULT when
-// alice makes it private and then deletes one of them. The page of a search that no request starts
-// again holds both and counts two, the answer to a reader of VAULT as it stood. A route starts the
-// search again, and its page holds neither. Alice's search at the same time, after it, holds the one
+// alice makes it private and then deletes one of them: his page holds both and counts two, the
+// answer to a reader of VAULT as it stood. Alice's search at the same time, after it, holds the one
 // that is left, the control: the page read a moment later is another page.
 func TestAPastTimeKeywordSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		again bool
-	}{{"of a route", true}, {"that no request starts again", false}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pastTimeSearchReadsTheSnapshotOfItsAccess(t, row.again)
-		})
-	}
-}
-
-func pastTimeSearchReadsTheSnapshotOfItsAccess(t *testing.T, again bool) {
-	t.Helper()
-	hook := &testserver.AfterTheViewerRead{}
+	hook := &apitest.AfterTheViewerRead{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
 	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 	kept := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is brass.")
@@ -540,29 +458,22 @@ func pastTimeSearchReadsTheSnapshotOfItsAccess(t *testing.T, again bool) {
 	both := []string{kept, deleted}
 	slices.Sort(both)
 
-	written, before := false, hook.Snapshots.Load()
+	written := false
 	hook.Act = func() {
-		if hook.Snapshots.Load() == before {
-			hook.Armed.Store(true)
-			return
+		hook.Act = func() {
+			testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
+			apitest.DeleteThreadComment(t, w.handler, deleted, "alice")
+			written = true
 		}
-		testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
-		apitest.DeleteThreadComment(t, w.handler, deleted, "alice")
-		written = true
+		hook.Armed.Store(true)
 	}
 	hook.Armed.Store(true)
-	var answer searchAnswer
-	want := both
-	if again {
-		answer, want = w.searchAtAs(t, apitest.Keywords("bezel"), cut, "bob"), nil
-	} else {
-		answer = searchOnce(t, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+apitest.Keywords("bezel").Encode(), cut), "bob")
-	}
+	answer := w.searchAtAs(t, apitest.Keywords("bezel"), cut, "bob")
 	if !written {
-		t.Fatal("the search read its reader's access in no snapshot, so nothing was written between its own read of it and its page")
+		t.Fatal("the search read its reader's access once, so nothing was written between its own read of it and its page")
 	}
-	if found := comments(answer); !slices.Equal(found, want) || answer.Total != len(want) {
-		t.Errorf("bob's page holds %v and counts %d, want the comments %v and %d", found, answer.Total, want, len(want))
+	if found := comments(answer); !slices.Equal(found, both) || answer.Total != 2 {
+		t.Errorf("bob's page holds %v and counts %d, want both comments %v and 2, as VAULT stood when his access was read", found, answer.Total, both)
 	}
 	after := w.searchAtAs(t, apitest.Keywords("bezel"), cut, "alice")
 	if found := comments(after); !slices.Equal(found, []string{kept}) || after.Total != 1 {

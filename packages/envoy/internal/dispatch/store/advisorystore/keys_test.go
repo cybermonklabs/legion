@@ -186,7 +186,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
-		return LockDeploymentIssueDependencies()
+		return LockDeploymentIssueDependencies(mode)
+	case &DependencyTree:
+		return LockDependencyTree(in["root"], mode)
 	case &IssueRank:
 		if mode == Tried {
 			return TryIssueRanks([]string{in["project"]})
@@ -249,6 +251,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TryBuildAnnounce()
 	case &Migration:
 		return LockMigration()
+	case &WorkflowTaskAttemptKeysFill:
+		return LockWorkflowTaskAttemptKeysFill()
 	case &DeliveryChangeLog:
 		return LockDeliveryChangeLog()
 	case &LegionObservations:
@@ -450,11 +454,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	pooled, err := pool.Acquire(ctx)
 	must(t, err)
 	conn := pooled.Hijack()
-	defer func() {
-		_, _ = conn.Exec(context.Background(), `select pg_advisory_unlock_all()`)
-		_ = conn.Close(context.Background())
-		ReportClosed(conn)
-	}()
+	defer func() { _ = conn.Close(context.Background()); ReportClosed(conn) }()
 	var q fixtureRunner = conn
 	if statement.Scope == Transaction {
 		tx, err := conn.Begin(ctx)

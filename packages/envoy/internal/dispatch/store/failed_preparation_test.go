@@ -228,7 +228,7 @@ func preparationFrames(t *testing.T, wire *sessionLockWire) []string {
 
 //nolint:paralleltest // the server's cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
 func TestAFailedDescribeLeavesItsBackendUsable(t *testing.T) {
-	database := openTestStore(t)
+	database := openEmptyTestStore(t)
 	for _, row := range []struct {
 		name, pool    string
 		answer        []pgproto3.FrontendMessage

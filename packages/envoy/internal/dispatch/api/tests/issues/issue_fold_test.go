@@ -483,7 +483,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, apitest.BrokerTestProject)
+			locked <- core.LockDeploymentIssueDependenciesForTest(ctx, gate)
 		}()
 		if err := testwait.Receive(t, "the test's transaction to take the dependency lock", locked); err != nil {
 			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {

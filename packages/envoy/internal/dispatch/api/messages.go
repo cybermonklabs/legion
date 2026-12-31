@@ -370,6 +370,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 }
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	route := core.MessageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
@@ -575,7 +576,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 	if !ok {
 		return nil, core.ErrNoAdmittedCaller
 	}
-	_, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), q)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return nil, err
 	}

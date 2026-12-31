@@ -27,10 +27,9 @@ const issueAskRepairTimeout = 5 * time.Minute
 
 const IssueAskRepairLease = "issue-ask-repair"
 
-// RunIssueAskRepair repairs issue asks as the server's own work until ctx ends.
 func RunIssueAskRepair(ctx context.Context, deps core.Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
-	s := &server{Server: &core.Server{Deps: deps.SystemWork()}}
+	s := &server{Server: &core.Server{Deps: deps}}
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
@@ -111,7 +110,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
-	ctx = core.AsServer(poolguard.WithTransactionTracking(ctx))
+	ctx = poolguard.WithTransactionTracking(ctx)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)

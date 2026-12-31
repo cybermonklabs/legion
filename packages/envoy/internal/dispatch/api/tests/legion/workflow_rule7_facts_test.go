@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
@@ -96,7 +95,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	var switched bool
 	var switchErr error
 	hook := func(query pgx.TraceQueryStartData) {
-		if switched || !strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) ||
+		if switched || !strings.Contains(query.SQL, "select issue_unmet_blockers(") ||
 			len(query.Args) != 1 || query.Args[0] != key {
 			return
 		}

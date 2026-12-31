@@ -480,7 +480,7 @@ func readInboxReadThreads(
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
-		if err := readInboxReplyRows(ctx, tx, &read, core.PriorityStatement(ctx, replyThreads),
+		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err
@@ -565,7 +565,7 @@ func readInboxAgentRows(
 
 func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
-	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
+	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
 	documents := make([]store.Owner, 0, len(read.documents))
 	for _, document := range read.documents {

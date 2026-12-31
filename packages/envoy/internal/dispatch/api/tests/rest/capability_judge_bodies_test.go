@@ -84,7 +84,7 @@ func decodableBodies(body core.RequestBodyForTest) []any {
 		bodies = append(bodies, reflect.Zero(reflect.TypeOf(body.Type)).Interface())
 	}
 	for _, arm := range body.Arms {
-		bodies = append(bodies, reflect.Zero(reflect.TypeOf(arm)).Interface())
+		bodies = append(bodies, reflect.Zero(arm).Interface())
 	}
 	return bodies
 }
@@ -115,10 +115,20 @@ func judgedStepPath(pattern, issue, document string) core.StepPathForTest {
 
 func readJudgedBody(t *testing.T, rig *testserver.PrivateProjectRig, request *http.Request, what string, step core.RuleStepForTest, declared core.JudgedRouteForTest) {
 	t.Helper()
+	ctx := context.Background()
+	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("%s: begin the check's transaction: %v", what, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	caller, err := testserver.CheckCaller(rig.Served, request)
 	if err != nil {
 		t.Fatalf("%s: resolve the caller: %v", what, err)
 	}
+	if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
+		t.Fatalf("%s: read the projects the caller reads: %v", what, err)
+	}
+	held := core.WithHeldViewerForTest(ctx, core.RuleCallerViewerForTest(&caller))
 	defer func() {
 		recovered := recover()
 		if recovered == nil {
@@ -131,7 +141,5 @@ func readJudgedBody(t *testing.T, rig *testserver.PrivateProjectRig, request *ht
 		}
 		t.Errorf("%s: the judge panicked on a zero body: %v", what, recovered)
 	}()
-	testserver.WithCheckTx(t, rig.Served, caller, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-		_, _ = core.JudgedRouteJudgeForTest(&declared)(rig.Served.Server, ctx, tx, caller, step)
-	})
+	_, _ = core.JudgedRouteJudgeForTest(&declared)(rig.Served.Server, held, tx, caller, step)
 }

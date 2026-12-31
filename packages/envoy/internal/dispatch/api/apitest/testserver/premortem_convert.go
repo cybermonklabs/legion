@@ -57,10 +57,10 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 }
 
 func (r PremortemRig) OtherProjectCheck() (address, node string) {
-	r.T.Helper()
-	issue := apitest.CreateInteractionIssue(r.T, r.Handler, "FAR", "Another project's work",
+	r.t.Helper()
+	issue := apitest.CreateInteractionIssue(r.t, r.Handler, "FAR", "Another project's work",
 		":::requirement{#r7}\nEvery project keeps its own checks.\n:::\n")
-	verification := apitest.UploadDocument(r.T, r.Handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	verification := apitest.UploadDocument(r.t, r.Handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CheckServing("k7", refs.BlockRef("dispatch://"+issue.Key+"/spec", "r7")))
 	return refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k7"), verification.Artifact.RefKey + "#k7"
 }
@@ -81,11 +81,11 @@ func (r PremortemRig) PremortemMap() []api.PremortemEntry {
 }
 
 func (r PremortemRig) Convert(entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
-	r.T.Helper()
+	r.t.Helper()
 	ctx := context.Background()
 	tx, err := r.Database.Pool.Begin(ctx)
 	if err != nil {
-		r.T.Fatalf("begin the conversion: %v", err)
+		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	report, events, err := api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
@@ -94,32 +94,32 @@ func (r PremortemRig) Convert(entries []api.PremortemEntry, dryRun bool) (api.Pr
 	}
 	retired := report.Lens.Address != nil && !report.AlreadyConverted
 	if (!retired && len(events) != 0) || (retired && (len(events) != 1 || events[0].Type != model.DocumentRetiredEventType)) {
-		r.T.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
+		r.t.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
 			events, report)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		r.T.Fatalf("commit the conversion: %v", err)
+		r.t.Fatalf("commit the conversion: %v", err)
 	}
 	return report, nil
 }
 
 func (r PremortemRig) StoreCounts() [2]int {
-	r.T.Helper()
+	r.t.Helper()
 	var counts [2]int
 	if err := r.Database.Pool.QueryRow(context.Background(),
 		`select (select count(*) from graph_nodes), (select count(*) from graph_tuples)`).Scan(&counts[0], &counts[1]); err != nil {
-		r.T.Fatalf("count the store's nodes and tuples: %v", err)
+		r.t.Fatalf("count the store's nodes and tuples: %v", err)
 	}
 	return counts
 }
 
 func (r PremortemRig) Retirements(artifactID string) []string {
-	r.T.Helper()
+	r.t.Helper()
 	reasons, err := apitest.ReadStrings(context.Background(), r.Database.Pool, `
 		select payload->>'reason' from events where type = $1 and payload->>'artifact_id' = $2 order by id
 	`, model.DocumentRetiredEventType, artifactID)
 	if err != nil {
-		r.T.Fatalf("read the document.retired events of %s: %v", artifactID, err)
+		r.t.Fatalf("read the document.retired events of %s: %v", artifactID, err)
 	}
 	return reasons
 }

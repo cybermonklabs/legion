@@ -8,9 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func AskRewriteBound() time.Duration {
@@ -23,12 +21,7 @@ func (s *Server) AskReads() *asks.Reads {
 	return asks.NewReads(s.Deps.Store.Pool, asks.Settings{
 		RewriteBound: AskRewriteBound(), QuestionWait: SideQuestionWait, Now: s.Clock().Now,
 		Unread: s.logUnreadEdit, Kept: keptSentences, QueueNamed: queueNamesSeen,
-		HidesRows: ViewerHidesRows, InSnapshot: readerInSnapshot,
 	})
-}
-
-func readerInSnapshot(ctx context.Context, tx store.Tx, caller model.Actor) (context.Context, model.Viewer, error) {
-	return SnapshotViewerOf(WithRequestViewer(ctx, caller), tx)
 }
 
 func (s *Server) logUnreadEdit(ctx context.Context, askID string, event int64, err error) {

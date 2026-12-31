@@ -14,13 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func shortCardReplayFixtureRun(t *testing.T, f testserver.ProjectAccessFixture, login, kind, id, marker string) string {
 	t.Helper()
-	run, err := api.ServerRecordGoingRequestForTest(f.Served, store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: login}, "", "Where is it?")
+	run, err := api.ServerRecordGoingRequestForTest(f.Served, t.Context(), model.Actor{Kind: "user", ID: login}, "", "Where is it?")
 	if err != nil {
 		t.Fatal(err)
 	}

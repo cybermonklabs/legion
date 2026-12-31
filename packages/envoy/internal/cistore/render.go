@@ -106,9 +106,16 @@ type CheckRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
 	Conclusion string `json:"conclusion,omitempty"`
+	Status     string `json:"status,omitempty"`
 	AppID      uint64 `json:"app_id,omitempty"`
 }
 
+func openStatus(status string) string {
+	if status == "completed" {
+		return ""
+	}
+	return status
+}
 func checkAppID(check Check) uint64 {
 	if !contracts.IsGithubAppID(check.AppID) {
 		return 0
@@ -141,7 +148,8 @@ func SummaryOf(s State) Summary {
 			name = key
 		}
 		if check.CheckRunID > 0 {
-			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
+			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, Status: openStatus(check.Status),
+				AppID: checkAppID(check)})
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)

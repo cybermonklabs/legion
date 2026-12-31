@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,13 +35,9 @@ func sreReach(roster core.RouteRosterForTest) string {
 	return apitest.ReachText(reach.RouteStatus, reach.RouteHolder)
 }
 
-func rosterReader(served *api.ServerForTest, ctx context.Context) context.Context {
-	return core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
-}
-
 func readRoster(t *testing.T, served *api.ServerForTest, ctx context.Context) core.RouteRosterForTest {
 	t.Helper()
-	roster, err := api.ServerReadRouteRosterForTest(served, rosterReader(served, ctx))
+	roster, err := api.ServerReadRouteRosterForTest(served, ctx)
 	if err != nil {
 		t.Errorf("read the route roster: %v", err)
 	}
@@ -57,7 +52,7 @@ type rosterRead struct {
 func startRosterRead(served *api.ServerForTest) <-chan rosterRead {
 	answer := make(chan rosterRead, 1)
 	go func() {
-		roster, err := api.ServerReadRouteRosterForTest(served, rosterReader(served, context.Background()))
+		roster, err := api.ServerReadRouteRosterForTest(served, context.Background())
 		answer <- rosterRead{roster: roster, err: err}
 	}()
 	return answer
@@ -100,7 +95,7 @@ func awaitRosterWaits(t *testing.T, served *api.ServerForTest, calls *atomic.Int
 
 func storedRosterTimes(t *testing.T, served *api.ServerForTest) (sent, expires time.Time) {
 	t.Helper()
-	if err := api.ServerDepsForTest(served).System.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
+	if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return sent, expires
@@ -148,7 +143,7 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	var batch pgx.Batch
 	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
 	read := served.QueueRouteRoster(&batch)
-	if err := served.Deps.Store.Pool.SendBatchInOneTrip(store.WithSystemWork(t.Context()), &batch).Close(); err != nil {
+	if err := served.Deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
 	}
 	if !core.QueuedRouteRosterNowForTest(read).After(began) {
@@ -327,7 +322,7 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	served, calls, release := heldRosterServer(t)
 	answer := startRosterRead(served)
 	apitest.AwaitCalls(t, calls, 1)
-	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).System.Pool)
+	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
 	release()
 	if !core.RouteRosterAnsweredOfForTest(receiveRoster(t, "the first read's answer once the listener was released", answer)) {
 		t.Fatal("the first read did not answer")
@@ -406,7 +401,7 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	apitest.AwaitCalls(t, calls, 1)
-	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).System.Pool)
+	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
 	fake.Set(bound)
 	if core.RouteRosterAnsweredOfForTest(receiveRoster(t, "the first read's answer once its fetch's bound ran out", answer)) {
 		t.Fatal("a listener that hangs answered")
@@ -480,7 +475,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan core.RouteRosterForTest {
 		answer := make(chan core.RouteRosterForTest, 1)
 		go func() {
-			roster, _ := api.ServerReadRouteRosterForTest(served, rosterReader(served, ctx))
+			roster, _ := api.ServerReadRouteRosterForTest(served, ctx)
 			answer <- roster
 		}()
 		return answer
@@ -539,7 +534,7 @@ func seedStoredAnswer(t *testing.T, served *api.ServerForTest, left time.Duratio
 func storeAnswer(t *testing.T, served *api.ServerForTest, answer core.RouteRosterForTest, left time.Duration) {
 	t.Helper()
 	sent := testserver.DatabaseNow(t, served.Deps.Store.Pool)
-	if stored, _ := core.ServerStoreRouteRosterForTest(served.Server, store.WithSystemWork(context.Background()), sent, answer); stored.Answered != answer.Answered || !core.RouteRosterSentForTest(stored).Equal(sent) {
+	if stored, _ := core.ServerStoreRouteRosterForTest(served.Server, context.Background(), sent, answer); stored.Answered != answer.Answered || !core.RouteRosterSentForTest(stored).Equal(sent) {
 		t.Fatalf("store the seeded answer: the store answered a roster sent at %s (answered %t), want the answer sent at %s (answered %t)",
 			core.RouteRosterSentForTest(stored), stored.Answered, sent, answer.Answered)
 	}
@@ -558,7 +553,7 @@ func requireStoredSession(t *testing.T, served *api.ServerForTest, want string, 
 	var answered bool
 	var sent time.Time
 	var sessions []envoy.Session
-	if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, sent_at, sessions from route_roster`).Scan(&answered, &sent, &sessions); err != nil {
+	if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at, sessions from route_roster`).Scan(&answered, &sent, &sessions); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	if !answered || !sent.After(after) || len(sessions) != 1 || sessions[0].SessionID != want {
@@ -568,7 +563,7 @@ func requireStoredSession(t *testing.T, served *api.ServerForTest, want string, 
 
 func storedRosterExpiresIn(t *testing.T, served *api.ServerForTest, left time.Duration) {
 	t.Helper()
-	tag, err := served.Deps.System.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
+	tag, err := served.Deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("move the stored listener answer's expiry %s past the database's clock: %d rows (%v), want the one stored row", left, tag.RowsAffected(), err)
 	}
@@ -576,7 +571,7 @@ func storedRosterExpiresIn(t *testing.T, served *api.ServerForTest, left time.Du
 
 func storedRosterAnswer(t *testing.T, served *api.ServerForTest) (answered bool, sent time.Time) {
 	t.Helper()
-	if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
+	if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return answered, sent
@@ -675,7 +670,7 @@ func TestAStoredSilenceInsideItsWindowStartsNoFetchAhead(t *testing.T) {
 	served, calls, _ := heldRosterServer(t)
 	served.Rosters.Ttl, served.Rosters.SilenceTTL = aheadTTL, aheadTTL
 	sent := testserver.DatabaseNow(t, served.Deps.Store.Pool)
-	if stored, _ := core.ServerStoreRouteRosterForTest(served.Server, store.WithSystemWork(context.Background()), sent, core.RouteRosterForTest{Reason: model.RouteReasonUnreachable, Err: core.ErrListenerSilenceForTest}); stored.Answered || !core.RouteRosterSentForTest(stored).Equal(sent) {
+	if stored, _ := core.ServerStoreRouteRosterForTest(served.Server, context.Background(), sent, core.RouteRosterForTest{Reason: model.RouteReasonUnreachable, Err: core.ErrListenerSilenceForTest}); stored.Answered || !core.RouteRosterSentForTest(stored).Equal(sent) {
 		t.Fatalf("store the seeded silence: the store answered a roster sent at %s (answered %t), want the silence sent at %s", core.RouteRosterSentForTest(stored), stored.Answered, sent)
 	}
 	storedRosterExpiresIn(t, served, withinTheLead)
@@ -737,8 +732,8 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "GET /v1/sessions returned 503") {
-		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+		strings.Contains(body, "GET /v1/sessions") {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE without the fetch's error", response.Code, body)
 	}
 	if calls := roster.Lookups.Load() - before; calls != 3 {
 		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)
@@ -839,7 +834,7 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			var answered bool
 			var reason, retryAfter string
 			var sent time.Time
-			if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, coalesce(reason, ''), coalesce(retry_after, ''), sent_at from route_roster`).
+			if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, coalesce(reason, ''), coalesce(retry_after, ''), sent_at from route_roster`).
 				Scan(&answered, &reason, &retryAfter, &sent); err != nil {
 				t.Fatalf("read the stored listener answer: %v", err)
 			}
@@ -902,7 +897,7 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 
 			var unblockStore func()
 			if row.refusedStore {
-				apitest.SeedExec(t, served.Deps.System, "refuse the expired listener answer", `
+				apitest.SeedExec(t, served.Deps.Store, "refuse the expired listener answer", `
 					create function refuse_expired_roster() returns trigger language plpgsql as $$
 					begin
 						if new.sessions->0->>'session_id' = 'ses-expired' then
@@ -914,7 +909,7 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 					for each row execute function refuse_expired_roster()`)
 			}
 			if row.blockedStore {
-				held := apitest.HoldGateRow(t, served.Deps.System, "the stored roster while the successful fetch stores", `select id from route_roster for update`)
+				held := apitest.HoldGateRow(t, served.Deps.Store, "the stored roster while the successful fetch stores", `select id from route_roster for update`)
 				pids := make(chan uint32, 1)
 				statements.Arm(func(data pgx.TraceQueryStartData) bool {
 					return data.SQL == core.StoreRouteRosterQueryForTest
@@ -929,7 +924,7 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 				unblockStore = held.Release
 			}
 			observed := testserver.DatabaseNow(t, served.Deps.Store.Pool)
-			ctx, cancel := context.WithCancel(rosterReader(served, t.Context()))
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			joined := make(chan rosterRead, 1)
 			done := make(chan struct{})
@@ -1128,8 +1123,7 @@ func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.
 	requireRosterReadersWaiting(t, served, 1, early)
 	state := make(chan rosterRead, 1)
 	go func() {
-		ctx := rosterReader(served, t.Context())
-		roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, ctx), ctx, served.Server, false)
+		roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, t.Context()), t.Context(), served.Server, false)
 		state <- rosterRead{roster, err}
 	}()
 	awaitRosterWaits(t, served, calls, 2)
@@ -1215,7 +1209,7 @@ func TestAReadThatJoinsStorageReturnsBeforeTheNextSlowStore(t *testing.T) {
 					return apitest.HoldLock(t, database, `select pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("held-roster-ses-%d", round))
 				}
 				releaseSecond := holdSuccessor(2)
-				ctx, cancel := context.WithCancel(rosterReader(served, t.Context()))
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				requireRound := func(what string, roster core.RouteRosterForTest, err error, round int) {
 					t.Helper()
@@ -1405,8 +1399,7 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			release := apitest.HoldLock(t, database, `select 1 from route_roster for update`)
 			state := func(want string) {
 				t.Helper()
-				ctx := rosterReader(served, t.Context())
-				roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, ctx), ctx, served.Server, false)
+				roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, t.Context()), t.Context(), served.Server, false)
 				if err != nil || sreReach(roster) != "live "+want {
 					t.Fatalf("state read: %s (%v), want live %s", sreReach(roster), err, want)
 				}
@@ -1510,8 +1503,7 @@ func TestAFailureTheStoreRefusesLeavesTheValidStoredAnswerAsTheProcessCopy(t *te
 func startStateRead(served *api.ServerForTest) <-chan rosterRead {
 	answer := make(chan rosterRead, 1)
 	go func() {
-		ctx := rosterReader(served, context.Background())
-		roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, ctx), ctx, served.Server, false)
+		roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, context.Background()), context.Background(), served.Server, false)
 		answer <- rosterRead{roster: roster, err: err}
 	}()
 	return answer
@@ -1529,7 +1521,7 @@ func awaitRosterStorage(t *testing.T, served *api.ServerForTest) {
 
 func refuseRosterStores(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
-	apitest.SeedExec(t, served.Deps.System, "refuse each store of a listener answer", `
+	apitest.SeedExec(t, served.Deps.Store, "refuse each store of a listener answer", `
 		create function refuse_roster_store() returns trigger language plpgsql as $$
 		begin
 			raise exception 'the test refuses to store a listener answer';
@@ -1592,14 +1584,14 @@ func TestAStateReadTakesTheAnswerStoredAfterItsQueryWithNoStatementOrCall(t *tes
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
-	read := core.ServerSendRouteRosterForTest(served.Server, rosterReader(served, t.Context()))
+	read := core.ServerSendRouteRosterForTest(served.Server, t.Context())
 	current := readRoster(t, served, t.Context())
 	awaitRosterStorage(t, served)
 	if got := sreReach(current); got != "live ses-sre" {
 		t.Fatalf("the read that asked the listener behind the queued one read %s, want live ses-sre", got)
 	}
 	before := sent.StatementCount()
-	got, err := core.QueuedRouteRosterFinishForTest(read, rosterReader(served, t.Context()), served.Server, false)
+	got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server, false)
 	if err != nil || sreReach(got) != "live ses-sre" || !core.RouteRosterSentForTest(got).Equal(core.RouteRosterSentForTest(current)) {
 		t.Fatalf("the queued state read answered %s sent at %s (%v), want the live ses-sre stored after its query, sent at %s", sreReach(got), core.RouteRosterSentForTest(got), err, core.RouteRosterSentForTest(current))
 	}
@@ -1675,7 +1667,7 @@ func TestAStateReadTakesNoAnswerThatExpiredAfterItsQuery(t *testing.T) {
 			if !row.stored {
 				refuseRosterStores(t, served)
 			}
-			held := core.ServerSendRouteRosterForTest(served.Server, rosterReader(served, t.Context()))
+			held := core.ServerSendRouteRosterForTest(served.Server, t.Context())
 			if got := stateReach(t, served); got != "live ses-sre" {
 				t.Fatalf("the state read behind the held one answered %s, want the listener's live ses-sre", got)
 			}
@@ -1685,7 +1677,7 @@ func TestAStateReadTakesNoAnswerThatExpiredAfterItsQuery(t *testing.T) {
 				fake.Advance(2 * served.Rosters.Ttl)
 				testserver.ExpireStoredRoster(t, served)
 			}
-			got, err := core.QueuedRouteRosterFinishForTest(held, rosterReader(served, t.Context()), served.Server, false)
+			got, err := core.QueuedRouteRosterFinishForTest(held, t.Context(), served.Server, false)
 			if err != nil || sreReach(got) != row.want {
 				t.Errorf("the held state read answered %s (%v), want %s", sreReach(got), err, row.want)
 			}
@@ -1705,18 +1697,18 @@ func TestAFetchAheadIsStoredAsSentAtTheClockItsReadSaw(t *testing.T) {
 			served, calls, release := heldRosterServer(t)
 			served.Rosters.Ttl = aheadTTL
 			answerSent := testserver.DatabaseNow(t, served.Deps.Store.Pool).Add(-time.Hour)
-			core.ServerStoreRouteRosterForTest(served.Server, store.WithSystemWork(t.Context()), answerSent, core.BuildRouteRosterForTest([]envoy.Session{
+			core.ServerStoreRouteRosterForTest(served.Server, t.Context(), answerSent, core.BuildRouteRosterForTest([]envoy.Session{
 				{SessionID: "ses-old", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},
 			}))
 			storedRosterExpiresIn(t, served, withinTheLead)
 			setLastFetch(served, aheadFetch)
-			read := core.ServerSendRouteRosterForTest(served.Server, rosterReader(served, t.Context()))
+			read := core.ServerSendRouteRosterForTest(served.Server, t.Context())
 			if !core.QueuedRouteRosterSentForTest(read).Equal(answerSent) {
 				t.Fatalf("the read saw an answer sent at %s, want the seeded one sent at %s", core.QueuedRouteRosterSentForTest(read), answerSent)
 			}
 			saw := answerSent.Add(time.Minute)
 			core.QueuedRouteRosterSetNowForTest(read, saw)
-			got, err := core.QueuedRouteRosterFinishForTest(read, rosterReader(served, t.Context()), served.Server, awaitStorage)
+			got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server, awaitStorage)
 			if err != nil || sreReach(got) != "live ses-old" {
 				t.Fatalf("the read within the lead answered %s (%v), want the stored answer's live ses-old", sreReach(got), err)
 			}
@@ -1744,19 +1736,19 @@ func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
 		served.Rosters.Ttl = apitest.PastTheRun
 		seedStoredAnswer(t, served, -time.Second)
 		refuseRosterStores(t, served)
-		held := core.ServerSendRouteRosterForTest(served.Server, rosterReader(served, t.Context()))
+		held := core.ServerSendRouteRosterForTest(served.Server, t.Context())
 		if got := stateReach(t, served); got != "live ses-sre" {
 			t.Fatalf("the state read behind the held one answered %s, want the listener's live ses-sre", got)
 		}
 		awaitRosterStorage(t, served)
-		apitest.SeedExec(t, served.Deps.System, "store listener answers again", `drop trigger refuse_roster_store on route_roster`)
+		apitest.SeedExec(t, served.Deps.Store, "store listener answers again", `drop trigger refuse_roster_store on route_roster`)
 		newest := testserver.DatabaseNow(t, served.Deps.Store.Pool)
-		if _, stored := core.ServerStoreRouteRosterForTest(served.Server, store.WithSystemWork(t.Context()), newest, core.BuildRouteRosterForTest([]envoy.Session{
+		if _, stored := core.ServerStoreRouteRosterForTest(served.Server, t.Context(), newest, core.BuildRouteRosterForTest([]envoy.Session{
 			{SessionID: "ses-new", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},
 		})); !stored {
 			t.Fatal("the store refused the newer answer, want it stored beside the older unstored one")
 		}
-		got, err := core.QueuedRouteRosterFinishForTest(held, rosterReader(served, t.Context()), served.Server, false)
+		got, err := core.QueuedRouteRosterFinishForTest(held, t.Context(), served.Server, false)
 		if err != nil || sreReach(got) != "live ses-new" || !core.RouteRosterSentForTest(got).Equal(newest) {
 			t.Errorf("the held state read answered %s sent at %s (%v), want the newest answer's live ses-new, sent at %s", sreReach(got), core.RouteRosterSentForTest(got), err, newest)
 		}
@@ -1805,7 +1797,7 @@ func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
 			served.Rosters.Ttl = apitest.PastTheRun
 			seedStoredAnswer(t, served, -time.Second)
 			start := func() <-chan rosterRead {
-				ctx, cancel := context.WithCancel(rosterReader(served, t.Context()))
+				ctx, cancel := context.WithCancel(t.Context())
 				answer := make(chan rosterRead, 1)
 				done := make(chan struct{})
 				go func() {

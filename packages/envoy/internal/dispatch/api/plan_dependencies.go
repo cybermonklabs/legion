@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -41,7 +42,7 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 				return core.Errorf(apicode.PlanInput, "task %s binds child %s more than once", task.ID, task.ChildIssue)
 			}
 			children[task.ChildIssue] = true
-			if prior == nil || prior.ChildIssue != task.ChildIssue {
+			if !holdsChild(prior, task.ChildIssue) {
 				if err := validatePlanChild(ctx, tx, candidate.Issue, *task, visible); err != nil {
 					return err
 				}
@@ -79,6 +80,21 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 	return nil
 }
 
+func holdsChild(prior *workflowstore.PlanTask, child string) bool {
+	return prior != nil && prior.ChildIssue == child
+}
+
+func heldNeed(prior *workflowstore.PlanTask, reference string) (workflowstore.TaskNeed, bool) {
+	if prior != nil {
+		for _, held := range prior.QualifiedNeeds {
+			if held.Reference == reference {
+				return held, true
+			}
+		}
+	}
+	return workflowstore.TaskNeed{}, false
+}
+
 func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask, visible func(string) (bool, error)) error {
 	ok, err := visible(task.ChildIssue)
 	if err != nil {
@@ -100,24 +116,13 @@ func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workfl
 func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflowstore.Plan, sourceIssue string, task workflowstore.PlanTask,
 	prior *workflowstore.PlanTask, reference string, visible func(string) (bool, error),
 ) (workflowstore.TaskNeed, error) {
-	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
-	taskKey, taskPath := strings.CutPrefix(path, "tasks/")
-	defaultTask := taskPath && strings.HasPrefix(taskKey, "default/")
-	lookup := reference
-	if defaultTask {
-		lookup = "dispatch://" + issue
-	}
-	ref, parsed := text.LocateSpan(lookup, text.Origins{}, false)
-	if !parsed || ref.IssueKey == "" || defaultTask && ref.IssueKey != issue ||
-		ref.Kind != "issue" && (ref.Kind != "block" || ref.Item != "") {
+	ref, taskKey, parsed := locatePlanNeed(reference)
+	defaultTask := taskKey != ""
+	if !parsed {
 		return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q, which must refer to an issue or selected plan task", task.ID, reference)
 	}
-	if prior != nil {
-		for _, held := range prior.QualifiedNeeds {
-			if held.Reference == reference {
-				return held, nil
-			}
-		}
+	if held, ok := heldNeed(prior, reference); ok {
+		return held, nil
 	}
 	notFound := core.Errorf(apicode.PlanInput, "task %s names %q, which is missing, inaccessible or not an executable task of the selected plan", task.ID, reference)
 	ok, err := visible(ref.IssueKey)
@@ -133,8 +138,8 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		}
 		if need.Issue != sourceIssue {
 			// A need the prior plan held returned above, so this need is new. A plan write that
-			// adds one holds the deployment dependency lock (putIssuePlanFrom's graphWrite), the
-			// lock the reader floor takes before it admits a process below block schema 25.
+			// adds one holds the deployment dependency lock (lockPlanDependencies), which the
+			// reader floor takes exclusive before it admits a process below block schema 25.
 			shares, err := qualifiedNeedFleetSharesGraph(ctx, tx)
 			if err != nil {
 				return workflowstore.TaskNeed{}, err
@@ -206,22 +211,103 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	return workflowstore.TaskNeed{}, notFound
 }
 
-func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	var cycle []workflowstore.DependencyNode
-	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+func locatePlanNeed(reference string) (ref text.Ref, defaultTask string, ok bool) {
+	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
+	taskKey, taskPath := strings.CutPrefix(path, "tasks/")
+	lookup := reference
+	if taskPath && strings.HasPrefix(taskKey, "default/") {
+		lookup, defaultTask = "dispatch://"+issue, taskKey
+	}
+	ref, parsed := text.LocateSpan(lookup, text.Origins{}, false)
+	return ref, defaultTask, parsed && ref.IssueKey != "" && (defaultTask == "" || ref.IssueKey == issue) &&
+		(ref.Kind == "issue" || ref.Kind == "block" && ref.Item == "")
+}
+
+func issuesNewToTasks(previous, plan *workflowstore.Plan) []string {
+	if plan == nil {
+		return nil
+	}
+	named := map[string]struct{}{}
+	for _, task := range plan.Tasks {
+		prior := previous.TaskByKey(task.TaskKey())
+		if task.ChildIssue != "" && !holdsChild(prior, task.ChildIssue) {
+			named[task.ChildIssue] = struct{}{}
+		}
+		if task.Needs == nil {
+			continue
+		}
+		for _, reference := range *task.Needs {
+			if _, held := heldNeed(prior, reference); held || !workflowstore.IsQualifiedNeed(reference) {
+				continue
+			}
+			if ref, _, ok := locatePlanNeed(reference); ok {
+				named[ref.IssueKey] = struct{}{}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(named))
+}
+
+type planLock struct {
+	caller string
+	plan   workflowstore.Plan
+	carry  func(held *workflowstore.Plan, tasks []workflowstore.PlanTask)
+}
+
+type planDependencies struct {
+	trees   *treelocks.Trees
+	waiting removedTaskWaits
+	refusal *apicode.Refused
+}
+
+func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write planLock) (planDependencies, error) {
+	var held planDependencies
+	var current *workflowstore.Plan
+	candidate := write.plan
+	walk := func(ctx context.Context, q pgx.Tx, holder treelocks.Holder) error {
 		var err error
-		cycle, err = workflowstore.NewDependencyGraph(q).PlanCycle(ctx, plan)
+		if current, err = workflowstore.NewestPlan(ctx, q, write.plan.Issue); err != nil {
+			return err
+		}
+		candidate.Tasks = slices.Clone(write.plan.Tasks)
+		for i := range candidate.Tasks {
+			candidate.Tasks[i].QualifiedNeeds = nil
+		}
+		if write.carry != nil {
+			write.carry(current, candidate.Tasks)
+		}
+		reads, added := issuesNewToTasks(nil, current), issuesNewToTasks(current, &candidate)
+		sees, err := core.SeesDependencies(ctx, q, write.caller, added)
+		if err != nil {
+			return err
+		}
+		if sees {
+			reads = append(reads, added...)
+		}
+		if err := holder.Hold(ctx, reads); err != nil {
+			return err
+		}
+		held.refusal = nil
+		if err := preparePlanDependencies(ctx, q, write.caller, current, &candidate); err != nil {
+			if errors.As(err, &held.refusal) {
+				return nil
+			}
+			return err
+		}
+		_, err = workflowstore.NewDependencyGraph(q, holder).PlanCycle(ctx, &candidate)
 		return err
-	})
+	}
+	var err error
+	if held.trees, err = s.LockDependencyWrite(ctx, tx, core.PlanTrees(write.plan.Issue, walk), apicode.PlanInput); err != nil {
+		return planDependencies{}, err
+	}
+	held.waiting, err = planRemovalWaiters(ctx, tx, current, candidate.Tasks)
+	return held, err
+}
+
+func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, plan *workflowstore.Plan) error {
+	cycle, err := workflowstore.NewDependencyGraph(tx, holder).PlanCycle(ctx, plan)
 	if err != nil || len(cycle) == 0 {
-		return err
-	}
-	issues := make([]string, len(cycle))
-	for i, node := range cycle {
-		issues[i] = node.Issue
-	}
-	seen, err := core.SeenIssueKeys(ctx, tx, issues)
-	if err != nil {
 		return err
 	}
 	named := make(map[[2]string]string)
@@ -237,7 +323,7 @@ func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowsto
 	for _, node := range cycle {
 		if node.Issue != plan.Issue {
 			label := named[[2]string{node.Issue, node.TaskKey}]
-			if label == "" || !slices.Contains(seen, node.Issue) {
+			if label == "" {
 				label = "another issue's dependency"
 			}
 			path = append(path, label)
@@ -328,24 +414,11 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 
 type planRemovalNoticeRecipient struct {
 	noticeIssue    string
-	noticeSeen     bool
 	architectIssue string
 	waiterVisible  bool
 }
 
-func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (recipient planRemovalNoticeRecipient, err error) {
-	err = store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
-		if recipient, err = planRemovalNoticeRecipientOf(ctx, tx, issue); err != nil {
-			return err
-		}
-		project, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
-		recipient.noticeSeen = project != "" && core.ProjectSeen(ctx)(project)
-		return err
-	})
-	return recipient, err
-}
-
-func planRemovalNoticeRecipientOf(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
+func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
 	recipient := planRemovalNoticeRecipient{noticeIssue: issue, architectIssue: issue}
 	holder, err := core.ReadTaskPlanHolder(ctx, tx, issue)
 	if err != nil || !holder.Current || holder.TeamIssue == "" || holder.TeamIssue == issue {
@@ -419,16 +492,11 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 				dependency = need.Reference
 			}
 			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
-			err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
-				return ledger.AsOwner(store.OwnerDerivesIssueEvents, recipient.noticeSeen, func() error {
-					created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, core.MentionForTarget("role:"+role, "steer"))
-					events = append(events, created)
-					return err
-				})
-			})
+			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, core.MentionForTarget("role:"+role, "steer"))
 			if err != nil {
 				return nil, err
 			}
+			events = append(events, created)
 		}
 	}
 	return events, nil

@@ -5,13 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Open an approval ask for a document's latest version, " +
 			"any authenticated caller: include_verification puts the issue's Verification document beside the spec, each " +
@@ -38,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
-		Refusals: []apicode.Refusal{
+		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.ValuePastBoundRefusal, noSettledVersionRefusal,
 			{Condition: apicode.ApprovalWaitsOnPerson, Code: apicode.ApprovalWaitsOnHuman},
@@ -46,7 +44,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.VerificationDocumentMissing, Code: apicode.NoVerificationDocument},
 			{Condition: apicode.ApprovalOfPlan, Code: apicode.PlanApprovedByReview},
 			{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
-			core.SpecFormBrokenRefusal,
-		},
+			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+		}...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -39,7 +39,7 @@ var issueMapWalkStatement = `
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
-	` + refs.IssuePriorityTerms + `
+	` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
 	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
 	from subjects s join issues i on i.key = s.key
 	` + refs.IssuePriorityJoinOn("i.key")
@@ -65,10 +65,12 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rows.nodes) > s.IssueMapWalkLimit {
-		code, status := core.RefusalPair(r, apicode.MapTooLarge)
-		core.WriteJSON(w, status, issueMapTooLarge{Code: code,
-			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.IssueMapWalkLimit),
-			Found: len(rows.nodes), Limit: s.IssueMapWalkLimit})
+		found, limit := len(rows.nodes), s.IssueMapWalkLimit
+		core.WriteBody(w, r, apicode.MapTooLarge, 0, func(name string) any {
+			return issueMapTooLarge{Code: name,
+				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
+				Found: found, Limit: limit}
+		})
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
@@ -81,10 +83,6 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		return issueMapRows{}, err
 	}
 	defer tx.Rollback(ctx)
-	ctx, _, err = core.SnapshotViewerOf(ctx, tx)
-	if err != nil {
-		return issueMapRows{}, err
-	}
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
@@ -130,7 +128,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(core.PriorityStatement(ctx, issueMapPrioritiesStatement), drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int
@@ -147,10 +145,8 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
-	second.Queue(`select l.issue_key, l.target_key from issue_links l
-		join issues source on source.key=l.issue_key
-		join issues target on target.key=l.target_key
-		where l.kind = 'blocked_by' and l.issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
+	second.Queue(`select issue_key, target_key from issue_links
+		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var link issueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
@@ -207,13 +203,6 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		if err := rows.Err(); err != nil {
 			return issueMapRows{}, err
 		}
-	}
-	fields := make([]**string, 0, len(nodes))
-	for i := range nodes {
-		fields = append(fields, &nodes[i].PriorityFrom)
-	}
-	if err := (core.IssueKeyProjection{Fields: fields}).Apply(ctx, tx, false); err != nil {
-		return issueMapRows{}, err
 	}
 	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
 }

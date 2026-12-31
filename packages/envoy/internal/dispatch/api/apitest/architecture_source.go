@@ -29,13 +29,14 @@ const (
 )
 
 type FakeGitHubApp struct {
-	Installations  map[string]string
-	TokenMints     int
-	Repos          map[string]*FakeArchitectureRepo
-	Workflows      map[string]string
-	WorkflowStatus int
-	HeadReads      []string
-	Limited        bool
+	Installations   map[string]string
+	TokenMints      int
+	Repos           map[string]*FakeArchitectureRepo
+	Workflows       map[string]string
+	WorkflowStatus  int
+	workflowMessage string
+	HeadReads       []string
+	Limited         bool
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -103,7 +104,15 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 			if f.WorkflowStatus == http.StatusTooManyRequests {
 				w.Header().Set("Retry-After", "30")
 			}
-			http.Error(w, `{"message":"refused"}`, f.WorkflowStatus)
+			message := f.workflowMessage
+			if message == "" {
+				message = "refused"
+			}
+			refused, err := json.Marshal(map[string]string{"message": message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			http.Error(w, string(refused), f.WorkflowStatus)
 			return
 		}
 		path := f.Workflows[r.PathValue("workflow")]

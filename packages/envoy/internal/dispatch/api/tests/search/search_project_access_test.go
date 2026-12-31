@@ -223,7 +223,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	(*core.SearchParametersViewerForTest(&parameters)) = viewer
-	found, err := api.ServerRunKeywordSearchForTest(f.Served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(f.Served, ctx), model.BrowserActor("nobody@example.com")), parameters, core.SearchStatementBoundForTest)
+	found, err := api.ServerRunKeywordSearchForTest(f.Served, core.WithRequestViewerForTest(ctx, model.BrowserActor("nobody@example.com")), parameters, core.SearchStatementBoundForTest)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -457,8 +457,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	}
 	t.Run("reads", func(t *testing.T) {
 		for _, read := range reads {
+			// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
 			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
 				never := absent.Search(t, read.absentTarget, "bob")
 				for _, reader := range []string{"bob", "token"} {
 					got := held.Search(t, read.target, reader)

@@ -417,9 +417,9 @@ func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T)
 				reader := api.NewComparisonReaderForTest(rig.Served, core.NoCommitNamedForTest, false, nil)
 				var got core.MergeAnswerForTest
 				if mode == "after_merge" {
-					got = core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderAfterMergeInForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, false))
+					got = core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderAfterMergeInForTest(reader, t.Context(), issue, repo, false))
 				} else {
-					got = core.ComparisonReaderMergeOnForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, "main", false)
+					got = core.ComparisonReaderMergeOnForTest(reader, t.Context(), issue, repo, "main", false)
 				}
 				if reads := rig.Github.PullReadsOf(1358); reads != 1 {
 					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)

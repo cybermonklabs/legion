@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -16,12 +15,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerIssueCloserForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsRankOrders, store.OwnerPlacesIssueRanks, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"Only the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
 			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
-			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor, revision, or reason " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
@@ -57,9 +55,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		NoRequestKey: true, NoCommand: "program-only:verified-close",
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, core.ParentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -78,7 +76,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if request.Record != nil {
-		s.writeCloseRecord(w, *request.Record)
+		s.writeCloseRecord(w, r, *request.Record)
 		return
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
@@ -99,5 +97,5 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, errors.New("the close wrote no record of its request"))
 		return
 	}
-	s.writeCloseRecord(w, *request.Record)
+	s.writeCloseRecord(w, r, *request.Record)
 }

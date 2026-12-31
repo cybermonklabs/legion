@@ -54,7 +54,7 @@ func (s *server) judgeHolder(
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
 	var claim core.ClaimScan
-	if err := s.Deps.Store.Pool.QueryRow(core.WithAdmittedReads(ctx), `
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+core.IssueClaimColumns+` from issues i where i.key = $1
 	`, key).Scan(claim.Targets()...); err != nil {
 		return nil, err
@@ -77,11 +77,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 type claimChange struct {
-	holder    *model.Actor
-	eventType string
-	previous  *model.IssueClaim
-	reason    string
-	changed   bool
+	holder   *model.Actor
+	kind     model.EventPayload[model.IssueClaimEventPayload]
+	previous *model.IssueClaim
+	reason   string
+	changed  bool
 }
 
 type claimApplied struct {
@@ -134,10 +134,6 @@ func (s *server) claimWrite(
 	if err != nil {
 		return claimApplied{}, err
 	}
-	before, err = s.OwnerIssueRead(ctx, tx, before)
-	if err != nil {
-		return claimApplied{}, err
-	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return claimApplied{}, err
 	}
@@ -167,7 +163,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := core.ClaimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
+		event := core.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -263,11 +259,11 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			}
 		}
 		return claimChange{
-			holder:    &actor,
-			eventType: "issue.claimed",
-			previous:  previous,
-			reason:    reason,
-			changed:   true,
+			holder:   &actor,
+			kind:     model.IssueClaimed,
+			previous: previous,
+			reason:   reason,
+			changed:  true,
 		}, nil
 	})
 }
@@ -290,11 +286,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	code, status := core.RefusalPair(r, apicode.ClaimContended)
-	core.WriteJSON(w, status, core.IssueClaimedError{
-		Claim: current,
-		Code:  code,
-		Error: message,
+	core.WriteBody(w, r, apicode.ClaimContended, 0, func(name string) any {
+		return core.IssueClaimedError{
+			Claim: current,
+			Code:  name,
+			Error: message,
+		}
 	})
 }
 
@@ -329,10 +326,10 @@ func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 			return claimChange{}, blocked
 		}
 		return claimChange{
-			eventType: "issue.released",
-			previous:  before.Claim,
-			reason:    "released",
-			changed:   true,
+			kind:     model.IssueReleased,
+			previous: before.Claim,
+			reason:   "released",
+			changed:  true,
 		}, nil
 	})
 }

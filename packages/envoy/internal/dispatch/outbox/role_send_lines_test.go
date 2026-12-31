@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,7 +37,7 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		forward := &chainSend{
 			event: event,
 			dest: destination{
-				subject: contracts.RoleTopicPrefix + "reviewer", label: "role route", id: "role:reviewer", role: "reviewer",
+				subject: roleTopic, label: "role route", id: "role:reviewer", role: "reviewer",
 			},
 			state: state,
 		}

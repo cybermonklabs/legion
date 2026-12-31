@@ -3,14 +3,13 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
-		Method:     http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
@@ -39,7 +38,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: markUpdatesV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    core.ScopeSessionForAPI,
-		Refusals: markWriteRefusals(),
+		Scope: core.ScopeSessionForAPI,
+		Refusals: append(markWriteRefusals(),
+			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
+			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

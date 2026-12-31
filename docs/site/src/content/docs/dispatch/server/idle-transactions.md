@@ -30,7 +30,9 @@ Between two steps, a request that began to compute them more than a second ago l
 A first step that computes for longer than 15 seconds still loses its session.
 A server that freezes over such a request holds the locks of the document and of its issue for up to those 75 seconds.
 
-Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's fence and the two passes over the text of versions (10 seconds each) and the task progress worker (half a second).
+Some transactions have a limit of their own in place of the 15 seconds.
+The streamed v1 issue list and the streamed v1 list of a project's current artifacts use `DISPATCH_ISSUE_STREAM_BOUND` as their idle timeout (130 seconds by default).
+A batch of the search items worker uses 30 seconds, a write under a lease's fence and the two passes over the text of versions use 10 seconds each, and the task progress worker uses half a second.
 
 ### What a frozen process can still hold up
 
@@ -44,16 +46,16 @@ A lock that a session holds outside a transaction, such as a document room's, ha
 On a healthy server three things can add to it: the task progress worker, whose limit is half a second, an edit with one step that computes for longer than its limit, and a client whose request is refused and which then stops sending the rest of it, or stops reading a long refusal.
 
 A process that goes on logs `dispatch: Postgres ended a session that sat idle in a transaction past its limit` with the pool, the backend's process id and the place in the code.
-The request pool is `requests` in the log and on `/metrics`.
-For each other pool, the log takes the name from `store.PoolTable`, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
+The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
 
 | Log | `/metrics` |
 | --- | --- |
-| `shared` | `system` |
+| `shared` | `requests` |
 | `lease` | `leases` |
 | `listener` | `listen` |
 | `delivery relay` | `relay` |
 | `room appends` | `room-appends` |
+| `document checks` | `document-checks` |
 | `event horizon` | `horizon` |
 | `display tree fill` | `text-trees` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |

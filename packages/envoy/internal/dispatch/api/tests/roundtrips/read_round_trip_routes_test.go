@@ -160,12 +160,12 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 			storeFreshRouteRoster(t, database, listener.URL)
 			rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			first, second := rig.Acquire(t), rig.Acquire(t)
-			first.Release(t)
-			second.Release(t)
+			first.Release()
+			second.Release()
 			measure := func(name, state string, reads []routedRoundTripRead, holds func(live int) bool) {
 				t.Run(name, func(t *testing.T) {
 					cut := apitest.DatabaseCut(t, database)
-					names, descriptions := testserver.RoundTripStatementNames(t, rig.Texts, cut)
+					names, descriptions := testserver.RoundTripStatementNames(t, cut)
 					for _, read := range reads {
 						row := roundTripRowOf(t, read.pattern, read.query)
 						t.Run(row.label(), func(t *testing.T) {
@@ -339,17 +339,6 @@ func (e *endedAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 }
 
 func (*endedAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (e *endedAtCommit) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, query := range data.Batch.QueuedQueries {
-		e.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL})
-	}
-	return ctx
-}
-
-func (*endedAtCommit) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*endedAtCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestAFailedCommitFailsTheReadThatLeftTheRefusedRoutesOut(t *testing.T) {
 	t.Parallel()

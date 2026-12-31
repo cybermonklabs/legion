@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
@@ -31,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
+		Refusals:    core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

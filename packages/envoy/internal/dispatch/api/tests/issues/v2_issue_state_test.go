@@ -287,7 +287,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	t.Run("unlink recalculates inheriting descendants without reason events", func(t *testing.T) {
 		rig := newStatusChangeRig(t, true)
 		named := rig.File(t, "A priority root", "in_progress", "")
-		apitest.RequireTaken(t, "set the inherited priority", rig.Send(t, patchOf(named, map[string]any{"priority": 1})), http.StatusOK)
+		apitest.RequireTaken(t, "set the inherited priority", rig.Send(t, apitest.PatchOf(named, map[string]any{"priority": 1})), http.StatusOK)
 		child := rig.File(t, "An inheriting child", "todo", named)
 		leaf := rig.File(t, "An inheriting grandchild", "todo", child)
 		for _, key := range []string{child, leaf} {
@@ -528,7 +528,7 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing.T) {
 	t.Parallel()
 	const free = "FREE"
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, free)
 	closed := rig.File(t, "Closed parent", "in_progress", "")
 	reopened := rig.File(t, "Closed child", "todo", closed)
@@ -1278,7 +1278,7 @@ func TestIssueStateLocksInheritedDescendantsAndReopenedAncestorsBeforeWriting(t 
 				target, held = leaf, root
 				body = map[string]any{"state": "todo", "reason": "Reopen with every ancestor event owner held."}
 			} else {
-				apitest.RequireTaken(t, "set inherited priority", rig.Send(t, patchOf(root, map[string]any{"priority": 1})), http.StatusOK)
+				apitest.RequireTaken(t, "set inherited priority", rig.Send(t, apitest.PatchOf(root, map[string]any{"priority": 1})), http.StatusOK)
 			}
 			rig.Quiet(t)
 			handler, pid := testserver.OneConnectionHandler(t, rig.Deps)

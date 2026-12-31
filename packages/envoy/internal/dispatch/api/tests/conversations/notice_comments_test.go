@@ -9,15 +9,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -158,82 +155,6 @@ func TestANoticeKeyServesOnlyTheIssuesDaemon(t *testing.T) {
 			t.Fatal("the daemon's first post was answered from another caller's request")
 		}
 	})
-}
-
-func TestANoticeNamingAHiddenIssueTellsNoMoreOfItThanAComment(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewNoticeReceiverRig(t)
-	const owner, outsider = "notice-blocker-owner@example.com", "notice-outsider@example.com"
-	for _, person := range []string{owner, outsider} {
-		testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
-	}
-	visible := apitest.CreateInteractionIssue(t, rig.Handler, "SEEN", "A blocker everyone reads", "the source").Key
-	hidden := apitest.CreateInteractionIssue(t, rig.Handler, "HIDE", "A blocker its owner reads", "the source").Key
-	twin := apitest.AsOfIssue(t, rig.Handler, map[string]any{"project": "TEST", "title": "Notice receiver", "spec": "the source"}).Key
-	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "HIDE", owner)
-	input := rig.Input("Blocked by " + visible + " and " + hidden + ".\n\n<!-- legion-outbox:7 -->")
-
-	type post struct{ issue, id, event, answer string }
-	alike := func(posted post, response *httptest.ResponseRecorder) string {
-		return strings.NewReplacer(posted.issue, "ISSUE", `"source_seq":`+posted.event, `"source_seq":0`).
-			Replace(testserver.CompatibilityAnswer(t, core.ApiRouteForTest{}, response))
-	}
-	send := func(issue, route string) post {
-		t.Helper()
-		response := rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/"+route, "notice-daemon", input))
-		requireNoticeAnswer(t, response, http.StatusCreated, "")
-		posted := post{issue: issue, id: apitest.DecodeBody[model.Comment](t, response).ID}
-		var cited []string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select
-			(select id::text from events where issue_key = $1 and type = 'comment.created'),
-			(select coalesce(array_agg(to_id order by to_id), '{}') from refs
-				where from_kind = 'comment' and from_id = $2 and to_kind = 'issue' and source_seq is not null)`,
-			issue, posted.id).Scan(&posted.event, &cited); err != nil {
-			t.Fatalf("read what POST %s stored: %v", route, err)
-		}
-		if want := []string{hidden, visible}; !slices.Equal(cited, want) {
-			t.Errorf("POST %s stored references to %v, want %v", route, cited, want)
-		}
-		posted.answer = alike(posted, response)
-		return posted
-	}
-	notice, comment := send(rig.Issue, "notice-comments"), send(twin, "comments")
-	if notice.answer != comment.answer {
-		t.Errorf("the notice answers\n%s\nand a comment of its body\n%s", notice.answer, comment.answer)
-	}
-
-	for _, path := range []string{
-		"/api/v2/comments/{id}",
-		"/api/v2/issues/{key}/comments",
-		"/api/v2/issues/{key}/events?ids={event}",
-		"/api/v2/references?from=dispatch%3A%2F%2F{key}%2Fcomment%2F{id}",
-	} {
-		read := func(posted post) string {
-			t.Helper()
-			target := strings.NewReplacer("{key}", posted.issue, "{id}", posted.id, "{event}", posted.event).Replace(path)
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, outsider)
-			apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
-			return alike(posted, response)
-		}
-		if got, want := read(notice), read(comment); got != want {
-			t.Errorf("GET %s answers an outsider\n%s\nof the notice and of a comment of its body\n%s", path, got, want)
-		}
-	}
-	for person, want := range map[string][]string{outsider: {visible}, owner: {hidden, visible}} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/references?"+
-			url.Values{"from": {"dispatch://" + notice.issue + "/comment/" + notice.id}}.Encode(), nil, person)
-		apitest.RequireTaken(t, "read what the notice cites as "+person, response, http.StatusOK)
-		var cited []string
-		for _, edge := range apitest.DecodeBody[model.GraphReferences](t, response).Edges {
-			if edge.SourceSeq != nil {
-				cited = append(cited, edge.Node.ID)
-			}
-		}
-		slices.Sort(cited)
-		if !slices.Equal(cited, want) {
-			t.Errorf("%s reads that the notice cites %v, want %v: %s", person, cited, want, response.Body)
-		}
-	}
 }
 
 func noticeCanonicalBoundary(t *testing.T, rig *testserver.NoticeReceiverRig, bytes int) string {

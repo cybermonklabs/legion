@@ -6,13 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
-		Method:     http.MethodDelete, Pattern: "/messages/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodDelete, Pattern: "/messages/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
 			"actor where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
@@ -41,5 +39,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, core.PostDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

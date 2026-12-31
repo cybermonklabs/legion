@@ -4,11 +4,9 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1IssuesKeyClaim = core.DeclareRoute(core.RouteDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/issues/{key}/claim",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},

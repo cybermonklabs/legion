@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -22,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueTreeQuery struct {
@@ -135,25 +131,12 @@ type treeCommentPosition struct {
 	id     string
 }
 
-func issueTreeRoot(ctx context.Context, q store.Queryer, key string, who model.Actor, viewer model.Viewer) (title string, found bool, err error) {
-	err = q.QueryRow(ctx, `select i.title from issues i where i.key=$1 and `+visibleTreeIssue("i"),
-		key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).Scan(&title)
-	switch {
-	case !errors.Is(err, pgx.ErrNoRows):
-		return title, err == nil, err
-	case access.SeesEveryRow(viewer):
-		return "", false, nil
-	default:
-		return "", false, core.Errorf(apicode.IssueNotFound, "issue not found")
-	}
-}
-
 func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	who, _, ok := s.ActingViewer(w, r)
+	who, viewer, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -163,7 +146,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
 		return
 	}
-	for _, name := range []string{"branch", "cursor", "comments_before"} {
+	for _, name := range []string{"branch", "kind", "cursor", "comments_before"} {
 		if values := decoded.Values[name]; len(values) != 0 && values[0] == "" {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
 			return
@@ -183,7 +166,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asked.kind == "issue" {
-		s.writeIssueChildBranch(w, r, who, key, query)
+		s.writeIssueChildBranch(w, r, who, key, asked)
 		return
 	}
 	ctx := r.Context()
@@ -193,29 +176,13 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	title, found, err := issueTreeRoot(ctx, tx, key, who, viewer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	r = r.WithContext(ctx)
-	asked, err = parseIssueTreeQuery(query, who, treeProjectScope(r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.view == "plan" {
 		s.writeIssuePlan(w, r, key, source, asked)
 		return
 	}
 	if asked.view == conversationView {
-		s.writeIssueConversation(w, r, tx, who, key, source, asked)
+		s.writeIssueConversation(w, r, tx, key, source, asked)
 		return
 	}
 	position := issuetree.Position{Kind: "issue", ID: key}
@@ -288,8 +255,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var root *displaymodel.IssueTreeNode
 	if asked.branch == "" && asked.cursor == nil && asked.before == nil {
-		if !found {
-			s.WriteHandlerError(w, r, pgx.ErrNoRows)
+		var title string
+		if err := tx.QueryRow(ctx, `select title from issues where key=$1`, key).Scan(&title); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		root = &displaymodel.IssueTreeNode{Kind: "issue", ID: key, Supertag: "issue", Role: "tree", Text: title, State: "live", Visibility: "project", Author: []model.Actor{}, Attributes: map[string]string{}}

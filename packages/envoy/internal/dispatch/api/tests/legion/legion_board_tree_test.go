@@ -12,15 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -464,9 +462,8 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	apitest.SeedLegionRead(t, rig.Database, "INFRA", now.Add(-time.Minute), "")
 	apitest.LegionExec(t, rig.Database, `alter table handoffs rename to handoffs_unreadable`)
-	reader := core.WithRequestViewerForTest(api.ServerRequestContextForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context()), model.BrowserActor("alice"))
-	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), reader, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-		t.Fatalf("the board's read with no handoffs table: %v, want the missing table, or nothing here fails a Legion read", err)
+	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
+		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 
 	board, timeline := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
@@ -479,6 +476,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 
 	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
 	head := apitest.EventHead(t, rig.Database)
-	apitest.NotifyChannel(t, rig.Database, core.EventsChannel, "")
+	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
 	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
 }

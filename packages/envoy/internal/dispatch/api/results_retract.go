@@ -103,8 +103,8 @@ func (s *server) retractCheckResultAs(
 		return model.CheckResultRetraction{}, true
 	}
 
-	event, err := s.AppendEvent(r.Context(), tx, core.IssueOwner(result.CheckIssueKey).Event(
-		"result.retracted", actor, model.CheckResultRetractedEventPayload{
+	event, err := s.AppendEvent(r.Context(), tx, model.ResultRetracted.New(
+		core.IssueOwner(result.CheckIssueKey).Event("", actor, nil), actor, model.CheckResultRetractedEventPayload{
 			ResultID: resultID, Issue: result.IssueKey, CheckIssue: result.CheckIssueKey,
 			CheckBlockID: result.CheckBlockID, CommitSHA: result.CommitSHA, Reason: reason,
 		}))
@@ -242,7 +242,8 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 	return nil
 }
 
-func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+// (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
+func projectOfRetractedCheck(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil

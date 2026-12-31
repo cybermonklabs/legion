@@ -156,7 +156,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hook := &testserver.AfterTheViewerRead{}
+			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			token := ""
 			if test.neverSigned {

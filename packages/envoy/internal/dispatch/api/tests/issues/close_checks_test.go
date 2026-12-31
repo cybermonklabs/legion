@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -393,8 +394,8 @@ func TestAClosingPatchSettlesBrowserEditsBeforeRefusingAnInvalidParent(t *testin
 		"status": "done", "parent": issue.Key, "expected_sequence": sequence,
 	}, "alice")
 	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
-	if got := answer.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("close refusal Content-Type = %q, want application/json", got)
+	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+		t.Errorf("close refusal Content-Type = %q, want %s", got, apirefusal.ProblemContentType)
 	}
 	apitest.CloseCheckStatus(t, database, issue.Key, "triage", false)
 	if got := apitest.ReadIssueDetail(t, handler, issue.Key).LastSeq; got <= sequence {
@@ -443,8 +444,8 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	for _, credential := range []string{apitest.LegionBrowserSignIn, apitest.LegionDaemonToken} {
 		t.Run(credential, func(t *testing.T) {
 			as := rig.Credential(t, credential)
-			for _, route := range testserver.ChildStatusRoutes {
-				t.Run(route.Name, func(t *testing.T) {
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
 					issue := rig.Issue(t, nil, "", "in_progress")
 					apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 					number++
@@ -454,7 +455,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.Cascade && !route.State {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)

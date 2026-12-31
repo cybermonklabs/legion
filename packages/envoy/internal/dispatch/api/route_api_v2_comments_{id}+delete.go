@@ -5,13 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodDelete, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Delete a comment {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in actor " +
 			"where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
@@ -43,9 +41,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&server{Server: apiMoveServer}).rereadDeletedComment(arg0, arg1, arg2, arg3, arg4)
 		},
-		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
-			core.EditLostRefusal,
-		),
+		Refusals: core.DocumentRefusals(core.PlanDocumentWriteRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
+			core.EditLostRefusal, core.DocumentPastSizeBoundRefusal,
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -155,8 +155,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := core.RefusalPair(r, apicode.AgentNoAnswer)
-	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
+	})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
@@ -359,7 +360,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, core.MessageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
+			changes = append(changes, core.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)
@@ -383,15 +384,13 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if updated.RowsAffected() != int64(len(changes)) {
 		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 	}
-	if err := store.AsOwner(ctx, tx, store.OwnerRecordsWithdrawals, func(tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-			for i, event := range changes {
-				if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
-					return err
-				}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for i, event := range changes {
+			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
+				return err
 			}
-			return nil
-		})
+		}
+		return nil
 	}); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
 	}

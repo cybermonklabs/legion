@@ -192,8 +192,7 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 			(*core.SearchParametersMissingIndexesForTest(&p)) = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
 				(*core.SearchParametersTextForTest(&p)) = term
-				ctx := core.WithHeldViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), (*core.SearchParametersViewerForTest(&p)))
-				response, err := api.ServerRunKeywordSearchForTest(rig.Served, ctx, p, core.SearchStatementBoundForTest)
+				response, err := api.ServerRunKeywordSearchForTest(rig.Served, core.WithHeldViewerForTest(t.Context(), (*core.SearchParametersViewerForTest(&p))), p, core.SearchStatementBoundForTest)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}

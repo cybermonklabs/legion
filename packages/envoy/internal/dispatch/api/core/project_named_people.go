@@ -16,8 +16,8 @@ const LimitedLinkMentionDescription = "A limited member's Markdown mention of an
 const LimitedCommentMentionDescription = ProjectNamesDescription + LimitedLinkMentionDescription + "An explicit person mention outside that set is refused with 400 MENTION_INPUT. "
 
 func RestrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
-	viewer := viewerOrNobody(ctx, false)
-	return viewer, !viewer.Open
+	viewer, carried := cachedViewerFrom(ctx, false)
+	return viewer, carried && !viewer.Open
 }
 
 var projectNamedPeopleSQL = projectNamedPeopleQuery("$1", "$2", "$3")

@@ -1056,7 +1056,7 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 			}
 			if row.swept {
 				exec(t, `update comment_deliveries set claimed_at = null where comment_id = $1 and attempt = 1`, comment)
-				if err := api.ServerSettleSupersededMentionsForTest(rig.served, store.WithSystemWork(t.Context())); err != nil {
+				if err := api.ServerSettleSupersededMentionsForTest(rig.served, t.Context()); err != nil {
 					t.Fatalf("the sweep's superseded pass: %v", err)
 				}
 			} else if outcome := relayFirst(); !outcome.Settled {

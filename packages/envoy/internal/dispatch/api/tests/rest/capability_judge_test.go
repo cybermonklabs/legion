@@ -69,13 +69,22 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: values, Body: []byte(body)})
 	}
 
+	ctx := context.Background()
 	var capability *http.Request
 	api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, r *http.Request) { capability = r })(
 		httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/me/capability-checks", nil))
+	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the check's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	callerOf := func(name string, request *http.Request) core.RuleCallerForTest {
 		caller, err := testserver.CheckCaller(rig.Served, request)
 		if err != nil {
 			t.Fatalf("resolve %s: %v", name, err)
+		}
+		if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
+			t.Fatalf("read the projects %s reads: %v", name, err)
 		}
 		return caller
 	}
@@ -88,22 +97,9 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		rig.Caller.Presenting(t, http.MethodPost, path, rig.NamingTokenOf("bob"), nil))
 
 	judge := &stubJudge{}
-	judged := func(caller core.RuleCallerForTest, step api.PlannedStepForTest) (verdict core.CapabilityStepAnswerForTest, err error) {
-		t.Helper()
-		testserver.WithCheckTx(t, rig.Served, caller, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-			if verdict, err = api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, caller, step, judge.judge); err != nil {
-				return
-			}
-			var one int
-			if err := tx.QueryRow(ctx, `select 1`).Scan(&one); err != nil {
-				t.Errorf("the check's transaction after the step: %v, want it usable for the next one", err)
-			}
-		})
-		return verdict, err
-	}
 	verdictOf := func(what string, caller core.RuleCallerForTest, step api.PlannedStepForTest) core.CapabilityStepAnswerForTest {
 		t.Helper()
-		verdict, err := judged(caller, step)
+		verdict, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, caller, step, judge.judge)
 		if err != nil {
 			t.Fatalf("%s: judgeStep failed: %v", what, err)
 		}
@@ -162,6 +158,10 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		verdictOf("no id", outsider, planned(edits, core.StepPathForTest{"id": "not-a-uuid"}, edit)), api.UnreadableTargetStepForTest())
 	expect("a path id that is no id, from a token that names its own project",
 		verdictOf("scoped no id", scoped, planned(commentEdit, core.StepPathForTest{"id": "not-a-uuid"}, `{"body":"Edited."}`)), outsideScope)
+	var one int
+	if err := tx.QueryRow(ctx, `select 1`).Scan(&one); err != nil {
+		t.Fatalf("the check's transaction after a path id that is no id: %v, want it usable", err)
+	}
 	missingDocument := verdictOf("missing document", outsider, planned(edits, core.StepPathForTest{"id": "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"}, edit))
 	expect("a document no row holds", missingDocument, api.UnreadableTargetStepForTest())
 	expect("a deleted document of a project the caller does not read",
@@ -207,7 +207,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	judge.atCall = nil
 	expect("a step no check refuses", verdictOf("allowed", owner, planned(patch, core.StepPathForTest{"key": open}, title)), api.AllowedStepForTest())
 	judge.refusal = core.ErrorfForTest(apicode.InternalError, "the judge failed")
-	if verdict, err := judged(owner, planned(patch, core.StepPathForTest{"key": open}, title)); err == nil {
+	if verdict, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, owner, planned(patch, core.StepPathForTest{"key": open}, title), judge.judge); err == nil {
 		t.Errorf("a judge that failed: the step is %+v, want the check's own failure", verdict)
 	}
 }
@@ -428,9 +428,22 @@ func (row issuePatchRow) Run(t *testing.T, rig capabilityMatrixRig) {
 
 func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.CapabilityStepAnswerForTest {
 	t.Helper()
+	ctx := t.Context()
 	var capability *http.Request
 	api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, r *http.Request) { capability = r })(
 		httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, apitest.CapabilityChecksPath, nil))
+	tx, err := rig.Check.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("%s: begin the check's transaction: %v", row.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	caller, err := testserver.CheckCaller(rig.Check.Served, rig.class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
+	if err == nil {
+		caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx)
+	}
+	if err != nil {
+		t.Fatalf("%s: resolve the caller: %v", row.name, err)
+	}
 	routes := api.ServerRoutesForTest(rig.Check.Served)
 	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 		return route.Method+" "+route.Pattern == "PATCH /api/v2/issues/{key}"
@@ -443,12 +456,10 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.Capa
 		t.Fatalf("%s: encode the body: %v", row.name, err)
 	}
 	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: &routes[index], Path: routes[index].Pattern, Values: core.StepPathForTest{"key": row.issue}, Body: body})
-	var verdict core.CapabilityStepAnswerForTest
-	testserver.WithCallerTx(t, rig.Check, rig.class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-		if verdict, err = api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, capability, caller, step, core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[routes[index].Method+" "+routes[index].Pattern])); err != nil {
-			t.Fatalf("%s: judgeStep failed: %v", row.name, err)
-		}
-	})
+	verdict, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, capability, caller, step, core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[routes[index].Method+" "+routes[index].Pattern]))
+	if err != nil {
+		t.Fatalf("%s: judgeStep failed: %v", row.name, err)
+	}
 	return verdict
 }
 

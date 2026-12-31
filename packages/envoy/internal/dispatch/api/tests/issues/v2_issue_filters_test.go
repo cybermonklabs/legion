@@ -77,15 +77,14 @@ func oracleReadableSubtree(issues map[string]apitest.StoredIssueMeta, anchor str
 	return seen
 }
 
-func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, login string) func(apitest.StoredIssueMeta) bool {
+func readerSees(t *testing.T, database *store.Store, login string) func(apitest.StoredIssueMeta) bool {
 	t.Helper()
 	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s: %v", login, err)
 	}
-	credential := access.Credential{PersonSees: viewer.Sees, Person: true, Browser: true}
 	return func(m apitest.StoredIssueMeta) bool {
-		return credential.Sees(m.Project, m.Project == corpus.PrivateProject)
+		return slices.Contains(viewer.Sees, m.Project)
 	}
 }
 
@@ -274,7 +273,7 @@ func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 // and TestTheAncestorFilterAnswersANonMemberEveryIssueItMayReadBelowTheAnchor as a non-member,
 // including paging, depth cap (32nd link kept, 33rd excluded), cross-project walk, combined
 // filters, route_status with a live roster, and, as the member, reparent exclusion. The oracle walks
-// down the stored parents in Go only through issues the reader may read (access.Credential.Sees),
+// down the stored parents in Go only through issues the reader may read (readerSees),
 // and every item's parent, progress and blockers are held to what the reader may read, and its
 // priority to what its whole parent chain resolves (checkReadableFields).
 //
@@ -343,8 +342,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	}
 
 	sees := map[string]func(apitest.StoredIssueMeta) bool{
-		corpus.Member:   readerSees(t, database, corpus, corpus.Member),
-		corpus.Outsider: readerSees(t, database, corpus, corpus.Outsider),
+		corpus.Member:   readerSees(t, database, corpus.Member),
+		corpus.Outsider: readerSees(t, database, corpus.Outsider),
 	}
 
 	issues := apitest.LoadStoredIssues(t, database)
@@ -1106,6 +1105,20 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 }
 
+var plainAccessTree issuelistseed.Corpus
+
+func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "issuelistseed." + issuelistseed.AccessTree.String() + ".plain",
+		Fill: func(ctx context.Context, template *store.Store) (err error) {
+			plainAccessTree, err = issuelistseed.Seed(ctx, template.Pool, issuelistseed.AccessTree)
+			return err
+		},
+	})
+	return database, plainAccessTree
+}
+
 // TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor=, key= and
 // changed_after= requests (alone, per project, with priority=/advances=, with ref= and with
 // route_status) over AccessTree and the changed_after fixture (changedAfterFixture) on both custom
@@ -1127,11 +1140,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("AccessTree", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		const ghRef = "example-org/example-repo#4242"
 		if _, err := database.Pool.Exec(ctx, `
 			insert into issue_external_links (issue_key, url, kind)
@@ -1297,11 +1306,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("ChangedAfter", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		fixture := newChangedAfterFixture(t, database, corpus)
 		roster := &apitest.FakeRoster{}
 		roster.Set("ses_changed_after_live", changedAfterLiveRole)
@@ -2215,12 +2220,10 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 
 	builtTexts := apitest.BuiltV2IssueListTexts(rig.Served)
-	hidingTexts := v2TextsForAReaderWhoHidesRows()
 	if part == 0 && len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
 			listed[row.name] = true
-			listed[hidingTexts[row.name]] = true
 			if _, ok := builtTexts[row.name]; !ok {
 				t.Errorf("inventory row %q names no text in the /api/v2 builder", row.name)
 			}
@@ -2244,7 +2247,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}{}
 	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
-			wantSQL := builtTexts[cmp.Or(hidingTexts[row.name], row.name)]
+			wantSQL := builtTexts[row.name]
 			if row.continued && isKeyStatementName(row.name) {
 				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
@@ -2699,17 +2702,8 @@ func requireChangedItems(t *testing.T, label string, got []apitest.V2IssueListTe
 }
 
 func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
-	ctx := testwait.Context(t)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestContext := ctx
-		if mark := r.Context().Value(apitest.CountedRead{}); mark != nil {
-			requestContext = context.WithValue(ctx, apitest.CountedRead{}, mark)
-		}
-		handler.ServeHTTP(w, r.WithContext(requestContext))
-		if ctx.Err() != nil {
-			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
-		}
-	})
+	t.Helper()
+	return apitest.UnderTheSharedWait(t, what, handler, apitest.CountedRead{})
 }
 
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
@@ -2837,18 +2831,6 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 		}
 	}
 	return total
-}
-
-func v2TextsForAReaderWhoHidesRows() map[string]string {
-	names := map[string]string{}
-	for key := range core.V2IssueListBuiltByKeyForTest {
-		if core.V2IssueListTextKeyFiltersForTest(&key).HidesRows {
-			hiding := core.V2IssueListTextKeyNameForTest(key)
-			core.V2IssueListTextKeyFiltersForTest(&key).HidesRows = false
-			names[core.V2IssueListTextKeyNameForTest(key)] = hiding
-		}
-	}
-	return names
 }
 
 func changedStatement(t *testing.T, rep issueScanReport, texts map[string]string, name string) apitest.SpeedStatement {
@@ -2993,10 +2975,11 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
-// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
-// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
-// does. The other triggers of issues run as they do for any insert.
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with four triggers of
+// issues off, and writes what they would. issue_resolved and priority_members come from the
+// functions their triggers call, as issuelistseed's Scale fills them, and the embeddings rows from
+// one statement, whose own trigger writes each issue's search coverage. The other triggers of
+// issues run as they do for any insert.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -3010,10 +2993,13 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 			}
 		}
 	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	exec(insert, arguments...)
+	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
 	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 	for batch := range slices.Chunk(keys, 500) {
 		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
 		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
@@ -3095,7 +3081,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	appendOn := func(tx pgx.Tx, key string) int64 {
 		t.Helper()
 		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: map[string]any{},
+			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: model.IssueEventPayload{},
 		})
 		if err != nil {
 			t.Fatalf("append on %s: %v", key, err)
@@ -3320,7 +3306,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.Keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		statement := changedStatement(t, rep, apitest.BuiltV2IssueListTexts(served), v2TextsForAReaderWhoHidesRows()["changed_after_paged"])
+		statement := changedStatement(t, rep, apitest.BuiltV2IssueListTexts(served), "changed_after_paged")
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.Sql, bound, "w.examined < 1000000000", 1)
 		if unbounded == statement.Sql {
@@ -3542,8 +3528,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		requireExaminedAtMost(t, "ref= behind 1,500", rep, 1)
 		for _, kind := range []string{"custom", "generic"} {
-			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 6 {
-				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone, with the read of whether its reader sees it\n%s",
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
+				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone\n%s",
 					kind, start, read, rep.summary())
 			}
 		}
@@ -3765,8 +3751,7 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
 // and as the outsider, who sees every project but PB, with pinned=true (the walking texts) and
-// without it (the stored texts), and once every project is public with pinned=true (the walk of
-// priority=, which a reader who may not see every issue is not sent), under
+// without it (the stored texts), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3787,16 +3772,10 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 	}
 	planned := map[string]bool{}
 	rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{}, false)
-	for _, phase := range []struct {
-		pinned string
-		public bool
-	}{{"&pinned=true", false}, {"", false}, {"&pinned=true", true}} {
-		if phase.public {
-			apitest.SeedExec(t, database, "make every project public", `update projects set visibility = 'public'`)
-		}
+	for _, pinned := range []string{"&pinned=true", ""} {
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
-				target := "/api/v2/issues?limit=50&" + query + phase.pinned
+				target := "/api/v2/issues?limit=50&" + query + pinned
 				rig.trace.Take()
 				request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
 				answer := httptest.NewRecorder()
@@ -3811,7 +3790,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.Sql, []string{"set local enable_nestloop = off"}, statement.Arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s (every project public %t): %s\n%s", target, reader, phase.public, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s: %s\n%s", target, reader, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}
@@ -4072,7 +4051,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	}
 
 	checked := newContinuationRig(t, database, listenerURL)
-	counted := context.WithValue(testserver.AsRequestOf(checked.served, corpus.Member), apitest.CountedRead{}, true)
+	counted := context.WithValue(ctx, apitest.CountedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.Take()
 	core.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
@@ -4080,10 +4059,8 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	if len(statements) == 0 {
 		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")
 	}
-	for _, sent := range apitest.CallersStatements(nil, listStatements(statements)) {
-		if !apitest.IsViewerResolve(sent) {
-			checks[sent] = true
-		}
+	for _, statement := range statements {
+		checks[statement.Sent] = true
 	}
 
 	sentChecks := func(target string) []string {

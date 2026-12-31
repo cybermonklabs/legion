@@ -41,10 +41,9 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	}{
 		{"public.priority_members_recompute(text[],text,boolean)", true},
 		{"public.issue_resolved_recompute(text[],boolean)", true},
-		{"public.search_upkeep_emit_issue_text(text[])", true},
 		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
 		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
-		{"public.dispatch_issue_has_unmet_blocker(text)", true},
+		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 	} {
@@ -61,7 +60,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
 		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
-		`select public.dispatch_issue_has_unmet_blocker('NONE-1')`,
+		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
 		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)
@@ -168,7 +167,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') and case when c.relkind in ('r', 'p', 'v') then not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT') and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE')) when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end`, RequestRole).Scan(&without); err != nil {
 		t.Fatal(err)
 	}
-	if closed := []string{"question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
+	if closed := []string{"key_fill_control", "question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
 		t.Fatalf("request role lacks table or sequence privileges: %v, want %v alone, which only functions of the owner use", without, closed)
 	}
 	var creates bool

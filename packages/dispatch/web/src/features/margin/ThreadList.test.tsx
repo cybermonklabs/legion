@@ -146,6 +146,38 @@ test("a toggled resolved section contains resolved comment threads", () => {
   }
 });
 
+test("a refused action on a thread folded under Resolved stays in sight while Resolved is folded", () => {
+  const view = renderList({
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
+  });
+  try {
+    expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    expect(screen.getByText("Could not save this action.")).not.toBeNull();
+    expect(screen.getByTestId("margin-comment-resolved")).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused thread under an open Resolved is drawn once", () => {
+  const view = renderList({
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
+    showResolved: true,
+  });
+  try {
+    expect(screen.getAllByTestId("margin-comment-resolved")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an orphaned block anchor stays aligned to its block", () => {
   const orphan = thread("orphan");

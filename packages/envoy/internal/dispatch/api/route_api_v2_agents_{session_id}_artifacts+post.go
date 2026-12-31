@@ -3,14 +3,13 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI}, Versions: core.OnlyV2ForAPI, ProjectOf: core.ProjectPathSessionForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI}, Versions: core.OnlyV2ForAPI, ProjectOf: core.ProjectPathSessionForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + core.ArtifactUploadText + " A conversation holds files and " +
@@ -29,6 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Refusals: core.UploadBodyRefusals(sessionIDMalformedRefusal, core.DocumentPreconditionRefusal),
+		Refusals: core.UploadBodyRefusals(sessionIDMalformedRefusal, core.DocumentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

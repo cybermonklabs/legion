@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,8 +48,7 @@ var identityStatements = []struct {
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
 	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*clock_timestamp\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
-	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+.*?\s+returning\s+1\s*\)\s*` +
-		`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)},
+	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
 
@@ -158,6 +160,26 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 		process.cache = identity.NewCache(process.clock)
 	}
 	return process, recorded
+}
+
+func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Store {
+	t.Helper()
+	at = at.UTC().Truncate(time.Microsecond)
+	const schema = "standing_clock"
+	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
+		create schema %[1]s;
+		create function %[1]s.now() returns timestamptz language sql stable as $$ select '%[2]s'::timestamptz $$;
+	`, schema, at.Format(time.RFC3339Nano))); err != nil {
+		t.Fatalf("stand the database's clock still: %v", err)
+	}
+	standing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
+	})
+	var now time.Time
+	if err := standing.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil || !now.Equal(at) {
+		t.Fatalf("the standing clock reads %s (%v), want %s", now, err, at)
+	}
+	return standing
 }
 
 func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, person identity.Identity) *docs.Service {
@@ -481,7 +503,7 @@ func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
 // use, since the database finds a minute not yet passed at each; one whose use is dated 61
 // seconds back has its use written by the first read alone, and the two refills after it, each a
 // read of last_used_at again, write none. Requests inside an entry write nothing either. The
-// database's clock stands still (storetest.ClockAt), so the second short of the minute stays
+// database's clock stands still (standingDatabaseClock), so the second short of the minute stays
 // short of it however long the runner takes.
 func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	t.Parallel()
@@ -495,7 +517,7 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			process := newAPIProcess(t, false, storetest.ClockAt(t, storetest.Open(t), time.Now()), func(p *cacheProcess) identity.Identity {
+			process := newAPIProcess(t, false, standingDatabaseClock(t, storetest.Open(t), time.Now()), func(p *cacheProcess) identity.Identity {
 				return identity.HeaderIdentity{People: p.people, Cache: p.cache}
 			})
 			id, secret := process.mintToken(t, asHeaderPerson, "a busy agent's token", []string{model.ScopePerson})
@@ -531,7 +553,8 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 
 type revocationProcess struct {
 	*cacheProcess
-	issuer *oidctest.Issuer
+	issuer     *oidctest.Issuer
+	membership *identity.Membership
 }
 
 const revokedPerson = "a.person@example.com"
@@ -543,10 +566,11 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret", "http://dispatch.test/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
-	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: &identity.Membership{
+	membership := &identity.Membership{
 		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
-	}}
+	}
+	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: membership}
 	broker := events.NewBroker()
 	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: cacheSigningKey, People: process.people, Sessions: process.sessions, Identity: person, IdentityCache: process.cache,
@@ -559,7 +583,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	testcleanup.Add(t, background.Wait)
 	process.handler = handler
-	return &revocationProcess{cacheProcess: process, issuer: issuer}
+	return &revocationProcess{cacheProcess: process, issuer: issuer, membership: membership}
 }
 
 func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
@@ -642,6 +666,12 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //   - A retirement of a refresh token an earlier release stored in plain text
 //     (PgPeopleStore.RetirePlainRefreshTokens: PgPeopleStore.retire), as the leased boot repair
 //     runs it on a process that serves, beside a confirmation of that release within the hour.
+//   - The same retirement while a refresh of the cookie's lapsed confirmation is held after its
+//     write (PeopleStore.ConfirmJudged) and before it returns. This row keeps no entry: the request
+//     after the retirement reads through, finds the refresh token gone, and is refused, rather
+//     than joining the held refresh and taking the answer from before the retirement
+//     (Membership.Confirm). The row lets the refresh return once that request is answered or
+//     waits on it (waitsOnARefresh).
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
@@ -666,6 +696,48 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
 			}
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
+		}
+	}
+	heldRefresh := func(path string) func(t *testing.T, p *revocationProcess) {
+		request := func(cookie *http.Cookie) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+			request.AddCookie(cookie)
+			return request
+		}
+		return func(t *testing.T, p *revocationProcess) {
+			cookie := p.signIn(t, "google-subject-a")
+			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
+				t.Fatalf("date the confirmation two hours back: %v", err)
+			}
+			held := &heldConfirmation{PeopleStore: p.membership.People, wrote: make(chan struct{}), letGo: make(chan struct{})}
+			p.membership.People = held
+			release := sync.OnceFunc(func() { close(held.letGo) })
+			testcleanup.Add(t, release)
+			confirmed := make(chan *httptest.ResponseRecorder, 1)
+			go func() { confirmed <- p.serve(request(cookie)) }()
+			testwait.UntilBeforeAnswer(t, "the cookie's refresh to write its confirmation", "the cookie's request", confirmed, func() (struct{}, bool) {
+				select {
+				case <-held.wrote:
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
+			p.retireAnEarlierReleasesToken(t)
+			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				ids <- goroutinetest.ID()
+				answered <- p.serve(request(cookie))
+			}()
+			after := testwait.Receive(t, "the request after the retirement to start", ids)
+			testwait.Eventually(t, "the request after the retirement to be answered or to wait on the held refresh", func() bool {
+				return len(answered) > 0 || waitsOnARefresh(after)
+			})
+			release()
+			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
+			if response := testwait.Receive(t, "the held request to be answered", confirmed); response.Code != http.StatusOK {
+				t.Errorf("the request whose refresh was held: status=%d body=%s, want 200: its refresh confirmed the person before the retirement", response.Code, response.Body.String())
+			}
 		}
 	}
 	for _, row := range []struct {
@@ -717,15 +789,11 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
 			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
-			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
-				t.Fatalf("store the refresh token in plain text: %v", err)
-			}
-			people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
-			if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
-				t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
-			}
+			p.retireAnEarlierReleasesToken(t)
 			refused(t, "the cookie's next request after the retirement", p.serve(withCookie(cookie)), "NO_IDENTITY")
 		}},
+		{"a retirement while a refresh of the cookie's confirmation is held", heldRefresh("/api/v1/whoami")},
+		{"a retirement while a refresh of the cookie's confirmation is held, on GET /api/v2/me", heldRefresh("/api/v2/me")},
 		{"a revoke of a personal token that writes", tokenRevoke([]string{model.ScopePerson})},
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
@@ -765,6 +833,62 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	}
 }
 
+func (p *revocationProcess) retireAnEarlierReleasesToken(t *testing.T) {
+	t.Helper()
+	if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
+		t.Fatalf("store the refresh token in plain text: %v", err)
+	}
+	people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
+	if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
+		t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
+	}
+}
+
 type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
+
+type heldConfirmation struct {
+	auth.PeopleStore
+	once         sync.Once
+	wrote, letGo chan struct{}
+}
+
+func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
+	confirmed, err := s.PeopleStore.ConfirmJudged(ctx, email, judged, refreshToken)
+	s.once.Do(func() {
+		close(s.wrote)
+		<-s.letGo
+	})
+	return confirmed, err
+}
+
+var refreshWait = []string{
+	"sync.(*WaitGroup).Wait",
+	"golang.org/x/sync/singleflight.(*Group).Do",
+	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
+}
+
+func waitsOnARefresh(parent uint64) bool {
+	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
+	for _, trace := range goroutinetest.Traces() {
+		var functions []string
+		startedByParent := false
+		for line := range strings.Lines(trace) {
+			if strings.HasPrefix(line, "created by ") {
+				startedByParent = strings.HasSuffix(line, createdIn)
+			} else if open := strings.LastIndex(line, "("); open > 0 && !strings.HasPrefix(line, "\t") {
+				functions = append(functions, line[:open])
+			}
+		}
+		if !startedByParent {
+			continue
+		}
+		for i := 0; i+len(refreshWait) <= len(functions); i++ {
+			if slices.Equal(functions[i:i+len(refreshWait)], refreshWait) {
+				return true
+			}
+		}
+	}
+	return false
+}

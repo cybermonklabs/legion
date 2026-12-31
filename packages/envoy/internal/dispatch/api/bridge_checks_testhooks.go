@@ -23,6 +23,8 @@ import (
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CheckResultDryRunForTest = checkResultDryRun
+
 var CheckResultLineForTest = checkResultLine
 
 func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
@@ -71,6 +73,8 @@ func CheckStatesSettlerPoolForTest(v *checkStatesSettler) *store.Pool { return v
 var CheckStatesSettlerReadBacklogForTest = (*checkStatesSettler).readBacklog
 
 func CheckStatesSettlerRefusedForTest(v *checkStatesSettler) *refusedIssues { return &v.refused }
+
+var CheckStatesSettlerRetryAfterForTest = (*checkStatesSettler).retryAfter
 
 func CheckStatesSettlerScheduleForTest(v *checkStatesSettler) *core.CheckStatesSchedule {
 	return &v.schedule
@@ -186,6 +190,8 @@ var ServerBranchWriteForTest = (*server).BranchWrite
 
 func ServerBranchesForTest(v *server) *delivery.Branches { return &v.Branches }
 
+func ServerCheckStatesHooksForTest(v *server) *core.CheckStatesHooks { return &v.CheckStatesHooks }
+
 func ServerCheckStatesScheduleForTest(v *server) *core.CheckStatesSchedule {
 	return &v.CheckStatesSchedule
 }
@@ -249,3 +255,5 @@ var ValidDeployFingerprintForTest = validDeployFingerprint
 var ValidDeployGenerationForTest = validDeployGeneration
 
 var ValidSpecCheckResultInputForTest = validSpecCheckResultInput
+
+var WithoutNewestFailuresForTest = withoutNewestFailures

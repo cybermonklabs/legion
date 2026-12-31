@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -166,14 +165,11 @@ func explainDismissedNarrowing(t *testing.T, shape *apitest.DismissedScaleShape,
 	defer connection.Release()
 
 	var rows float64
-	for _, arm := range []struct {
-		name  string
-		forms []string
-	}{
-		{"Reply", []string{api.MyRepliesDismissedPageQueryForTest, refs.ReadPastHiddenParents(api.MyRepliesDismissedPageQueryForTest)}},
-		{"Agent", []string{api.MyAgentDismissedRowsQueryForTest}},
+	for _, arm := range []struct{ name, sql string }{
+		{"Reply", api.MyRepliesDismissedPageQueryForTest},
+		{"Agent", api.MyAgentDismissedRowsQueryForTest},
 	} {
-		index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool { return slices.Contains(arm.forms, statement.Sql) })
+		index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool { return statement.Sql == arm.sql })
 		if index == -1 {
 			t.Fatalf("%s did not send the %s page statement", name, arm.name)
 		}

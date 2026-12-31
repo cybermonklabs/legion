@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -69,12 +68,8 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 		return
 	}
-	var repositories []string
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsProjectRepositories, func(q store.Queryer) error {
-		var err error
-		repositories, err = refs.ProjectRepositories(ctx, q, key)
-		return err
-	}); err != nil {
+	repositories, err := refs.ProjectRepositories(ctx, tx, key)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

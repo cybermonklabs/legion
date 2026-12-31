@@ -6,13 +6,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerRecordsIssueWrites},
-		Method:     http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
@@ -70,5 +68,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

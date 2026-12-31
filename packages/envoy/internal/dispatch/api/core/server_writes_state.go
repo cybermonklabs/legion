@@ -23,4 +23,5 @@ type ServerWriteState struct {
 	WriteAttemptsRetried, WriteConflicts                   *metrics.Counter                      `json:"-" dispatch:"private"`
 	WriteAttemptWait                                       func() time.Duration                  `json:"-" dispatch:"private"`
 	WriteConflicted                                        func(route string, err error)         `json:"-" dispatch:"private"`
+	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
 }

@@ -24,7 +24,7 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	}
 	config := pool.Config()
 	configure(config)
-	config.ConnConfig.Tracer = CallersStatement(config.ConnConfig.Tracer)
+	config.ConnConfig.Tracer = tracesCallersStatement(config.ConnConfig.Tracer)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)

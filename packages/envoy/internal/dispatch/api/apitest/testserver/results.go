@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -302,7 +303,7 @@ func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, op
 			return
 		case slices.Contains(linked.Erroring, repo):
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, cmp.Or(linked.ErrorMessage, "Server Error"))
 			return
 		}
 		key := repo + "#" + number
@@ -445,7 +446,7 @@ func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (http.H
 func ForgetCommitPullReads(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	(*api.ServerCommitPullsForTest(served)) = delivery.CommitPullReads{}
-	if _, err := api.ServerDepsForTest(served).System.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
+	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
 		t.Fatalf("forget the answered reads every process holds: %v", err)
 	}
 }

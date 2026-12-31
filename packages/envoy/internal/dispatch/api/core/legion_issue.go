@@ -26,7 +26,6 @@ type LegionIssueResponse struct {
 	Read                       *legionIssueRead  `json:"read"`
 	RunsRevision               int64             `json:"runs_revision"`
 	StartWait, StartHoldReason string            `json:"-" dispatch:"private"`
-	readFor                    model.Viewer
 }
 
 type legionIssueState struct {
@@ -68,15 +67,15 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	answer := LegionIssueResponse{Issue: key}
-	if _, resolved := ResolvedViewer(ctx, true); resolved {
-		if ctx, answer.readFor, err = SnapshotViewerOf(ctx, tx); err != nil {
+	if _, carried := ViewerFrom(ctx); carried {
+		if ctx, _, err = SnapshotViewerOf(ctx, tx); err != nil {
 			return LegionIssueResponse{}, err
 		}
 	}
+	answer := LegionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return answer, Errorf(apicode.NotFound, "not found")
+			return LegionIssueResponse{}, Errorf(apicode.NotFound, "not found")
 		}
 		return LegionIssueResponse{}, err
 	}

@@ -30,7 +30,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	logged, logger := apitest.ServerLog()
 	shares, charged := apitest.NewObservedShares(metrics.New(), nil)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Tracer: multitracer.New(storetest.CallersStatement(statements), apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger,
+		Tracer: multitracer.New(statements, apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger,
 	})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of a comment", nil)
 	apitest.LaterBuildComments(t, rig.Database)
@@ -399,14 +399,13 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		route.Pattern = core.VersionPrefixForTest(route.Version) + "/renamed/{id}"
 		request := rig.Caller.Presenting(t, route.Method, core.VersionPrefixForTest(route.Version)+"/renamed/"+post, apitest.ScopedToken, nil)
 		request.SetPathValue("id", post)
-		request = request.WithContext(api.ServerRequestContextForTest(rig.Served, request.Context()))
 		actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
 		if err != nil {
 			t.Fatalf("%s: read the caller: %v", what, err)
 		}
 		response := httptest.NewRecorder()
 		held := api.ServerHoldToSightForTest(rig.Served, route, func(http.ResponseWriter, *http.Request) { t.Errorf("%s: its handler ran", what) })
-		api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerViewRequestForTest(rig.Served, held))(response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
+		api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, held)(response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
 		requireSentOn(what, strings.TrimPrefix(core.VersionPrefixForTest(route.Version), "/api/"), post, response)
 	}
 	if renamed != len(writes) {

@@ -93,12 +93,6 @@ func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project s
 	}
 }
 
-func SetIssueBlockers(t *testing.T, tour *RouteTour, issue string, blockers ...string) {
-	t.Helper()
-	apitest.WantStatus(t, "set the blockers of "+issue, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue,
-		map[string]any{"blocked_by": append([]string{}, blockers...)}, "alice"), http.StatusOK)
-}
-
 func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) api.IssueWorkflowSnapshotForTest {
 	t.Helper()
 	return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",

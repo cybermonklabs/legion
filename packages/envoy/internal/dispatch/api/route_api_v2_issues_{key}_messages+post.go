@@ -1,17 +1,14 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/issues/{key}/messages", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Post a message on an issue, a bearer naming its session in actor. " +
 			core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
@@ -28,6 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
+		Refusals:    core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

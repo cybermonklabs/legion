@@ -2,25 +2,23 @@ package api
 
 import (
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsRankOrders, store.OwnerPlacesIssueRanks, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:     http.MethodPatch,
-	Pattern:    "/api/v1/issues/{key}",
-	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:      core.SightPathForAPI,
+	Method:  http.MethodPatch,
+	Pattern: "/api/v1/issues/{key}",
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
 		core.LimitedAssigneeDescription+
 		issueFoldDescription+
-		"needs_add and needs_remove are each a list of issue keys whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both is 400 BLOCKED_BY_INPUT. An added key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE. A removed key that is missing, hidden or not held changes nothing and does not free a place in the final link count. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link leaves the sequence and timestamp unchanged and appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
-		blockerListText+
+		"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. "+
 		"An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
 		"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. "+
@@ -42,10 +40,10 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"check compares the issue’s resolved priority before and after the write. After the write, the issue "+
 		"uses its own priority or, if it has none, the new parent’s resolved priority. Descendants that "+
 		"inherit through the issue use the same result. An insufficient P0 credential returns 403 "+
-		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH takes "+
-		"the deployment dependency lock before any owner lock. Creation under a parent and each status-change "+
-		"unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
-		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
+		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH locks "+
+		"the issues under the issue’s top parent together before any owner lock. Creation under a parent and each "+
+		"status-change unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
+		"inputs to each descendant’s issue.updated event. "+dependencyConflictText+childReopenRuleText+
 		acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
@@ -73,7 +71,7 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
 		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances,
+		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
 	Recovery: func(s *core.Server) core.RecoveryRoute {
 		return core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&server{Server: s}).patchIssue, Replay: (&server{Server: s}).replayIssueAdmission}.On(s)

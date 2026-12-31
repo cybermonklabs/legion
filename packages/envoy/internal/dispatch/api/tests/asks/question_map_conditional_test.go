@@ -100,7 +100,7 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 	if got := res.Header().Get("ETag"); got != tag {
 		t.Errorf("%s: 304 ETag=%q, want %q", what, got, tag)
 	}
-	statements = apitest.WithoutViewerResolves(t, statements, 1)
+	statements = withoutViewerResolves(t, statements, 1)
 	if len(statements) != 1 {
 		t.Fatalf("%s: 304 ran %d statements beside access, want one revision read: %+v", what, len(statements), statements)
 	}

@@ -2629,7 +2629,7 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	claims := make([]api.SideQuestionClaimForTest, 0, 2)
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
 		rig.OweSideQuestion(id)
-		claim, err := api.ServerClaimSideQuestionForTest(rig.Served, store.WithSystemWork(t.Context()), id)
+		claim, err := api.ServerClaimSideQuestionForTest(rig.Served, t.Context(), id)
 		if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
 			t.Fatalf("claim definition %s's side question: %v, %v", id, claim, err)
 		}

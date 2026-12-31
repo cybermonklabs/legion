@@ -72,7 +72,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	shown := Shown{UndatedBlocks: map[string]bool{}}
-	leaveOut := func(asks.Ask, string) bool { return false }
+	leaveOut := func(model.Ask, string) bool { return false }
 	var err error
 	shown.Answer, err = reads.ReadWith(ctx, first, reader, c, func(b *store.ReadBatch, answer *asks.Answer, ids []string) {
 		if show.Threads {
@@ -92,7 +92,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
-			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Ask, show.AskAt(index))
+			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Wire(), show.AskAt(index))
 		}
 	}
 	if shown.Threads != nil {
@@ -172,15 +172,15 @@ func againWithoutRefusedRoutes(read func(withoutRoutes bool) error) error {
 	return read(true)
 }
 
-// Snapshot runs read, which shows asks in tx, over one snapshot of the database, with what caller may
-// see there. Where PostgreSQL does not prepare the look-up of the routes, read runs again over a new
-// snapshot without them, so that all it answers is of one time.
-func (a *Asks) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer, withoutRoutes bool) (Shown, error)) (Shown, error) {
+// Snapshot runs read, which shows asks in tx, over one snapshot of the database. Where PostgreSQL
+// does not prepare the look-up of the routes, read runs again over a new snapshot without them, so
+// that all it answers is of one time.
+func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoutes bool) (Shown, error)) (Shown, error) {
 	var shown Shown
 	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
-		return a.Reads.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer) error {
+		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
 			var err error
-			shown, err = read(ctx, tx, viewer, withoutRoutes)
+			shown, err = read(tx, withoutRoutes)
 			return err
 		})
 	})

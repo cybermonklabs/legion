@@ -23,7 +23,7 @@ type RecoveryHandle[T RecoveryPoint] struct{}
 type RecoverableWrite[T RecoveryPoint] struct {
 	Write       func(http.ResponseWriter, *http.Request, RecoveryHandle[T])           `json:"-" dispatch:"private"`
 	Replay      func(http.ResponseWriter, *http.Request, T, []byte)                   `json:"-" dispatch:"private"`
-	Refuse      func(http.ResponseWriter, *http.Request, error, T)                    `json:"-" dispatch:"private"`
+	Refuse      func(http.ResponseWriter, *http.Request, error, json.RawMessage)      `json:"-" dispatch:"private"`
 	BeforeClaim func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 	KeepsAnswer bool                                                                  `json:"-" dispatch:"private"`
 	Resumes     bool                                                                  `json:"-" dispatch:"private"`
@@ -36,12 +36,9 @@ type RecoveryRoute struct {
 
 func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	var handle RecoveryHandle[T]
-	keyed := KeyedRoute{Resumes: route.Resumes, ReplayBeforeClaim: route.BeforeClaim}
-	if route.Refuse != nil {
-		keyed.Refuse = route.refuseKey
-	}
+	keyed := KeyedRoute{Resumes: route.Resumes, Refuse: route.Refuse, ReplayBeforeClaim: route.BeforeClaim}
 	keyed.Replay = func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
-		if route.KeepsAnswer && stored != nil {
+		if held.Recovery == nil || route.KeepsAnswer && stored != nil {
 			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
 			return
 		}
@@ -66,18 +63,6 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 		Handler: func(w http.ResponseWriter, r *http.Request) { route.Write(w, r, handle) },
 		Keyed:   keyed,
 	}
-}
-
-func (route RecoverableWrite[T]) refuseKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point T
-	if recovery != nil {
-		decoded, decodeErr := RecoveryHandle[T]{}.decode(recovery)
-		if decodeErr != nil {
-			err = decodeErr
-		}
-		point = decoded
-	}
-	route.Refuse(w, r, err, point)
 }
 
 func (RecoveryHandle[T]) decode(recovery json.RawMessage) (T, error) {
@@ -107,7 +92,7 @@ func (RecoveryHandle[T]) HoldUntilBound(ctx context.Context, tx pgx.Tx) error {
 	if !keyed {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
 		select 1 from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
 		for no key update

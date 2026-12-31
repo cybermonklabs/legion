@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
   The database bootstrap of the AWS `Dispatch` component makes the roles `dispatch_app` and
-  `dispatch_row_limited` and lets Dispatch's login take `dispatch_app`. The server of this release needs
-  both roles before its migrations run where its login may not create roles, so apply this component
-  before you move `image` to it. The bootstrap stops where a role
+  `dispatch_row_limited` and lets Dispatch's login take `dispatch_app`. No server of this release uses
+  them. A later release needs both roles before its migrations run where the server's login may not
+  create roles, so apply this component before you move `image` to it. The bootstrap stops where a role
   `dispatch_app` already holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or
   `BYPASSRLS`. `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements for a PostgreSQL instance
   of your own.

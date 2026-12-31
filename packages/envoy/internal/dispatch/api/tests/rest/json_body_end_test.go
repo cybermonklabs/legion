@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
@@ -30,7 +31,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 		}
 	}
 	for _, tail := range append(apitest.JSONBodyTails(), apitest.JSONBodyTail{Name: "blanks and bracket", Text: " \n]"}, apitest.JSONBodyTail{Name: "second object", Text: "{}"}, apitest.JSONBodyTail{Name: "word", Text: "x"}) {
-		if err := read(`{"title":"One."}` + tail.Text); testserver.RefusalCodeOf(err) != "INVALID_JSON" {
+		if err := read(`{"title":"One."}` + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
 			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.Name, err)
 		}
 	}
@@ -42,7 +43,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest || !core.ApiRouteDecodedForTest(route) || route.Body.Sensitive ||
 			!slices.Contains([]api.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind) {
 			continue
@@ -63,7 +64,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
 		for _, tail := range apitest.JSONBodyTails() {
-			if err := read(body + tail.Text); testserver.RefusalCodeOf(err) != "INVALID_JSON" {
+			if err := read(body + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
 				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.Name, err)
 			}
 		}

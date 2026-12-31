@@ -691,7 +691,7 @@ func (w *hiddenTwinWorld) replayAnswer(t *testing.T, write hiddenRowsKeyedWrite)
 func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hiddenTwinAnswer {
 	t.Helper()
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
-	found, err := api.ServerGoingSearchForTest(w.served, searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(api.ServerRequestContextForTest(w.served, t.Context()), hiddenTwinQuery)
+	found, err := api.ServerGoingSearchForTest(w.served, searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenTwinQuery)
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}

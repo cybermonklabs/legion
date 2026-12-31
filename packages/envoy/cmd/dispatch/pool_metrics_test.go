@@ -26,8 +26,8 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the fifteen pools (fourteen of store.Pool.Stats plus registry),
-// reports a request's held connection in dispatch_db_pool_in_use_conns{pool="requests"},
+// connection gauges for exactly the sixteen pools (fifteen of store.Pool.Stats plus registry),
+// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
 // store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
@@ -54,6 +54,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
+	}
+	if _, err := database.Pool.DocumentChecks(); err != nil {
+		t.Fatalf("open document-checks pool: %v", err)
 	}
 	if _, err := database.Pool.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
@@ -92,6 +95,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}
+	if _, err := database.Pool.IndexBuilds(); err != nil {
+		t.Fatalf("open index-builds pool: %v", err)
+	}
 	for _, bulk := range []bool{false, true} {
 		release, err := database.Pool.TakeGraphQLSlot(ctx, 1, bulk)
 		if err != nil {
@@ -100,15 +106,17 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		release()
 	}
 
-	requests, err := store.OpenRequestPool(ctx, database.Pool)
+	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("open request pool: %v", err)
+		t.Fatalf("acquire a shared connection: %v", err)
 	}
-	held, err := requests.Begin(store.WithViewer(ctx, store.Viewer{}))
-	if err != nil {
-		t.Fatalf("hold a request connection: %v", err)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			conn.Release()
+		}
 	}
-	release := func() { _ = held.Rollback(ctx) }
 	defer release()
 
 	registry := metrics.New()
@@ -145,10 +153,12 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	wantPools := []string{
 		"compaction",
+		"document-checks",
 		"github-graphql-bulk",
 		"github-graphql-targeted",
 		"health",
 		"horizon",
+		"index-builds",
 		"leases",
 		"listen",
 		"outbox",
@@ -157,7 +167,6 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		"requests",
 		"room-appends",
 		"rooms",
-		"system",
 		"text-trees",
 	}
 	for _, metricName := range []string{
@@ -260,18 +269,18 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		}
 	}
 	want := []string{
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_refused"} 0`,
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_undelivered"} 0`,
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="connection_lost"} 0`,
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="kept"} 1`,
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="past_bound"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_refused"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_undelivered"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="connection_lost"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="kept"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="past_bound"} 0`,
-		`dispatch_db_dropped_statements_total{pool="system",outcome="cancel_refused"} 0`,
-		`dispatch_db_dropped_statements_total{pool="system",outcome="cancel_undelivered"} 0`,
-		`dispatch_db_dropped_statements_total{pool="system",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="system",outcome="kept"} 1`,
-		`dispatch_db_dropped_statements_total{pool="system",outcome="past_bound"} 0`,
+		`dispatch_db_foreign_cancels_total{pool="requests"} 0`,
 		`dispatch_db_foreign_cancels_total{pool="rooms"} 1`,
-		`dispatch_db_foreign_cancels_total{pool="system"} 0`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("/metrics holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

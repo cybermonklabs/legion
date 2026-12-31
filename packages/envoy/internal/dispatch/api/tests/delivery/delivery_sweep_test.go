@@ -291,7 +291,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {
+				if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.Answered(key); sent != 0 {
@@ -484,7 +484,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {
+	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	testserver.RelayBesideOnce(t, database)
@@ -517,7 +517,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunDeliveryResumeOnForTest(ctx, ticks, api.MaintenanceSweepInterval, leases, api.AsSystemWorkForTest(api.ServerSettleOwedDeliveriesFuncForTest(served)))
+		api.RunDeliveryResumeOnForTest(ctx, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
 	}()
 	first := start.Add(api.MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
@@ -638,7 +638,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":                    unsendable,
 	}
 	for pass := range 2 {
-		if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {
+		if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		reading := testwait.Until(t, "the relay to send the attempts the dead process owed on the closed issue",
@@ -660,7 +660,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := api.ServerUndeliverableDeliveriesForTest(served, store.WithSystemWork(context.Background()))
+	undeliverable, full, err := api.ServerUndeliverableDeliveriesForTest(served, context.Background())
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -687,7 +687,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "ONCE", "A mention that is gone")
 	gone := rig.StrandMentions(issue, 1, "10 minutes", false)
-	ctx := store.WithSystemWork(context.Background())
+	ctx := context.Background()
 	owed, _, err := api.ServerUndeliverableDeliveriesForTest(served, ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
@@ -752,7 +752,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.StrandMentions(issue, 1, "10 minutes", false)
-	ctx := store.WithSystemWork(context.Background())
+	ctx := context.Background()
 	owed, _, err := api.ServerUndeliverableDeliveriesForTest(served, ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
@@ -827,7 +827,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the attempt the Retry overtook = %#v, want it still pending: the Retry settled nothing of it", sent[0])
 	}
 
-	if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {
+	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := testserver.WaitForCommentDeliveries(t, database, comment, "both attempts settled",
@@ -862,7 +862,7 @@ func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duratio
 		var err error
 		api.RunDeliveryResumeOnForTest(ctx, ticks, interval, leases, func(ctx context.Context) error {
 			defer stop()
-			err = api.AsSystemWorkForTest(settle)(ctx)
+			err = settle(ctx)
 			return err
 		})
 		answer <- err
@@ -1055,7 +1055,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				document := testserver.CreateProjectDocument(t, handler, "STOP", "Glossary", "# Glossary\n\nA word.\n").ID
 				stopped := rig.StrandStoppedDefine(document)
 				run := rig.DefineRun(stopped)
-				pass := context.WithValue(store.WithSystemWork(context.Background()), api.SweepCutoffKeyForTest{},
+				pass := context.WithValue(context.Background(), api.SweepCutoffKeyForTest{},
 					*api.NewSweepCutoffForTest(api.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(api.MaintenanceSweepInterval)}))
 				if err := api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
 					t.Fatal(err)
@@ -1317,7 +1317,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((core.SideQuestionWaitForTest+time.Second).Seconds())))[0]
 	rig.Exec(`alter table definitions rename column heartbeat_at to heartbeat_at_renamed`)
 
-	if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {
+	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 		t.Fatalf("the pass returned %v; want the failed read of the stopped Defines logged, not the pass's failure", err)
 	}
 	select {

@@ -87,7 +87,7 @@ func (p *gatePulls) routes() []apitest.GitHubRoute {
 func (r gateRig) readClaim(t *testing.T, number int) {
 	t.Helper()
 	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
-	if err := a.RefreshPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).System.Pool, api.ServerDepsForTest(r.served).GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
+	if err := a.RefreshPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).Store.Pool, api.ServerDepsForTest(r.served).GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
 		t.Fatalf("read the claim of %s#%d: %v", r.repo, number, err)
 	}
 }
@@ -104,7 +104,7 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 	r.Pass(t, "p1", ciEachHeadH3)
 	merged := time.Now()
 	r.Head(t, 72, partBranch, ciEachHeadH3, &merged)
-	pool, ctx := api.ServerDepsForTest(r.served).System.Pool, t.Context()
+	pool, ctx := api.ServerDepsForTest(r.served).Store.Pool, t.Context()
 	if _, err := pool.Exec(ctx, `update issue_external_links set issue_key = $1 where url = 'https://github.com/acme/widgets/pull/70'`, other.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 			r.Pass(t, "w1", apitest.NewHeadCommit)
 			requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 			requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
-			if _, err := api.ServerDepsForTest(r.served).System.Pool.Exec(t.Context(), tc.sql); err != nil {
+			if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), tc.sql); err != nil {
 				t.Fatal(err)
 			}
 			requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
@@ -173,7 +173,7 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
 	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part's title mentions")
-	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 	t.Helper()
 	var issue string
-	if err := api.ServerDepsForTest(r.served).System.Pool.QueryRow(t.Context(), `
+	if err := api.ServerDepsForTest(r.served).Store.Pool.QueryRow(t.Context(), `
 		select coalesce(max(issue_key), '') from pull_request_heads
 		where repo = $1 and number = $2 and state = 'open'`, r.repo, number).Scan(&issue); err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			var pulls gatePulls
 			r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
-			ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
+			ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
 			if !tc.linked {
 				if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
 					t.Fatal(err)
@@ -329,7 +329,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testin
 	t.Parallel()
 	r := newLegacyGateRig(t, ciEachHeadVerification)
 	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
-	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
 	const url = "https://github.com/acme/widgets/pull/70"
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
 		t.Fatal(err)

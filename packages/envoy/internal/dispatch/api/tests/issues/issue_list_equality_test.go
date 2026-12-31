@@ -202,13 +202,13 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 			if len(want) < 4 {
 				t.Fatalf("%s answered %d rows, too few for the comparison to decide anything", listing.name, len(want))
 			}
-			whole, total, err := readKeyedListing(testserver.AsRequest(fixture.server), fixture.server, api.ListingTextKeysForTest(&listing.text), arguments, nil)
+			whole, total, err := readKeyedListing(t.Context(), fixture.server, api.ListingTextKeysForTest(&listing.text), arguments, nil)
 			if err != nil || total != len(want) {
 				t.Fatalf("read %s: %d issues (%v), want %d", listing.name, total, err, len(want))
 			}
 			holdToMainsIssues(t, listing.name, whole, want)
 			for _, page := range []struct{ limit, offset int }{{2, 0}, {2, 2}, {3, 1}, {len(want), 0}, {2, len(want)}, {2, len(want) + 40}} {
-				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, testserver.AsRequest(fixture.server), listing.text, arguments, api.NewIssuePageForTest(api.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
+				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, t.Context(), listing.text, arguments, api.NewIssuePageForTest(api.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
 				if err != nil {
 					t.Fatalf("read %s limit %d offset %d: %v", listing.name, page.limit, page.offset, err)
 				}
@@ -342,17 +342,17 @@ var main8d354c25PinnedPagedListing string
 func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStatement {
 	t.Helper()
 	switch sent.Sql {
-	case api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest))), api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))), api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsRoutedForTest(&api.ListingTextsV1LimitedForTest))):
+	case api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: sent.Arguments[:api.IssueListFiltersParametersForTest]}
-	case api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))):
+	case api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: sent.Arguments}
-	case api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))):
+	case api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedListing, Arguments: sent.Arguments}
-	case api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))):
+	case api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedPagedListing, Arguments: sent.Arguments}
-	case api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest), api.PriorityListingTextsKeysForTest(&api.PriorityListingsLimitedForTest):
+	case api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: priorityListingArguments(t, sent.Arguments)}
-	case api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest), api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsLimitedForTest):
+	case api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: priorityListingArguments(t, sent.Arguments)}
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
@@ -491,9 +491,9 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &testserver.SpeedTrace{}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: corpus.database, Tracer: trace, Identity: apitest.HeaderIdentity(corpus.database)})
-	custom := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_custom_plan", 4)})
-	genericPlan := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_generic_plan", 4)})
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: corpus.database, Tracer: trace, Identity: apitest.HeaderIdentity(corpus.database)})
+	custom := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_custom_plan", 4)}})
+	genericPlan := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_generic_plan", 4)}})
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string
@@ -511,23 +511,25 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		_, sent := listingStatementsSent(t, handler, trace, shape.target)
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			request := beginCounting(t, served, shape.name)
-			defer func() { _ = request.Rollback(context.Background()) }()
-			connection := store.ConnForTest(request)
-			if _, err := connection.Exec(t.Context(), "set local max_parallel_workers_per_gather = 0"); err != nil {
+			connection, err := corpus.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("take a connection of the corpus: %v", err)
+			}
+			defer connection.Release()
+			if _, err := connection.Exec(t.Context(), "set max_parallel_workers_per_gather = 0"); err != nil {
 				t.Fatalf("count each read in one process: %v", err)
 			}
 			var today, facts, apart float64
 			for _, statement := range sent {
-				read := countSpeedStatement(t, connection, shape.name, statement.Sql, statement.Arguments, false).Buffers
+				read := countSpeedStatement(t, connection.Conn(), shape.name, statement.Sql, statement.Arguments, false).Buffers
 				today += read
 				if statement.Sql == api.IssueFactsQueryForTest {
 					facts += read
-					apart += countSpeedStatement(t, connection, shape.name+" with a lookup in issue_resolved for each value",
+					apart += countSpeedStatement(t, connection.Conn(), shape.name+" with a lookup in issue_resolved for each value",
 						factsResolvedApart(t), statement.Arguments, false).Buffers
 				}
 			}
-			then := countSpeedStatement(t, connection, shape.name+" in main's text", main.Sql, main.Arguments, false).Buffers
+			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text", main.Sql, main.Arguments, false).Buffers
 			t.Logf("%s (%s) answers main's bytes and the scans of its %d statements read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 				shape.name, shape.target, len(sent), today, then, today/then)
 			if today > then {
@@ -571,7 +573,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	ctx := core.AsServerForTest(context.Background())
+	ctx := context.Background()
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {
@@ -661,7 +663,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's delivery facts: %v", err)
 	}
-	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, testserver.AsRequest(fixture.server), fixture.keys)
+	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, ctx, fixture.keys)
 	if err != nil {
 		t.Fatalf("read the delivery facts: %v", err)
 	}

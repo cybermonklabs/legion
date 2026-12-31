@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/jackc/pgx/v5"
@@ -36,13 +37,9 @@ func TaskRunAuthority(ctx context.Context, q store.Queryer, issue, run string) (
 	return
 }
 
-func TaskSourceScope(ctx context.Context, q store.Queryer, writer IssueWriter, issue string) error {
-	var project string
-	var private bool
-	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) (err error) {
-		project, private, err = IssueProject(ctx, q, issue)
-		return err
-	}); err != nil {
+func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue string) error {
+	project, private, err := IssueProject(ctx, q, issue)
+	if err != nil {
 		return err
 	}
 	if private && writer.CallerProject != "" && writer.CallerProject != project {
@@ -146,7 +143,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			for _, pointer := range pointers {
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
-					return nil, Errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
 				}
 				cited[block.ID] = append(cited[block.ID], ref)
 			}

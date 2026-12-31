@@ -28,6 +28,7 @@ type GoingRouteMutation struct {
 	document      *goingDocumentBase
 	documentIssue string
 	Reject        *goingplan.Effect `json:"-" dispatch:"private"`
+	made          []string
 }
 
 type GoingKept struct {

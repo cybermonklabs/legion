@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -95,11 +96,14 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 		return Loaded{}, ErrTooManyCandidates
 	}
 	var found int
-	if err := tx.QueryRow(ctx, `
+	end := access.Span(ctx)
+	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
 		select count(*) from issues i join readable_projects p on p.key = i.project_key
 		where i.key = any($3)
-	`, readable.args(keys)...).Scan(&found); err != nil {
+	`, readable.args(keys)...).Scan(&found)
+	end()
+	if err != nil {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
 	if found != len(keys) {
@@ -107,7 +111,7 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	}
 	data := newLoaded()
 	data.explanation = &rankExplanation{}
-	data, err := data.rank(ctx, tx, keys, readable, closureLimit)
+	data, err = data.rank(ctx, tx, keys, readable, closureLimit)
 	if err != nil || data.Unread != nil || len(keys) == 0 {
 		return data, err
 	}
@@ -320,15 +324,11 @@ var rankInputs = `
 		where i.key = any($3::text[])
 	),
 	blockers as (
-		select judged.issue_key, ` + store.UnseenBlockersHold("judged.unmet", "judged.unseen", "judged.issue_key") + ` as unmet
-		from (
-			select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
-	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `) filter (where t.key is not null)) as unmet,
-			       bool_or(t.key is null) as unseen
-			from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-			left join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t") + `
-			group by l.issue_key
-		) judged
+		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
+	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
+		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
+		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t") + `
+		group by l.issue_key
 	),
 	prerequisites as (
 		select b.issue_key, array(select unnest(b.unmet) intersect select key from subjects) as keys

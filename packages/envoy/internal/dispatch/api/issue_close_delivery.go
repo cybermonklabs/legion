@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -20,13 +19,7 @@ func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
-	inTransaction := pool.InSnapshot
-	if core.AdmittedIssueWriteProject(ctx) != "" {
-		inTransaction = func(ctx context.Context, read func(pgx.Tx) error) error {
-			return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, read)
-		}
-	}
-	if err := inTransaction(ctx, func(tx pgx.Tx) error {
+	if err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		return err

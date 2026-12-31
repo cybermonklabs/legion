@@ -425,7 +425,7 @@ type backlogMoveAnswer struct {
 
 func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup []string) backlogMoveAnswer {
 	t.Helper()
-	ctx := core.AsServerForTest(context.Background())
+	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)

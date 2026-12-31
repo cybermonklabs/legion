@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,15 +22,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,6 +105,13 @@ func TestAWriteRunsAgainOnlyWhileItMadeNothingDurable(t *testing.T) {
 		{"nothing", func(*testing.T, *testserver.KeyedRig, *http.Request, testserver.RigWrite) error { return nil }, true},
 		{"a write beside the request", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write testserver.RigWrite) error {
 			return write(store.AsideFromRequest(r.Context()), nil)
+		}, true},
+		{"the record of a person who is new", func(_ *testing.T, rig *testserver.KeyedRig, r *http.Request, _ testserver.RigWrite) error {
+			return peoplestore.NewPgPeopleStore(rig.Database.Pool, apitest.TestSigningKey, nil).Record(r.Context(), "new@example.com")
+		}, true},
+		{"the record of a person's request", func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, _ testserver.RigWrite) error {
+			apitest.SeedExec(t, rig.Database, "a person whose last request is old", `insert into people (email, last_request_at) values ('old@example.com', now() - interval '2 hours')`)
+			return peoplestore.NewPgPeopleStore(rig.Database.Pool, apitest.TestSigningKey, nil).RecordRequest(r.Context(), "old@example.com")
 		}, true},
 		{"a write that committed", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write testserver.RigWrite) error {
 			return write(r.Context(), nil)
@@ -201,6 +213,55 @@ func TestOnlyAConflictOfItsOwnRunsAWriteAgain(t *testing.T) {
 	})
 }
 
+func TestTheRecordOfASessionsUseIsNoAttemptOfItsWrite(t *testing.T) {
+	t.Parallel()
+	for i, record := range []struct {
+		name          string
+		ends, private bool
+		status        int
+		attempts      int
+		comments      int64
+	}{
+		{"that a deadlock ended", true, false, http.StatusCreated, 1, 1},
+		{"that a deadlock ended twice where a project is private", true, true, http.StatusInternalServerError, 1, 0},
+		{"that committed before the write met another", false, false, http.StatusCreated, 2, 1},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+			path := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "TEST", "An issue that a session writes on") + "/comments"
+			token := apitest.MintPersonalToken(t, handler, "alice", "agent", nil).Token
+			if record.private {
+				testserver.SeedSessionProjects(t, database, "HIDDEN")
+				apitest.SeedExec(t, database, "make another project private", `update projects set visibility = 'private', owner = 'alice' where key = 'HIDDEN'`)
+			}
+			if record.ends {
+				apitest.SeedExec(t, database, "end each record of a session's use in a deadlock", `
+					create function end_session_use() returns trigger language plpgsql as $$
+					begin raise exception 'planted deadlock' using errcode = '40P01'; end $$;
+					create trigger end_session_use before insert or update on agent_sessions for each row execute function end_session_use()`)
+			} else {
+				apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
+			}
+			session := fmt.Sprintf("ses_records_its_use_%d", i)
+			response := apitest.AgentRequest(t, handler, http.MethodPost, path, map[string]any{"body": "A note.", "actor": apitest.NamedSession(session)}, token)
+			attempts := testserver.AttemptsOf(t, handler, http.MethodPost, path)
+			comments := apitest.CountRows(t, database, `select count(*) from comments where author ->> 'id' = $1`, session)
+			if response.Code != record.status || len(attempts) != record.attempts || comments != record.comments {
+				t.Fatalf("after a record %s the write answered %d %s in %d attempts and stored %d comments, want %d, %d and %d",
+					record.name, response.Code, response.Body.String(), len(attempts), comments, record.status, record.attempts, record.comments)
+			}
+			recorded := apitest.CountRows(t, database, `select count(*) from agent_sessions where id = $1`, session)
+			if recorded == 1 == record.ends {
+				t.Errorf("the session has %d records of its use", recorded)
+			}
+			if refusals := attempts[0].Refusals; record.ends && len(refusals) != 0 {
+				t.Errorf("the attempt holds %+v, want nothing of the record beside it", refusals)
+			}
+		})
+	}
+}
+
 func TestAWriteThatConflictsAtEachAttemptAnswersWriteConflict(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	var rig *testserver.KeyedRig
@@ -215,6 +276,36 @@ func TestAWriteThatConflictsAtEachAttemptAnswersWriteConflict(t *testing.T) {
 		}
 		if lines := apitest.ErrorLines(logged)[faults:]; len(lines) != 1 || !strings.Contains(lines[0], "code=WRITE_CONFLICT") {
 			t.Errorf("under key %q the write logged the errors %q, want the one that its caller got", key, lines)
+		}
+	}
+}
+
+func TestAWriteConflictAnswersInTheFormOfItsVersion(t *testing.T) {
+	t.Parallel()
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	for _, version := range []struct {
+		name, media string
+		problem     bool
+	}{{"v1", "application/json", false}, {"v2", apirefusal.ProblemContentType, true}} {
+		for _, key := range []string{"", "in-its-form"} {
+			t.Run(version.name+" key="+key, func(t *testing.T) {
+				path := "/api/" + version.name + "/issues/" + testserver.CreateTestIssue(t, handler, "FORM", "An issue that no attempt changes")
+				apitest.ArmConflict(t, handler, http.MethodPatch, path, "every", store.BeforeFirstWrite, "")
+				response := apitest.KeyedRequest(t, handler, http.MethodPatch, path, map[string]any{"title": "Changed"}, "alice", key)
+				testserver.RequireWriteConflict(t, response, key)
+				if media := response.Header().Get("Content-Type"); media != version.media {
+					t.Errorf("the refusal is %s, want %s", media, version.media)
+				}
+				answered := apitest.DecodeBody[dispatchwire.Problem](t, response)
+				want := dispatchwire.Problem{Code: apicode.WriteConflict.Name(), Error: answered.Error}
+				if version.problem {
+					want.Type, want.Title = dispatchwire.ProblemType(want.Code), http.StatusText(http.StatusServiceUnavailable)
+					want.Status, want.Detail = http.StatusServiceUnavailable, answered.Error
+				}
+				if !reflect.DeepEqual(answered, want) || answered.Error == "" {
+					t.Errorf("the refusal holds %+v, want %+v", answered, want)
+				}
+			})
 		}
 	}
 }
@@ -461,7 +552,7 @@ func TestAWriteWhoseCallerLeftDoesNotRunAgain(t *testing.T) {
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			}
 			response := httptest.NewRecorder()
-			accesslog.Handler(apitest.KeyedRigPattern, rig.Handler, nil).ServeHTTP(response, request)
+			accesslog.HandlerOn(apitest.KeyedRigPattern, rig.Handler, nil, nil, nil).ServeHTTP(response, request)
 			testserver.RequireWriteConflict(t, response, key)
 			if rig.Runs.Load() != 1 || rig.Rows(t) != 0 {
 				t.Errorf("the write ran %d times and left %d keys, want 1 and none", rig.Runs.Load(), rig.Rows(t))
@@ -471,6 +562,32 @@ func TestAWriteWhoseCallerLeftDoesNotRunAgain(t *testing.T) {
 			}
 			if errs := apitest.ErrorLines(logged)[faults:]; len(errs) != 0 {
 				t.Errorf("a write whose caller left logged the errors %q", errs)
+			}
+		})
+	}
+}
+
+func TestTheLineOfAWriteThatRanAgainNamesNoRefusalOfItsFirstRun(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	for _, key := range []string{"", "ran-again"} {
+		t.Run("key="+key, func(t *testing.T) {
+			var rig *testserver.KeyedRig
+			rig = testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+				if run == 1 {
+					api.ServerWriteHandlerErrorForTest(rig.Server, w, r, meetConflict(t, r, rig.Database.Pool))
+					return
+				}
+				testserver.AnswerRun(run, w, r)
+			})
+			earlier := len(apitest.RouteLines(t, logged, http.MethodPost, apitest.KeyedRigPattern))
+			served := accesslog.HandlerOn(apitest.KeyedRigPattern, rig.Handler, nil, nil, nil)
+			response := apitest.KeyedRequest(t, served, http.MethodPost, "/test/a/writes", nil, "alice", key)
+			lines := apitest.RouteLines(t, logged, http.MethodPost, apitest.KeyedRigPattern)[earlier:]
+			if response.Code != http.StatusCreated || rig.Runs.Load() != 2 || !apitest.OneLineReads(lines, http.StatusCreated) {
+				t.Fatalf("the write ran %d times, answered %d and logged %q, want 2 runs and one line with 201", rig.Runs.Load(), response.Code, lines)
+			}
+			if code := accesslogtest.Field(lines[0], "code"); code != "" {
+				t.Errorf("the line of a write that succeeded names the refusal %s", code)
 			}
 		})
 	}

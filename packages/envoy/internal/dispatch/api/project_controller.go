@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +69,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := core.WithRequestViewer(r.Context(), actor)
+	ctx := r.Context()
 	key := r.PathValue("key")
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
@@ -76,7 +77,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	_, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -167,16 +167,13 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
-		t.Fatalf("make every project of AccessTree public: %v", err)
-	}
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
-	mergeBase := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 4)})
-	generic := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 4)})
+	mergeBase := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 4)}})
+	generic := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 4)}})
 	for _, query := range []string{
 		"advances=access-01",
 		"advances=access-02",
@@ -359,8 +356,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &testserver.SpeedTrace{}
 	tracedHandler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
-	mergeBase := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 2)})
-	generic := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 2)})
+	mergeBase := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 2)}})
+	generic := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 2)}})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {
@@ -510,7 +507,7 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 	case isMainListingText(statement):
 		issues, total, err = scanMainListing(t.Context(), s, statement, arguments, page != nil)
 	case keyed:
-		issues, total, err = readKeyedListing(core.AsServerForTest(context.Background()), s, statement, arguments, page)
+		issues, total, err = readKeyedListing(t.Context(), s, statement, arguments, page)
 	case page != nil:
 		issues, total, err = api.ServerScanIssuePageForTest(s, context.Background(), statement, arguments)
 	default:
@@ -529,7 +526,6 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 	if !api.ServerFinishIssueListingForTest(s, finished, request, issues, page != nil, nil) {
 		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
-	hideIssueKeys(t, request.Context(), s, issues)
 	response := httptest.NewRecorder()
 	if page != nil {
 		answer := api.IssuePageHoldingForTest(*page, issues, total)

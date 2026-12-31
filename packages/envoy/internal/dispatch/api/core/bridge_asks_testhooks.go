@@ -3,10 +3,6 @@
 package core
 
 import (
-	"context"
-
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -18,17 +14,6 @@ var AskEventKindsForTest = askEventKinds
 const EventPayloadPrefixForTest = eventPayloadPrefix
 
 var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
-
-type GoingRouteMutationFieldsForTest struct {
-	Following *bool
-	Item      string
-	Keep      func(context.Context, pgx.Tx, GoingKept) error
-	Session   string
-}
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{following: f.Following, Item: f.Item, Keep: f.Keep, session: f.Session}
-}
 
 func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPointer {
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}

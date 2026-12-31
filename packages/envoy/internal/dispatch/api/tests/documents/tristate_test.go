@@ -8,18 +8,15 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 
 	type valueCase struct {
 		raw  string
@@ -41,7 +38,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"P0"`, code: apicode.InvalidPriority},
 		}},
 		{"assignee", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return core.ParseIssueAssigneeForTest(ctx, database.Pool, raw, "")
+			return core.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, "")
 		}), nil, []valueCase{
 			{raw: `"null"`, code: apicode.AssigneeNotAllowed},
 			{raw: `" Alice "`, want: "alice"},

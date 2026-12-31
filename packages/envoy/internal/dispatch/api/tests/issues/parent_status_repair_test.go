@@ -74,7 +74,7 @@ type repairRig struct {
 func newRepairRig(t *testing.T) repairRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
 	apitest.CreateTestProject(t, rig.Handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("../../testdata", "parent-status-repair", "chains.jsonl"))
 	if err != nil {
@@ -340,6 +340,10 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 		case "child.status":
 			fields = []string{"child_key", "from", "to"}
 		}
+		if event.kind != "issue.updated" && len(event.payload) != len(fields) {
+			t.Errorf("the stored %s of %s holds the members %v, want %v and no other",
+				event.kind, event.issue, slices.Sorted(maps.Keys(event.payload)), fields)
+		}
 		line := event.kind + " " + event.issue
 		for _, field := range fields {
 			compact := string(event.payload[field])
@@ -498,7 +502,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	deps := rig.Deps
 	deps.ParentStatusRule = rule
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
-	written, err := api.ServerWriteIssueForTest(s, core.AsServerForTest(t.Context()), api.ParentStatusRepairCallForTest(repairs[index], t.Context()))
+	written, err := api.ServerWriteIssueForTest(s, t.Context(), api.ParentStatusRepairCallForTest(repairs[index], t.Context()))
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}

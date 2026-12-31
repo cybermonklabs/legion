@@ -20,11 +20,11 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-			if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.OtherTestProject, "name": "Other"}); created.Code != http.StatusCreated {
+			if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": otherTestProject, "name": "Other"}); created.Code != http.StatusCreated {
 				t.Fatalf("create project: %d %s", created.Code, created.Body.String())
 			}
-			n := rig.Issue(t, apitest.OtherTestProject, "N", nil)
-			u := rig.Issue(t, apitest.OtherTestProject, "U", nil)
+			n := rig.Issue(t, otherTestProject, "N", nil)
+			u := rig.Issue(t, otherTestProject, "U", nil)
 			m := rig.Issue(t, apitest.BrokerTestProject, "M", map[string]any{"blocked_by": []string{n}})
 			h := rig.Issue(t, apitest.BrokerTestProject, "H", map[string]any{"blocked_by": []string{m}})
 			for key, rank := range map[string]string{h: "a", u: "m", m: "x", n: "z"} {

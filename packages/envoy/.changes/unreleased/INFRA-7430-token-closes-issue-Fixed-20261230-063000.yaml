@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's own API token that holds the scope `person` can close an issue with `POST /api/v2/issues/{key}/close`, as the route's description says. Dispatch refused each such close with `400 ACTOR_KIND`. The conditions of a close are the same as for the signed-in person. The `issue.closed` event names the person, and its `act` names the token.
+time: 2026-12-30T06:30:00Z
+custom:
+  Issue: INFRA-7430

@@ -403,7 +403,11 @@ func projectStatusComments(ctx context.Context, comments []model.Comment) {
 
 // ShownCommentBody returns the comment text visible to the request's viewer.
 func ShownCommentBody(ctx context.Context, author model.Actor, body string) string {
-	return refs.ShownCommentBody(ViewerFrom(ctx), author, body)
+	viewer, held := ViewerFrom(ctx)
+	if !held {
+		return body
+	}
+	return refs.ShownCommentBody(viewer, author, body)
 }
 
 func MentionCut(ctx context.Context) *time.Time {

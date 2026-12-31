@@ -4,9 +4,7 @@ package going_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -24,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -36,7 +33,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	ctx := t.Context()
 	put := func(key, marker string) string {
 		t.Helper()
-		asked, err := api.ServerRecordGoingRequestForTest(f.Served, store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
+		asked, err := api.ServerRecordGoingRequestForTest(f.Served, ctx, model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,6 +54,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		return apitest.WantStatus(t, "read a completed card", apitest.DispatchRequest(t, f.Handler, http.MethodGet,
 			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
 		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
@@ -78,14 +76,10 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if response.Code != http.StatusOK {
 						t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 					}
-					var answer struct {
-						Node model.GraphNode `json:"node"`
+					if version == "v2" {
+						contract.Hold(t, route, response)
 					}
-					decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
-					decoder.UseNumber()
-					if err := decoder.Decode(&answer); err != nil {
-						t.Fatal(err)
-					}
+					answer := apitest.DecodeBody[model.GraphReferences](t, response)
 					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
 						ending := answer.Node.Frames[last]
 						ended := ending.Name == contracts.GoingEventEnd
@@ -118,7 +112,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	if got := graph(private, "bob"); !reflect.DeepEqual(got, want) {
 		t.Errorf("before stream replay, the revoked interaction answers %+v, want only %+v", got, want)
 	}
-	if got := graph(public, "bob"); len(got) != 3 || got[0].Data["text"] != "public answer marker" {
+	if got := graph(public, "bob"); len(got) != 3 || string(got[0].Data["text"]) != `"public answer marker"` {
 		t.Errorf("readable interaction answers %+v, want its stored public answer", got)
 	}
 	for _, version := range []string{"v1", "v2"} {
@@ -178,12 +172,12 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	start := func(item string) card {
 		t.Helper()
 		kind, id, _ := strings.Cut(item, " ")
-		asked, err := api.ServerRecordGoingRequestForTest(f.Served, store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
+		asked, err := api.ServerRecordGoingRequestForTest(f.Served, ctx, model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := api.ServerGoingBodiesForTest(f.Served, c.run, model.BrowserActor("bob"))(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := api.ServerGoingBodiesForTest(f.Served, c.run, model.BrowserActor("bob"))(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := api.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {

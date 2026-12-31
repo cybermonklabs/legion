@@ -133,7 +133,7 @@ func newPriorityPlanServer(t *testing.T, of *api.ServerForTest, settings ...stri
 	t.Helper()
 	plans := &explainedStatements{}
 	deps := (*api.ServerDepsForTest(of))
-	explaining, backend := explainingConnection(t, deps.System, plans, settings...)
+	explaining, backend := explainingConnection(t, deps.Store, plans, settings...)
 	deps.Store = explaining
 	return priorityPlanServer{served: testserver.DirectServer(deps), store: explaining, plans: plans, backend: backend}
 }
@@ -141,7 +141,7 @@ func newPriorityPlanServer(t *testing.T, of *api.ServerForTest, settings ...stri
 func (s priorityPlanServer) Read(t *testing.T, projects []string, summary bool) priorityPlanRun {
 	t.Helper()
 	s.plans.Take(t)
-	body, _, err := api.ServerReadPrioritiesForTest(s.served, core.AsServerForTest(context.Background()), projects, summary)
+	body, _, err := api.ServerReadPrioritiesForTest(s.served, context.Background(), projects, summary)
 	if err != nil {
 		t.Fatalf("read the priorities of %v (summary %t): %v", projects, summary, err)
 	}
@@ -195,11 +195,12 @@ type explainedStatements struct {
 }
 
 type explainedStatement struct {
-	backend uint32
-	text    string
-	buffers float64
-	temp    float64
-	plan    json.RawMessage
+	backend  uint32
+	text     string
+	buffers  float64
+	temp     float64
+	plan     json.RawMessage
+	settings json.RawMessage
 }
 
 func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
@@ -208,8 +209,9 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
+		Text     string          `json:"Query Text"`
+		Plan     json.RawMessage `json:"Plan"`
+		Settings json.RawMessage `json:"Settings"`
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -223,11 +225,12 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	e.statements = append(e.statements, explainedStatement{
-		backend: connection.PID(),
-		text:    explained.Text,
-		buffers: top.SharedHitBlocks + top.SharedReadBlocks,
-		temp:    top.TempReadBlocks + top.TempWriteBlocks,
-		plan:    explained.Plan,
+		backend:  connection.PID(),
+		text:     explained.Text,
+		buffers:  top.SharedHitBlocks + top.SharedReadBlocks,
+		temp:     top.TempReadBlocks + top.TempWriteBlocks,
+		plan:     explained.Plan,
+		settings: explained.Settings,
 	})
 }
 
@@ -245,10 +248,18 @@ func (e *explainedStatements) Take(t *testing.T) []explainedStatement {
 
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
+	return explainingConnectionWithTracer(t, database, plans, nil, settings...)
+}
+
+func explainingConnectionWithTracer(t *testing.T, database *store.Store, plans *explainedStatements, tracer pgx.QueryTracer, settings ...string) (*store.Store, uint32) {
+	t.Helper()
 	ctx := context.Background()
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
+		if tracer != nil {
+			config.ConnConfig.Tracer = tracer
+		}
 		afterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
 			if afterConnect != nil {
@@ -257,7 +268,6 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 				}
 			}
 			for _, statement := range append([]string{
-				"set role none",
 				"load 'auto_explain'",
 				"set auto_explain.log_min_duration = 0",
 				"set auto_explain.log_analyze = on",

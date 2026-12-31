@@ -110,7 +110,7 @@ func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 func startedSettler(t *testing.T, rig *testserver.CheckStatesRig, caller string) *api.CheckStatesSettlerForTest {
 	t.Helper()
 	settler := rig.NewSettler(t, caller)
-	if err := api.CheckStatesSettlerReadBacklogForTest(settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))); err != nil {
+	if err := api.CheckStatesSettlerReadBacklogForTest(settler, poolguard.WithTransactionTracking(t.Context())); err != nil {
 		t.Fatalf("read the backlog at the start: %v", err)
 	}
 	return settler
@@ -182,7 +182,7 @@ func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 	after := apitest.LastEventID(t, rig.Database)
 	settled := make(chan [3]bool, 1)
 	go func() {
-		ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
+		ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	results := func() string {
@@ -225,7 +225,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	t.Parallel()
 	whole := newChangedSetRig(t)
 	after := apitest.LastEventID(t, whole.Database)
-	api.CheckStatesSettlerPassForTest(startedSettler(t, whole, "a settler that does not stop"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	api.CheckStatesSettlerPassForTest(startedSettler(t, whole, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
 	changed := apitest.CheckStateEventsAfter(t, whole.Database, after)
 	if len(changed) != partsChangedStates {
 		t.Fatalf("the settle that did not stop published %d events, want %d", len(changed), partsChangedStates)
@@ -252,7 +252,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	}
 	basisAlone := newChangedSetRig(t)
 	leaveOnlyBasisOwed(t, basisAlone)
-	api.CheckStatesSettlerPassForTest(startedSettler(t, basisAlone, "a settler that does not stop"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	api.CheckStatesSettlerPassForTest(startedSettler(t, basisAlone, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
 
 	for _, row := range []struct {
 		name    string
@@ -301,7 +301,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 				t.Error("the set of the head that left went before the last part")
 			}
 
-			api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "a settler that starts again"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+			api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "a settler that starts again"), poolguard.WithTransactionTracking(t.Context()))
 			wantSameRecord(t, "once it ran again", recordOf(rig), row.want)
 		})
 	}
@@ -334,7 +334,7 @@ func wantOwed(t *testing.T, rig *testserver.CheckStatesRig, when string, want bo
 
 func settleParts(t *testing.T, rig *testserver.CheckStatesRig, settler *api.CheckStatesSettlerForTest, parts int) []apitest.CheckStatesEvent {
 	t.Helper()
-	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 	defer stop()
 	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(settler))) = func(string) {
 		if parts--; parts == 0 {
@@ -361,7 +361,7 @@ func TestChecksThatChangeBackAfterASettleStoppedInsideAHeadAreSentAgain(t *testi
 	settleOnePart(t, rig)
 	stopped := apitest.LastEventID(t, rig.Database)
 	rig.Upload(t, rig.Issue, partsBlocks("a01", "removed"))
-	api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 	sent := eventsAt(apitest.CheckStateEventsAfter(t, rig.Database, stopped), apitest.CiJobRepository, partsHead(partsMadeReady))
 	if len(sent) == 0 {
 		t.Fatalf("the next settle sent nothing at head %d, whose readers hold the list that changed back", partsMadeReady)
@@ -468,7 +468,7 @@ func TestASetWithNoStampThatASettleStoppedInsideOfIsStillOwed(t *testing.T) {
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.Issue, partsHead(partsMadeReady))
 	settleOnePart(t, rig)
 	wantOwed(t, rig, "after a stop inside the head whose set has no stamp", true)
-	api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 	wantEachStateOnce(t, rig, after, partsChangedStates-1)
 	wantOwed(t, rig, "after the next settle", false)
 }
@@ -528,7 +528,7 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 			published, unsubscribe := api.ServerDepsForTest(rig.Served).Events.Subscribe()
 			defer unsubscribe()
 			marks, after := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)), apitest.LastEventID(t, rig.Database)
-			if _, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue); !failed {
+			if _, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
 				t.Error("the disturbed settle answered no failure, want one that says that it stopped")
 			}
 			if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != 50 {
@@ -541,7 +541,7 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 				t.Errorf("the disturbed settle left the marks %v, want %v", left, marks)
 			}
 
-			api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+			api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 			wantEachStateOnce(t, rig, after, partsChangedStates)
 		})
 	}
@@ -573,7 +573,7 @@ func TestARowRefusedForGoodInALaterPartLeavesThePartsBeforeItPublished(t *testin
 		end $$`)
 	rig.Exec(t, fmt.Sprintf(`create trigger refuse_check_state before insert on check_states
 		for each row when (new.check_block_id = 'n05' and new.head_sha = '%s') execute function refuse_check_state()`, partsHead(partsReadyBefore)))
-	tracked := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
+	tracked := poolguard.WithTransactionTracking(t.Context())
 	started := func(caller string) (*api.CheckStatesSettlerForTest, *int) {
 		settler, computed := startedSettler(t, rig, caller), new(int)
 		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(settler))) = func(string) { *computed++ }

@@ -12,7 +12,6 @@ import (
 )
 
 func (s *server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error) {
-	ctx = core.AsServer(ctx)
 	if actor.Kind != "system" || actor.ID == "" {
 		return nil, fmt.Errorf("a system comment's author must be a system actor, not %q %q", actor.Kind, actor.ID)
 	}

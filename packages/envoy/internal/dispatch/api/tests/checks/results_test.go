@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,6 +34,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const siblingChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The server records a result against a check.\n" +
+	":::\n\n" +
+	":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"A sibling check nobody reworded.\n" +
+	":::\n"
+
+const siblingChecksReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The server records a result against a check, named by its block id.\n" +
+	":::\n\n" +
+	":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"A sibling check nobody reworded.\n" +
+	":::\n"
 
 const siblingChecksRewordedAgain = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
 	"The server records a result against a check, named by its block id or its reference.\n" +
@@ -468,7 +481,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESH", "acme/widgets", "Heads")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 
 	first := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -491,7 +504,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 		"a result at another issue's head", model.CommitOtherCommit, false)
 
 	sibling := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k3", "pass", apitest.NewHeadCommit, nil)))
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.StandsAt(t, read, "k1", moved.Result.ID, "a result of a reworded check", model.CommitAtBasis, true)
 	apitest.StandsAt(t, read, "k3", sibling.Result.ID, "the sibling check's result", model.CommitAtBasis, false)
@@ -499,7 +512,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 		t.Fatalf("the reworded check is at version %d and its result recorded version %d, want two versions",
 			check.Version, result.CheckVersion)
 	}
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.StandsAt(t, apitest.ReadResults(t, handler, issue.Key), "k1", moved.Result.ID,
 		"a result of a check whose words were restored", model.CommitAtBasis, false)
 }
@@ -510,7 +523,7 @@ func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESS", "acme/widgets", "Standing")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key,
 		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -1600,70 +1613,51 @@ func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 // stands at that head without a webhook ever arriving.
 func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"open", "merged"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			pemText := apitest.FixtureAppPEM(t)
-			mux := http.NewServeMux()
-			mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
-			})
-			mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusCreated)
-				fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(apitest.PastTheRun).Format(time.RFC3339))
-			})
-			mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, apitest.TestRepositoryIDOf("acme/widgets"))
-			})
-			var issueKey string
-			mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-				pull := apitest.OpenPullAt(12, issueKey)("acme/widgets", apitest.HeadCommit)
-				if state == "merged" {
-					pull = strings.Replace(pull, `"state":"open","merged":false`,
-						fmt.Sprintf(`"state":"closed","merged":true,"merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q`, strings.Repeat("d", 40)), 1)
-				}
-				fmt.Fprint(w, pull)
-			})
-			mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, `[]`)
-			})
-			upstream := httptest.NewServer(mux)
-			testcleanup.Add(t, upstream.Close)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-				App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-				GithubAPIBase: upstream.URL,
-			})
-			apitest.CreateTestProject(t, handler, "REST")
-			testserver.SetDefaultRepository(t, handler, "REST", "acme/widgets")
-			issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "REST", "title": "Read through", "spec": "A spec\n"}, "alice"))
-			issueKey = issue.Key
-			apitest.WriteMergeWindowRepository(t, database, "main")
-			waiting := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "REST", "title": "Waits for the merge", "blocked_by": []string{issue.Key}}, "alice"))
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	pemText := apitest.FixtureAppPEM(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(apitest.PastTheRun).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, apitest.TestRepositoryIDOf("acme/widgets"))
+	})
+	var issueKey string
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, apitest.OpenPullAt(12, issueKey)("acme/widgets", apitest.HeadCommit))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
+	upstream := httptest.NewServer(mux)
+	testcleanup.Add(t, upstream.Close)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		GithubAPIBase: upstream.URL,
+	})
+	apitest.CreateTestProject(t, handler, "REST")
+	testserver.SetDefaultRepository(t, handler, "REST", "acme/widgets")
+	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "REST", "title": "Read through", "spec": "A spec\n"}, "alice"))
+	issueKey = issue.Key
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
-			recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
-			var storedIssue *string
-			var stored string
-			if err := database.Pool.QueryRow(context.Background(), `
-				select issue_key, state from pull_request_heads where repo = 'acme/widgets' and number = 12
-			`).Scan(&storedIssue, &stored); err != nil {
-				t.Fatalf("read the pull request the read-through stored: %v", err)
-			}
-			if storedIssue == nil || *storedIssue != issue.Key || stored != state {
-				t.Fatalf("the read-through stored issue=%v state=%q, want %s %s", storedIssue, stored, issue.Key, state)
-			}
-			if state == "merged" {
-				if told := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, waiting.Key, model.IssueEligibilityChangedEventType); told != 1 {
-					t.Fatalf("the merge that the read-through stored told %s %d times that its blocker moved, want once", waiting.Key, told)
-				}
-				return
-			}
-			apitest.StandsAt(t, apitest.ReadResults(t, handler, issue.Key), "k1", recorded.Result.ID,
-				"a result at a head the read-through learned", model.CommitAtBasis, false)
-		})
+	recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+	var storedIssue *string
+	var state string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select issue_key, state from pull_request_heads where repo = 'acme/widgets' and number = 12
+	`).Scan(&storedIssue, &state); err != nil {
+		t.Fatalf("read the pull request the read-through stored: %v", err)
 	}
+	if storedIssue == nil || *storedIssue != issue.Key || state != "open" {
+		t.Fatalf("the read-through stored issue=%v state=%q, want %s open", storedIssue, state, issue.Key)
+	}
+	apitest.StandsAt(t, apitest.ReadResults(t, handler, issue.Key), "k1", recorded.Result.ID,
+		"a result at a head the read-through learned", model.CommitAtBasis, false)
 }
 
 // The same case at the surface a reviewer reads: a pull request of acme/gadgets whose title
@@ -1751,7 +1745,7 @@ func TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead(t *te
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 	parent := testserver.IssueInRepository(t, handler, "RESX", "acme/widgets", "Parent")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESX", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	apitest.WriteHead(t, database, "acme/widgets", 21, apitest.HeadCommit, "open", child.Key)
@@ -1811,7 +1805,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	testserver.SetDefaultRepository(t, handler, "RESR", "acme/widgets")
 	parent := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESR", "title": "Parent", "spec": "A spec\n"}, "alice"))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESR", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	childKey = child.Key
@@ -2071,7 +2065,7 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	parent := testserver.IssueInRepository(t, handler, "RESN", "acme/widgets", "Parent")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESN", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	apitest.WriteHead(t, database, "acme/widgets", 98, apitest.HeadCommit, "open", child.Key)
@@ -2098,7 +2092,7 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESZ", "acme/widgets", "Two checks at one head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 
 	atHead := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	sibling := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k3", "pass", apitest.HeadCommit, nil)))
@@ -2130,7 +2124,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	parent := testserver.IssueInRepository(t, handler, "RESY", "acme/widgets", "Parent")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESY", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
@@ -2169,7 +2163,7 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESW", "acme/widgets", "Opened again from the same head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 90, apitest.HeadCommit, "closed", issue.Key)
 
 	recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -2380,7 +2374,7 @@ func TestPassStandsNamesTheRolesWhosePassesStand(t *testing.T) {
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESPS", "acme/widgets", "Several results")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 63, apitest.HeadCommit, "open", issue.Key)
 
 	testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1}))
@@ -2400,7 +2394,7 @@ func TestPassStandsNamesTheRolesWhosePassesStand(t *testing.T) {
 		t.Fatalf("the sibling check, holding one fail, answers pass_stands %+v, want no and no roles", sibling)
 	}
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 	reworded := apitest.ReadResults(t, handler, issue.Key)
 	if stood := apitest.CheckOf(t, reworded, "k1").PassStands; stood.Answer != model.PassStandsNo {
 		t.Fatalf("the reworded check answers pass_stands %+v, want no: a pass whose words moved does not stand", stood)
@@ -2417,7 +2411,7 @@ func TestARetractedPassDoesNotStand(t *testing.T) {
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESRT", "acme/widgets", "Retracted")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 64, apitest.HeadCommit, "open", issue.Key)
 
 	pass := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -3188,12 +3182,12 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			compareAsks: 3,
 			stored:      apitest.StoredRows{Heads: 1, Branches: 4, Events: 2},
 		})
-		var finalized delivery.PullRequestFinalizedEventPayload
+		var finalized model.PullRequestFinalizedEventPayload
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events
 			where issue_key = $1 and type = 'pull_request.finalized'`, issue.Key).Scan(&finalized); err != nil {
 			t.Fatalf("read the finalized event from the writer's results read: %v", err)
 		}
-		wantFinalized := delivery.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
+		wantFinalized := model.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
 			Head: apitest.HeadCommit, Merge: apitest.BaseMergeCommit, State: "merged", Base: "integration/x"}
 		if finalized != wantFinalized {
 			t.Fatalf("the writer's results read appended %+v, want %+v", finalized, wantFinalized)
@@ -3468,34 +3462,33 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 // A read of a linked pull request that did not answer leaves the record to be made again: a
 // rate limit, which GitHub tells from a refusal by its headers, and a 500 are reads that a later
 // one may answer, and the linked repository may hold the commit. So the record is refused 502
-// GITHUB_UNREADABLE, naming that repository, the commit and GitHub's own message, and telling
-// the caller to record the result again; a rate limit names GitHub's wait, in the sentence and in
-// Retry-After. Nothing is stored. Stored, the result would sit under a repository no read showed
-// to hold its commit. The installation token mint is such a read too, and a 403 on it — GitHub's
-// answer for a suspended installation — is refused the same way, the sentence naming the mint as
-// the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
-// githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
-// not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than githubapp.ReasonBytes, and githubapp.Reason's cut, which bounds
-// the whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the
-// start of the page and says it was cut.
+// GITHUB_UNREADABLE, naming that repository and the commit and telling the caller to record the
+// result again, in none of GitHub's words; a rate limit names GitHub's wait, in the sentence and
+// in Retry-After. Nothing is stored. Stored, the result would sit under a repository no read
+// showed to hold its commit. The installation token mint is such a read too, and a 403 on it —
+// GitHub's answer for a suspended installation — is refused the same way, the sentence naming
+// the mint as the read that failed. An error that carries GitHub's body, as the mint's does,
+// never brings that body, which may be half a megabyte that is not JSON, to the refusal: the
+// sentence is the same whatever GitHub wrote.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	for _, row := range []struct {
 		name       string
 		unanswered func(*apitest.LinkedGitHub)
+		lacks      []string
 		retryAfter string
-		longest    int
 	}{
 		{
 			name:       "a rate-limited read",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.RateLimited = []string{"acme/tools"} },
+			lacks:      []string{"API rate limit exceeded", "installation ID 77"},
 			retryAfter: "60",
 		},
 		{
 			name:       "a read GitHub answered 500",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.Erroring = []string{"acme/tools"} },
+			lacks:      []string{"status 500", "Server Error"},
 		},
 		{
 			name: "a read whose error carries half a megabyte that is not JSON, opening with three-byte characters",
@@ -3503,7 +3496,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			longest: githubapp.ReasonBytes + 512,
+			lacks: []string{"status 502", "<html>", "€€€€", "xxxx"},
 		},
 		{
 			name: "an installation token mint GitHub refused 403",
@@ -3511,6 +3504,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
+			lacks: []string{"status 403", "suspended"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3535,8 +3529,10 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 			if got := recorded.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Errorf("the refusal carries Retry-After %q, want %q", got, row.retryAfter)
 			}
-			if row.longest > 0 && len(text) > row.longest {
-				t.Errorf("the refusal runs to %d bytes, want at most %d", len(text), row.longest)
+			for _, banned := range row.lacks {
+				if strings.Contains(text, banned) {
+					t.Errorf("the refusal reads %q, want none of GitHub's words %q", text, banned)
+				}
 			}
 			if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 				t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -3553,7 +3549,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 // GitHub proved the issue's own repository does not hold the commit
 // (TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow): neither read showed any repository to
 // hold the commit, and acme/tools may hold it. So the record is 502 GITHUB_UNREADABLE naming
-// acme/tools, the commit and GitHub's message, and telling the caller to record the result
+// acme/tools and the commit, and telling the caller to record the result
 // again, and nothing is stored. Stored under acme/widgets, as a record whose every linked read
 // answered is, the result would sit at a commit no read showed any repository to hold.
 func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {

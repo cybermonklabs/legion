@@ -241,37 +241,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 }
 
-type goingStreamSink struct {
-	header  http.Header
-	flushed chan struct{}
-
-	mu   sync.Mutex
-	body strings.Builder
-}
-
-func (s *goingStreamSink) Header() http.Header { return s.header }
-
-func (s *goingStreamSink) WriteHeader(int) {}
-
-func (s *goingStreamSink) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.body.Write(p)
-}
-
-func (s *goingStreamSink) Flush() {
-	select {
-	case s.flushed <- struct{}{}:
-	default:
-	}
-}
-
-func (s *goingStreamSink) text() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.body.String()
-}
-
 // If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
@@ -279,7 +248,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	start := polls.Now()
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
-	handler, database, deps, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SingleConnection(t, base), Clock: clocktest.Held(), GoingStreamPollClock: polls, Tracer: reads})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SingleConnection(t, base), Clock: clocktest.Held(), GoingStreamPollClock: polls, Tracer: reads})
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	ctx := context.Background()
 	run, err := api.ServerRecordGoingRequestForTest(rig.Server, ctx, apitest.GoingAsker, "", "who is answering this?")
@@ -297,7 +266,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 	}
 
-	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
+	sink := &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Last-Event-ID", "2")
@@ -310,8 +279,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 	var backend uint32
 	var prepared int
-	readCtx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(server, ctx), model.BrowserActor("alice"))
-	if err := api.ServerDepsForTest(server).Store.Pool.QueryRow(readCtx, `
+	if err := rig.Database.Pool.QueryRow(ctx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
 	`, []string{api.GoingEventsAfterForTest, api.GoingRunStateOfForTest}).Scan(&backend, &prepared); err != nil {
 		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
@@ -374,7 +342,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		return armed, false
 	})
 	want := "id: 3\nevent: " + contracts.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
-	if got := sink.text(); got != want {
+	if got := sink.Text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
 	if n := reads.n.Load(); n != 3 {
@@ -471,7 +439,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""},"can_change":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":false}`,
 	} {
 		if response := apitest.SessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
@@ -480,7 +448,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	}
 	configured, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{}, AnswerModel: "claude-opus-5-5"})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"},"can_change":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":true}`,
 	} {
 		if response := apitest.SessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {

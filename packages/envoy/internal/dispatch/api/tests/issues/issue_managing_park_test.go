@@ -21,8 +21,8 @@ func TestManagingParentParkAndResume(t *testing.T) {
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			for _, route := range testserver.ChildStatusRoutes {
-				t.Run(route.Name, func(t *testing.T) {
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
 					child := rig.Issue(t, nil, parent, "in_progress")
 					apitest.RequireTaken(t, "the managing parent parks its active child", route.Write(t, rig, architect, child, "backlog", false), http.StatusOK)
 					(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "backlog", parent)
@@ -67,7 +67,7 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 			const successor = "ses-r35-successor"
 			for _, version := range []string{"v1", "v2"} {
 				t.Run(version, func(t *testing.T) {
-					patch := testserver.ChildStatusRoute{Method: http.MethodPatch, Version: version}
+					patch := childStatusRoute{method: http.MethodPatch, version: version}
 					for _, scenario := range []struct{ name, reason string }{
 						{"person stop", "a person stopped"},
 						{"controller stop", "controller stopped"},
@@ -136,7 +136,7 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 
 func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
 	t.Parallel()
-	patch := testserver.ChildStatusRoute{Method: http.MethodPatch, Version: "v2"}
+	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -175,7 +175,7 @@ func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	stored := testserver.RuleRig{Database: rig.Database}
-	patch := testserver.ChildStatusRoute{Method: http.MethodPatch, Version: "v2"}
+	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
 	const childArchitect = "ses-architect-of-the-parked-child"
 	for _, writer := range []struct {
 		name, session, parentArchitect, statusRole string
@@ -271,7 +271,7 @@ func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
 
 func TestManagingParentCannotUndoARepeatStopBeforeFirstAdmission(t *testing.T) {
 	t.Parallel()
-	patch := testserver.ChildStatusRoute{Method: http.MethodPatch, Version: "v2"}
+	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -347,23 +347,23 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	token := apitest.LiveNamedToken(caller.Jkt)
 	token.Session = apitest.ChildStatusArchitect
 	rig.Broker.Says("r35-architect", token)
-	for _, route := range []testserver.ChildStatusRoute{testserver.ChildStatusRoutes[0], testserver.ChildStatusRoutes[1], testserver.ChildStatusRoutes[4], testserver.ChildStatusRoutes[5]} {
-		t.Run(route.Name, func(t *testing.T) {
+	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+		t.Run(route.name, func(t *testing.T) {
 			child := rig.Issue(t, nil, parent, "in_progress")
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			path := "/api/" + route.Version + "/issues/" + child + route.Suffix
+			path := "/api/" + route.version + "/issues/" + child + route.suffix
 			for _, status := range []string{"backlog", "todo"} {
 				body := map[string]any{"status": status}
 				var key string
-				if route.Marked {
+				if route.marked {
 					writeID := uuid.NewString()
 					seq := apitest.IssueLastSeq(t, rig.Database, child)
 					body["write_id"], body["expected_sequence"] = writeID, seq
 					key = apitest.MarkedStatusWriteKey(writeID, seq, 0)
 				}
 				send := func() int {
-					request := caller.Presenting(t, route.Method, path, "r35-architect", body)
-					if route.Marked {
+					request := caller.Presenting(t, route.method, path, "r35-architect", body)
+					if route.marked {
 						request.Header.Set(contracts.IdempotencyKeyHeader, key)
 					}
 					return rig.Serve(request).Code
@@ -377,7 +377,7 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 				requireChildStatusUnchanged(t, rig, committed, child, parent)
 			}
 			committed := childStatusSnapshotOf(t, rig, child, parent)
-			apitest.RequireTaken(t, "an exact duplicate todo succeeds", testserver.ChildStatusRoutes[0].Write(t, rig, architect, child, "todo", false), http.StatusOK)
+			apitest.RequireTaken(t, "an exact duplicate todo succeeds", childStatusRoutes[0].Write(t, rig, architect, child, "todo", false), http.StatusOK)
 			requireChildStatusUnchanged(t, rig, committed, child, parent)
 			var resumes int
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from events

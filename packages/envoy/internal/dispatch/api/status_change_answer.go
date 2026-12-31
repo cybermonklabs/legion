@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -15,11 +14,11 @@ import (
 )
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
-	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
+	answer.Changed = s.projectStatusChange(r.Context(), &answer.Issue, answer.Changed)
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
+func (s *server) projectStatusChange(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
 	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {
 			issue.IssueEligibility = model.IssueEligibility{}
@@ -33,37 +32,47 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return changed
 	}
-	changed = slices.Clone(changed)
-	var projection core.IssueKeyProjection
+	keys := make([]*string, len(changed))
+	fields := make([]**string, 0, 2+4*len(changed))
+	lists := make([]*[]string, 0, 1+len(changed))
 	if issue != nil {
-		projection.Issue(issue)
+		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+		lists = append(lists, &issue.UnmetBlockers)
 	}
-	keys := make([]string, 0, len(changed))
 	for i := range changed {
 		entry := &changed[i]
-		keys = append(keys, entry.Key)
-		projection.Fields = append(projection.Fields, &entry.Parent)
+		keys[i] = &entry.Key
+		if issue == nil || entry.Key != issue.Key {
+			fields = append(fields, &keys[i])
+		}
+		fields = append(fields, &entry.Parent)
 		if entry.Issue != nil {
-			projection.Issue(entry.Issue)
+			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+			lists = append(lists, &entry.Issue.UnmetBlockers)
 		}
 	}
-	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
-	projection.Withhold(withheld)
-	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool {
-		return (issue == nil || entry.Key != issue.Key) && withheld(entry.Key)
-	})
+	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
+	seen := make([]core.StatusChangeEntry, 0, len(changed))
+	for i, entry := range changed {
+		if keys[i] != nil {
+			seen = append(seen, entry)
+		}
+	}
+	return seen
 }
 
+// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
-	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
+	changed = s.projectStatusChange(r.Context(), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
 	}
 	var conflict *core.ParentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := core.RefusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.Body(code)
-		core.WriteJSON(w, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		core.WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
+			body := conflict.Body(name)
+			return core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
+		})
 		return
 	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
@@ -74,9 +83,18 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
-	core.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
+		return core.StatusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
+	})
 }
 
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point core.StatusChangeRecovery) {
+func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+	var point core.StatusChangeRecovery
+	if recovery != nil {
+		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
+			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
+			return
+		}
+	}
 	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

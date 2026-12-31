@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -392,12 +391,12 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 
 	request := testserver.WithAdmittedCaller(t, rig.Served, rig.Caller.Presenting(t, http.MethodGet, "/api/v1/events/log", apitest.ScopedToken, nil))
 	who := api.ServerRequestReaderForTest(rig.Served, request)
-	ctx := core.WithRequestViewerForTest(context.WithValue(api.ServerRequestContextForTest(rig.Served, request.Context()), apitest.CountedRead{}, true), who)
+	ctx := core.WithRequestViewerForTest(context.WithValue(request.Context(), apitest.CountedRead{}, true), who)
 	viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 	if err != nil {
 		t.Fatalf("resolve what the reader sees: %v", err)
 	}
-	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(ctx)), model.Actor{}, first-1, first+100, core.MaxEventReplayForTest)
+	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.WithHeldViewerForTest(ctx, *model.ServerViewer), model.Actor{}, first-1, first+100, core.MaxEventReplayForTest)
 	if err != nil || len(stored) != 2*len(shapes) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}

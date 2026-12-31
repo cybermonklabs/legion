@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -43,7 +43,7 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	r := newGateRig(t, ciEachHeadVerification)
 	for _, number := range gateTwelveHeads {
 		if number != 70 {
-			apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, r.repo, number, gateHeadOf(number), "open", r.issue)
+			apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, r.repo, number, gateHeadOf(number), "open", r.issue)
 		}
 	}
 	return r
@@ -82,7 +82,7 @@ func (c *countedEvidence) ReadHeads(ctx context.Context, refs []cievents.HeadRef
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
-	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: api.ServerDepsForTest(r.served).System.Pool}, err: err, reads: map[string]int{}}
+	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: api.ServerDepsForTest(r.served).Store.Pool}, err: err, reads: map[string]int{}}
 	logs := &logtest.Buffer{}
 	deps := (*api.ServerDepsForTest(r.served))
 	deps.CIEvidence, deps.Logger = evidence, slog.New(slog.NewJSONHandler(logs, nil))
@@ -191,7 +191,7 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 		{name: "a pull request in another repository at the asked commit, whose record holds a failure", read: true, failing: []string{"c1"}, infraHit: true,
 			arrange: func(t *testing.T, r gateRig) {
 				apitest.DeliverCIRuns(t, r.github.record, r.repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/infra", 9, apitest.HeadCommit, "merged", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/infra", 9, apitest.HeadCommit, "merged", r.issue)
 				apitest.DeliverCIRuns(t, r.github.record, "acme/infra", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "go-checks", "failure")})
 			}},
 		{name: "a record that lacks the run's suite's facts", read: true, failing: []string{"c1"}, ciCase: core.CiCaseRecordUndecidedForTest, reason: core.PassStandsReasonRecordUndecidedForTest,
@@ -269,7 +269,7 @@ func TestTheGateReadsAnOldNameThroughTheMap(t *testing.T) {
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
 		t.Fatalf("with no map the gate answers %+v (%v); want c1 failing, as no run of the old name is recorded", got, err)
 	}
-	storeCIJobMap(t, api.ServerDepsForTest(r.served).System, ciMapUnit)
+	storeCIJobMap(t, api.ServerDepsForTest(r.served).Store, ciMapUnit)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Fatalf("with the map the gate answers %+v (%v); want c1 passing through the renamed job's run", got, err)
 	}
@@ -285,7 +285,7 @@ func TestTheGateReadsAnOldNameThroughTheMap(t *testing.T) {
 func TestTheGateReadsTheOneRecordOfAHeadTwoPullRequestsShare(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, r.repo, 71, apitest.HeadCommit, "open", r.issue)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, r.repo, 71, apitest.HeadCommit, "open", r.issue)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	r, evidence, _ := r.counted(nil)
 	for read := 1; read <= 2; read++ {
@@ -412,6 +412,31 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 	}
 }
 
+// TestTheGateReadsFormerHeadsOnlyForAWaiver: the gate reads the pull request's former heads
+// (pullHeadsOf) only where it would waive a check (NoBranchNoResult). With that read failed
+// (GateReader.faults), a read where k1 passes at the head still answers with nothing failing, and
+// a read where k1 has no result at the head answers the planted error and nothing else, so the bot
+// waives nothing.
+func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
+	t.Parallel()
+	planted := errors.New("the former heads read failed")
+	passing := newGateRig(t, gateCheck)
+	passing.Pass(t, "k1", apitest.HeadCommit)
+	(*api.GateReaderFaultsForTest(passing.gate)) = map[string]error{"former heads": planted}
+	if got, err := passing.gate.ResultsAt(t.Context(), passing.issue, apitest.HeadCommit, passing.repo, passing.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Fatalf("with k1 passing at the head the gate answers %+v (%v); want a read with nothing failing", got, err)
+	}
+	waived := newGateRig(t, gateCheck)
+	if got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70); err != nil || !slices.Equal(got.NoBranchNoResult, []string{"k1"}) {
+		t.Fatalf("without a failed read the gate answers %+v (%v); want k1 waived", got, err)
+	}
+	(*api.GateReaderFaultsForTest(waived.gate)) = map[string]error{"former heads": planted}
+	got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70)
+	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the former heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
+	}
+}
+
 // TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's stored head names another issue
 // by its branch, and the merge bot's claim of #70 names the rig's issue in its body alone. The gate
 // takes #70 for the rig's issue from that explicit claim (gateOpenHeads), so c1, a check CI proves
@@ -421,7 +446,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
 	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
-	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
 	const url = "https://github.com/acme/widgets/pull/70"
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
 		t.Fatal(err)
@@ -450,7 +475,7 @@ func newTwelveHeadLegacyGateRig(t *testing.T) gateRig {
 	r := newLegacyGateRig(t, ciEachHeadVerification)
 	for _, number := range gateTwelveHeads {
 		if number != 70 {
-			apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, r.repo, number, gateHeadOf(number), "open", r.issue)
+			apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, r.repo, number, gateHeadOf(number), "open", r.issue)
 		}
 		r.legacy.Set(r.repo, gateHeadOf(number), apitest.CompletedRun(int64(900+number), "go-checks", "success"))
 	}
@@ -480,12 +505,12 @@ type countedRecords struct {
 	reads map[string]int
 }
 
-func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	c.mu.Lock()
 	c.reads[fmt.Sprintf("%s/%s#%s@%s", owner, repo, number, sha)]++
 	c.mu.Unlock()
 	if c.err != nil {
-		return cistore.State{}, false, c.err
+		return cirecord.State{}, false, c.err
 	}
 	return c.inner.Head(ctx, owner, repo, number, sha)
 }
@@ -617,7 +642,7 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 		{name: "a pull request in another repository at the asked commit, whose record holds a failure", read: true, failing: []string{"c1"}, infraHit: true,
 			arrange: func(t *testing.T, r gateRig) {
 				apitest.DeliverListenerCIRuns(t, r.legacy.record, r.repo, 70, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/infra", 9, apitest.HeadCommit, "merged", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/infra", 9, apitest.HeadCommit, "merged", r.issue)
 				r.legacy.Set("acme/infra", apitest.HeadCommit, apitest.CompletedRun(82, "go-checks", "success"))
 				apitest.DeliverListenerCIRuns(t, r.legacy.record, "acme/infra", 9, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "go-checks", "failure")})
 			}},
@@ -657,9 +682,9 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 			if undecided := row.reason == core.PassStandsReasonRecordUndecidedForTest; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
 				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
 			}
-			wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
+			wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
 			if row.infraHit {
-				wantKeys = append(wantKeys, cistore.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
+				wantKeys = append(wantKeys, cirecord.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
 			}
 			if keys := slices.Sorted(slices.Values(got.RecordKeys)); !slices.Equal(keys, slices.Sorted(slices.Values(wantKeys))) {
 				t.Errorf("the gate's read folded the records %v; want %v", keys, wantKeys)
@@ -712,7 +737,7 @@ func TestTheGateReadsAnOldNameThroughTheMapInLegacyMode(t *testing.T) {
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
 		t.Fatalf("with no map the gate answers %+v (%v); want c1 failing, as no run of the old name is recorded", got, err)
 	}
-	storeCIJobMap(t, api.ServerDepsForTest(r.served).System, ciMapUnit)
+	storeCIJobMap(t, api.ServerDepsForTest(r.served).Store, ciMapUnit)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Fatalf("with the map the gate answers %+v (%v); want c1 passing through the renamed job's run", got, err)
 	}
@@ -727,7 +752,7 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	t.Parallel()
 	const line = "dispatch: merge gate: read the listener's CI record at a head"
 	r := newLegacyGateRig(t, ciEachHeadVerification)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, r.repo, 71, apitest.HeadCommit, "open", r.issue)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, r.repo, 71, apitest.HeadCommit, "open", r.issue)
 	r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
 	r, logs := r.Logged()

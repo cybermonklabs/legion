@@ -30,7 +30,6 @@ type issueCreate struct {
 	componentsProvided bool
 	repo               *string
 	dueDate            *string
-	refusedTarget      error
 }
 
 func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
@@ -64,9 +63,9 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	callerProject := caller.CallerProject
 	if ProjectKeyPattern.MatchString(input.Project) {
-		viewer, resolved := ResolvedViewer(ctx, true)
-		if !resolved {
-			if viewer, err = s.ViewerAt(ctx, caller.Caller); err != nil {
+		viewer, carried := ViewerFrom(ctx)
+		if !carried {
+			if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
 				return issueCreate{}, err
 			}
 		}
@@ -84,15 +83,13 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 			return issueCreate{}, pgx.ErrNoRows
 		}
 	}
-	namesTargets := create.parentKey != "" || len(create.waits.targets) > 0
-	if callerProject != "" && namesTargets {
-		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
+	if (callerProject != "" || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if input.External != "" {
-		repository, number, _ := strings.Cut(create.external.reference, "#")
-		existing, err := externalIssueForImport(ctx, q, input.External, input.Project, repository, number)
+		existing, err := resolveIssueRefOn(ctx, q, create.external.reference)
 		if err == nil {
 			create.existing = existing
 			return create, nil
@@ -145,12 +142,6 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	if create.dueDate, _, err = parseIssueDueDate(input.DueDate); err != nil {
 		return issueCreate{}, err
-	}
-	if callerProject == "" && namesTargets && ViewerHidesRows(ctx) {
-		_, create.refusedTarget = foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey)
-		if refusal := (*apicode.Refused)(nil); create.refusedTarget != nil && !errors.As(create.refusedTarget, &refusal) {
-			return issueCreate{}, create.refusedTarget
-		}
 	}
 	return create, nil
 }

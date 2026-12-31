@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,6 +34,8 @@ func DeliveryFreshnessVerdictLastErrorForTest(v *deliveryFreshnessVerdict) *stri
 }
 
 func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
+
+func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
@@ -123,8 +127,6 @@ var DeliveryViewTouchedByForTest = (*deliveryView).touchedBy
 var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
-
-var EventStreamRelayEndLockedForTest = (*EventStreamRelay).endLocked
 
 func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
 

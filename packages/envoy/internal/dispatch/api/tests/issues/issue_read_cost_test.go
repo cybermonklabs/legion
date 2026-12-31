@@ -15,12 +15,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -66,14 +65,6 @@ func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionSta
 		t.Fatalf("read artifact_versions statistics: %v", err)
 	}
 	return got
-}
-
-func flushRequestStatistics(t *testing.T, served *api.ServerForTest) {
-	t.Helper()
-	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
-	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-		t.Fatalf("flush the request connection's statistics: %v", err)
-	}
 }
 
 func documentRowsRead(t *testing.T, pool *store.Pool) int64 {
@@ -317,43 +308,27 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 
-	singleHandler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	singleHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
 		DocumentClock: clocktest.Held(),
 	})
-	requestContext := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
-	readStats := func() artifactVersionStats {
-		t.Helper()
-		flushRequestStatistics(t, served)
-		return readArtifactVersionStats(t, single.Pool)
-	}
-	_ = readStats()
+	_ = readArtifactVersionStats(t, single.Pool)
 
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
-		for _, reader := range []struct {
-			name string
-			ctx  context.Context
-			pool *store.Pool
-		}{
-			{"the owner's connection", ctx, single.Pool},
-			{"a request's connection", requestContext, api.ServerDepsForTest(served).Store.Pool},
-			{"a request's connection that has just reported its counts", requestContext, api.ServerDepsForTest(served).Store.Pool},
-		} {
-			before := readStats()
-			var count int
-			if err := reader.pool.QueryRow(reader.ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
-				t.Fatalf("control count(*) on %s: %v", reader.name, err)
-			}
-			delta := readStats().sub(before)
-			t.Logf("control count(*) on deep (%d versions), %s: idx_tup_read=%d table_rows=%d", count, reader.name, delta.indexEntries, delta.tableRows)
-			if count != 1000 {
-				t.Fatalf("control count(*) on %s = %d, want 1000", reader.name, count)
-			}
-			if delta.indexEntries <= 2 && delta.tableRows <= 2 {
-				t.Fatalf("control count(*) on %s read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
-					reader.name, delta.indexEntries, delta.tableRows)
-			}
+		before := readArtifactVersionStats(t, single.Pool)
+		var count int
+		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+			t.Fatalf("control count(*): %v", err)
+		}
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
+		if count != 1000 {
+			t.Fatalf("control count(*) = %d, want 1000", count)
+		}
+		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
+			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
+				delta.indexEntries, delta.tableRows)
 		}
 	})
 
@@ -605,9 +580,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	for _, row := range rows {
 		measuredStats[row.name] = map[string]singleMeasure{}
 		for _, issue := range resolveIssues(row.sizes) {
-			before := readStats()
+			before := readArtifactVersionStats(t, single.Pool)
 			resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readStats().sub(before)
+			delta := readArtifactVersionStats(t, single.Pool).sub(before)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
 			}
@@ -684,9 +659,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 	cutMeasures := make([]singleMeasure, len(cutCases))
 	for index, tc := range cutCases {
-		before := readStats()
+		before := readArtifactVersionStats(t, single.Pool)
 		resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readStats().sub(before)
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
 		}
@@ -819,15 +794,13 @@ func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {
 			statement = "another project private"
 			apitest.SeedExec(t, single, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 		}
-		handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: single, DocumentClock: clocktest.Held()})
+		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: single, DocumentClock: clocktest.Held()})
 		read := func(key string) int64 {
 			t.Helper()
-			flushRequestStatistics(t, served)
 			before := documentRowsRead(t, single.Pool)
 			if resp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts", nil, "alice"); resp.Code != http.StatusOK {
 				t.Fatalf("the boot read of %s with %s: status=%d body=%s", key, statement, resp.Code, resp.Body.String())
 			}
-			flushRequestStatistics(t, served)
 			return documentRowsRead(t, single.Pool) - before
 		}
 		read(forms[0].small)

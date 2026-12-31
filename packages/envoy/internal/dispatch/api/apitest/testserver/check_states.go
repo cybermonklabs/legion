@@ -140,7 +140,7 @@ func SettleOwed(t *testing.T, rig *CheckStatesRig) []apitest.CheckStatesEvent {
 
 func SettleOwedBy(t *testing.T, database *store.Store, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := apitest.LastEventID(t, database)
 	for pass := 0; apitest.DueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {

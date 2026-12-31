@@ -18,7 +18,7 @@ func TestManagingParentRefusesResumeAcrossAnUnmarkedOldStop(t *testing.T) {
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	patch := testserver.ChildStatusRoutes[1]
+	patch := childStatusRoutes[1]
 	for _, name := range []string{"old stop with title edit", "new title edit only"} {
 		t.Run(name, func(t *testing.T) {
 			child := rig.Issue(t, nil, parent, "in_progress")
@@ -73,7 +73,7 @@ func TestManagingParentResumeRequiresTheChildsDependenciesToBeDone(t *testing.T)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "in_progress")
 	blocker := rig.Issue(t, nil, "", "todo")
-	patch := testserver.ChildStatusRoutes[1]
+	patch := childStatusRoutes[1]
 	apitest.RequireTaken(t, "the parent parks the child", patch.Write(t, rig, architect, child, "backlog", false), http.StatusOK)
 	apitest.RequireTaken(t, "the person records a dependency", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
 		map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
@@ -91,7 +91,7 @@ func TestManagingParentCannotResumeItsEarlierControllerStop(t *testing.T) {
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusController))
 	child := rig.Issue(t, nil, parent, "in_progress")
 	caller := rig.ProvenSession(t, apitest.ChildStatusController)
-	park := testserver.ChildStatusRoutes[0]
+	park := childStatusRoutes[0]
 	apitest.RequireTaken(t, "the caller with both permissions stops the child", park.Write(t, rig, caller, child, "backlog", false), http.StatusOK)
 	otherParent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, otherParent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -100,7 +100,7 @@ func TestManagingParentCannotResumeItsEarlierControllerStop(t *testing.T) {
 	apitest.RequireTaken(t, "the caller loses its controller permission", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
 		apitest.ControllerAPIPath(apitest.BrokerTestProject), map[string]any{"session": nil, "status_session": nil, "revision": 2}), http.StatusOK)
 	before := childStatusSnapshotOf(t, rig, child, controllerStopped)
-	resume := testserver.ChildStatusRoutes[1]
+	resume := childStatusRoutes[1]
 	dual := resume.Write(t, rig, caller, child, "todo", false)
 	control := resume.Write(t, rig, rig.ProvenSession(t, apitest.ChildStatusArchitect), controllerStopped, "todo", false)
 	for _, answer := range []*httptest.ResponseRecorder{dual, control} {

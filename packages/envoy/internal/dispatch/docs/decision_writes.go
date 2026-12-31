@@ -358,7 +358,7 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
-	decided := model.NewAskEditPrevious(restore.row)
+	decided := restore.row.Previous()
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
 	values := pmdoc.AskOfValues(&attrs.Block)
 	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))

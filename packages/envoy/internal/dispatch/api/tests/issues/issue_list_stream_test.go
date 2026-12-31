@@ -33,7 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -71,20 +71,10 @@ func countIdleInTransaction(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
-func acquiredConns(database *store.Store) int32 {
-	var acquired int32
-	for _, pool := range database.Pool.Stats() {
-		if pool.Name == "system" || pool.Name == "requests" {
-			acquired += pool.Stat.AcquiredConns()
-		}
-	}
-	return acquired
-}
-
 func requireStreamPoolClean(t *testing.T, database *store.Store, baseAcquired int32) {
 	t.Helper()
 	testwait.Until(t, "pool acquired connections to return to baseline", func() (struct{}, bool) {
-		return struct{}{}, acquiredConns(database) <= baseAcquired
+		return struct{}{}, database.Pool.Stat().AcquiredConns() <= baseAcquired
 	})
 	testwait.Until(t, "no backend idle in transaction", func() (struct{}, bool) {
 		return struct{}{}, countIdleInTransaction(t, database.Pool) == 0
@@ -446,18 +436,6 @@ func scaleListingFilters(corpus issuelistseed.Corpus) []string {
 //go:embed testdata/priority-list-main-ef59383e.sql
 var mainEf59383ePriorityList string
 
-func captureIssueStreamReader(served *api.ServerForTest, reader *string) {
-	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
-		if fetch != 1 {
-			return nil
-		}
-		return tx.QueryRow(context.WithValue(ctx, apitest.CountedRead{}, nil), `
-			select string_agg(format('set_config(%L, %L, true)', name, coalesce(current_setting(name, true), '')), ', ' order by name)
-			from unnest(array['dispatch.viewer_sees', 'dispatch.viewer_person', 'dispatch.viewer_session',
-				'dispatch.viewer_project', 'dispatch.viewer_open', 'role']) name`).Scan(reader)
-	})
-}
-
 const readPlanSettings = "select unnest(array[current_setting('work_mem'), current_setting('plan_cache_mode'), current_setting('random_page_cost'), current_setting('cursor_tuple_fraction'), current_setting('enable_material')])"
 
 func planSettings(ctx context.Context, q interface {
@@ -518,7 +496,7 @@ func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	var settings []string
-	if _, err := api.ServerReadIssuePageByKeysForTest(served, testserver.AsRequest(served), readPlanSettings, nil, false, func(_ *pgx.Batch, read []string) []string {
+	if _, err := api.ServerReadIssuePageByKeysForTest(served, t.Context(), readPlanSettings, nil, false, func(_ *pgx.Batch, read []string) []string {
 		settings = read
 		return nil
 	}); err != nil {
@@ -532,7 +510,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	usual := usualPlanSettings(t, database)
 	var settings []string
-	cut := asof.WithCut(testserver.AsRequest(served), asof.CutAt(time.Now()))
+	cut := asof.WithCut(t.Context(), asof.CutAt(time.Now()))
 	if err := api.ServerQueryListingAtCutForTest(served, cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
 		settings, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
@@ -540,7 +518,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 		t.Fatalf("read a listing at a cut: %v", err)
 	}
 	requireOwnPlanSettings(t, usual, "a listing at a cut", settings, []string{"", "force_custom_plan", "", "", "off"})
-	idle := api.ServerDepsForTest(served).Store.Pool.AcquireAllIdleForTest(t.Context())
+	idle := database.Pool.AcquireAllIdle(t.Context())
 	defer func() {
 		for _, conn := range idle {
 			conn.Release()
@@ -621,10 +599,8 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 // shared buffers of the base's unpaged text for the same request (mainListing, and
 // mainEf59383ePriorityList for one priority's list: main's texts frozen in testdata, not this tree's
 // builder, so a head whose text reads more than the base's fails). The statements of the stream's
-// transaction run under the settings the stream gives it (issueStreamPlanSettings), as the role and the
-// reader that its transaction held, since the policy on issues changes their plans. The base runs as the
-// owner under the server's own settings, as does the project's offset-pages control (main's paged text at
-// 250/page), which exceeds 1.2x. At 7,558 issues
+// transaction run under the settings the stream gives it (issueStreamPlanSettings). The base runs under
+// the server's own, as does the project's offset-pages control (main's paged text at 250/page), which exceeds 1.2x. At 7,558 issues
 // no statement of the stream sorts on disk or writes a temporary file, so its time does not follow the
 // disk's. A full run reads its keys once for each kind of value: keys read again for each row cost no
 // buffer and grow with the square of the run.
@@ -639,7 +615,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			trace := &testserver.SpeedTrace{}
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				Store:    sentDB,
 				Tracer:   trace,
 				Identity: apitest.HeaderIdentity(sentDB),
@@ -648,9 +624,6 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			for _, filter := range append(slices.Clone(longerThanOneRun), "open=true") {
 				t.Run(filter, func(t *testing.T) {
 					long := slices.Contains(longerThanOneRun, filter)
-					var streamReader string
-					captureIssueStreamReader(served, &streamReader)
-
 					target := "/api/v1/issues?" + filter
 					before := len(sent.Statements())
 					trace.Take()
@@ -695,13 +668,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						root := explaintest.Nodes(t, plan)[0]
 						return root.SharedHitBlocks + root.SharedReadBlocks
 					}
-					if !strings.Contains(streamReader, "set_config('role', '"+store.RequestRole+"', true)") {
-						t.Fatalf("the stream's transaction runs as %q, want the reader of a request as %s", streamReader, store.RequestRole)
-					}
-					streamSettings := []string{"select " + streamReader, "select " + api.IssueStreamPlanSettingsForTest}
+					streamSettings := []string{"select " + api.IssueStreamPlanSettingsForTest}
 
 					var streamBuffers float64
-					read := map[string]float64{}
 					var listing *apitest.SpeedStatement
 					runs, runKeys, blocks, blockKeys, inStreamTransaction := 0, 0, 0, 0, false
 					for _, st := range tracedStmts {
@@ -724,12 +693,11 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						}
 						plan := explain(st.Sql, st.Arguments, settings)
 						streamBuffers += buffers(plan)
-						read[text] += buffers(plan)
 						if st.Sql == declared {
 							listing = &st
 						}
 						if inStreamTransaction {
-							if tempWritten, diskSorts := planSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+							if tempWritten, diskSorts := apitest.PlanSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
 								t.Errorf("Scale(%d): under %v a statement of the stream writes %.0f temporary blocks and sorts on disk %d times, want none:\n%s", n, streamSettings, tempWritten, diskSorts, st.Sql)
 							}
 						}
@@ -762,9 +730,6 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					t.Logf("Scale(%d) %s: stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, filter, streamBuffers, baseBuffers, ratio)
 					if ratio > 1.2 {
 						t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
-						for text, count := range read {
-							t.Logf("%.0f buffers of the stream are read by %.300s", count, text)
-						}
 					}
 
 					if n == 7558 && listing.Sql != api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest) {
@@ -804,11 +769,6 @@ func TestAStreamPlansEachBlockForItsKeys(t *testing.T) {
 	if got := apitest.DecodeBody[[]displaymodel.IssueSummary](t, response); len(got) != 40 {
 		t.Fatalf("got %d issues, want 40", len(got))
 	}
-	tx, err := beginAsRequest(served)
-	if err != nil {
-		t.Fatalf("begin on the one connection the server's requests run on: %v", err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
 	for _, read := range []struct {
 		what, statement string
 		times           int64
@@ -816,7 +776,7 @@ func TestAStreamPlansEachBlockForItsKeys(t *testing.T) {
 		{"runs", api.IssueFactsQueryForTest, 4},
 		{"blocks", api.IssueRowsQueryForTest, 8},
 	} {
-		generic, custom := plannedRuns(t, tx, apitest.SpeedStatement{Sent: read.statement})
+		generic, custom := plannedRuns(t, forced.Pool, apitest.SpeedStatement{Sent: read.statement})
 		if generic != 0 || custom != read.times {
 			t.Errorf("the statement of the stream's %d %s ran %d times under the generic plan and %d times under a plan made for its keys, want 0 and %d",
 				read.times, read.what, generic, custom, read.times)
@@ -935,31 +895,6 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 	recomputePriorityProjections(t, database)
 }
 
-func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
-	t.Helper()
-	type node struct {
-		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		SortSpaceType     string  `json:"Sort Space Type"`
-		Plans             []node  `json:"Plans"`
-	}
-	var root node
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the plan: %v", err)
-	}
-	diskSorts := 0
-	var walk func(node)
-	walk = func(n node) {
-		if n.SortSpaceType == "Disk" {
-			diskSorts++
-		}
-		for _, child := range n.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return root.TempWrittenBlocks, diskSorts
-}
-
 func heapBytes(name string) uint64 {
 	samples := []metrics.Sample{{Name: name}}
 	metrics.Read(samples)
@@ -1001,11 +936,13 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
-// takes its two heaps from the line "streamed heap delta: Scale(7558)=".
+// takes its two heaps from the line "streamed heap delta: Scale(7558)=", and the listings' times and
+// bytes from their request lines, so the test writes those to stderr, where runTests discards them.
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	scales := requireIssueListScales(t)
+	testcleanup.Add(t, accesslog.SetOutput(os.Stderr))
 	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
 	step := func() {
@@ -1193,6 +1130,71 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 		t.Errorf("line %q: stream_end=%q (%v), want timeout", line, end, ok)
 	}
 	requireStreamPoolClean(t, db, 0)
+}
+
+//nolint:paralleltest // it captures the default access logger.
+func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
+	for _, name := range []string{"issues", "artifacts"} {
+		t.Run(name, func(t *testing.T) {
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			const project = "SBDY"
+			target := "/api/v1/issues?project=" + project
+			if name == "issues" {
+				seedSmallStreamIssues(t, database, project, 6)
+				setIssueStreamBlockSize(served, 2)
+			} else {
+				seedProjectArtifactStreamHistory(t, handler, database, project)
+				target = "/api/v1/projects/" + project + "/artifacts"
+			}
+			const bound = 2 * time.Second
+			setIssueStreamBound(served, bound)
+			requireStreamPoolClean(t, database, 0)
+			logged := apitest.CaptureLog(t)
+			ts := httptest.NewServer(handler)
+			defer ts.Close()
+
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial the list server: %v", err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String()); err != nil {
+				t.Fatalf("write the list request: %v", err)
+			}
+
+			testwait.Eventually(t, "the stream to hold its database connection", func() bool {
+				return database.Pool.Stat().AcquiredConns() > 0 && countIdleInTransaction(t, database.Pool) == 1
+			})
+			if _, err := io.Copy(io.Discard, conn); err != nil {
+				t.Fatalf("the server did not end the list before the client deadline: %v (acquired=%d)", err, database.Pool.Stat().AcquiredConns())
+			}
+			requireStreamPoolClean(t, database, 0)
+
+			path, _, _ := strings.Cut(target, "?")
+			line := testwait.Until(t, "the stream deadline in the request log", func() (string, bool) {
+				for _, candidate := range accesslogtest.Lines(logged.String()) {
+					if loggedPath, _ := horizontest.Field(candidate, "path"); loggedPath == path {
+						return candidate, true
+					}
+				}
+				return "", false
+			})
+			end, _ := horizontest.Field(line, "stream_end")
+			aborted, _ := horizontest.Field(line, "aborted")
+			if end != "timeout" || aborted != "true" {
+				t.Errorf("list request log = %s, want stream_end=timeout and aborted=true", line)
+			}
+			hold, _ := horizontest.Field(line, "stream_hold_ms")
+			ms, err := strconv.ParseInt(hold, 10, 64)
+			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			}
+		})
+	}
 }
 
 // TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
@@ -2217,7 +2219,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
 		t.Fatalf("seed the final issue's component reason: %v", err)
 	}
-	baseAcquired := acquiredConns(database)
+	baseAcquired := database.Pool.Stat().AcquiredConns()
 	lockTx, err := rawDB.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the text_trees lock transaction: %v", err)
@@ -2236,7 +2238,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
 			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
-		if got := acquiredConns(database); got != baseAcquired+1 {
+		if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+1 {
 			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
 		}
 		return nil
@@ -2319,7 +2321,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	if got := apitest.TreeText(t, json.RawMessage(final.ComponentsReasonTree)); got != reason {
 		t.Errorf("final reason tree text=%q, want %q", got, reason)
 	}
-	if got := acquiredConns(database); got != baseAcquired {
+	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired {
 		t.Errorf("completed stream acquired=%d while text_trees stayed locked, want %d", got, baseAcquired)
 	}
 	lines := accesslogtest.Lines(logged.String())
@@ -2622,14 +2624,10 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	requireStreamPoolClean(t, sentDB, 0)
 }
 
-// TestAShortListOfARequestTakesFiveRoundTrips holds how often a listing waits for the database from the
-// begin of its transaction to the commit, on a connection that has prepared its statements: over a network
-// a list pays for each time. A request reads its caller's grants inside the snapshot and sets them before
-// the list's first statement, so those wait on their own; the system pool sends its begin with the
-// statements beside it, and both pools send the commit with the last reads (store.ReadSnapshot). A reader
-// who does not see every project waits once more for each block that names an issue, since only the block's
-// rows tell which parents to ask for.
-func TestAShortListOfARequestTakesFiveRoundTrips(t *testing.T) {
+// TestAShortListTakesTwoRoundTrips holds how often a listing waits for the database from the begin
+// of its transaction to the commit, on a connection that has prepared its statements: over a network a
+// list pays for each time.
+func TestAShortListTakesTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
@@ -2637,56 +2635,37 @@ func TestAShortListOfARequestTakesFiveRoundTrips(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: sentDB, Identity: apitest.HeaderIdentity(sentDB)})
 	seedSmallStreamIssues(t, rawDB, "SHORT", 3)
 	seedSmallStreamIssues(t, rawDB, "LONGER", 5)
-	setIssueStreamBlocks(served, 2, 4)
-	apitest.SeedPeople(t, rawDB, "alice", "bob")
-	apitest.SeedExec(t, rawDB, "make both full members", `update people set member_kind = 'full' where email in ('alice', 'bob')`)
-	apitest.SeedExec(t, rawDB, "hang the lists' issues below others", `
-		update issues set parent_key = 'LONGER-1' where project_key = 'SHORT' or key = 'LONGER-3'`)
 	seedSmallPriority(t, rawDB, "trips", "SHORT")
-	list := []string{"begin viewer", "grants", "viewer", "settings declare fetch"}
-	page := []string{"begin viewer", "grants", "viewer", "settings"}
-	const block, fetch, commit = "values rows", "fetch", "commit"
-	const last, hide = block + " " + commit, "keys " + commit
+	setIssueStreamBlocks(served, 2, 4)
+	const opening, block, fetch, last = "begin declare fetch", "values rows", "fetch", "values rows commit"
 	for _, tc := range []struct {
-		login, query string
-		issues       int
-		opening      []string
-		rest         []string
+		query  string
+		issues int
+		want   []string
 	}{
-		{"alice", "project=NONE", 0, list, []string{commit}},
-		{"alice", "project=SHORT", 3, list, []string{last}},
-		{"alice", "advances=trips", 3, list, []string{last}},
-		{"alice", "advances=trips&open=true", 3, list, []string{last}},
-		{"alice", "route_status=no_holder&project=SHORT", 0, list, []string{commit}},
-		{"alice", "project=LONGER", 5, list, []string{block, fetch, last}},
-		{"alice", "project=SHORT&limit=3", 3, page, []string{last}},
-		{"alice", "advances=trips&limit=2", 2, page, []string{last}},
-		{"bob", "project=NONE", 0, list, []string{commit}},
-		{"bob", "project=SHORT", 3, list, []string{block, hide}},
-		{"bob", "advances=trips", 3, list, []string{block, hide}},
-		{"bob", "project=LONGER", 5, list, []string{block, fetch, block, hide}},
-		{"bob", "project=SHORT&limit=3", 3, page, []string{block, hide}},
-		{"bob", "advances=trips&limit=2", 2, page, []string{block, hide}},
-		{"bob", "project=NONE&limit=2", 0, page, []string{commit}},
+		{"project=NONE", 0, []string{opening, "commit"}},
+		{"project=SHORT", 3, []string{opening, last}},
+		{"advances=trips", 3, []string{opening, last}},
+		{"advances=trips&open=true", 3, []string{opening, last}},
+		{"route_status=no_holder&project=SHORT", 0, []string{opening, "commit"}},
+		{"project=LONGER", 5, []string{opening, block, fetch, last}},
+		{"project=SHORT&limit=3", 3, []string{"begin", last}},
+		{"advances=trips&limit=2", 2, []string{"begin", last}},
 	} {
-		if tc.login == "bob" {
-			apitest.SeedExec(t, rawDB, "make a project private to alice", `
-				insert into projects (key, name, default_assignee, owner, visibility) values ('HERS', 'Hers', 'alice', 'alice', 'private') on conflict (key) do nothing`)
-		}
 		var trips []string
 		for range 2 {
 			before := sent.RoundTripCount()
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+tc.query, nil, tc.login)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+tc.query, nil, "alice")
 			if response.Code != http.StatusOK {
-				t.Fatalf("%s as %s: status=%d body=%.300s", tc.query, tc.login, response.Code, response.Body.String())
+				t.Fatalf("%s: status=%d body=%.300s", tc.query, response.Code, response.Body.String())
 			}
 			if listed := bytes.Count(response.Body.Bytes(), []byte(`"key":`)); listed != tc.issues {
-				t.Fatalf("%s as %s answers %d issues, want %d", tc.query, tc.login, listed, tc.issues)
+				t.Fatalf("%s answers %d issues, want %d", tc.query, listed, tc.issues)
 			}
 			trips = tripsOfItsTransaction(sent.RoundTripsSince(before))
 		}
-		if want := slices.Concat(tc.opening, tc.rest); !slices.Equal(trips, want) {
-			t.Errorf("%s as %s waits for the database %d times, %q, want %d, %q", tc.query, tc.login, len(trips), trips, len(want), want)
+		if !slices.Equal(trips, tc.want) {
+			t.Errorf("%s waits for the database %d times, %q, want %d, %q", tc.query, len(trips), trips, len(tc.want), tc.want)
 		}
 	}
 }
@@ -2695,26 +2674,12 @@ func tripsOfItsTransaction(sent []storetest.RoundTrip) []string {
 	var trips []string
 	for _, trip := range sent {
 		var words []string
-		for at, statement := range trip.Statements {
-			if at > 0 && statement.SQL == trip.Statements[at-1].SQL {
-				continue
-			}
+		for _, statement := range trip.Statements {
 			switch word, _, _ := strings.Cut(strings.TrimSpace(statement.SQL), " "); {
 			case statement.SQL == api.IssueFactsQueryForTest:
 				words = append(words, "values")
 			case statement.SQL == api.IssueRowsQueryForTest:
 				words = append(words, "rows")
-			case statement.SQL == api.IssueKeysSeenQueryForTest:
-				words = append(words, "keys")
-			case statement.SQL == access.VisibleProjectsSQL:
-				words = append(words, "grants")
-			case strings.Contains(statement.SQL, "dispatch.viewer_sees"):
-				if word == "begin" {
-					words = append(words, word)
-				}
-				words = append(words, "viewer")
-			case strings.Contains(statement.SQL, "random_page_cost"):
-				words = append(words, "settings")
 			case slices.Contains([]string{"begin", "declare", "fetch", "commit"}, word):
 				words = append(words, word)
 			}
@@ -2869,7 +2834,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	seedSmallStreamIssues(t, database, "LAST", 5)
-	base := acquiredConns(database)
+	base := database.Pool.Stat().AcquiredConns()
 	for _, c := range []struct {
 		name           string
 		first, largest int
@@ -2881,7 +2846,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 		setIssueStreamBlocks(served, c.first, c.largest)
 		var held []int32
 		writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
-			held = append(held, acquiredConns(database)-base)
+			held = append(held, database.Pool.Stat().AcquiredConns()-base)
 		}}
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -2908,7 +2873,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	setIssueStreamBlockSize(served, 2)
 	logged := apitest.CaptureLog(t)
 
-	baseAcquired := acquiredConns(database)
+	baseAcquired := database.Pool.Stat().AcquiredConns()
 	w1, w2 := newPausingWriter(), newPausingWriter()
 	done1, done2 := make(chan struct{}), make(chan struct{})
 
@@ -2926,7 +2891,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	testwait.Receive(t, "first stream to make its first body write", w1.wrote)
 	testwait.Receive(t, "second stream to make its first body write", w2.wrote)
 
-	if got := acquiredConns(database); got != baseAcquired+2 {
+	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+2 {
 		close(w1.release)
 		close(w2.release)
 		t.Fatalf("while two streams are paused mid-body: AcquiredConns=%d, want %d (base %d + 2)", got, baseAcquired+2, baseAcquired)
@@ -3309,7 +3274,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		return streamed, body, blocks
 	}
 
-	set := map[string]bool{".billing_owner_email": true}
+	set := map[string]bool{}
 	for _, tc := range cases {
 		for _, trees := range []bool{false, true} {
 			sub := tc.name
@@ -3389,7 +3354,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 func mainWholeAnswer(t *testing.T, served *api.ServerForTest, keys apitest.SpeedStatement, request *http.Request, login, routeStatus string) *httptest.ResponseRecorder {
 	t.Helper()
 	main := mainListing(t, keys)
-	issues, _, err := scanMainListing(core.AsServerForTest(store.WithSystemWork(t.Context())), served, main.Sql, main.Arguments, false)
+	issues, _, err := scanMainListing(t.Context(), served, main.Sql, main.Arguments, false)
 	if err != nil {
 		t.Fatalf("read main's listing: %v", err)
 	}
@@ -3402,7 +3367,7 @@ func mainPriorityAnswer(t *testing.T, served *api.ServerForTest, priority string
 		place int64
 		issue displaymodel.IssueSummary
 	}
-	rows, err := api.ServerDepsForTest(served).Store.Pool.Query(core.AsServerForTest(store.WithSystemWork(t.Context())), mainEf59383ePriorityList, priority, false)
+	rows, err := api.ServerDepsForTest(served).Store.Pool.Query(t.Context(), mainEf59383ePriorityList, priority, false)
 	if err != nil {
 		t.Fatalf("run main's list of %s: %v", priority, err)
 	}
@@ -3426,7 +3391,7 @@ func mainPriorityAnswer(t *testing.T, served *api.ServerForTest, priority string
 		issues[index] = listed.issue
 		summaries[index] = &issues[index]
 	}
-	if err := fillHistoricalSummaryFields(testserver.AsRequestOf(served, login), api.ServerDepsForTest(served).Store, summaries); err != nil {
+	if err := fillHistoricalSummaryFields(t.Context(), api.ServerDepsForTest(served).Store, summaries); err != nil {
 		t.Fatalf("read the added fields of main's list of %s: %v", priority, err)
 	}
 	return finishMainsAnswer(t, served, issues, request, login, "")
@@ -3434,12 +3399,15 @@ func mainPriorityAnswer(t *testing.T, served *api.ServerForTest, priority string
 
 func finishMainsAnswer(t *testing.T, served *api.ServerForTest, issues []displaymodel.IssueSummary, request *http.Request, login, routeStatus string) *httptest.ResponseRecorder {
 	t.Helper()
-	request = request.WithContext(core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, request.Context()), model.BrowserActor(login)))
+	viewer, err := api.ServerViewerOfForTest(served, t.Context(), model.BrowserActor(login))
+	if err != nil {
+		t.Fatalf("resolve %s's projects: %v", login, err)
+	}
+	request = request.WithContext(core.WithHeldViewerForTest(request.Context(), viewer))
 	answer := httptest.NewRecorder()
 	if !api.ServerFinishIssueListingForTest(served, answer, request, issues, false, nil) {
 		t.Fatalf("finish main's rows: %d %s", answer.Code, answer.Body)
 	}
-	hideIssueKeys(t, request.Context(), served, issues)
 	if routeStatus != "" {
 		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus

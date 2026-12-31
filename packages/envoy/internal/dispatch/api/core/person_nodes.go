@@ -184,7 +184,10 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err = tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown)
+	stop()
+	if err != nil {
 		return PersonNodes{}, false, err
 	}
 	if !shown {

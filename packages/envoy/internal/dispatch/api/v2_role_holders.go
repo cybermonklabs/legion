@@ -3,13 +3,10 @@ package api
 import (
 	"context"
 
-	"net/http"
-	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
+	"slices"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -43,21 +40,8 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	var storedSession core.IssueRoleHolderSet
-	var revision int64
-	read := func(q store.Queryer) error {
-		var found bool
-		if storedSession, revision, found, err = core.ReadIssueRoleHolderSetRevised(ctx, q, key); err == nil && !found {
-			err = core.Errorf(apicode.IssueNotFound, "no issue %s", key)
-		}
-		return err
-	}
-	if listed := core.AdmittedIssueWriteProject(ctx); listed != "" && core.LegionProjectOf(key) == listed {
-		err = store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, read)
-	} else {
-		err = read(tx)
-	}
-	if err != nil {
+	storedSession, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, tx, key)
+	if err != nil || !found {
 		return false, zero, err
 	}
 	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {

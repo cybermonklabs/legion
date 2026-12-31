@@ -8,10 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// SeparatePool is a pool that a Pool keeps apart from its shared one (Rooms, Compaction), for code that
-// reads Snapshots there. Each statement is judged as one of the Pool is, no row gives its connection, and a
-// connection that Acquire lends serves no judged statement again. It is outside the nested-acquire guard, as
-// the pool itself is.
+// SeparatePool is a pool that a Pool keeps apart from its shared one (Rooms, DocumentChecks, Compaction),
+// for code that reads Snapshots there. Each statement is judged as one of the Pool is, no row gives its
+// connection, and a connection that Acquire lends serves no judged statement again. It is outside the
+// nested-acquire guard, as the pool itself is.
 type SeparatePool struct{ pool *pgxpool.Pool }
 
 // Config returns a copy of the separate pool's configuration.
@@ -30,7 +30,7 @@ func (s SeparatePool) Query(ctx context.Context, sql string, args ...any) (pgx.R
 
 func (s SeparatePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if _, err := admittedClass(sql, args); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return queryRowOn(ctx, s.pool, sql, args...)

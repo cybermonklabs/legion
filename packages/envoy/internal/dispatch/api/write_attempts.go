@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -49,10 +51,11 @@ func requestClientOf(ctx context.Context) context.Context {
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
-func writeConflictRefusal(remedy string) *apicode.Refused {
-	refusal := core.Errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: %s", remedy)
-	refusal.RetryAfter = 1
-	return refusal
+func conflictCause(err error) string {
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return "PostgreSQL ended it as a deadlock"
+	}
+	return "PostgreSQL ended it as a serialization failure"
 }
 
 func (s *server) wrapWriteMount(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
@@ -126,14 +129,15 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 				accesslog.MarkClosedByClient(answer.W)
 			} else {
 				s.LogHandlerError(r, slog.LevelError, "dispatch: a write's attempts ended in a conflict", answered.Err,
-					"code", apicode.WriteConflict.Name(), "attempt", number)
+					"code", apicode.WriteConflict.Name(), "cause", conflictCause(answered.Err), "attempt", number)
 			}
 			answer.Reset()
 			answer.Header().Set("Cache-Control", "no-store")
+			refusal := core.WriteConflictRefusal("another write met this one in the database, and this one stored nothing: " + remedy)
 			if keyed != nil {
-				keyed.refuse(answer, r, writeConflictRefusal(remedy))
+				keyed.refuse(answer, r, refusal)
 			} else {
-				s.WriteHandlerError(answer, r, writeConflictRefusal(remedy))
+				s.WriteHandlerError(answer, r, refusal)
 			}
 			break
 		}

@@ -786,10 +786,8 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 func expireRelatedRecord(t *testing.T, srv *api.ServerForTest, clk *clocktest.Fake, lockTx pgx.Tx, input core.RelatedInputForTest) *displaymodel.Suggestions {
 	t.Helper()
-	database := api.ServerDepsForTest(srv).System
-	request := core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice"))
-	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- api.ServerRelatedCheckForTest(srv, request, input) }()
+	database := api.ServerDepsForTest(srv).Store
+	answered := checkOnTheSide(srv, t.Context(), input)
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, (*api.ServerSuggestionTimeoutForTest(srv)))
 	recordEnd := checkEnd.Add(core.RelatedRecordTimeoutForTest)

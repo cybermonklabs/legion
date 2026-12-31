@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, second *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
+func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string, first, second *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	ctx := t.Context()
 	barrier, err := tour.Database.Pool.Begin(ctx)
@@ -38,7 +38,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, seco
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if err := core.LockDeploymentIssueDependenciesForTest(ctx, barrier); err != nil {
+	if err := core.LockIssueTreeForTest(ctx, barrier, tree); err != nil {
 		t.Fatal(err)
 	}
 	queue := func(request *http.Request) <-chan *httptest.ResponseRecorder {
@@ -51,7 +51,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, seco
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the dependency lock: %s", pid, early.Code, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -113,7 +113,7 @@ func TestPlanDependencyConcurrentSelections(t *testing.T) {
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
 		})
 	}
-	first, second := queueDependencyWrites(t, tour,
+	first, second := queueDependencyWrites(t, tour, b.Issue.Key,
 		a.VersionSelection(t, a.Plan, 1, 2, apitest.GraphTask("work", b.Need("work"))),
 		b.VersionSelection(t, b.Plan, 1, 2, apitest.GraphTask("work", a.Need("work")), apitest.GraphTask("independent")),
 	)
@@ -142,14 +142,14 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 			selection := a.Selection(t, planID, 2, apitest.GraphTask("work", "dispatch://"+b.Issue.Key))
 			patch := b.RequestFor(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"blocked_by": []string{a.Issue.Key}})
 			if planFirst {
-				first, second := queueDependencyWrites(t, tour, selection, patch)
+				first, second := queueDependencyWrites(t, tour, b.Issue.Key, selection, patch)
 				apitest.WantStatus(t, "first plan waits for the whole issue", first, http.StatusOK)
 				if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), "ISSUE_CYCLE") {
 					t.Fatalf("blocked_by must refuse cycle: %d %s", second.Code, second.Body.String())
 				}
 				a.AssertSelected(t, planID)
 			} else {
-				first, second := queueDependencyWrites(t, tour, patch, selection)
+				first, second := queueDependencyWrites(t, tour, a.Issue.Key, patch, selection)
 				apitest.WantStatus(t, "first blocker write commits", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, "cycle")
 				a.AssertSelected(t, a.Plan)
@@ -230,12 +230,12 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 			remove := producer.Selection(t, removeID, 2, apitest.GraphTask("independent"))
 			register := consumer.Selection(t, waitID, 2, apitest.GraphTask("wait", producer.Need("target")))
 			if removalFirst {
-				first, second := queueDependencyWrites(t, tour, remove, register)
+				first, second := queueDependencyWrites(t, tour, producer.Issue.Key, remove, register)
 				apitest.WantStatus(t, "remove before registration", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, producer.Need("target"))
 				consumer.AssertSelected(t, consumer.Plan)
 			} else {
-				first, second := queueDependencyWrites(t, tour, register, remove)
+				first, second := queueDependencyWrites(t, tour, producer.Issue.Key, register, remove)
 				apitest.WantStatus(t, "bind a waiting edge before removal", first, http.StatusOK)
 				apitest.WantStatus(t, "remove a target with committed dependents", second, http.StatusOK)
 				consumer.AssertSelected(t, waitID)
@@ -499,39 +499,6 @@ func TestPlanEventKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 	}
 }
 
-func TestAPlanWriteTellsAWaitingIssueItsWriterCannotSee(t *testing.T) {
-	apitest.UseQualifiedPlanWriter(t)
-	tour := testserver.NewRouteTour(t)
-	for _, step := range []struct {
-		name   string
-		hidden bool
-	}{{"waiting issue the daemon sees", false}, {"waiting issue hidden from the daemon", true}} {
-		t.Run(step.name, func(t *testing.T) {
-			blocker := testserver.NewDependencyPlanIssue(t, tour, "first", "second")
-			waiting := tour.Issue(t)
-			apitest.SeedExec(t, tour.Database, "let the issue wait",
-				`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting.Key, blocker.Issue.Key)
-			sees := http.StatusOK
-			if step.hidden {
-				testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiting.Key))
-				sees = http.StatusNotFound
-			}
-			apitest.WantStatus(t, "read the waiting issue as the writer of the plan",
-				testserver.TaskWorkflowRig{RouteTour: tour, Issue: waiting, Daemon: blocker.Daemon}.Call(t, http.MethodGet, "", blocker.Daemon, nil), sees)
-			before := apitest.LastEventID(t, tour.Database)
-			answer := apitest.WantStatus(t, "drop a task from the plan",
-				tour.Serve(blocker.Selection(t, uuid.NewString(), 2, apitest.GraphTask("second"))), http.StatusOK)
-			if told := apitest.CountRows(t, tour.Database, `select count(*) from events where id > $1 and issue_key = $2 and type = $3`,
-				before, waiting.Key, model.IssueEligibilityChangedEventType); told != 1 {
-				t.Errorf("the plan write told %s %d times, want once", waiting.Key, told)
-			}
-			if step.hidden && strings.Contains(answer.Body.String(), waiting.Key) {
-				t.Errorf("the plan write names the hidden %s: %s", waiting.Key, answer.Body)
-			}
-		})
-	}
-}
-
 func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	for _, planFirst := range []bool{true, false} {
@@ -548,7 +515,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 			waitID := uuid.NewString()
 			wait := child.Selection(t, waitID, 2, apitest.GraphTask("work", "dispatch://"+parent.Issue.Key))
 			if planFirst {
-				first, second := queueDependencyWrites(t, tour, wait, attach)
+				first, second := queueDependencyWrites(t, tour, child.Issue.Key, wait, attach)
 				apitest.WantStatus(t, "unrelated issue can wait for the parent", first, http.StatusOK)
 				apitest.WantStatus(t, "attaching the waiting child would block verified close", second, http.StatusConflict)
 				if !strings.Contains(second.Body.String(), "ISSUE_CYCLE") {
@@ -556,7 +523,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 				}
 				child.AssertSelected(t, waitID)
 			} else {
-				first, second := queueDependencyWrites(t, tour, attach, wait)
+				first, second := queueDependencyWrites(t, tour, child.Issue.Key, attach, wait)
 				apitest.WantStatus(t, "attach the existing child", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, "cycle")
 				child.AssertSelected(t, child.Plan)
@@ -590,80 +557,6 @@ func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 	second["merges"] = true
 	apitest.AssertPlanDependencyRefusal(t, tour.Serve(producer.Selection(t, uuid.NewString(), 3, first, second)), "cycle")
 	producer.AssertSelected(t, producerPlan)
-}
-
-//nolint:paralleltest // it installs a process-wide document writer schema.
-func TestAPlanCycleThroughAHiddenIssueIsRefused(t *testing.T) {
-	apitest.UseQualifiedPlanWriter(t)
-	tour := testserver.NewRouteTour(t)
-	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
-	for _, version := range []string{"v1", "v2"} {
-		for _, step := range []struct {
-			name string
-			sees int
-		}{{"the writer sees every issue", http.StatusOK}, {"an issue is hidden from the writer", http.StatusNotFound}} {
-			t.Run(version+"/"+step.name, func(t *testing.T) {
-				waiter := testserver.NewDependencyPlanIssue(t, tour, "work")
-				needed, between := tour.Issue(t).Key, tour.Issue(t).Key
-				testserver.SetIssueBlockers(t, tour, between, waiter.Issue.Key)
-				testserver.SetIssueBlockers(t, tour, needed, between)
-				if step.sees == http.StatusNotFound {
-					testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(between))
-				}
-				apitest.WantStatus(t, "read the issue between them as the writer of the plan",
-					testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: between}, Daemon: waiter.Daemon}.Call(t, http.MethodGet, "", waiter.Daemon, nil), step.sees)
-				candidate := uuid.NewString()
-				write := func() *httptest.ResponseRecorder {
-					t.Helper()
-					route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut,
-						Pattern: "/api/" + version + "/issues/" + waiter.Issue.Key + "/plans/" + candidate}})
-					return tour.Serve(tour.Request(t, route, testserver.TourRequest{As: waiter.Daemon, Body: map[string]any{
-						"source": "owner", "artifact_id": waiter.Issue.Document, "version": 1, "generation": 2,
-						"tasks": []map[string]any{apitest.GraphTask("work", "dispatch://"+needed)},
-					}}, ""))
-				}
-				refused := write()
-				apitest.AssertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
-				if strings.Contains(refused.Body.String(), between) {
-					t.Errorf("the refusal names %s, which the plan does not name: %s", between, refused.Body)
-				}
-				waiter.AssertSelected(t, waiter.Plan)
-				testserver.SetIssueBlockers(t, tour, between)
-				apitest.WantStatus(t, "select the same plan after the cycle is gone", write(), http.StatusOK)
-				waiter.AssertSelected(t, candidate)
-			})
-		}
-	}
-}
-
-//nolint:paralleltest // it installs a process-wide document writer schema.
-func TestAPlanCycleRefusalHidesANeedItsWriterCannotSee(t *testing.T) {
-	apitest.UseQualifiedPlanWriter(t)
-	tour := testserver.NewRouteTour(t)
-	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
-	producer := testserver.NewDependencyPlanIssue(t, tour, "first", "second")
-	consumer := testserver.NewDependencyPlanIssue(t, tour, "work")
-	held := uuid.NewString()
-	first, second := apitest.GraphTask("first"), apitest.GraphTask("second", consumer.Need("work"))
-	first["merges"] = true
-	apitest.WantStatus(t, "select a plan that needs the consumer", tour.Serve(producer.Selection(t, held, 2, first, second)), http.StatusOK)
-	apitest.WantStatus(t, "select a consumer of the producer's delivery", tour.Serve(consumer.Selection(t, uuid.NewString(), 2,
-		apitest.GraphTask("work", "dispatch://"+producer.Issue.Key))), http.StatusOK)
-	second["merges"] = true
-	write := func() *httptest.ResponseRecorder {
-		t.Helper()
-		return tour.Serve(producer.Selection(t, uuid.NewString(), 3, first, second))
-	}
-	apitest.AssertPlanDependencyRefusal(t, write(), consumer.Need("work"))
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(consumer.Issue.Key))
-	apitest.WantStatus(t, "read the consumer as the writer of the plan",
-		consumer.Call(t, http.MethodGet, "", producer.Daemon, nil), http.StatusNotFound)
-	refused := write()
-	apitest.AssertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
-	if strings.Contains(refused.Body.String(), consumer.Issue.Key) {
-		t.Errorf("the refusal names %s, which the writer of the plan cannot see: %s", consumer.Issue.Key, refused.Body)
-	}
-	producer.AssertSelected(t, held)
 }
 
 func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
@@ -855,18 +748,18 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	replay := func(evidence string) {
 		t.Helper()
 		ctx := t.Context()
-		var payload json.RawMessage
-		if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1::text::bigint`,
-			evidence).Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
 		tx, err := tour.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
-			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, payload)); err != nil {
+		replayed, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
+			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, model.IssueEventPayload{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `update events set payload = (select payload from events where id = $1::text::bigint) where id = $2`,
+			evidence, replayed.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -1016,9 +909,9 @@ func (w protectedMergeWaiters) finalize(t *testing.T, issue string, number int, 
 	}
 	defer tx.Rollback(t.Context())
 	event, err := api.ServerDepsForTest(w.tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
-		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
-			"repository": apitest.ProtectedDeliveryRepo, "number": number, "head": head, "base": base,
-			"merge": merge, "state": "merged", "protected": protected,
+		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+			Repository: apitest.ProtectedDeliveryRepo, Number: number, Head: head, Base: base,
+			Merge: merge, State: "merged", Protected: protected,
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -1546,7 +1439,7 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 
 	apitest.EditToVersion(t, tour.Handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Left work.", "with": "Revised left work."})
 	older, winner := uuid.NewString(), uuid.NewString()
-	first, second := queueDependencyWrites(t, tour,
+	first, second := queueDependencyWrites(t, tour, parent.Key,
 		rig.VersionSelection(t, older, 2, 2, delegate, apitest.GraphTask("left", "delegate"), apitest.GraphTask("right")),
 		rig.VersionSelection(t, winner, 2, 2, delegate, apitest.GraphTask("left"), apitest.GraphTask("right", "delegate")),
 	)

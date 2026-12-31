@@ -5,20 +5,42 @@ import (
 	"errors"
 
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func AmbiguousIssueRef(ref string, keys []string) error {
-	return Errorf(apicode.AmbiguousIssueRef, "external issue reference %q is linked to multiple Dispatch issues: %s",
-		strings.TrimSpace(ref), strings.Join(keys, ", "))
+func (s *Server) ResolveIssueRef(ctx context.Context, ref string) (string, error) {
+	return resolveIssueRefOn(ctx, s.Deps.Store.Pool, ref)
+}
+
+func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, error) {
+	keys, err := IssueRefKeysOn(ctx, q, ref)
+	if err != nil {
+		return "", err
+	}
+	return oneIssueRefKey(ref, keys)
+}
+
+// oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
+func oneIssueRefKey(ref string, keys []string) (string, error) {
+	switch len(keys) {
+	case 0:
+		return "", pgx.ErrNoRows
+	case 1:
+		return keys[0], nil
+	default:
+		return "", Errorf(
+			apicode.AmbiguousIssueRef,
+			"external issue reference %q is linked to multiple Dispatch issues: %s",
+			strings.TrimSpace(ref),
+			strings.Join(keys, ", "),
+		)
+	}
 }
 
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
@@ -33,11 +55,6 @@ func validateIssueRef(ref string) error {
 	_, _, err := externalRef(ref)
 	return err
 }
-
-const issueRefKeysQuery = `
-	select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
-	where lower(l.url) = any($1) order by i.key
-`
 
 func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
@@ -56,7 +73,9 @@ func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, issueRefKeysQuery, externalURLs(repo, number))
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}
@@ -74,50 +93,6 @@ func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error
 		return nil, err
 	}
 	return keys, nil
-}
-
-type importHolder struct {
-	key, project string
-	hidden       bool
-}
-
-func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
-	var holders []importHolder
-	read := func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-			where lower(l.url) = any($1) order by i.key`, externalURLs(repo, number))
-		if err != nil {
-			return err
-		}
-		holders, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (importHolder, error) {
-			var holder importHolder
-			err := row.Scan(&holder.key, &holder.project)
-			return holder, err
-		})
-		return err
-	}
-	var err error
-	if ViewerHidesRows(ctx) {
-		err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, read)
-	} else {
-		err = read(q)
-	}
-	if err != nil || len(holders) == 0 {
-		return nil, err
-	}
-	seen := ProjectSeen(ctx)
-	visible := slices.DeleteFunc(holders, func(holder importHolder) bool { return !seen(holder.project) })
-	switch len(visible) {
-	case 0:
-		return &importHolder{hidden: true}, nil
-	case 1:
-		return &visible[0], nil
-	}
-	keys := make([]string, len(visible))
-	for index, holder := range visible {
-		keys[index] = holder.key
-	}
-	return nil, AmbiguousIssueRef(external, keys)
 }
 
 func validateExternalURL(raw string) error {

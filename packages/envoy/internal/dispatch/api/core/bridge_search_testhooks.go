@@ -17,66 +17,11 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const (
-	DropUnheldTermsForTest             = dropUnheldTerms
-	HedgeCallFailedLineForTest         = hedgeCallFailedLine
-	PriceUnheldTermsForTest            = priceUnheldTerms
-	RelatedMeaningExcludingSeenForTest = relatedMeaningExcludingSeen
-	RelatedMeaningSeenForTest          = relatedMeaningSeen
-	RelatedWriteSearchBudgetForTest    = relatedWriteSearchBudget
-	SearchAfterPageBoundForTest        = searchAfterPageBound
-	SearchEmbedBudgetForTest           = searchEmbedBudget
-	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
-)
-
-var DuplicateEqualLexemesQueryForTest = duplicateEqualLexemesQuery
-
-func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
-
-func SearchParametersProjectForTest(v *SearchParameters) *string { return &v.Project }
-
-var SearchParametersStatementsForTest = SearchParameters.statements
-
-var (
-	ChooseRelatedTermsForTest                = chooseRelatedTerms
-	DuplicateGateResultNudgeForTest          = duplicateGateResult.nudge
-	DuplicateGateResultRefusalsForTest       = duplicateGateResult.refusals
-	DuplicateGateTextForTest                 = duplicateGateText
-	DuplicateKeyLexemesForTest               = duplicateKeyLexemes
-	DuplicateScoreQueryForTest               = duplicateScoreQuery
-	FillRelatedItemsForTest                  = fillRelatedItems
-	NearCopyDecimalForTest                   = nearCopyDecimal
-	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
-	ReadRelatedTermCountsForTest             = readRelatedTermCounts
-	RelatedAskStatesForTest                  = relatedAskStates
-	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
-	RelatedMatchArgumentsForTest             = relatedMatchArguments
-	RelatedMatchKeywordsForTest              = relatedMatchKeywords
-	RelatedMatchesArgumentsForTest           = relatedMatches.arguments
-	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
-	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
-	RelatedOpenerForTest                     = relatedOpener
-	RelatedPickFoundForTest                  = (*relatedPick).found
-	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
-	RelatedTermSetSQLForTest                 = relatedTermSetSQL
-	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
-	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
-	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
-	SearchReadsAfterPageForTest              = searchReads.afterPage
-	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
-	SearchTraceNoteEmbeddingForTest          = (*SearchTrace).noteEmbedding
-	ServerDuplicateGateForTest               = (*Server).duplicateGate
-	ServerEmbedQueryBoundedForTest           = (*Server).embedQueryBounded
-	ServerInsertSearchRecordForTest          = (*Server).insertSearchRecord
-	ServerQueryEmbeddersForTest              = (*Server).queryEmbedders
-	ServerReadAfterPageForTest               = (*Server).readAfterPage
-	ServerReadDuplicateCandidatesForTest     = (*Server).readDuplicateCandidates
-	ServerSearchReadForTest                  = (*Server).searchRead
-)
-
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
 const CrossProjectGraceForTest = crossProjectGrace
+
+var DuplicateEqualLexemesQueryForTest = duplicateEqualLexemesQuery
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
 
@@ -106,8 +51,6 @@ var MeaningStatementForForTest = meaningStatementFor
 
 var MeaningStatementForSeveralForTest = meaningStatementForSeveral
 
-const NearCopyCheckFailedForTest = nearCopyCheckFailed
-
 type NearCopyCheckFieldsForTest struct {
 	Outcome string
 }
@@ -115,6 +58,8 @@ type NearCopyCheckFieldsForTest struct {
 func NearCopyCheckRowIdForTest(v *nearCopyCheckRow) string { return v.id }
 
 func NearCopyCheckRowIssueForTest(v *nearCopyCheckRow) *string { return &v.issue }
+
+const NearCopyCheckFailedForTest = nearCopyCheckFailed
 
 var NearCopyCheckUnrecordedForTest = nearCopyCheckUnrecorded
 
@@ -141,10 +86,6 @@ func NewNearCopyCheckForTest(f NearCopyCheckFieldsForTest) *nearCopyCheck {
 }
 
 var NewNearCopyCheckRowForTest = newNearCopyCheckRow
-
-func NewRelatedCandidateForTest(term RelatedTermForTest, tf int, quoted string) RelatedCandidateForTest {
-	return relatedCandidate{relatedTerm: term, tf: tf, quoted: quoted}
-}
 
 func NewRelatedExclusionForTest(f RelatedExclusionFieldsForTest) *relatedExclusion {
 	return &relatedExclusion{artifactID: f.ArtifactID, issueKey: f.IssueKey}
@@ -176,9 +117,7 @@ func NewSearchTraceForTest(f SearchTraceFieldsForTest) *SearchTrace {
 
 var NewSearchTraceForTest2 = NewSearchTrace
 
-func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
-	return pageItemsOf(results).asks
-}
+func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
 
 var PlanMessageNodeForTest = PlanMessageNode
 
@@ -189,8 +128,6 @@ var ReadSearchQueryForTest = ReadSearchQuery
 var ReadyEmbeddingForTest = readyEmbedding
 
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
-
-type RelatedCandidateForTest = relatedCandidate
 
 const RelatedCommonFloorForTest = relatedCommonFloor
 
@@ -206,14 +143,6 @@ var RelatedKeywordStatementForTest = relatedKeywordStatement
 const RelatedKeywordsOnlyForTest = RelatedKeywordsOnly
 
 const RelatedMatchBudgetForTest = relatedMatchBudget
-
-type RelatedMatchesForTest = relatedMatches
-
-func RelatedMatchesIdsForTest(v *relatedMatches) *[]string { return &v.ids }
-
-func RelatedMatchesKindsForTest(v *relatedMatches) *[]string { return &v.kinds }
-
-func RelatedMatchesRanksForTest(v *relatedMatches) *[]float64 { return &v.ranks }
 
 const RelatedMeaningAndKeywordsForTest = RelatedMeaningAndKeywords
 
@@ -237,8 +166,6 @@ const RelatedReasonMeaningTimeoutForTest = RelatedReasonMeaningTimeout
 
 type RelatedRecordForTest = relatedRecord
 
-func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
-
 const RelatedRecordTimeoutForTest = relatedRecordTimeout
 
 const RelatedSearchFailedMissingForTest = relatedSearchFailedMissing
@@ -246,8 +173,6 @@ const RelatedSearchFailedMissingForTest = relatedSearchFailedMissing
 func RelatedStageCrossForTest(v *relatedStage) <-chan []displaymodel.SearchResult { return v.cross }
 
 type RelatedStageForTest = relatedStage
-
-func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func RelatedStageReasonForTest(v *relatedStage) string { return v.reason }
 
@@ -413,8 +338,6 @@ const SearchCountWorkMemSizeForTest = searchCountWorkMemSize
 
 const SearchDocumentKindForTest = searchDocumentKind
 
-type SearchEmbedCallForTest = searchEmbedCall
-
 const SearchEmbedTimeoutForTest = searchEmbedTimeout
 
 const SearchEmbedWaitReserveForTest = searchEmbedWaitReserve
@@ -511,6 +434,8 @@ func SearchParametersOwnKeysForTest(v *SearchParameters) *[]string { return &v.o
 
 var SearchParametersProjectArgumentForTest = SearchParameters.projectArgument
 
+func SearchParametersProjectForTest(v *SearchParameters) *string { return &v.Project }
+
 var SearchParametersProjectScopeForTest = SearchParameters.projectScope
 
 func SearchParametersProjectsForTest(v *SearchParameters) *[]string { return &v.Projects }
@@ -524,6 +449,8 @@ var SearchParametersReadsAuthorItemsForTest = SearchParameters.readsAuthorItems
 var SearchParametersReadableProjectsForTest = SearchParameters.readableProjects
 
 func SearchParametersSinceForTest(v *SearchParameters) **time.Time { return &v.Since }
+
+var SearchParametersStatementsForTest = SearchParameters.statements
 
 func SearchParametersStatusForTest(v *SearchParameters) *string { return &v.Status }
 
@@ -630,8 +557,6 @@ var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 var SearchStatusFilterForTest = searchStatusFilter
 
-const SearchStepAsksAtCutForTest = searchStepAsksAtCut
-
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
@@ -646,8 +571,6 @@ type SearchStepClockFieldsForTest struct {
 var SearchStepClockFinishBM25ForTest = searchStepClock.finishBM25
 
 func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.started }
-
-const SearchStepDisplayForTest = searchStepDisplay
 
 const SearchStepEmbedForTest = searchStepEmbed
 
@@ -675,7 +598,11 @@ const SearchTermModeStepForTest = searchTermModeStep
 
 const SearchTimeoutFallbackBudgetForTest = SearchTimeoutFallbackBudget
 
-func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
+const SearchStepAsksAtCutForTest = searchStepAsksAtCut
+
+const SearchStepDisplayForTest = searchStepDisplay
+
+var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
@@ -715,16 +642,6 @@ const SearchWindowCandidatesForTest = searchWindowCandidates
 
 var SearchWindowLimitForTest = searchWindowLimit
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
-	s.recordRelatedChecks(ctx, relatedCheckRecord{
-		source:      source,
-		suggestions: suggestions,
-		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
-	})
-}
-
-var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
-
 type ServerSearchStateFieldsForTest struct {
 	CutStatementBound      time.Duration
 	SearchBound            time.Duration
@@ -741,3 +658,118 @@ var WindowItemUUIDForTest = windowItemUUID
 var WindowItemUUIDOfForTest = windowItemUUIDOf
 
 var WithSearchTraceForTest = WithSearchTrace
+
+const (
+	DropUnheldTermsForTest             = dropUnheldTerms
+	HedgeCallFailedLineForTest         = hedgeCallFailedLine
+	PriceUnheldTermsForTest            = priceUnheldTerms
+	RelatedMeaningExcludingSeenForTest = relatedMeaningExcludingSeen
+	RelatedMeaningSeenForTest          = relatedMeaningSeen
+	RelatedWriteSearchBudgetForTest    = relatedWriteSearchBudget
+	SearchAfterPageBoundForTest        = searchAfterPageBound
+	SearchEmbedBudgetForTest           = searchEmbedBudget
+	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
+)
+
+type RelatedCandidateForTest = relatedCandidate
+
+type RelatedMatchesForTest = relatedMatches
+
+type SearchEmbedCallForTest = searchEmbedCall
+
+var (
+	ChooseRelatedTermsForTest                = chooseRelatedTerms
+	DuplicateGateResultNudgeForTest          = duplicateGateResult.nudge
+	DuplicateGateResultRefusalsForTest       = duplicateGateResult.refusals
+	DuplicateGateTextForTest                 = duplicateGateText
+	DuplicateKeyLexemesForTest               = duplicateKeyLexemes
+	DuplicateScoreQueryForTest               = duplicateScoreQuery
+	FillRelatedItemsForTest                  = fillRelatedItems
+	NearCopyDecimalForTest                   = nearCopyDecimal
+	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
+	ReadRelatedTermCountsForTest             = readRelatedTermCounts
+	RelatedAskStatesForTest                  = relatedAskStates
+	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
+	RelatedMatchArgumentsForTest             = relatedMatchArguments
+	RelatedMatchKeywordsForTest              = relatedMatchKeywords
+	RelatedMatchesArgumentsForTest           = relatedMatches.arguments
+	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
+	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
+	RelatedOpenerForTest                     = relatedOpener
+	RelatedPickFoundForTest                  = (*relatedPick).found
+	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermSetSQLForTest                 = relatedTermSetSQL
+	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
+	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
+	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
+	SearchReadsAfterPageForTest              = searchReads.afterPage
+	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
+	SearchTraceNoteEmbeddingForTest          = (*SearchTrace).noteEmbedding
+	ServerDuplicateGateForTest               = (*Server).duplicateGate
+	ServerEmbedQueryBoundedForTest           = (*Server).embedQueryBounded
+	ServerInsertSearchRecordForTest          = (*Server).insertSearchRecord
+	ServerQueryEmbeddersForTest              = (*Server).queryEmbedders
+	ServerReadAfterPageForTest               = (*Server).readAfterPage
+	ServerReadDuplicateCandidatesForTest     = (*Server).readDuplicateCandidates
+	ServerSearchReadForTest                  = (*Server).searchRead
+)
+
+func NewRelatedCandidateForTest(term RelatedTermForTest, tf int, quoted string) RelatedCandidateForTest {
+	return relatedCandidate{relatedTerm: term, tf: tf, quoted: quoted}
+}
+
+func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
+	return pageItemsOf(results).asks
+}
+
+func RelatedMatchesIdsForTest(v *relatedMatches) *[]string { return &v.ids }
+
+func RelatedMatchesKindsForTest(v *relatedMatches) *[]string { return &v.kinds }
+
+func RelatedMatchesRanksForTest(v *relatedMatches) *[]float64 { return &v.ranks }
+
+func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
+
+func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
+
+func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
+
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
+	s.recordRelatedChecks(ctx, relatedCheckRecord{
+		source:      source,
+		suggestions: suggestions,
+		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
+	})
+}
+
+type SearchExactNumberSourceFieldsForTest struct {
+	Fields []string
+	Id     string
+	Kind   string
+}
+
+func NewSearchExactNumberSourceForTest(fields SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
+	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}
+}
+
+var ProjectSearchExactNumberSourcesForTest = projectSearchExactNumberSources
+
+var SearchExactNumberPageSQLForTest = searchExactNumberPageSQL
+
+func SearchExactNumberProjectionIdsForTest(v searchExactNumberProjection) []string { return v.ids }
+
+func SearchExactNumberProjectionKindsForTest(v searchExactNumberProjection) []string { return v.kinds }
+
+func SearchExactNumberProjectionTextsForTest(v searchExactNumberProjection) []string { return v.texts }
+
+type SearchExactNumberSourceForTest = searchExactNumberSource
+
+var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
+
+const SearchIssuesAloneForTest = searchIssuesAlone
+
+var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
+
+var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
+
+func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }

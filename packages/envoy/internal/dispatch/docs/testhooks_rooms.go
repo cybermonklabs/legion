@@ -31,6 +31,7 @@ type LiveWritePausePoint string
 const (
 	PauseAfterFirstAppend LiveWritePausePoint = "after-first-append"
 	PauseAfterCommit      LiveWritePausePoint = "after-commit"
+	PauseBeforeLock       LiveWritePausePoint = "before-lock"
 )
 
 const (
@@ -208,7 +209,7 @@ func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
 
-func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error) {
+func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error) {
 	if s.hooks == nil {
 		return nil, ErrTestHooksOff
 	}
@@ -216,7 +217,7 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	if err != nil {
 		return nil, err
 	}
-	blocks := map[string]map[string]any{}
+	blocks := map[string]pmdoc.BlockValues{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		id := node.ID()
 		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {
@@ -326,7 +327,7 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	if point != PauseAfterFirstAppend && point != PauseAfterCommit {
+	if point != PauseAfterFirstAppend && point != PauseAfterCommit && point != PauseBeforeLock {
 		return ErrLiveWritePausePoint
 	}
 	return armPause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseArmed)
@@ -542,6 +543,10 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	case <-hold.released:
 	case <-ctx.Done():
 	}
+}
+
+func (h *testHooks) parkBeforeLock(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseBeforeLock)
 }
 
 func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {

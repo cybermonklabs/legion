@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,6 +33,7 @@ const (
 	conflictInTheOnlyRow  = `select conflict_at(2)`
 	conflictingNote       = "refused"
 	noteRefusedAtItsClose = "refused at commit"
+	noteEndingItsSession  = "ends its session at commit"
 )
 
 func openAttemptStore(t *testing.T) *store.Store {
@@ -49,7 +52,12 @@ func openAttemptStore(t *testing.T) *store.Store {
 			when (new.note = '`+conflictingNote+`') execute function refuse_attempt_item();
 		create constraint trigger refuse_attempt_commit after insert on attempt_items
 			deferrable initially deferred for each row
-			when (new.note = '`+noteRefusedAtItsClose+`') execute function refuse_attempt_item()`); err != nil {
+			when (new.note = '`+noteRefusedAtItsClose+`') execute function refuse_attempt_item();
+		create function end_attempt_session() returns trigger language plpgsql as $$
+		begin perform pg_terminate_backend(pg_backend_pid()); return null; end $$;
+		create constraint trigger end_attempt_session after insert on attempt_items
+			deferrable initially deferred for each row
+			when (new.note = '`+noteEndingItsSession+`') execute function end_attempt_session()`); err != nil {
 		t.Fatal(err)
 	}
 	return database
@@ -339,11 +347,18 @@ func TestAnAttemptHoldsTheConflictsOfTheRequestPool(t *testing.T) {
 func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 	t.Parallel()
 	database := openAttemptStore(t)
-	fault := commitfaulttest.New()
-	fault.Arm(commitfaulttest.LostAnswer, "")
-	pool, lossy := database.Pool, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-	}).Pool
+	faulty := func(mode commitfaulttest.Mode, then *pgproto3.ErrorResponse) *store.Pool {
+		fault := commitfaulttest.New()
+		fault.Then = then
+		fault.Arm(mode, "")
+		return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+		}).Pool
+	}
+	pool, lossy := database.Pool, faulty(commitfaulttest.LostAnswer, nil)
+	canceledLate := faulty(commitfaulttest.ErrorAfter, &pgproto3.ErrorResponse{
+		Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.QueryCanceled, Message: "a cancel after the answer to the COMMIT",
+	})
 	within := func(pool *store.Pool, send func(context.Context, pgx.Tx) error, end func(context.Context, pgx.Tx) error) func(context.Context) error {
 		return func(ctx context.Context) error {
 			tx, err := pool.Begin(ctx)
@@ -376,6 +391,9 @@ func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 		{"a copy that committed", within(pool, func(ctx context.Context, tx pgx.Tx) error { return copyIn(ctx, tx) }, commit), true},
 		{"a batch with a write that committed", within(pool, batchOf(`select 1`, attemptWrite), commit), true},
 		{"a write whose commit had no answer", within(lossy, execOf(attemptWrite), commit), true},
+		{"a write whose COMMIT was answered before a cancel", within(canceledLate, execOf(attemptWrite), commit), true},
+		{"a write whose session ended during its COMMIT", within(pool, execOf(`insert into attempt_items (note) values ('`+noteEndingItsSession+`')`), commit), true},
+		{"a write that was refused at its COMMIT", within(pool, execOf(`insert into attempt_items (note) values ('`+noteRefusedAtItsClose+`')`), commit), false},
 		{"a write on the pool itself", bare(attemptWrite), true},
 		{"a write on the pool itself that was refused", bare(`insert into attempt_items (note) values ('` + conflictingNote + `')`), true},
 		{"a batch with a write on the pool itself", func(ctx context.Context) error {

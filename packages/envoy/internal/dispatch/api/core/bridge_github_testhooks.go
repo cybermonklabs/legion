@@ -3,6 +3,7 @@
 package core
 
 import (
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
@@ -15,7 +16,19 @@ func GitHubSnippetFilesBranchesForTest(v *GitHubSnippetFiles) map[string]gitHubS
 	return v.branches
 }
 
+func GitHubSnippetFilesComparedForTest(v *GitHubSnippetFiles) *func() { return &v.compared }
+
+func GitHubSnippetFilesFilesForTest(v *GitHubSnippetFiles) *bytelru.Cache[string, string] {
+	return v.files
+}
+
+func GitHubSnippetFilesGenerationsForTest(v *GitHubSnippetFiles) map[string]int64 {
+	return v.generations
+}
+
 func GitHubSnippetFilesLostForTest(v *GitHubSnippetFiles) *func(key string) { return &v.lost }
+
+func GitHubSnippetFilesMuForTest(v *GitHubSnippetFiles) *sync.Mutex { return &v.mu }
 
 func GitHubSnippetFilesNowForTest(v *GitHubSnippetFiles) *func() time.Time { return &v.now }
 

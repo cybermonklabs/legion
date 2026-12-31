@@ -29,14 +29,14 @@ func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.
 	t.Parallel()
 	const info, create = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Listener":        natsgrant.Listener("example-hub"),
-		"WebhookListener": natsgrant.WebhookListener("example-webhook"),
+		"Listener":        natsgrant.Listener("example-hub", storeWords),
+		"WebhookListener": natsgrant.WebhookListener("example-webhook", storeWords),
 	} {
 		for _, request := range []string{info, create} {
 			require.True(t, admits(grant.Publish, request) && !admits(grant.PublishDeny, request), "%s may not send %s", name, request)
 		}
 	}
-	dispatch := natsgrant.Dispatch("example-dispatch")
+	dispatch := natsgrant.Dispatch("example-dispatch", storeWords)
 	require.False(t, admits(dispatch.Publish, create) && !admits(dispatch.PublishDeny, create), "Dispatch may send %s", create)
 	require.True(t, admits(dispatch.Publish, info) && !admits(dispatch.PublishDeny, info), "Dispatch may not send %s", info)
 }

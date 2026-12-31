@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -18,10 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightKnownLeaks = map[string][]string{}
+var sightKnownLeaks = map[string][]string{
+	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
+	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
+	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -182,7 +188,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	var seenChild, reportIssue string
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seedHiddenReads(t, tour, f)
@@ -200,45 +206,27 @@ func holdSightWalkPart(t *testing.T) {
 	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.Empty = seedEmptyProject(t, f.Rig)
-	for _, of := range []apitest.ProjectFixture{f.Hidden, f.Seen, f.Empty} {
-		apitest.SeedExec(t, f.Rig.Database, "link the sight walk's external issue reference",
-			`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			of.Issue, "https://github.com/example/sight-"+strings.ToLower(of.Key)+"/issues/1")
-	}
-	for _, ref := range []string{f.Hidden.Issue, "example/sight-hidden#1"} {
-		path := "/api/v1/issues/resolve?ref=" + url.QueryEscape(ref)
-		allowed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
-		if allowed.Code != http.StatusOK {
-			t.Fatalf("resolve %q as %s: %d %s", ref, apitest.SightControl, allowed.Code, allowed.Body.String())
-		}
-		if answer := apitest.DecodeBody[api.IssueRefResolvedForTest](t, allowed); answer.Key != f.Hidden.Issue {
-			t.Errorf("resolve %q as %s: key %q, want %q", ref, apitest.SightControl, answer.Key, f.Hidden.Issue)
-		}
-		for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
-			hidden := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
-			missingRef := "example/sight-missing#1"
-			missingPath := "/api/v1/issues/resolve?ref=" + url.QueryEscape(missingRef)
-			missing := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, missingPath, nil, login)
-			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
-				!apitest.SightSameHeaders(hidden.Header(), apitest.SightCall{Sent: []string{url.QueryEscape(ref)}}, missing.Header(), apitest.SightCall{Sent: []string{url.QueryEscape(missingRef)}}) {
-				t.Errorf("resolve %q as %s: hidden %d %s %v, missing %d %s %v; want one missing-reference answer",
-					ref, login, hidden.Code, hidden.Body.String(), hidden.Header(), missing.Code, missing.Body.String(), missing.Header())
-			}
-		}
-	}
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	markers := f.HiddenMarkers()
-	routes := api.ServerRoutesForTest(f.Rig.Served)
+	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = route.Method + " " + route.Pattern
+	}
+	mine := map[string]bool{}
+	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return (mine[name] || !slices.Contains(names, name)) &&
+			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
+				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
+	})
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
@@ -247,7 +235,6 @@ func holdSightWalkPart(t *testing.T) {
 	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
-	mine := map[string]bool{}
 	for _, name := range dealt[part] {
 		mine[name] = true
 	}
@@ -311,6 +298,7 @@ func holdSightWalkPart(t *testing.T) {
 			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.Serve(route, call, login)
+					visits.Add(route)
 					if !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
 							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
@@ -333,6 +321,7 @@ func holdSightWalkPart(t *testing.T) {
 					continue
 				}
 				response := f.Serve(route, call, login)
+				visits.Add(route)
 				if route.Sight == core.SightUntilPrivateForTest && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
@@ -352,6 +341,7 @@ func holdSightWalkPart(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
+					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.MissingCall(route, call)
 					missing := f.Serve(route, missingCall, login)
 					hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)

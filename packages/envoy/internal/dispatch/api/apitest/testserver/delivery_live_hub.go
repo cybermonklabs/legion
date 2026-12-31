@@ -23,10 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -37,7 +37,7 @@ type HubRig struct {
 	Database *store.Store
 	Deps     core.Deps
 	Hub      *core.DeliveryHubForTest
-	Relay    *core.EventStreamRelayForTest
+	Relay    *events.EventStreamRelay
 	hubStore *store.Store
 	Clock    *FakeHubClock
 
@@ -138,15 +138,13 @@ func (c *FakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 
 func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
-	rig := HubOnStore(t, handler, database, deps, storetest.Request(t, deps.Store), clock, configure)
-	rig.hubStore = deps.Store
-	return rig
+	return HubOnStore(t, handler, database, deps, deps.Store, clock, configure)
 }
 
 func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	rig := &HubRig{Handler: handler, Database: database, Deps: deps, hubStore: hubStore, Clock: clock}
-	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
+	lifetime, cancel := context.WithCancel(context.Background())
 	served := DirectServer(deps)
 	rig.Relay = api.NewEventStreamRelayForTest(served, lifetime)
 	(*api.ServerEventRelayForTest(served)) = rig.Relay
@@ -162,7 +160,7 @@ func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	rig.Stop = func() {
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(rig.Relay))
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig
@@ -320,8 +318,12 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }

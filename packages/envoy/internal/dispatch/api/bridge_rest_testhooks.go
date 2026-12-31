@@ -36,11 +36,9 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-var BoundedTransactionForTest = boundedTransaction
+var BoundedTransactionForTest = core.BoundedTransaction
 
 type CallerWriterForTest = callerWriter
-
-type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
 
@@ -65,6 +63,8 @@ var DecodeDelegatedBodyForTest = decodeDelegatedBody
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
 
 var DeniedStepForTest = deniedStep
 
@@ -96,6 +96,14 @@ type GraphExcerptTextsForTest = graphExcerptTexts
 func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -130,6 +138,8 @@ var LiveSocketPathForTest = liveSocketPath
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -183,6 +193,10 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
@@ -221,6 +235,8 @@ var PushWaitingIDsForTest = pushWaitingIDs
 
 func QueryKeyUnknownErrorDeclaredForTest(v *queryKeyUnknownError) []string { return v.declared }
 
+type QueryKeyUnknownErrorForTest = queryKeyUnknownError
+
 func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.key }
 
 var ReadPreparedOpenPullForTest = readPreparedOpenPull
@@ -232,6 +248,8 @@ const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
+
+type ResolvedCheckForTest = resolvedCheck
 
 var RouteFromPolicyForTest = routeFromPolicy
 
@@ -278,6 +296,8 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
+
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
@@ -286,7 +306,11 @@ var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+
 var ServerKeyLeaseForTest = (*server).keyLease
+
+var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
@@ -301,6 +325,8 @@ var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessC
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
+
+var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
 
 var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
@@ -320,11 +346,19 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
+
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
 var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
 
@@ -374,6 +408,13 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -395,5 +436,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews

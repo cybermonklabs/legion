@@ -38,7 +38,7 @@ func ReadDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 	}
 	hub := api.NewDeliveryHubForTest(DirectServer(core.Deps{Store: database}), t.Context(), now)
 	var read core.DeliveryViewReadForTest
-	body, err := core.DeliveryLiveClassesReadOfForTest(core.DeliveryLiveSpecClassesForTest(spec))(hub, core.AsServer(poolguard.WithTransactionTracking(t.Context())), spec, now.Now(), &read)
+	body, err := core.DeliveryLiveClassesReadOfForTest(core.DeliveryLiveSpecClassesForTest(spec))(hub, poolguard.WithTransactionTracking(t.Context()), spec, now.Now(), &read)
 	if err != nil {
 		t.Fatalf("read the %s view of %q: %v", kind, query, err)
 	}

@@ -73,11 +73,7 @@ func leaveNoPeopleRow(t *testing.T, rig testserver.CapabilityRig) {
 func leaveNoPrivateProject(t *testing.T, rig testserver.CapabilityRig) {
 	t.Helper()
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		apitest.SeedExec(t, twin.Database, "leave no private project", `
-			with opened as (update projects set visibility = 'public' where visibility = 'private' returning key)
-			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-			select key, 1 + coalesce((select max(held.revision) from project_privacy_preparations held where held.project_key = opened.key), 0), 'cancelled', $1, now()
-			from opened`, apitest.BrokerTestPerson)
+		apitest.SeedExec(t, twin.Database, "leave no private project", `update projects set visibility = 'public'`)
 	}
 }
 
@@ -196,19 +192,29 @@ func askStateJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.Cre
 	if route == nil {
 		t.Fatalf("the table mounts no %s", name)
 	}
+	ctx := context.Background()
+	tx, err := rig.Check.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the check's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	var asked *http.Request
 	api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, r *http.Request) { asked = r })(httptest.NewRecorder(), class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
+	caller, err := testserver.CheckCaller(rig.Check.Served, asked)
+	if err != nil {
+		t.Fatalf("resolve the caller: %v", err)
+	}
+	if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
+		t.Fatalf("read the projects its person reads: %v", err)
+	}
 	return func(ask, body string) core.CapabilityStepAnswerForTest {
 		t.Helper()
-		var step core.CapabilityStepAnswerForTest
-		testserver.WithCallerTx(t, rig.Check, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-			var err error
-			if step, err = api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-				Route: route, Path: strings.Replace(route.Pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: []byte(body),
-			}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name])); err != nil {
-				t.Fatalf("judge %s of ask %s: %v", body, ask, err)
-			}
-		})
+		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			Route: route, Path: strings.Replace(route.Pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: []byte(body),
+		}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name]))
+		if err != nil {
+			t.Fatalf("judge %s of ask %s: %v", body, ask, err)
+		}
 		return step
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -251,7 +250,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
 
-		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, core.AsServerForTest(context.Background()), scope.projects, false)
+		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, context.Background(), scope.projects, false)
 		if err != nil {
 			t.Fatalf("read the priorities over %s: %v", scope.name, err)
 		}

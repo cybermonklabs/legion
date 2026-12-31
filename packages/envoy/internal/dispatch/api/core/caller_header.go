@@ -60,6 +60,15 @@ func KeepHeldCaller(ctx context.Context) (putBack func()) {
 	}
 }
 
+// ForgetCaller leaves ctx's request with no resolved caller for its answer to name.
+func ForgetCaller(ctx context.Context) {
+	if held := HeldCallerOf(ctx); held != nil {
+		held.guard.Lock()
+		held.resolved, held.actor, held.human = false, model.Actor{}, false
+		held.guard.Unlock()
+	}
+}
+
 // Caller is the caller held kept, and whether it kept one.
 func (held *HeldCaller) Caller() (actor model.Actor, human, resolved bool) {
 	held.guard.Lock()

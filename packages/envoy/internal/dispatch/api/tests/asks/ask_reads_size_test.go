@@ -294,17 +294,6 @@ func (b *readSize) Credential(call askSizeCall) []byte {
 	return credential
 }
 
-func (b *readSize) viewer(call askSizeCall) model.Viewer {
-	b.t.Helper()
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	return viewer
-}
-
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
 	credential := b.Credential(call)
@@ -366,7 +355,13 @@ func (b *readSize) commentThread(call askSizeCall) {
 	call.route = apitest.V2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
 	b.Stage(call, "itemBlockRowsQueries(comment)", api.ItemBlockRowsQueriesForTest[kind], id)
-	viewer, who := b.viewer(call), call.who
+	who := call.who
+	who.Credential = &model.Credential{}
+	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
+	if err != nil {
+		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
+	}
+	who = call.who
 	who.Viewer = &viewer
 	probe := new(apitest.StatementProbe)
 	if _, _, err := refs.Node(b.t.Context(), probe, who, string(kind), id, false); !errors.Is(err, apitest.ErrStatementProbe) {
@@ -383,7 +378,13 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	s := &api.ServerForTest{Server: &core.Server{}}
 	ctx := b.t.Context()
 	b.Stage(call, "clock", api.SelectNowQueryForTest)
-	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(b.viewer(call))}
+	who := call.who
+	who.Credential = &model.Credential{}
+	viewer, err := access.Resolve(ctx, b.conn, who)
+	if err != nil {
+		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
+	}
+	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
 	b.Stage(call, "myRepliesCountQuery", api.MyRepliesCountQueryForTest, countArgs...)
 	b.Stage(call, "myRepliesPageQuery", api.MyRepliesPageQueryForTest, append(api.MyRepliesPageArgsForTest(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
 	reach := 50

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -55,22 +54,19 @@ var AnswerReplyForTest = answerReply
 
 func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
 
+var CommentPostAttemptsReadForTest = commentPostAttempts.read
+
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
-var CommentPostAttemptsReadForTest = commentPostAttempts.read
+type CommentListWarmPlanFieldsForTest struct {
+	Active      time.Duration
+	Lists       int
+	MinComments int
+}
 
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
 
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
@@ -125,6 +121,10 @@ var MyRepliesInboxCountQueryForTest = myRepliesInboxCountQuery
 var MyRepliesInboxPageQueryForTest = myRepliesInboxPageQuery
 
 type MyThreadsV2ForTest = myThreadsV2
+
+func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
+	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
+}
 
 func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
 	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
@@ -237,6 +237,8 @@ var ServerSendSystemFrameForTest = (*server).sendSystemFrame
 var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
+
+var ServerWarmCommentListsForTest = (*server).warmCommentLists
 
 var SideQuestionFrameForTest = sideQuestionFrame
 

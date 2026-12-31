@@ -3,13 +3,9 @@
 package issues_test
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -394,97 +390,4 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, waiter.Issue.Key, body)
 		}
 	})
-}
-
-type planNeedMembers struct {
-	Tasks           json.RawMessage `json:"tasks"`
-	Items           json.RawMessage `json:"items"`
-	Nodes           json.RawMessage `json:"nodes"`
-	BlockerEvidence struct {
-		Plans json.RawMessage `json:"plans"`
-	} `json:"blocker_evidence"`
-}
-
-func TestAPlansListsLeaveOutAHiddenNeedThatItsTypedLineKeeps(t *testing.T) {
-	apitest.UseQualifiedPlanWriter(t)
-	counter := &testserver.RoundTrips{}
-	tour := testserver.NewRouteTourTracing(t, counter)
-	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
-	hidden, seen := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
-	waiter := testserver.NewDependencyPlanIssue(t, tour, "join", "alone")
-	hiddenNeed, seenNeed := hidden.Need("work"), seen.Need("work")
-	apitest.WantStatus(t, "select the plan that waits on both issues", tour.Serve(waiter.Selection(t, uuid.NewString(), 2,
-		apitest.GraphTask("join", hiddenNeed, seenNeed), apitest.GraphTask("alone", hiddenNeed))), http.StatusOK)
-	typed := []string{
-		`:::plan_task{#join needs="` + hiddenNeed + " " + seenNeed + `" role="implementer"}`,
-		`:::plan_task{#delegated issue="dispatch://` + hidden.Issue.Key + `"}`,
-	}
-	testserver.CreateIssueDocument(t, tour.Handler, waiter.Issue.Key, "plan.md",
-		typed[0]+"\nJoin both inputs.\n:::\n\n"+typed[1]+"\nHand the work over.\n:::\n")
-	testserver.SettleServed(t, tour.Served)
-
-	read := func(t *testing.T, path, login string) (body, members string, sightReads int) {
-		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, login)
-		counter.Take()
-		response := httptest.NewRecorder()
-		tour.Handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
-		trips, batched := counter.TakeBatched()
-		for _, statement := range append(trips, batched...) {
-			if strings.Contains(statement, "with ordinality k(key, ordinality)") {
-				sightReads++
-			}
-		}
-		body = apitest.WantStatus(t, "GET "+path+" as "+login, response, http.StatusOK).Body.String()
-		var answer planNeedMembers
-		if err := json.Unmarshal([]byte(body), &answer); err != nil {
-			t.Fatal(err)
-		}
-		return body, string(answer.Tasks) + string(answer.Items) + string(answer.Nodes) + string(answer.BlockerEvidence.Plans), sightReads
-	}
-	issue := "/issues/" + waiter.Issue.Key
-	planView, lists := "/api/v2"+issue+"/tree?view=plan", []string{
-		"/api/v2" + issue + "?exclude=artifacts&include=blocker_evidence",
-		"/api/v1" + issue + "/steps",
-		"/api/v2" + issue + "/step-tasks",
-	}
-	type answers struct{ alice, bob string }
-	before := map[string]answers{}
-	for _, path := range append(lists, planView) {
-		alice, _, _ := read(t, path, "alice")
-		_, bob, _ := read(t, path, "bob")
-		if !namesIssue(bob, hidden.Issue.Key) {
-			t.Fatalf("GET %s as bob, who still sees %s, does not name it: %s", path, hidden.Issue.Key, bob)
-		}
-		before[path] = answers{alice, bob}
-	}
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
-	for path, was := range before {
-		if alice, _, _ := read(t, path, "alice"); alice != was.alice {
-			t.Errorf("GET %s as alice, who sees %s, changed from\n%s\nto\n%s", path, hidden.Issue.Key, was.alice, alice)
-		}
-	}
-
-	withoutTheHidden := strings.NewReplacer(`"`+hiddenNeed+`",`, "", `"`+hiddenNeed+`"`, "")
-	for _, path := range lists {
-		body, bob, sightReads := read(t, path, "bob")
-		if namesIssue(body, hidden.Issue.Key) {
-			t.Errorf("GET %s as bob, who cannot see %s, names it: %s", path, hidden.Issue.Key, body)
-		}
-		if want := withoutTheHidden.Replace(before[path].bob); bob != want {
-			t.Errorf("GET %s as bob, who cannot see %s, answers\n%s\nwant\n%s", path, hidden.Issue.Key, bob, want)
-		}
-		if sightReads != 1 {
-			t.Errorf("GET %s as bob read which issues he sees %d times, want once", path, sightReads)
-		}
-	}
-	_, bob, _ := read(t, planView, "bob")
-	if bob != before[planView].bob {
-		t.Errorf("GET %s as bob, who cannot see %s, answers\n%s\nwant each line as it was typed\n%s", planView, hidden.Issue.Key, bob, before[planView].bob)
-	}
-	for _, line := range typed {
-		if encoded := strings.ReplaceAll(line, `"`, `\"`); !strings.Contains(bob, encoded) {
-			t.Errorf("GET %s as bob does not hold the typed line %s: %s", planView, line, bob)
-		}
-	}
 }

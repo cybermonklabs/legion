@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -313,11 +310,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	const senders = 16
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.MaxConns = senders
-	})
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true})
 	(*api.ServerRequestKeyLeaseForTest(served)) = apitest.PastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -329,6 +322,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 		t.Fatalf("lock the key table: %v", err)
 	}
 
+	const senders = 16
 	responses := make(chan *httptest.ResponseRecorder, senders)
 	for range senders {
 		go func() {

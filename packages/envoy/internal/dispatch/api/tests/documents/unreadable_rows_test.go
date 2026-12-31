@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -76,7 +75,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	}
 
 	rig.WriteState(lens.Address, graphstore.StateGone)
-	testserver.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
 	const nobodys = "dispatch://lens/6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	apitest.RequireNobodysAnswer(t, "bob's write on the gone lens",
 		apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "bob"),
@@ -101,7 +100,6 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	ask := func(login string) (run, given string) {
 		t.Helper()
 		reader := model.BrowserActor(login)
-		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), reader)
 		asked, err := api.ServerRecordGoingRequestForTest(served, ctx, reader.Recorded(), "", "How many children are open?")
 		if err != nil {
 			t.Fatal(err)
@@ -126,7 +124,7 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read %s's run: found %t, %v", login, found, err)
 		}
-		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return string(frame.Data["text"]) == `"`+words+`"` })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -37,10 +36,10 @@ type inclusionCloseRig struct {
 
 func newInclusionCloseRig(t *testing.T) *inclusionCloseRig {
 	t.Helper()
-	return newInclusionCloseRigWithCompare(t, nil, nil)
+	return newInclusionCloseRigWithCompare(t, nil)
 }
 
-func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string), tracer pgx.QueryTracer) *inclusionCloseRig {
+func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string)) *inclusionCloseRig {
 	t.Helper()
 	rig := &inclusionCloseRig{}
 	rig.answer.Store("behind")
@@ -61,7 +60,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 		}
 		return http.StatusServiceUnavailable, ""
 	})
-	options.BrokerTokens, options.Tracer = apitest.StubBrokerTokens(t, broker), tracer
+	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	project := "VCINC"
 	apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
@@ -149,7 +148,7 @@ func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
 		return http.StatusOK, "behind"
-	}, nil)
+	})
 	attempt := rig.setupReport(t, apitest.CloseRepo, "main~1", apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
 	response := rig.requestClose(t)
 	if got := rig.compares.Load(); got != 0 {
@@ -251,7 +250,7 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 		default:
 			return http.StatusOK, "diverged"
 		}
-	}, nil)
+	})
 	attempt := rig.setupReport(t, apitest.CloseRepo, passed, finalHead, squash, inclusionPull)
 	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
 	initial := rig.requestClose(t)
@@ -347,18 +346,11 @@ func TestAVerifiedCloseIgnoresInclusionWithoutAnAcceptedAttempt(t *testing.T) {
 
 func TestAVerifiedCloseRecordsInclusionOnlyForTheLockedPull(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		which   string
-		private bool
-	}{{"repository id", false}, {"pull number", false}, {"repository id", true}, {"pull number", true}} {
-		which := test.which
-		t.Run(fmt.Sprintf("%s, private=%t", which, test.private), func(t *testing.T) {
+	for _, which := range []string{"repository id", "pull number"} {
+		t.Run(which, func(t *testing.T) {
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
-			if test.private {
-				rig.HideFrom(t, rig.Daemon)
-			}
 			(*api.ServerAfterIssueLoadForTest(rig.Served)) = func(_ context.Context, key string) {
 				if key != rig.Issue {
 					return
@@ -386,79 +378,6 @@ func TestAVerifiedCloseRecordsInclusionOnlyForTheLockedPull(t *testing.T) {
 				t.Error("saved an answer for a pull occurrence that changed before the locked reread")
 			}
 			testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
-		})
-	}
-}
-
-func TestAVerifiedClosePassesOverAnAttemptThatItsFirstReadMissed(t *testing.T) {
-	t.Parallel()
-	const attempts, placements, reviews, inputs = "from workflow_task_attempts a left join workflow_task_failure_rounds round",
-		"imported.attempt->'prepared_placement'", "'legacy_review_id')::bigint", "from workflow_task_attempt_inputs"
-	ofTheEdge := func(issue, second, first string, _ int64) []any { return []any{issue, second, first} }
-	ofTheImport := func(issue, second, _ string, generation int64) []any { return []any{issue, second, generation} }
-	for _, test := range []struct {
-		name, before, record string
-		args                 func(issue, second, first string, generation int64) []any
-	}{
-		{"with an input edge", inputs, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, true)`, ofTheEdge},
-		{"with a prepared placement", placements, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
-			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $3::bigint),
-				'attempts', jsonb_build_array(jsonb_build_object('id', a.id, 'task', a.task_id, 'team_run', a.team_run, 'current', true,
-					'prepared_placement', '{}'::jsonb)))
-			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2`, ofTheImport},
-		{"with an imported review", reviews, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
-			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $3::bigint),
-				'attempts', jsonb_build_array(jsonb_build_object('id', a.id, 'task', a.task_id, 'team_run', a.team_run, 'legacy_review_id', 7)))
-			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2`, ofTheImport},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newInclusionCloseRigWithCompare(t, nil, &apitest.StatementCounter{})
-			first, second := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull), uuid.NewString()
-			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rig.HideFrom(t, rig.Daemon)
-			var read, committed bool
-			hook := func(query pgx.TraceQueryStartData) {
-				read = read || strings.Contains(query.SQL, attempts)
-				if committed || !read || !strings.Contains(query.SQL, test.before) {
-					return
-				}
-				committed = true
-				err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-					for _, step := range []struct {
-						query string
-						args  []any
-					}{
-						{`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-							select issue_key, $2, task_key, task_id, gen_random_uuid(), team_project, $4, 0, task
-							from workflow_task_attempts where issue_key = $1 and id = $3`, []any{rig.Issue, second, first, workflow.Plan.ID}},
-						{`update workflow_task_slots set attempt = $2 where issue_key = $1 and attempt = $3`, []any{rig.Issue, second, first}},
-						{test.record, test.args(rig.Issue, second, first, workflow.Plan.Generation)},
-					} {
-						if _, err := tx.Exec(t.Context(), step.query, step.args...); err != nil {
-							return err
-						}
-					}
-					return nil
-				})
-				if err != nil {
-					t.Error(err)
-				}
-			}
-			request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}}),
-				testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}}, "")
-			response := rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.StatementCounterHookKey{}, hook)))
-			if !committed {
-				t.Fatal("the close read no attempts before the statement that the new attempt comes in front of")
-			}
-			testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask)
-			var recorded int
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_merge_inclusions`).Scan(&recorded); err != nil || recorded != 0 {
-				t.Errorf("the refused close stores %d inclusions (%v), want none", recorded, err)
-			}
 		})
 	}
 }

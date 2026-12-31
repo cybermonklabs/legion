@@ -490,8 +490,13 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     expect(after.subagents?.map(({ id, state }) => [id, state])).toEqual([
       ["toolu_msg_007_1", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([
+      ["plan", true],
+      ["subagents", true],
+    ])
     expect(shown(read)).toEqual(after)
+    const empty = workFrames(live.nats, SESSION, -1, watched + 1)
+    expect(empty.map(({ kept }) => kept)).toEqual(empty.map(() => undefined))
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -551,6 +556,54 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
     if (plan?.kind !== "plan") throw new Error("the fork sent no copied plan")
     expect(plan.entries).toEqual(FINISHED_PLAN)
     expect(plan.transcriptSources).toEqual(sources)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.tasks")
+    const answer = (await until("the replay", () =>
+      live.answered("_INBOX.tasks"),
+    )) as AgentStreamReplay
+    const changes = answer.frames.flatMap((frame) =>
+      frame.kind === "tool-result" &&
+      (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
+        ? [
+            [
+              frame.result.toolCallId,
+              frame.result.view?.kind === "plan" ? frame.result.view.changes : undefined,
+            ],
+          ]
+        : [],
+    )
+    expect(changes).toEqual([
+      ["toolu_msg_001_1", [{ content: "Write the summary", to: "pending" }]],
+      ["toolu_msg_002_1", [{ content: "Write the summary", from: "pending", to: "blocked" }]],
+      [
+        "toolu_msg_007_0",
+        [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Write the summary", from: "blocked", to: "pending" },
+        ],
+      ],
+      ["toolu_msg_015_0", [{ content: "Drop this one", from: "pending" }]],
+      ["toolu_msg_019_1", [{ content: "Write the summary", from: "pending", to: "in_progress" }]],
+      ["toolu_msg_020_1", [{ content: "Write the summary", from: "in_progress", to: "completed" }]],
+    ])
+    const listed = answer.frames.find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "toolu_msg_009_0",
+    )
+    expect(listed?.kind === "tool-result" && listed.result.view).toMatchObject({ kind: "plan" })
+    expect(listed?.kind === "tool-result" && listed.result.view).not.toHaveProperty("changes")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -898,7 +951,7 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
       ["checker_2_a", "completed"],
       ["checker_2_b", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([["subagents", true]])
     expect(shown(read).subagents).toEqual(after.subagents)
   } finally {
     follower.stop()

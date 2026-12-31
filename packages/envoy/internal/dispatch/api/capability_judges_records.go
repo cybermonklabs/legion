@@ -218,7 +218,7 @@ func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, 
 	if caller.Project == "" || caller.Viewer.Reads(caller.Project) {
 		return s.resolveCheckRows(ctx, q, key, caller.Project, value)
 	}
-	read, readErr := s.resolveCheckRows(core.WithStepViewer(ctx, caller.Actor, caller.Viewer), q, key, caller.Project, value)
+	read, readErr := s.resolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)
 	var readRefusal handlerRefusal
 	if readErr != nil {
 		readRefusal = s.handlerRefusalOf(nil, readErr)

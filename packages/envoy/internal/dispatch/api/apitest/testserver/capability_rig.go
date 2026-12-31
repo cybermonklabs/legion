@@ -295,6 +295,11 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 	return apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 }
 
+func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
+	t.Helper()
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+}
+
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
@@ -304,6 +309,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
+	rig.recordFirstUse(t, class)
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -324,11 +330,8 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 		if len(trip.Refused) != 0 {
 			t.Errorf("the check's wire exchange on connection %d was refused before execution: %+v", trip.Connection, trip.Refused)
 		}
-		for index, sent := range trip.Statements {
+		for _, sent := range trip.Statements {
 			completed++
-			if _, begins := store.CutClosedViewerForTest(sent.SQL); begins && index == 1 && trip.Statements[0].SQL == sent.SQL {
-				continue
-			}
 			if sent.SQL == storetest.PoolPing || sent.ConnectionFirst && sent.SQL == store.RecordDefaultStatementTimeoutQuery {
 				continue
 			}
@@ -358,6 +361,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
+	caller.markSessionUse(statements, sentStatements)
 	caller.markSessionTie(statements, sentStatements)
 	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {

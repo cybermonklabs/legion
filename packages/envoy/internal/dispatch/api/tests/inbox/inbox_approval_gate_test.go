@@ -343,10 +343,9 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	}
 	details := func(trips, batched, want []string) []string {
 		t.Helper()
-		statements := apitest.WithoutViewerResolve(t, apitest.CallersStatements(nil, batched))
-		if len(statements) < len(want)+1 || !slices.Equal(statements[len(statements)-len(want)-1:len(statements)-1], want) ||
-			!strings.Contains(statements[len(statements)-1], titleQuery) {
-			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, statements)
+		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
+			!strings.Contains(batched[len(batched)-1], titleQuery) {
+			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, batched)
 		}
 		var batches []string
 		for _, trip := range trips {
@@ -357,9 +356,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 				batches = append(batches, trip)
 			}
 		}
-		viewer := []string{"batch of 3 statements", "batch of 1 statements"}
-		if len(batches) != 4 || !slices.Equal(batches[:2], viewer) || batches[3] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
-			t.Fatalf("want the snapshot's viewer resolved and installed by %q, then the page's batch and one details batch of %d statements, got %q", viewer, len(want)+1, trips)
+		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
+			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1, trips)
 		}
 		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
 	}

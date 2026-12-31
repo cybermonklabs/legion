@@ -5,13 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
-		Method:     http.MethodPut, Pattern: "/issues/{key}/claim", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Claim the issue for the calling session or person, a bearer naming its session in actor: " +
 			"records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping " +
@@ -28,5 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 		),
+		RefusalForm: core.RefusalProblem,
 	}
 })

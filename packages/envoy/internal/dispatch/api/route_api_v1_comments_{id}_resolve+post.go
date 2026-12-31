@@ -6,11 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/comments/{id}/resolve",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},

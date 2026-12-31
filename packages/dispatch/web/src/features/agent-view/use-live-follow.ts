@@ -1,4 +1,12 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Component,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
@@ -68,6 +76,28 @@ export interface LiveFollowControl {
   keepPlaceForPrepend: () => void;
   newCount: number;
   placed: boolean;
+  seeScroll: () => void;
+}
+
+interface ScrollBeforeRowsProps {
+  readonly pages: number;
+  readonly replays: number;
+  readonly see: () => void;
+}
+
+export class ScrollBeforeRows extends Component<ScrollBeforeRowsProps> {
+  getSnapshotBeforeUpdate(previous: Readonly<ScrollBeforeRowsProps>): null {
+    if (previous.pages !== this.props.pages || previous.replays !== this.props.replays) {
+      this.props.see();
+    }
+    return null;
+  }
+
+  componentDidUpdate(): void {}
+
+  render(): null {
+    return null;
+  }
 }
 
 export function atLiveEnd(element: HTMLElement, top = element.scrollTop): boolean {
@@ -460,10 +490,8 @@ export function useLiveFollow({
     };
   }, [observe, settleRebuild, viewport]);
 
-  useEffect(() => {
-    const element = viewport;
-    if (element === null) return;
-    const onScroll = () => {
+  const answerScroll = useCallback(
+    (element: HTMLElement) => {
       if (inFront.current) {
         const { kind } = scrollLanding(landing.current);
         if (kind === "pending") return;
@@ -477,10 +505,28 @@ export function useLiveFollow({
         }
       }
       observe(element, "scroll");
-    };
+    },
+    [observe, settleRebuild]
+  );
+
+  const seeScroll = useCallback(() => {
+    if (
+      viewport === null ||
+      viewport.scrollTop === heldAt.current ||
+      cutToItsEnd(viewport, heldAt.current)
+    ) {
+      return;
+    }
+    answerScroll(viewport);
+  }, [answerScroll, viewport]);
+
+  useEffect(() => {
+    const element = viewport;
+    if (element === null) return;
+    const onScroll = () => answerScroll(element);
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, settleRebuild, viewport]);
+  }, [answerScroll, viewport]);
 
   useLayoutEffect(() => {
     const element = viewport;
@@ -649,5 +695,6 @@ export function useLiveFollow({
     keepPlaceForPrepend,
     newCount,
     placed,
+    seeScroll,
   };
 }

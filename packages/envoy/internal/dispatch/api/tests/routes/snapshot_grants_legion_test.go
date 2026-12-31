@@ -30,7 +30,7 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &testserver.AfterTheViewerRead{}
+			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			apitest.SeedSnapshotReader(t, rig.Database)
 			apitest.RequireTaken(t, "name "+apitest.BrokerTestProject+"'s daemon", rig.AsPerson(t, http.MethodPut,
@@ -106,7 +106,7 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 					"want [%s], the ask %s and place 2 of 2", path, apitest.BrokerTestPerson, apitest.PrivateTestProject,
 					whole.BlockedBy, whole.WaitingOn, whole.WaitingLine, blocker, ask)
 			}
-			testserver.RequireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
 				return rig.AsPerson(t, http.MethodGet, path, nil).Code
 			})
 		})
@@ -118,7 +118,7 @@ func TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot(t *tes
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &testserver.AfterTheViewerRead{}
+			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			apitest.SeedSnapshotReader(t, rig.Database)
 			apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
@@ -144,7 +144,7 @@ func TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot(t *tes
 				}
 				return response.Code
 			}
-			testserver.RequireTwoViewerReads(t, rig.Served, hook, "ordinary authorized board", control)
+			requireTwoViewerReads(t, rig.Served, hook, "ordinary authorized board", control)
 			hook.Act = func() {
 				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
 			}
@@ -162,7 +162,7 @@ func TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot(t *tes
 					t.Errorf("board after revoke exposes %q: %s", marker, response.Body)
 				}
 			}
-			testserver.RequireTwoViewerReads(t, rig.Served, hook, "owner's board after revoke", control)
+			requireTwoViewerReads(t, rig.Served, hook, "owner's board after revoke", control)
 			missing := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
 				"/api/"+version+"/projects/"+apitest.MissingProject+"/legion/board", nil, "", ""), apitest.SnapshotReader))
 			if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "PROJECT_NOT_FOUND") {
@@ -177,7 +177,7 @@ func TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot(t *testing.T)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &testserver.AfterTheViewerRead{}
+			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			apitest.SeedSnapshotReader(t, rig.Database)
 			apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
@@ -230,7 +230,7 @@ func TestLegionObservationsHoldToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &testserver.AfterTheViewerRead{}
+			hook := &apitest.AfterTheViewerRead{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 			apitest.SeedSnapshotReader(t, rig.Database)
 			key := rig.Issue(t, apitest.BrokerTestProject, "Observed work", nil)

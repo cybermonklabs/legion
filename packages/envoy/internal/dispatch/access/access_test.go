@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -53,6 +52,23 @@ func seedAccess(t *testing.T) *store.Store {
 	return database
 }
 
+func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return nil
+}
+
 type seededCaller struct {
 	name  string
 	actor model.Actor
@@ -76,28 +92,13 @@ func seededCallers() []seededCaller {
 		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}, HeldTo: "PRIV"}},
+		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
 			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"alice's token naming no project", personalToken(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"alice's token naming PRIV and OTHER", personalToken(alice, "PRIV", "OTHER"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
-		{"carol's token naming OTHER and PRIV", personalToken(carol, "OTHER", "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"OTHER", "PRIV"}}},
-		{"dave's token naming no project", personalToken(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"dave's token naming OTHER", personalToken(dave, "OTHER"), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true, Lists: []string{"OTHER"}}},
-		{"dave's token naming PRIV and OTHER", personalToken(dave, "PRIV", "OTHER"), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
-		{"bob's token naming no project", personalToken(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{}, AnyPrivate: true}},
-		{"bob's token naming OTHER", personalToken(bob, "OTHER"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER"}, AnyPrivate: true, Lists: []string{"OTHER"}, HeldTo: "OTHER"}},
-		{"bob's token naming PUB", personalToken(bob, "PUB"), model.Viewer{Person: bob, Restricted: true, Sees: []string{}, AnyPrivate: true, Lists: []string{"PUB"}, HeldTo: "PUB"}},
-		{"bob's token naming PRIV and OTHER", personalToken(bob, "PRIV", "OTHER"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
-		{"bob's token naming OTHER and PRIV", personalToken(bob, "OTHER", "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true, Lists: []string{"OTHER", "PRIV"}}},
-		{"a service-account token naming PRIV and OTHER", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV", "OTHER"}}},
-			model.Viewer{Open: true, Sees: []string{"OTHER", "PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
-		{"a token fixed to PRIV", model.Actor{Project: new("PRIV"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
-			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, HeldTo: "PRIV"}},
 	}
 }
 
@@ -105,23 +106,21 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	database := seedAccess(t)
 	inline := "select " + ResolveArgumentSQL("$1") + " = $2::jsonb"
 	for _, caller := range seededCallers() {
-		t.Run(caller.name, func(t *testing.T) {
-			got, err := Resolve(context.Background(), database.Pool, caller.actor)
-			if err != nil {
-				t.Fatalf("Resolve: %v", err)
-			}
-			if !viewersEqual(got, caller.want) {
-				t.Errorf("Resolve = %+v, want %+v", got, caller.want)
-			}
-			credential, err := CredentialArgument(caller.actor)
-			if err != nil {
-				t.Fatalf("bind credential: %v", err)
-			}
-			var same bool
-			if err := database.Pool.QueryRow(context.Background(), inline, credential, VisibilityArgument(caller.want)).Scan(&same); err != nil || !same {
-				t.Errorf("inline visibility matches the expected viewer: %t (error %v)", same, err)
-			}
-		})
+		got, err := Resolve(context.Background(), database.Pool, caller.actor)
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", caller.name, err)
+		}
+		if !viewersEqual(got, caller.want) {
+			t.Errorf("%s: Resolve = %+v, want %+v", caller.name, got, caller.want)
+		}
+		credential, err := CredentialArgument(caller.actor)
+		if err != nil {
+			t.Fatalf("%s: bind credential: %v", caller.name, err)
+		}
+		var same bool
+		if err := database.Pool.QueryRow(context.Background(), inline, credential, VisibilityArgument(caller.want)).Scan(&same); err != nil || !same {
+			t.Errorf("%s: inline visibility matches the expected viewer: %t (error %v)", caller.name, same, err)
+		}
 	}
 }
 
@@ -129,9 +128,6 @@ func TestAVisibilityArgumentReadsBackAsItsViewer(t *testing.T) {
 	t.Parallel()
 	for _, caller := range append(seededCallers(), seededCaller{name: "server", want: *model.ServerViewer}) {
 		got, err := ArgumentViewer(VisibilityArgument(caller.want))
-		if err == nil {
-			got.HeldTo = HeldTo(caller.actor, got.Restricted)
-		}
 		if err != nil || !viewersEqual(got, caller.want) {
 			t.Errorf("%s: read the visibility argument: %+v, %v, want %+v", caller.name, got, err, caller.want)
 		}
@@ -184,12 +180,12 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Resolve: %v", caller.name, err)
 		}
-		credential := Credential{Browser: !readsAsAgent(caller.actor)}
+		credential := callerCredential{browser: !readsAsAgent(caller.actor)}
 		if caller.actor.Credential != nil {
 			credential.Listed = caller.actor.Credential.Projects
 		}
 		if viewer.Person != "" {
-			credential.Person = true
+			credential.person = true
 			person, err := Resolve(ctx, database.Pool, cookie(viewer.Person))
 			if err != nil {
 				t.Fatalf("%s: Resolve its person: %v", caller.name, err)
@@ -197,7 +193,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if caller.actor.Credential != nil && caller.actor.Credential.Session != "" {
 				person = viewer
 			}
-			credential.PersonSees = person.Sees
+			credential.personSees = person.Sees
 			credential.Restricted = person.Restricted
 		}
 		for project, isPrivate := range private {
@@ -209,51 +205,6 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
 		}
-	}
-}
-
-func TestAProjectBeingMadePrivateCountsAsPrivate(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into people (email, member_kind) values ('alice@example.com', 'full');
-		insert into projects (key, name, default_assignee) values ('ONE', 'One', 'alice@example.com'), ('TWO', 'Two', 'alice@example.com')`); err != nil {
-		t.Fatalf("seed two public projects: %v", err)
-	}
-	credential, err := CredentialArgument(cookie(alice))
-	if err != nil {
-		t.Fatal(err)
-	}
-	require := func(when string, private bool) {
-		t.Helper()
-		viewer, err := Resolve(ctx, database.Pool, cookie(alice))
-		if err != nil {
-			t.Fatalf("%s: Resolve: %v", when, err)
-		}
-		var argument bool
-		if err := database.Pool.QueryRow(ctx, `select (`+ResolveArgumentSQL("$1")+`->>'private')::boolean`, credential).Scan(&argument); err != nil {
-			t.Fatalf("%s: ResolveArgumentSQL: %v", when, err)
-		}
-		if viewer.AnyPrivate != private || argument != private {
-			t.Errorf("%s: Resolve and ResolveArgumentSQL answer %t and %t, want %t", when, viewer.AnyPrivate, argument, private)
-		}
-	}
-	require("with no preparation", false)
-	for _, step := range []struct {
-		project, state string
-		revision       int
-		private        bool
-	}{
-		{"ONE", "preparing", 1, true},
-		{"TWO", "cancelled", 1, true},
-		{"ONE", "cancelled", 2, false},
-		{"TWO", "committed", 2, true},
-	} {
-		if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ($1, $2, $3, $4, now())`,
-			step.project, step.revision, step.state, alice); err != nil {
-			t.Fatalf("record %s revision %d: %v", step.project, step.revision, err)
-		}
-		require(fmt.Sprintf("once %s revision %d is %s", step.project, step.revision, step.state), step.private)
 	}
 }
 
@@ -293,14 +244,12 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
-		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
-		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),
@@ -559,6 +508,5 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && a.HeldTo == b.HeldTo &&
-		slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
 }

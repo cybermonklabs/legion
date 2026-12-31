@@ -109,7 +109,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	deadline := apitest.FakeClockEpoch.Add(core.KeyedBookkeepingForTest)
 	database := storetest.Open(t)
-	callStore, pid := testserver.OneConnectionStore(t, core.Deps{System: database})
+	callStore, pid := testserver.OneConnectionStore(t, core.Deps{Store: database})
 	served := testserver.DirectServer(core.Deps{Store: callStore, Clock: fake})
 	if operation.seed != nil {
 		operation.seed(t, database)

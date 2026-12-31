@@ -4,20 +4,18 @@ package testserver
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 func (r ReasoningRig) WriteState(address, state string) api.NodeStateWrittenForTest {
-	r.T.Helper()
-	response := apitest.WriteStateAs(r.T, r.Handler, r.Issue, address, state, "alice")
+	r.t.Helper()
+	response := apitest.WriteStateAs(r.t, r.Handler, r.Issue, address, state, "alice")
 	if response.Code != http.StatusOK {
-		r.T.Fatalf("write %s on %s as alice: status=%d body=%s", state, address, response.Code, response.Body.String())
+		r.t.Fatalf("write %s on %s as alice: status=%d body=%s", state, address, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.NodeStateWrittenForTest](r.T, response)
+	return apitest.DecodeBody[api.NodeStateWrittenForTest](r.t, response)
 }
 
 func ProposedRefs(read api.IssueProposedForTest) []string {
@@ -26,9 +24,4 @@ func ProposedRefs(read api.IssueProposedForTest) []string {
 		addresses[index] = node.Node.Ref
 	}
 	return addresses
-}
-
-func RequireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
-	t.Helper()
-	apitest.RequireRefusedNaming(t, name, response, http.StatusConflict, api.CodeNodeGoneForTest, address)
 }

@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,14 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
@@ -811,10 +808,6 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"/api/v2/projects/PRIV/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
 
 	f.MakePrivate(t, "PRIV")
-	undeclared := store.WithOwnerRules(t.Context(), "GET /api/v2/access/person", api.EveryRouteOwnerRulesForTest)
-	if _, err := access.Answer(undeclared, f.Deps.Store.Pool, "PRIV", apitest.AccessRestricted); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-		t.Fatalf("membership answer without its route's owner rule: %v, want ErrOwnerRuleNotDeclared", err)
-	}
 	account := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	owners := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, apitest.AccessOwner)
@@ -883,26 +876,4 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		apitest.WantAccess(t, version+" OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
 			http.MethodGet, version+"/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 	}
-	t.Run("the_subject_must_match_its_issuer", func(t *testing.T) {
-		other := apitest.NewServiceTokenIssuer(t)
-		named := testserver.NewAccessFixture(t, testserver.TestServerOptions{
-			Oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{
-				{Name: "broker", URL: issuer.URL()}, {Name: "other", URL: other.URL()},
-			}, apitest.ServiceTokenAudience),
-			AccessAccounts: []core.ServiceSubject{{Issuer: "broker", Subject: apitest.ServiceTokenSubject}},
-		})
-		named.Project(t, "PRIV")
-		named.MakePrivate(t, "PRIV")
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			target := version + "/projects/PRIV/membership?person=" + apitest.AccessOwner
-			allowed := apitest.AgentRequest(t, named.Handler, http.MethodGet, target, nil, account)
-			apitest.WantAccess(t, version+" the listed subject and issuer", allowed, http.StatusOK, apicode.Code{})
-			if got := apitest.DecodeBody[model.AccessAnswer](t, allowed); !got.Visible || got.Project != "PRIV" ||
-				got.Person != apitest.AccessOwner || got.Owner != apitest.AccessOwner || got.Visibility != model.ProjectPrivate {
-				t.Errorf("%s: the listed account's membership answer = %+v, want the private project's visible owner", version, got)
-			}
-			apitest.WantAccess(t, version+" the same subject from another trusted issuer", apitest.AgentRequest(t, named.Handler,
-				http.MethodGet, target, nil, other.MintMethod(t, apitest.ServiceTokenAudience)), http.StatusUnauthorized, apicode.Unauthorized)
-		}
-	})
 }

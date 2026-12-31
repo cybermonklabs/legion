@@ -92,16 +92,12 @@ func schemaReadOptions(version int) []graphstore.AttributeReadOption {
 	return nil
 }
 
-var afterAttributeNodesRead func()
-
 func read(ctx context.Context, q store.Queryer, version int, options []graphstore.AttributeReadOption) (pmdoc.BlockSchema, error) {
 	attributes, err := readAttributeNodes(ctx, q, options)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
-	if afterAttributeNodesRead != nil {
-		afterAttributeNodesRead()
-	}
+	afterAttributeNodesReadForTest()
 	supertags, err := graphstore.NodesOfKind[SupertagAttributes](ctx, q, KindSupertag, options...)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err

@@ -3,6 +3,10 @@
 package routes_test
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -129,6 +134,7 @@ func refuseFirstCommits(t *testing.T, tour *testserver.RouteTour, target string)
 type firstCommitWrite struct {
 	name    string
 	as      testserver.TourCaller
+	session string
 	status  int
 	unkeyed bool
 	request func(t *testing.T, key string) *http.Request
@@ -157,12 +163,22 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 		}
 		sending := write.request(t, key)
 		proof, carried := apitest.DpopProofOf(t, sending)
+		body, err := io.ReadAll(sending.Body)
+		if err != nil {
+			t.Fatalf("read the body of %s: %v", name, err)
+		}
+		if len(body) > 0 {
+			sending.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		writer := cmp.Or(write.session, tour.WriterSession(testserver.TourRequest{As: write.as, Body: json.RawMessage(body)}), sending.URL.Query().Get("session"))
 		quiet()
 		apitest.DrainSearchItems(t, t.Context(), tour.Database)
-		before, proofs, owners := apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+		before, proofs, owners, sessions := apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database), apitest.AgentSessionRows(t, tour.Database)
 		response := tour.Serve(sending)
 		quiet()
-		return response, apitest.RefusedWriteProblems(before, apitest.DatabaseFingerprint(t, tour.Database), proofs, apitest.DpopProofRows(t, tour.Database),
+		after := apitest.DatabaseFingerprint(t, tour.Database)
+		apitest.AllowTheUseOf(writer, before, after, sessions, apitest.AgentSessionRows(t, tour.Database))
+		return response, apitest.RefusedWriteProblems(before, after, proofs, apitest.DpopProofRows(t, tour.Database),
 			owners, apitest.SessionOwnerRows(t, tour.Database), proof, carried, tour.ExpectedTie(write.as.Token))
 	}
 
@@ -232,7 +248,7 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 }
 
 func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTour(t).Walking(table)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 	named := map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, step := range testserver.TourSteps() {
@@ -386,7 +402,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 		"POST /api/v1/projects/{key}/results": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{TestHooks: true})
 			token := rig.Token(nil)
-			return &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, firstCommitWrite{as: testserver.TourCaller{Token: token},
+			return tourOnBroker(rig.BrokerTokenRig), firstCommitWrite{as: testserver.TourCaller{Token: token}, session: apitest.ResultsOnlyToken("", apitest.SpecResultsProject).Session,
 				request: func(t *testing.T, key string) *http.Request {
 					sending := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", token, apitest.PassOf(apitest.ProbeCheck))
 					sending.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -402,10 +418,10 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites()
 	mounted := map[string]bool{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet || strings.Contains(route.Pattern, "/_test") {
 			continue

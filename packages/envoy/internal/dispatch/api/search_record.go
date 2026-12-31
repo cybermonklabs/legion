@@ -92,9 +92,6 @@ func (rec *searchRouteRecord) finish() {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	if core.StartsAgain(rec.request.Context()) {
-		status = http.StatusInternalServerError
-	}
 	if accesslog.MarkedClosedByClient(rec.request.Context()) {
 		status = accesslog.StatusClientClosed
 	}

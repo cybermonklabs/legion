@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -123,7 +124,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 	embed := func() {
 		w.Settle(t)
-		testserver.WindowOwedOwners(t, w.deps)
+		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 		for index, item := range items {
 			apitest.EmbedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), apitest.AngledVector(0.9-0.01*float64(index), index+2))
 		}
