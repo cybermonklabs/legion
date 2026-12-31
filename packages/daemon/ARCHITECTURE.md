@@ -603,9 +603,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
   A failed read fails each bundle as before, and no list is served past its five minutes.
-  A mint within a minute of the list (`listedGrantFresh`) asks for the permissions the list carries instead of reading the installation (`exchangeGranted` in `internal/appauth/permissions.go`); a 403 or 422 on that exchange, or a grant of none, reads the installation as before and sends the exchange again only when the permissions it would ask for change, and a repository-only token always reads it.
-  A mint that finds its installation suspended takes that owner out of the kept list, as main's next list would, so no later bundle asks for it.
-  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes, and a grant raised in the minute between a list and a mint gives a token as narrow as the list until its next mint.
+  Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
+  A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
   An App on `token_command` reads its installations as before.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
