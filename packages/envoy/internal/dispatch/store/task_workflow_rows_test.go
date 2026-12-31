@@ -162,6 +162,7 @@ func taskWorkflowRepositoryKeyCases() []rowSecurityKeyCase {
 		taskWorkflowRepositoryKeyCase("workflow_task_pull_requests"),
 		taskWorkflowRepositoryKeyCase("workflow_task_carried_heads"),
 		taskWorkflowRepositoryKeyCase("workflow_task_readiness_repositories"),
+		taskWorkflowRepositoryKeyCase("repository_default_branches"),
 	}
 }
 

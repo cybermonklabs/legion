@@ -40,7 +40,7 @@ func storingNewPullRequest(title string) []crossingWriter {
 
 func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 	t.Parallel()
-	for _, write := range storingNewPullRequest(movedToProject + ": work") {
+	for _, write := range storingNewPullRequest("GDGT-48: work") {
 		rows := storingRows(newPullRequest, pushedCommit)
 		for _, order := range [][2]crossingWriter{{rows, write}, {write, rows}} {
 			for _, locked := range []bool{true, false} {
@@ -52,7 +52,8 @@ func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 					m, database, _ := newKeyedPullRequest(t, false, "GDGT-647")
 					m.withoutRows()
 					if !locked {
-						executing(`drop trigger pull_request_items_value_lock on pull_request_items`)(m)
+						executing(`drop trigger pull_request_items_value_lock on pull_request_items;
+							drop trigger workflow_task_pull_requests_item_claims_insert on workflow_task_pull_requests`)(m)
 					}
 					runCrossing(t, m.pool, order[0], committing, order[1])
 					if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {

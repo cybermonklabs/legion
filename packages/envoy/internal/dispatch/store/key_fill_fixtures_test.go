@@ -258,8 +258,11 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "head_sha": keyFillCommit("5000000 + n")}
 	case "merge_bot_outcomes", "merge_bot_tells", "merge_window_events", "merge_window_label_writes", "pull_request_event_window_checks", "pull_request_former_heads",
 		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
-		"pull_request_window_files", "workflow_task_pull_requests":
+		"pull_request_window_files":
 		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`}
+	case "workflow_task_pull_requests":
+		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`}
+		fixture.sources = 2
 	case "pull_request_attribution_moves":
 		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "from_key": keyFillIssue, "to_key": `null`}
 		fixture.dearest = map[string]string{"to_key": `'FILL-1'`}
