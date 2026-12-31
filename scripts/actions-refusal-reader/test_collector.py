@@ -17,10 +17,83 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 REPO = 'example/widgets'
 INSTALLATION = 42
-REFUSAL = 'gh: API rate limit exceeded for installation ID 77. (HTTP 403)'
+# A real installation ID has at least seven digits; the reader takes a smaller one for a test value. The stubbed
+# refusal names no installation ID, so its print in a failing run of this test is no refusal in either reader.
+REFUSAL = 'gh: API rate limit exceeded for installation. (HTTP 403)'
+# theorem-labs/agent-infra job 163723139310 (main-failure-alert, 2026-12-31): a planted control dumps its fixture
+# files under a header, and its fake gh answers the run read; theorem-labs/verified-software-internal job
+# 163709079567: a pytest result line whose test ID holds GitHub's words. The Go scanner counts each read raw.
+PLANTED = '\n'.join([
+    '2026-12-31T02:17:26.0987396Z plant: fixture rate-message:',
+    '2026-12-31T02:17:26.0995520Z   API rate limit exceeded',
+    '2026-12-31T02:17:26.0998731Z plant: fixture rate-remaining:',
+    '2026-12-31T02:17:26.1006407Z   0',
+    '2026-12-31T02:17:26.4452074Z gh: API rate limit exceeded (HTTP 403)',
+    '2026-12-31T02:17:26.6959434Z run 4242 could not be read: GitHub API rate limit exceeded, reset 2030-01-01T00:00:00Z',
+    '2026-12-31T01:47:52.8951527Z unit-release-proof-graviton> PASSED full_stack_configurations/sel4_graviton/build/ci/'
+    'tests/test_release_proof.py::test_github_answering_4xx_is_a_refused_receipt_not_an_unreachable_api'
+    "[gh: API rate limit exceeded (HTTP 429)\\n-Refused-check the token's access]"])
+# A REST body that names a test's installation, which the Go scanner judges when the body ends and drops whole, since
+# it names a test's installation and no real one; a pytest result line whose test ID holds words only the Go scanner
+# selects; then a real line.
+SHAPES = '\n'.join([
+    '2026-12-31T03:00:00.0000000Z ##[group]Run bash .github/scripts/read-runs.sh',
+    '2026-12-31T03:00:00.0000001Z bash .github/scripts/read-runs.sh',
+    '2026-12-31T03:00:00.0000002Z shell: /usr/bin/bash -e {0}',
+    '2026-12-31T03:00:00.0000003Z ##[endgroup]',
+    '2026-12-31T03:00:01.0000000Z {',
+    '2026-12-31T03:00:01.0000001Z   "message": "API rate limit exceeded for installation ID 7.",',
+    '2026-12-31T03:00:01.0000002Z   "documentation_url": '
+    '"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",',
+    '2026-12-31T03:00:01.0000003Z   "status": "403"',
+    '2026-12-31T03:00:01.0000004Z }',
+    "2026-12-31T03:00:02.0000000Z PASSED tests/test_read.py::test_ssh[Too Many Requests on ssh's stderr]",
+    '2026-12-31T03:00:03.0000000Z ' + REFUSAL])
+# Two 403s whose message is a permission phrase and whose errors name a limit, each in a step of its own: GraphQL's
+# RATE_LIMITED, which both readers select, and "Too Many Requests", which only the Go scanner selects.
+MIXED = '\n'.join([
+    '2026-12-31T03:00:00.0000000Z ##[group]Run bash .github/scripts/read-issues.sh',
+    '2026-12-31T03:00:00.0000001Z bash .github/scripts/read-issues.sh',
+    '2026-12-31T03:00:00.0000002Z shell: /usr/bin/bash -e {0}',
+    '2026-12-31T03:00:00.0000003Z ##[endgroup]',
+    '2026-12-31T03:00:01.0000000Z HTTP/2 403',
+    '2026-12-31T03:00:01.0000001Z {"message":"Resource not accessible by integration",'
+    '"errors":[{"type":"RATE_LIMITED","message":"Something went wrong."}]}',
+    '2026-12-31T03:00:02.0000000Z ##[group]Run bash .github/scripts/read-pulls.sh',
+    '2026-12-31T03:00:02.0000001Z bash .github/scripts/read-pulls.sh',
+    '2026-12-31T03:00:02.0000002Z shell: /usr/bin/bash -e {0}',
+    '2026-12-31T03:00:02.0000003Z ##[endgroup]',
+    '2026-12-31T03:00:03.0000000Z HTTP/2 403',
+    '2026-12-31T03:00:03.0000001Z {"message":"Resource not accessible by integration",'
+    '"errors":[{"message":"Too Many Requests"}]}'])
+# One stamped line inside a fixture dump and after it, and another inside a Bazel test-output section and after it.
+# Each line outside is a refusal, though its text is the text of a fixture line.
+REPEATED = '\n'.join([
+    '2026-12-31T02:17:26.0995520Z plant: fixture rate-message:',
+    '2026-12-31T02:17:26.0995520Z   API rate limit exceeded',
+    '2026-12-31T02:17:26.0995520Z echo done',
+    '2026-12-31T02:17:26.0995520Z   API rate limit exceeded',
+    '2026-12-31T02:17:26.0995520Z ==================== Test output for //x:y_test (shard 1 of 2):',
+    '2026-12-31T02:17:26.0995520Z gh: API rate limit exceeded (HTTP 403)',
+    '2026-12-31T02:17:26.0995520Z ' + '=' * 80,
+    '2026-12-31T02:17:26.0995520Z gh: API rate limit exceeded (HTTP 403)'])
+# "installation 2 of 3" counts installations and names none: a refusal that says it, and a fixture line (a test's
+# owner, acme) that says it, which the Go scanner would count if the collector left it.
+COUNTED = '\n'.join([
+    '2026-12-31T04:00:00.0000000Z installation 2 of 3: gh: API rate limit exceeded (HTTP 403)',
+    '2026-12-31T04:00:01.0000000Z gh: API rate limit exceeded for acme/widgets, installation 2 of 3'])
 SCANNER_RUNFILE = os.environ.get('ACTIONS_TEST_SCANNER_RUNFILE')
 SCANNER = str(Path(os.environ['TEST_SRCDIR'], SCANNER_RUNFILE)) if SCANNER_RUNFILE else 'event-jobs'
 SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record')
+
+
+def raw_scan(text):
+    """The lines at which the Go scanner, reading the text raw, starts its records."""
+    raw = subprocess.run([SCANNER, 'scan-actions-log'], input=text.encode(), capture_output=True, check=True,
+                         timeout=30)
+    return [record['Line'] for record in json.loads(raw.stdout)['records']]
+
+
 WIRE = '''#!{python}
 import json
 import os
@@ -87,6 +160,23 @@ elif name == 'curl':
                              '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)\\n200')
         elif case == 'quiet':
             sys.stdout.write('2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.\\n200')
+        elif case == 'section':
+            sys.stdout.write('2026-12-30T00:59:50Z ==================== Test output for //x:y_test (shard 1 of 2):\\n'
+                             '2026-12-30T00:59:51Z gh: API rate limit exceeded (HTTP 403)\\n'
+                             '2026-12-30T00:59:52Z ' + '=' * 80 + '\\n'
+                             '2026-12-30T00:59:53Z ' + {refusal} + '\\n200')
+        elif case == 'dumped':
+            # A fixture dump of an HTTP answer: shapes the Go reader takes for a refusal and this reader does not
+            # select.
+            sys.stdout.write('2026-12-31T02:17:26Z plant: fixture rate-answer:\\n'
+                             '2026-12-31T02:17:26Z   HTTP/2 403\\n'
+                             '2026-12-31T02:17:26Z   x-ratelimit-remaining: 0\\n'
+                             '2026-12-31T02:17:26Z   retry-after: 60\\n'
+                             '2026-12-31T02:17:26Z   {{"message": "Forbidden", "status": "403"}}\\n'
+                             '2026-12-31T02:17:26Z   API rate limit exceeded\\n'
+                             '2026-12-31T02:17:27Z ' + {refusal} + '\\n200')
+        elif case in {bodies}:
+            sys.stdout.write({bodies}[case] + '\\n200')
         else:
             sys.stdout.write('2026-12-30T00:59:51Z ' + {refusal} + '\\n200')
     else:
@@ -102,7 +192,7 @@ elif name == 'curl':
 elif name.endswith('-scanner'):
     assert args == ['scan-actions-log']
     record('scan')
-    sys.stdin.read()
+    (root / 'scanned').write_bytes(sys.stdin.buffer.read())
     if name == 'killed-scanner':
         os.kill(os.getpid(), signal.SIGKILL)
     answers = {{'clean-scanner': '{{"records": [], "complete": true}}',
@@ -143,7 +233,9 @@ class CollectorTest(unittest.TestCase):
                        'outcome TEXT NOT NULL, rate_receipt TEXT)')
         self.trace = self.root / 'wire'
         stub = self.root / 'wire-stub'
-        stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL)))
+        stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL),
+                                    bodies=repr(dict(planted=PLANTED, shapes=SHAPES, mixed=MIXED, repeated=REPEATED,
+                                                     counted=COUNTED))))
         stub.chmod(0o700)
         for cmd in ('agent-secrets', 'curl', 'tq', *(f'{name}-scanner' for name in SCANNER_STUBS)):
             (self.root / cmd).symlink_to(stub)
@@ -336,7 +428,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual([scan['job_id'] for scan in scans], [12, 11])
         self.assertEqual([scan['scan_complete'] for scan in scans], [True, True])
         self.assertEqual([scan['records'][0]['Class'] for scan in scans], ['primary', 'primary'])
-        self.assertEqual([scan['records'][0]['Credential'] for scan in scans], ['installation:77', 'installation:77'])
+        self.assertEqual([scan['records'][0]['Credential'] for scan in scans], ['installation', 'installation'])
         repeated, replay_calls = self.run_case('warm')
         self.assertEqual(replay_calls, calls)
         self.assertEqual(repeated['repositories'][REPO]['job_log_scans'], scans)
@@ -361,6 +453,278 @@ class CollectorTest(unittest.TestCase):
                          (0, 1, 'OBSERVED'))
         self.assertEqual((report['refusals_found'], report['job_log_scan_refusals'], report['observed_result']),
                          (0, 1, 'OBSERVED'))
+
+    def buckets(self, lines):
+        """Each rate-limit line of the log lines with its bucket, read as the collector reads a signed log."""
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        outcome = collector.log_outcome(lines)
+        with mock.patch.object(collector, 'REAL_OWNERS', {'theorem-labs'}):
+            return [(kind, line) for *_, kind, line in collector.classify_rate_limit_lines(
+                outcome['matches'], {REPO}, outcome.get('test_output_at', ()), outcome.get('fixture_dump_at', ()))]
+
+    # A real refusal is a refusal in any shape. Each of the next four lines was one at main, and was a fixture when
+    # the collector read a line's shape before its real owner, installation or repository.
+    def test_a_shell_trace_of_a_real_refusal_is_a_refusal(self):
+        line = ("2026-12-31T05:00:00.0000000Z + out='gh: API rate limit exceeded for installation ID 170684165. "
+                "(HTTP 403)'")
+        self.assertEqual(self.buckets([line]), [('refusals', line)])
+
+    def test_a_bullet_holding_a_real_refusal_is_a_refusal(self):
+        line = '2026-12-31T05:00:00.0000000Z - gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)'
+        self.assertEqual(self.buckets([line]), [('refusals', line)])
+
+    def test_a_real_refusal_that_also_says_installation_2_of_3_is_a_refusal(self):
+        line = ('2026-12-31T05:00:00.0000000Z installation 2 of 3: '
+                'gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)')
+        self.assertEqual(self.buckets([line]), [('refusals', line)])
+
+    def test_a_real_secondary_limit_line_in_a_bazel_test_output_section_is_a_refusal(self):
+        stamp = '2026-12-31T05:00:00.{:07d}Z '
+        line = (stamp.format(1) + '    client_test.go:88: '
+                'You have exceeded a secondary rate limit for theorem-labs/agent-infra')
+        log = [stamp.format(0) + '==================== Test output for //client:client_test:', line,
+               stamp.format(2) + '=' * 80]
+        self.assertEqual(self.buckets(log), [('refusals', line)])
+
+    def test_the_cited_fixture_lines_stay_fixtures(self):
+        # theorem-labs/machcsl-linux-task job 163520312835, log line 2243: a unittest diff of a test's fake git error.
+        diff = ("2026-12-30T19:48:24.8294500Z [0] +   'refs/tags/linux-grade-code/" + 'c' * 64 + "']] : "
+                'git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 7.')
+        planted = PLANTED.splitlines()
+        self.assertEqual(self.buckets([diff] + planted), [('fixture_rate_limit_lines', line) for line in (
+            diff, planted[1], planted[4], planted[5], planted[6])])
+
+    def test_installation_below_a_million_is_a_fixture_and_a_real_one_is_a_refusal(self):
+        error = ('2026-12-30T19:48:24.8294500Z git ls-remote: exit 128: '
+                 'remote: API rate limit exceeded for installation ID 7.')
+        for small in ('1', '7', '77', '12345', '999999'):
+            line = error.replace('installation ID 7.', f'installation ID {small}.')
+            self.assertEqual(self.buckets([line]), [('fixture_rate_limit_lines', line)])
+        forms = ('gh: API rate limit exceeded for installation ID 1000000. (HTTP 403)',
+                 'remote: API rate limit exceeded for installation ID 170684165.',
+                 'HTTP 403: API rate limit exceeded for installation_id=170684165',
+                 '{"message": "API rate limit exceeded for installation ID 170684165.", "installation_id": 170684165}',
+                 # A real owner on the line decides before the test's installation does.
+                 'git ls-remote git@github.com:theorem-labs/machcsl-linux-task.git: exit 128: '
+                 'remote: API rate limit exceeded for installation ID 7.')
+        real = [f'2026-12-30T09:00:0{index}.0000000Z {form}' for index, form in enumerate(forms)]
+        self.assertEqual(self.buckets(real), [('refusals', line) for line in real])
+        # "installation 2 of 3" counts installations and names none, so the line is a refusal, as at main.
+        count = '2026-12-30T09:00:09.0000000Z installation 2 of 3: gh: API rate limit exceeded (HTTP 403)'
+        self.assertEqual(self.buckets([count]), [('refusals', count)])
+
+    def test_a_line_that_names_a_real_owner_installation_or_repository_is_a_refusal_in_any_shape(self):
+        stamp = '2026-12-30T19:48:24.8294500Z '
+        real = 'API rate limit exceeded for installation ID 170684165.'
+        test = 'test_reads (test_release_tags.RefusalMarkTest.test_reads)'
+        lines = [
+            stamp + "[0] +   'git@github.com:theorem-labs/machcsl-linux-task.git']] : remote: " + real,
+            stamp + '[0] -   remote: ' + real + ' repository=example/widgets',
+            stamp + '[0] -   remote: API rate limit exceeded repository=example/widgets',
+            stamp + '- remote: ' + real,
+            stamp + '##[error]+ remote: ' + real,
+            stamp + '    scan_test.go:399: the line "remote: ' + real + '" counted',
+            stamp + '\tscan_test.go:12: ' + real,
+            stamp + f'[1] FAIL: {test} [API rate limit exceeded for theorem-labs]',
+            stamp + f'ERROR: {test} [{real}]',
+            stamp + f'{test} [{real}] ... ok',
+            stamp + f'{test} [{real}] ... ok \t',
+            stamp + f"{test} ... skipped 'API rate limit exceeded for installation ID 170684165'",
+            stamp + 'installation_id=7 gh: API rate limit exceeded (HTTP 403) repository=theorem-labs/x',
+            stamp + '{"installation_id": 7, "message": "API rate limit exceeded for installation ID 170684165."}',
+            stamp + 'API rate limit exceeded for installation ID 170684165 and then installation ID 7.',
+            stamp + f'PASSED tests/test_read.py::test_reads[{real}]',
+            # A known repository named in a GitHub URL, as an API path and as a git remote, with a test's installation.
+            stamp + 'gh: API rate limit exceeded for installation ID 7 at https://api.github.com/repos/example/widgets/releases',
+            stamp + "remote: API rate limit exceeded for installation ID 7 on 'git@github.com:example/widgets.git'",
+        ]
+        self.assertEqual(self.buckets(lines), [('refusals', line) for line in lines])
+        # Control: the same URLs with an unknown repository leave the test's installation a fixture.
+        unknown = [line.replace('example/widgets', 'example/other') for line in lines[-2:]]
+        self.assertEqual(self.buckets(unknown), [('fixture_rate_limit_lines', line) for line in unknown])
+
+    def test_a_known_repository_a_github_url_names_is_real_evidence_in_a_test_output_section(self):
+        stamp = '2026-12-30T20:40:56.{:07d}Z '
+        url = 'gh: API rate limit exceeded for {} (HTTP 403)'
+        known = ('https://api.github.com/repos/example/widgets/releases', 'https://github.com:443/example/widgets',
+                 'https://github.com/example/widgets/actions')
+        other = ('https://api.github.com/repos/example/other/releases', 'https://api.example.net/repos/example/widgets',
+                 'https://github.com/example/widgets-fork')
+        lines = [stamp.format(index + 2) + url.format(target) for index, target in enumerate(known + other)]
+        log = [stamp.format(1) + '==================== Test output for //.github:deploy_test (shard 1 of 6):', *lines,
+               stamp.format(9) + '=' * 80]
+        self.assertEqual(self.buckets(log), [('refusals', line) for line in lines[:3]]
+                         + [('fixture_rate_limit_lines', line) for line in lines[3:]])
+
+    def test_a_pytest_or_dumped_line_that_names_a_real_installation_reaches_the_scanner(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        stamp = '2026-12-31T02:17:26.{:07d}Z '
+        real = 'API rate limit exceeded for installation ID 170684165.'
+        log = [stamp.format(1) + 'plant: fixture rate-message:', stamp.format(2) + '  ' + real,
+               stamp.format(3) + '  API rate limit exceeded',
+               stamp.format(4) + f'PASSED tests/test_read.py::test_reads[{real}]',
+               stamp.format(5) + 'PASSED tests/test_read.py::test_reads[API rate limit exceeded]',
+               # A test ID that holds a URL with a query, which the collector redacts in the line it keeps.
+               stamp.format(6) + 'PASSED t.py::test[API rate limit exceeded https://api.github.com/rate_limit?x=1 retry]']
+        scanned = []
+
+        def scan(args, **options):
+            scanned.append(options['input'])
+            return subprocess.CompletedProcess(args, 0, '{"records": [], "complete": true}', '')
+
+        with mock.patch.object(collector, 'read_signed_log', lambda location: '\n'.join(log) + '\n'), \
+                mock.patch.object(collector, 'SCANNER', 'scanner'), mock.patch.object(subprocess, 'run', scan):
+            outcome = collector.read_signed_outcome('https://fixture.actions.githubusercontent.com/log', {REPO})
+        self.assertEqual(len(outcome['matches']), 5)
+        # The header reaches the scanner, and so does each line that names a real installation; the other dumped and
+        # pytest lines are blank.
+        self.assertEqual(scanned[0].split('\n'), [log[0], log[1], '', log[3], '', '', ''])
+
+    def test_a_pytest_result_line_is_a_fixture_and_one_with_more_after_its_result_is_not(self):
+        stamp = '2026-12-31T01:47:52.0000000Z '
+        words = 'API rate limit exceeded'
+        fixtures = [stamp + f'tests/test_read.py::test_reads[{words}] PASSED                                  [ 50%]',
+                    stamp + f'FAILED tests/test_read.py::ReadTest::test_reads[{words}]']
+        refusals = [stamp + f'FAILED tests/test_read.py::test_live - RuntimeError: {words}',
+                    stamp + f'FAILED tests/test_read.py::test_live[case] - RuntimeError: {words} [retry]',
+                    stamp + f'PASSED tests/test_read.py::test_live then {words}']
+        self.assertEqual(self.buckets(fixtures + refusals), [('fixture_rate_limit_lines', line) for line in fixtures]
+                         + [('refusals', line) for line in refusals])
+        # The collector redacts a URL's query, up to a blank, to "?[redacted]" in the line it keeps; the line is still
+        # a pytest line, whether the query ends inside the test ID's brackets or at their end.
+        queried = [stamp + f'PASSED t.py::test[{words} https://api.github.com/rate_limit?x=1 retry]',
+                   stamp + f'FAILED t.py::test[{words} https://api.github.com/rate_limit?x=1]',
+                   stamp + f't.py::test[{words} https://api.github.com/rate_limit?x=1] PASSED [ 50%]']
+        self.assertEqual([kind for kind, _ in self.buckets(queried)], ['fixture_rate_limit_lines'] * 3)
+
+    def test_bazel_test_output_lines_are_fixtures_and_real_lines_outside_stay_refusals(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        # theorem-labs/agent-infra job 163554146029: deploy_manual_writers_test's own output, a stubbed 403.
+        stamp = '2026-12-30T20:40:56.01{:05d}Z '
+        inside = [stamp.format(86364) + 'run 52463134306 could not be read: GitHub API rate limit exceeded, reset unknown',
+                  stamp.format(88689) + 'gh: API rate limit exceeded (HTTP 403)']
+        owner = stamp.format(88700) + 'GitHubError: GET repos/theorem-labs/agent-infra/x: gh: API rate limit exceeded for installation.'
+        installation = stamp.format(88800) + 'gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)'
+        after = ('2026-12-30T20:40:57.0000000Z HTTP 403: API rate limit exceeded for installation. If you reach out to '
+                 'GitHub Support for help, please include the request ID 1E00:73149:235FC57:665417D:6B34D587')
+        log = [stamp.format(82062) + 'INFO: From Testing //.github:deploy_manual_writers_test (shard 1 of 6):',
+               stamp.format(82619) + '==================== Test output for //.github:deploy_manual_writers_test (shard 1 of 6):',
+               *inside, owner, installation, stamp.format(99999) + '=' * 80, after]
+        outcome = collector.log_outcome(log)
+        self.assertEqual(outcome, dict(matches=inside + [owner, installation, after], test_output_at=[0, 1, 2, 3]))
+        self.assertEqual(self.buckets(log), [
+            ('fixture_rate_limit_lines', inside[0]), ('fixture_rate_limit_lines', inside[1]), ('refusals', owner),
+            ('refusals', installation), ('refusals', after)])
+        # With the section rule off, the same lines are refusals.
+        self.assertEqual(self.buckets(log[2:-2] + log[-1:]), [('refusals', line) for line in outcome['matches']])
+
+    def test_a_test_output_line_is_a_fixture_and_the_scanner_reads_it_blanked(self):
+        report, calls = self.run_case('section', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        cell = report['repositories'][REPO]
+        fixture = '2026-12-30T00:59:51Z gh: API rate limit exceeded (HTTP 403)'
+        refusal = '2026-12-30T00:59:53Z ' + REFUSAL
+        self.assertEqual([entry['matched_line'] for entry in cell['fixture_rate_limit_lines']], [fixture])
+        self.assertEqual([entry['matched_line'] for entry in cell['refusals']], [refusal])
+        self.assertEqual((self.root / 'scanned').read_text().splitlines(),
+                         ['2026-12-30T00:59:50Z ==================== Test output for //x:y_test (shard 1 of 2):', '',
+                          '2026-12-30T00:59:52Z ' + '=' * 80, refusal])
+
+    def test_every_line_of_a_fixture_dump_reaches_the_scanner_blanked(self):
+        report, calls = self.run_case('dumped', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        cell = report['repositories'][REPO]
+        refusal = '2026-12-31T02:17:27Z ' + REFUSAL
+        self.assertEqual([entry['matched_line'] for entry in cell['fixture_rate_limit_lines']],
+                         ['2026-12-31T02:17:26Z   API rate limit exceeded'])
+        self.assertEqual([entry['matched_line'] for entry in cell['refusals']], [refusal])
+        # The header and the line at the left margin after the dump reach the scanner as the log holds them.
+        self.assertEqual((self.root / 'scanned').read_text().splitlines(),
+                         ['2026-12-31T02:17:26Z plant: fixture rate-answer:', '', '', '', '', '', refusal])
+
+    def test_a_line_that_says_installation_2_of_3_names_no_installation_to_the_scanner_or_the_classifier(self):
+        report, calls = self.run_case('counted', scanner=str(self.root / 'clean-scanner'))
+        lines = COUNTED.splitlines()
+        # The fixture line names no test installation by which the Go scanner would drop it, so it reaches the scanner
+        # blank; the refusal reaches it as the log holds it.
+        self.assertEqual((self.root / 'scanned').read_text().splitlines(), [lines[0], ''])
+        cell = report['repositories'][REPO]
+        self.assertEqual([entry['matched_line'] for entry in cell['refusals']], [lines[0]])
+        self.assertEqual([entry['matched_line'] for entry in cell['fixture_rate_limit_lines']], [lines[1]])
+
+    def test_the_same_stamped_line_inside_and_after_a_dump_or_test_output_section_is_a_fixture_then_a_refusal(self):
+        # The reviewer's control: the same stamped line inside a dump or section and after it. A text found in a dump
+        # or section made every copy a fixture, and the scanner read every copy blank.
+        report, calls = self.run_case('repeated', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        cell = report['repositories'][REPO]
+        lines = REPEATED.splitlines()
+        self.assertEqual([entry['matched_line'] for entry in cell['fixture_rate_limit_lines']], [lines[1], lines[5]])
+        self.assertEqual([entry['matched_line'] for entry in cell['refusals']], [lines[3], lines[7]])
+        self.assertEqual((report['refusals_found'], report['observed_result']), (2, 'OBSERVED'))
+        self.assertEqual((self.root / 'scanned').read_text().splitlines(),
+                         [lines[0], '', lines[2], lines[3], lines[4], '', lines[6], lines[7]])
+
+    def test_a_fixture_a_script_dumps_under_its_header_is_no_refusal(self):
+        planted = PLANTED.splitlines()[:4]
+        stamp = '2026-12-31T02:17:27.{:07d}Z '
+        # Controls: a line at the left margin after the dump, an indented line with no header before it, an indented
+        # line after a header whose dump a line at the left margin ended, one after a line that holds a header's
+        # words and more, and one after an indented header.
+        after = stamp.format(1) + 'API rate limit exceeded for installation.'
+        lone = [stamp.format(2) + 'plant: run 4242 created 2026-12-31T02:02:26Z',
+                stamp.format(3) + '  API rate limit exceeded']
+        ended = [stamp.format(4) + 'plant: fixture rate-message:', stamp.format(5) + 'echo done',
+                 stamp.format(6) + '  API rate limit exceeded']
+        longer = [stamp.format(7) + 'note: fixture file.json: extra', stamp.format(8) + '  API rate limit exceeded']
+        indented = [stamp.format(9) + '  plant: fixture indented:', stamp.format(10) + '  API rate limit exceeded']
+        self.assertEqual(self.buckets(planted + [after] + lone + ended + longer + indented), [
+            ('fixture_rate_limit_lines', planted[1]), ('refusals', after), ('refusals', lone[1]),
+            ('refusals', ended[2]), ('refusals', longer[1]), ('refusals', indented[1])])
+        # A dumped line that names a real installation is a refusal.
+        real = '2026-12-31T02:17:26.0995520Z   API rate limit exceeded for installation ID 170684165.'
+        self.assertEqual(self.buckets([planted[0], real]), [('refusals', real)])
+
+    def test_a_planted_fixture_block_and_a_pytest_result_line_give_no_go_record_through_the_collector(self):
+        report, calls = self.run_case('planted')
+        self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
+        cell = report['repositories'][REPO]
+        self.assertEqual(cell['refusals'], [])
+        self.assertEqual(len(cell['fixture_rate_limit_lines']), 4)
+        self.assertEqual([(scan['scan_complete'], scan['records']) for scan in cell['job_log_scans']], [(True, [])])
+        # Control: read raw, the planted block gives the Go scanner records for the dumped line and the fake gh
+        # line, and the pytest line read alone gives one; the collector blanks every fixture line before the scanner
+        # reads it. Read after the block, the pytest line starts no record of its own, so it is read alone here.
+        planted = PLANTED.splitlines()
+        block = raw_scan('\n'.join(planted[:-1]))
+        self.assertIn(2, block)
+        self.assertIn(5, block)
+        self.assertEqual(raw_scan(planted[-1]), [1])
+
+    def test_a_test_installation_body_and_a_pytest_line_give_no_go_record_through_the_collector(self):
+        report, calls = self.run_case('shapes')
+        cell = report['repositories'][REPO]
+        self.assertEqual([[record['Line'] for record in scan['records']] for scan in cell['job_log_scans']], [[11]])
+        # Controls: read alone, the pytest line gives the Go scanner a record, and the body gives one with the line
+        # that names the installation blanked; read whole, the body gives none.
+        lines = SHAPES.splitlines()
+        self.assertTrue(raw_scan(lines[9]))
+        self.assertTrue(raw_scan('\n'.join(lines[:5] + [''] + lines[6:9])))
+        self.assertEqual(raw_scan('\n'.join(lines[:9])), [])
+
+    def test_a_permission_403_whose_errors_say_rate_limited_or_too_many_requests_counts(self):
+        report, calls = self.run_case('mixed')
+        cell = report['repositories'][REPO]
+        lines = MIXED.splitlines()
+        # The collector selects GraphQL's RATE_LIMITED and counts it, permission phrase or not; the Go scanner counts
+        # both answers.
+        self.assertEqual([entry['matched_line'] for entry in cell['refusals']], [lines[5]])
+        self.assertEqual([[record['Class'] for record in scan['records']] for scan in cell['job_log_scans']],
+                         [['unclassified', 'unclassified']])
+        self.assertEqual((report['job_log_scan_refusals'], report['observed_result']), (2, 'OBSERVED'))
 
     def test_missing_api_log_never_calls_signed_storage(self):
         report, calls = self.run_case('missing')

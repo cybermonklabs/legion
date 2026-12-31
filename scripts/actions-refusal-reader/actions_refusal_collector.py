@@ -301,9 +301,15 @@ SHELL_FIXTURE_SUMMARY = re.compile(
 FIXTURE_OWNER = re.compile(r'\bacme/[A-Za-z0-9_.-]+|\bowner["\']?\s*[:=]\s*["\']?acme\b', re.I)
 REPOSITORY_FIELD = re.compile(
     rf"""(?<![\w.-])(?:repo|repository)["']?\s*[:=]\s*["']?({base.REPOSITORY.pattern})(?=$|[\s"',;:)])""", re.I)
+# A repository a GitHub URL names: github.com/OWNER/NAME, github.com:OWNER/NAME (a git remote), github.com:443/OWNER/NAME
+# and api.github.com/repos/OWNER/NAME.
+REPOSITORY_URL = re.compile(rf'\b(?:api\.)?github\.com(?::443)?[/:](?:repos/)?({base.REPOSITORY.pattern})', re.I)
 REAL_OWNERS = set()
-INSTALLATION_ID = re.compile(r'\binstallation(?:[ _-]id)?["\']?\s*[:=]?\s*["\']?([1-9]\d*)\b', re.I)
-FIXTURE_INSTALLATIONS = {'1', '12345'}
+# A match whose second group holds " of M" names no installation: "installation 2 of 3" counts them.
+INSTALLATION_ID = re.compile(r'\binstallation(?:[ _-]id)?["\']?\s*[:=]?\s*["\']?([1-9]\d*)\b( of \d+\b)?', re.I)
+# Real installation IDs have nine digits (161692015, 170684165, 177587978). An ID below 1,000,000 on a rate-limit
+# line is a test value: 1, 12345, or 7 in a unittest diff. The pattern gives no leading zero.
+REAL_INSTALLATION_DIGITS = 7
 FIXTURE_OBJECT_ID = re.compile(r'\b(?:commit|merge|sha|head|base)=0{36}[0-9a-f]{4}\b', re.I)
 PYTHON_RATE_MESSAGE = re.compile(
     r"""^(?:RATE_MESSAGES\s*=\s*\{\s*)?['"][^'"]+['"]\s*:\s*['"](?:primary|secondary)['"]\s*,""")
@@ -311,6 +317,46 @@ GO_TEST_OK_RESPONSE = re.compile(r'^[\w./-]+_test\.go:\d+:\s+.*?\bGET /api/v2 an
 BROKER_POLICY_RATE_LIMIT = re.compile(
     r'^(?:\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\s+)?'
     r'INFO broker: policy request completed route="[^"]+" outcome=refused code=RATE_LIMITED\b')
+# Bazel prints a failed test's own output from the first line to the second. The Go reader skips it too.
+BAZEL_TEST_OUTPUT_START = '==================== Test output for '
+BAZEL_TEST_OUTPUT_END = '=' * 80
+# Two shapes of a test's output that the Go reader has no rule for: a pytest result line whose test ID holds the
+# words, and a line a script prints indented under its header "NAME: fixture FILE:".
+LOG_STAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ', re.ASCII)
+LOG_ANNOTATIONS = ('##[error]', '##[warning]')
+# A test ID's parameters may hold a URL whose query the collector redacts to "?[redacted]" in the line it keeps.
+PYTEST_NODE = r'[\w./-]+\.py(?:::[\w.]+)+(?:\[(?:\[redacted\]|[^\]])*\])?'
+PYTEST_RESULT = r'(?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)'
+PYTEST_LINE = re.compile(rf'(?:\[\d+\] |[\w.+-]+> )? *(?:{PYTEST_RESULT} {PYTEST_NODE}'
+                         rf'|{PYTEST_NODE} {PYTEST_RESULT}(?: +\[ *\d+%\])?)', re.ASCII)
+FIXTURE_DUMP_HEADER = re.compile(r'[\w.-]+: fixture [^\s:]+:', re.ASCII)
+# The Go reader's pattern for an installation ID (scan.go installationID), read the same way.
+TEST_INSTALLATION = re.compile(r'''\binstallation(?:[ _-]id)?["']?\s*[:=]?\s*["']?([1-9]\d*)\b( of \d+\b)?''',
+                               re.ASCII | re.I)
+
+
+def shape_text(line):
+    """The line's text past its time, one space and an annotation, without trailing blanks."""
+    line = line.removeprefix('\ufeff')
+    stamp = LOG_STAMP.match(line)
+    text = (line[stamp.end():] if stamp else line).rstrip(' \t\r')
+    for annotation in LOG_ANNOTATIONS:
+        text = text.removeprefix(annotation)
+    return text
+
+
+def installation_ids(pattern, text):
+    """The installation IDs that pattern finds in the text. "installation 2 of 3" counts installations and names
+    none, as the Go reader's installations reads it."""
+    return [number for number, count in pattern.findall(text) if not count]
+
+
+def names_test_installation(text):
+    """Whether the text names an installation ID below 1,000,000 and none above, as the Go reader's installations
+    reads it. The Go reader drops a JSON body that names such an ID on a line and a real one on none."""
+    lengths = [len(number) for number in installation_ids(TEST_INSTALLATION, text)]
+    return any(length < REAL_INSTALLATION_DIGITS for length in lengths) and all(
+        length < REAL_INSTALLATION_DIGITS for length in lengths)
 
 
 def known_repositories(db, observed):
@@ -319,42 +365,64 @@ def known_repositories(db, observed):
     return {repo.casefold() for repo in observed} | {repo.casefold() for (repo,) in stored}
 
 
-def classify_rate_limit_lines(matches, repositories):
+def rate_line_text(line):
+    """A selected line's text past its time and indent."""
+    entry = LOG_TIMESTAMP.fullmatch(line)
+    return (entry[2] if entry else line).strip().lstrip('\x0f \t')
+
+
+def names_real_evidence(text, repositories):
+    """Whether a selected line names an observed owner, an installation ID of seven or more digits, or a known
+    repository, as a repo or repository field or in a GitHub URL."""
+    named = {repo.casefold() for repo in REPOSITORY_FIELD.findall(text)}
+    linked = {repo.casefold().removesuffix('.git') for repo in REPOSITORY_URL.findall(text)}
+    return bool(any(re.search(rf'(?<![\w-]){re.escape(owner)}(?![\w-])', text, re.I) for owner in REAL_OWNERS)
+                or any(len(number) >= REAL_INSTALLATION_DIGITS for number in installation_ids(INSTALLATION_ID, text))
+                or (named | linked) & repositories)
+
+
+def classify_rate_limit_lines(matches, repositories, test_output_at=(), fixture_dump_at=()):
+    """Yield the index in matches, the bucket and the line of each rate-limit line. test_output_at and fixture_dump_at
+    hold the indexes of the lines in a Bazel test-output section and in a fixture dump, so each line is read in its
+    own place: the same text elsewhere in the log is read apart."""
+    in_context = set(test_output_at) | set(fixture_dump_at)
     rows = []
-    for line in matching_lines('\n'.join(matches)):
-        entry = LOG_TIMESTAMP.fullmatch(line)
-        text = (entry[2] if entry else line).strip().lstrip('\x0f \t')
-        if PYTHON_RATE_MESSAGE.match(text) or GO_TEST_OK_RESPONSE.match(text):
-            continue
-        # The broker's policy code alone does not identify an upstream refusal.
-        policy = BROKER_POLICY_RATE_LIMIT.match(text)
-        if policy and not any(matching_lines(text[policy.end():])):
-            continue
-        rows.append((line, entry[1] if entry else None, text))
-    fixture_seconds = {second for _, second, text in rows if second
+    for index, match in enumerate(matches):
+        for line in matching_lines(match):
+            entry = LOG_TIMESTAMP.fullmatch(line)
+            text = rate_line_text(line)
+            if PYTHON_RATE_MESSAGE.match(text) or GO_TEST_OK_RESPONSE.match(text):
+                continue
+            # The broker's policy code alone does not identify an upstream refusal.
+            policy = BROKER_POLICY_RATE_LIMIT.match(text)
+            if policy and not any(matching_lines(text[policy.end():])):
+                continue
+            rows.append((index, line, entry[1] if entry else None, text))
+    fixture_seconds = {second for _, _, second, text in rows if second
                        and FIXTURE_OWNER.search(text) and 'stopped completing partial pull request' in text}
-    for index, (line, second, text) in enumerate(rows):
-        installations = set(INSTALLATION_ID.findall(text))
+    for position, (index, line, second, text) in enumerate(rows):
+        installations = set(installation_ids(INSTALLATION_ID, text))
         named_repositories = {repo.casefold() for repo in REPOSITORY_FIELD.findall(text)}
-        if (any(re.search(rf'(?<![\w-]){re.escape(owner)}(?![\w-])', text, re.I) for owner in REAL_OWNERS)
-                or installations - FIXTURE_INSTALLATIONS or named_repositories & repositories):
-            yield 'refusals', line
+        if names_real_evidence(text, repositories):
+            yield index, 'refusals', line
             continue
         shell_fixture = (
-            text == 'gh: API rate limit exceeded (HTTP 403)' and second and index + 1 < len(rows)
-            and rows[index + 1][1] == second and SHELL_FIXTURE_RATE_ERROR.fullmatch(rows[index + 1][2]))
+            text == 'gh: API rate limit exceeded (HTTP 403)' and second and position + 1 < len(rows)
+            and rows[position + 1][2] == second and SHELL_FIXTURE_RATE_ERROR.fullmatch(rows[position + 1][3]))
         go_fixture = second in fixture_seconds and 'reconcile partial pull requests error=' in text
         fixture_summary = text.startswith('PASS: a RATE_LIMITED answer ') and text.endswith(': passes')
+        # A line that named a real owner, installation or repository was a refusal above, whatever its shape.
         if (named_repositories or FIXTURE_OWNER.search(text) or FIXTURE_OBJECT_ID.search(text) or installations
                 or shell_fixture or go_fixture or fixture_summary or SHELL_FIXTURE_RATE_ERROR.fullmatch(text)
-                or SHELL_FIXTURE_SUMMARY.match(text)):
-            yield 'fixture_rate_limit_lines', line
+                or SHELL_FIXTURE_SUMMARY.match(text) or index in in_context or PYTEST_LINE.fullmatch(shape_text(line))):
+            yield index, 'fixture_rate_limit_lines', line
         else:
-            yield 'refusals', line
+            yield index, 'refusals', line
 
 
-def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repositories):
-    for bucket, line in classify_rate_limit_lines(matches, repositories):
+def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repositories, test_output_at=(),
+                            fixture_dump_at=()):
+    for _, bucket, line in classify_rate_limit_lines(matches, repositories, test_output_at, fixture_dump_at):
         entry = dict(job_url=url, matched_line=line)
         if original_hour and original_hour != report_hour:
             entry['report_hour_utc'] = original_hour
@@ -363,18 +431,85 @@ def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repo
         cell[bucket].append(entry)
 
 
+def dumped_lines(lines):
+    """Yield each line, which may keep its line end, with whether a script printed it indented under its header
+    "NAME: fixture FILE:" at the left margin; the dump ends at the next line at the left margin."""
+    in_dump = False
+    for line in lines:
+        raw = line.splitlines()[0] if line else line
+        entry = LOG_TIMESTAMP.fullmatch(raw)
+        text = (entry[2] if entry else raw).rstrip(' \t\r')
+        # LOG_TIMESTAMP takes every blank after the time; the indent is what follows its one space.
+        stamp = LOG_STAMP.match(raw)
+        indented = raw[stamp.end() if stamp else 0:][:1] in (' ', '\t')
+        dumped = in_dump and indented
+        in_dump = dumped or (not indented and bool(FIXTURE_DUMP_HEADER.fullmatch(text)))
+        yield line, dumped
+
+
+def log_outcome(lines):
+    """The log's rate-limit lines (matches), with the indexes in matches of those in a Bazel test-output section
+    (test_output_at) and of those a script prints indented under its header "NAME: fixture FILE:" (fixture_dump_at)."""
+    matches, test_output_at, fixture_dump_at, in_section = [], [], [], False
+    for raw, dumped in dumped_lines(lines):
+        entry = LOG_TIMESTAMP.fullmatch(raw)
+        text = (entry[2] if entry else raw).rstrip(' \t\r')
+        inside = in_section or text.startswith(BAZEL_TEST_OUTPUT_START)
+        in_section = inside and not (in_section and text == BAZEL_TEST_OUTPUT_END)
+        for line in matching_lines(raw):
+            if inside:
+                test_output_at.append(len(matches))
+            if dumped:
+                fixture_dump_at.append(len(matches))
+            matches.append(line)
+    outcome = dict(matches=matches)
+    if test_output_at:
+        outcome['test_output_at'] = test_output_at
+    if fixture_dump_at:
+        outcome['fixture_dump_at'] = fixture_dump_at
+    return outcome
+
+
+def blanked_for_scanner(line, dumped, fixture=False, real=False):
+    """Whether the collector blanks the line, which may keep its line end, before the Go reader reads the log: each
+    line of a fixture dump and each pytest result line, rate-limit words or not, since the Go reader has neither
+    rule; and each other fixture line but one that names a test's installation, since the Go reader judges a JSON body
+    when it ends and drops it whole where a line names a test's installation and none a real one, so with that line
+    blanked it would count the body's other lines. A refusal that names an observed owner, a real installation or a
+    known repository (real) reaches the Go reader as the log holds it."""
+    if real:
+        return False
+    shape = shape_text(line.splitlines()[0])
+    return bool(dumped or PYTEST_LINE.fullmatch(shape) or (fixture and not names_test_installation(shape)))
+
+
+def scanner_lines(lines, outcome, repositories):
+    """Yield each line of the log, which keeps its line end, as the Go reader reads it: a line the collector blanks
+    is a line end alone. lines split as the lines log_outcome read did, so each rate-limit line is blanked or kept by
+    the classifier's decision for that line in its own place, not for the same text elsewhere."""
+    matches = outcome['matches']
+    refusals = {index for index, kind, _ in classify_rate_limit_lines(
+        matches, repositories, outcome.get('test_output_at', ()), outcome.get('fixture_dump_at', ()))
+        if kind == 'refusals'}
+    real_at = {index for index in refusals if names_real_evidence(rate_line_text(matches[index]), repositories)}
+    index = 0
+    for line, dumped in dumped_lines(lines):
+        fixture = real = False
+        # A line of the log is one rate-limit line or none.
+        for _ in matching_lines(line):
+            fixture, real = index not in refusals, index in real_at
+            index += 1
+        yield '\n' if blanked_for_scanner(line, dumped, fixture, real) else line
+
+
 def read_signed_outcome(location, repositories):
     try:
         log = read_signed_log(location)
     except base.READ_ERRORS as exc:
         return dict(reason=str(exc) if type(exc) is RuntimeError else f'signed job log failed ({type(exc).__name__})')
-    matches = list(matching_lines(log))
-    fixtures = set(matches) - {line for kind, line in classify_rate_limit_lines(matches, repositories)
-                              if kind == 'refusals'}
-    if fixtures:
-        log = ''.join('\n' if fixtures.intersection(matching_lines(line)) else line
-                      for line in log.splitlines(keepends=True))
-    outcome = dict(matches=matches, dispatch_refusals=None, dispatch_scan_complete=False)
+    outcome = log_outcome(log.splitlines())
+    log = ''.join(scanner_lines(log.splitlines(keepends=True), outcome, repositories))
+    outcome.update(dispatch_refusals=None, dispatch_scan_complete=False)
     try:
         scan = subprocess.run([SCANNER, 'scan-actions-log'], input=log, text=True, encoding='utf-8',
                               capture_output=True, timeout=15, check=True)
@@ -421,7 +556,8 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
             if not original_hour or original_hour == hour:
                 cell['job_log_scans_unavailable'] += int(scan['records'] is None or not scan['scan_complete'])
                 cell['job_log_scan_refusals'] += len(scan['records'] or ())
-            record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories)
+            record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories,
+                                    outcome.get('test_output_at', ()), outcome.get('fixture_dump_at', ()))
         else:
             cell['unknown_logs'].append(dict(job_url=url, status='UNKNOWN', reason=outcome['reason']))
 
