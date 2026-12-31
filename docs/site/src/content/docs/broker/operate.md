@@ -2531,9 +2531,11 @@ Each read takes a roster lease of the durable budget: it spends the installation
 When the in-flight limit refuses that lease, the read waits for a free slot.
 When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
 The roster's row reads (the tip and caller-file reads above) stop 15 seconds after the roster starts (or after two thirds of the time left, when the request's deadline is nearer than 22.5 seconds), and each row read by then still gets its ticket.
-When the stored budget is unverified, the roster first reads GitHub's rate limit: an installation token, then `GET /rate_limit`.
-The 15 seconds do not cut that read; its own bounds are 8 seconds for the token and 8 seconds for `/rate_limit`, so it can take up to about 16 seconds.
-Its time counts against the row reads' 15 seconds, so a slow rate read leaves less time, or none, for the row reads, and the answer still arrives inside the writer's 25-second timeout ([Request bounds](#request-bounds)).
+When the stored budget is unverified, the roster first reads GitHub's rate limit through the repository of its first selected admission: an installation token for that repository, then `GET /rate_limit`.
+When that token or that read fails, the roster reads the rate limit through the next repository of its admissions, so one repository that the App can no longer read does not stop the rows of the others.
+The 15 seconds do not cut the first rate read; its own bounds are 8 seconds for the token and 8 seconds for `/rate_limit`, so it can take up to about 16 seconds.
+A rate read through a later repository starts only inside the 15 seconds and ends with them.
+The rate reads count against the row reads' 15 seconds, so a slow rate read leaves less time, or none, for the row reads, and the answer still arrives inside the writer's 25-second timeout ([Request bounds](#request-bounds)).
 A row whose read was cut or never started is unreached: it has no row, it sets `pending_evidence_unavailable`, and the roster still answers `200`.
 The rows are read in turn: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so the next roster reads first the rows that the last one did not reach.
 `remaining` and `writer_remaining` are read after the tip reads whenever the roster selected an admission, also when none got a row, and are `0` when it selected none.

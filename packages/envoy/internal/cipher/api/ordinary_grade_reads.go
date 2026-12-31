@@ -30,11 +30,13 @@ const (
 	// so the whole answer must arrive inside 25 seconds. The row reads stop at 15 seconds; the
 	// rest is for the tickets of the rows read by then and for the answer.
 	// When the stored budget is unverified, the roster first reads GitHub's rate limit (readBudget)
-	// under the request's context. The budget does not cut that read: its own bounds are 8 seconds
-	// for the installation token and 8 seconds for /rate_limit (cipherd's
-	// ordinaryGradeProviderTimeout), so it can take up to about 16 seconds. Its time counts against
-	// the 15 seconds, which run from the roster's start, so a slow rate read leaves less time, or
-	// none, for the row reads, and the answer still arrives inside 25 seconds.
+	// under the request's context. The budget does not cut the first rate read: its own bounds are
+	// 8 seconds for the installation token and 8 seconds for /rate_limit (cipherd's
+	// ordinaryGradeProviderTimeout), so it can take up to about 16 seconds. A rate read through a
+	// later repository, after the first one failed, starts only inside the 15 seconds and ends with
+	// them. The rate reads count against the 15 seconds, which run from the roster's start, so a slow
+	// rate read leaves less time, or none, for the row reads, and the answer still arrives inside 25
+	// seconds.
 	// A request whose deadline is nearer than 22.5 seconds gives its roster two thirds of the time
 	// it has left; under the broker's 45-second request deadline the budget is 15 seconds.
 	ordinaryGradeRosterBudget = 15 * time.Second
@@ -102,14 +104,33 @@ func (s *ordinaryGradeReadService) allowed(admission ordinarygrade.InstallAdmiss
 	return admission.InstallationID == s.sources.InstallationID && s.sources.AllowsRead(admission)
 }
 
-func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositoryID int64) (int, int, error) {
+// readBudget reads the installation's stored allowance. When it is unverified, it reads GitHub's
+// rate limit through the first of repositories, and through the next one when that repository's
+// token or rate read fails, so that one repository the App can no longer read does not stop the
+// others. The first rate read has its own bounds; a later one starts only before readsEnd, the end
+// of the roster's read budget, and ends there.
+func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositories []int64, readsEnd time.Time) (int, int, error) {
 	installationID := s.sources.InstallationID
 	remaining, writerRemaining, err := s.store.ReadOrdinaryGradeBudget(ctx, installationID)
 	var budgetErr *store.OrdinaryGradeBudgetError
 	if s.sources.ReadRate == nil || !errors.As(err, &budgetErr) || budgetErr.Reason != "unverified_rate" {
 		return remaining, writerRemaining, err
 	}
-	reading, err := s.sources.ReadRate(ctx, installationID, repositoryID)
+	var reading store.OrdinaryGradeRateReading
+	for i, repositoryID := range repositories {
+		readCtx, cancel := ctx, context.CancelFunc(func() {})
+		if i > 0 {
+			if !time.Now().Before(readsEnd) {
+				break
+			}
+			readCtx, cancel = context.WithDeadline(ctx, readsEnd)
+		}
+		reading, err = s.sources.ReadRate(readCtx, installationID, repositoryID)
+		cancel()
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return 0, 0, err
 	}
@@ -120,6 +141,16 @@ func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositoryID 
 		return 0, 0, err
 	}
 	return s.store.ReadOrdinaryGradeBudget(ctx, installationID)
+}
+
+// rosterReadsEnd is the end of a roster's read budget: ordinaryGradeRosterBudget after started, or
+// two thirds of the time to the request's deadline when that is sooner.
+func rosterReadsEnd(ctx context.Context, started time.Time) time.Time {
+	budget := ordinaryGradeRosterBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, deadline.Sub(started)*2/3)
+	}
+	return started.Add(budget)
 }
 
 type ordinaryGradeRank struct {
@@ -154,14 +185,14 @@ type ordinaryGradeRosterCandidate struct {
 // roster: it has no row and does not set PendingEvidenceUnavailable. A row whose read the time
 // budget cut or never started is unreached: it has no row and sets PendingEvidenceUnavailable.
 // The oldest deferred or unreached admission with a pending grade is OldestDeferred. Without a
-// verified allowance the rows carry no ticket and the roster reads nothing from GitHub.
+// verified allowance the roster reads GitHub's rate limit through the first selected admission's
+// repository, and through the next repository when that one's token or rate read fails. When no
+// rate read succeeds, the rows carry no ticket and the roster reads nothing more from GitHub.
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
 	started := time.Now()
 	roster := OrdinaryGradeRoster{Rows: []OrdinaryGradeRow{}}
 	var selected []ordinaryGradeRosterCandidate
 	var excluded *ordinaryGradeRank
-	var budgetErr error
-	var budgetRead bool
 	// Every row of one roster shares the broker's clock at its start, in whole seconds.
 	cutoff := started.UTC().Truncate(time.Second)
 	for after := ""; ; {
@@ -196,13 +227,6 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 			if excluded != nil && compareOrdinaryGradeRank(rank, *excluded) >= 0 {
 				continue
 			}
-			if !budgetRead {
-				roster.Remaining, roster.WriterRemaining, budgetErr = s.readBudget(ctx, admission.Install.RepositoryID)
-				if budgetErr != nil {
-					roster.Remaining, roster.WriterRemaining = 0, 0
-				}
-				budgetRead = true
-			}
 			position, _ := slices.BinarySearchFunc(selected, rank, func(candidate ordinaryGradeRosterCandidate, rank ordinaryGradeRank) int {
 				return compareOrdinaryGradeRank(candidate.rank, rank)
 			})
@@ -222,14 +246,18 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		}
 		after = admissions[len(admissions)-1].Install.RunUUID
 	}
-	if budgetErr != nil {
-		if len(selected) == 0 || selected[0].row.PendingGrade == nil {
-			return OrdinaryGradeRoster{}, budgetErr
+	if len(selected) != 0 {
+		remaining, writerRemaining, err := s.readBudget(ctx, rosterRepositories(selected), rosterReadsEnd(ctx, started))
+		if err != nil {
+			if selected[0].row.PendingGrade == nil {
+				return OrdinaryGradeRoster{}, err
+			}
+			for _, candidate := range selected {
+				roster.Rows = append(roster.Rows, candidate.row)
+			}
+			return roster, nil
 		}
-		for _, candidate := range selected {
-			roster.Rows = append(roster.Rows, candidate.row)
-		}
-		return roster, nil
+		roster.Remaining, roster.WriterRemaining = remaining, writerRemaining
 	}
 	if err := s.readRosterTips(ctx, started, selected, &roster); err != nil {
 		return OrdinaryGradeRoster{}, err
@@ -244,6 +272,19 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		roster.Remaining, roster.WriterRemaining = remaining, writerRemaining
 	}
 	return roster, nil
+}
+
+// rosterRepositories is each repository of the selected admissions once, in rank order.
+func rosterRepositories(selected []ordinaryGradeRosterCandidate) []int64 {
+	seen := make(map[int64]bool)
+	var repositories []int64
+	for _, candidate := range selected {
+		if id := candidate.admission.Install.RepositoryID; !seen[id] {
+			seen[id] = true
+			repositories = append(repositories, id)
+		}
+	}
+	return repositories
 }
 
 // ordinaryGradeRosterOutcome is what one selected admission's tip read and ticket gave the roster.
@@ -280,11 +321,7 @@ func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started t
 	if err != nil {
 		return err
 	}
-	budget := ordinaryGradeRosterBudget
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, deadline.Sub(started)*2/3)
-	}
-	readCtx, cancel := context.WithDeadline(ctx, started.Add(budget))
+	readCtx, cancel := context.WithDeadline(ctx, rosterReadsEnd(ctx, started))
 	defer cancel()
 	reads := &ordinaryGradeRosterReads{service: s, tokens: make(map[[2]int64]*ordinaryGradeRosterToken)}
 	outcomes := make([]ordinaryGradeRosterOutcome, len(selected))

@@ -21,6 +21,7 @@ import (
 // repository's rows get their tickets and their tip reads, and only the first roster reads the
 // rate.
 func TestOrdinaryGradeRosterReadsTheRateThroughTheNextRepository(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// gone is the repository whose token and rate read fail, or 0 for none.
@@ -33,6 +34,7 @@ func TestOrdinaryGradeRosterReadsTheRateThroughTheNextRepository(t *testing.T) {
 		{name: "repository 42 no longer readable", gone: 42, ticketed: 3, reads: 3, rateReads: map[int64]int{42: 1, 43: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var mu sync.Mutex
 			rateReads := map[int64]int{}
 			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
