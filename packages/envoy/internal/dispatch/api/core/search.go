@@ -2012,7 +2012,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-		if parameters.Versions != nil && (words != nil || queue != nil) {
+		if words != nil {
 			arguments = append(arguments, words)
 		}
 		if queue != nil {
