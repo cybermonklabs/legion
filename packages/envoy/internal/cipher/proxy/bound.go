@@ -206,7 +206,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 // comes to. again is nil for a request it answered, and otherwise the request to decide again: the
 // policy moved past the decision before anything of the request was sent, and nothing has been
 // answered. That request is r with whatever of its body the decision read put back.
-func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connInfo, tries *policyTries) (again *http.Request) {
+func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connInfo, tries *policyTries) (retryRequest *http.Request) {
 	info.handledBy, info.unswapped, info.decided = "", "", nil
 	// The grant behind this connection's password, read again for this request. A grant that
 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
@@ -1104,8 +1104,8 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 						tries.copied = &value
 						rec.lost = func(w http.ResponseWriter) { upstreamFailed(w, sent, errAnswerLost) }
 					}
-					again = retry()
-					answered = again == nil
+					retryRequest = retry()
+					answered = retryRequest == nil
 					return
 				case status != 0:
 					answered = true

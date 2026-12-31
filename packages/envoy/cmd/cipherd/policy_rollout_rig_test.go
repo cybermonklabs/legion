@@ -89,7 +89,7 @@ const (
 
 // drainsUntilSignalled is the drain of a process that a test holds in its drain: a second SIGTERM
 // ends it.
-const drainsUntilSignalled = "BROKER_DRAIN_SECONDS=300"
+const drainsUntilSignalled = "BROKER_DRAIN_SECONDS=120"
 
 func rolloutSecrets() []fleetSecret {
 	return []fleetSecret{
