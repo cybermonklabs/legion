@@ -1,0 +1,13 @@
+# nats-hub-proofs-stand-through-an-update: the proofs stand while an update of the StatefulSet restarts the servers.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -36,7 +36,6 @@
+ 			hooks = *opts.Hooks
+ 		}
+ 		hooks.BeforeCreate = append(slices.Clone(hooks.BeforeCreate), hook)
+-		hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), hook)
+ 		opts.Hooks = &hooks
+ 		return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
+ 	}, nil

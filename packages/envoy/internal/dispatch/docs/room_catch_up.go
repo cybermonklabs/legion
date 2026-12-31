@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -21,14 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type documentHead struct {
-	R string `json:"r"`
-	V int64  `json:"v"`
-	P string `json:"p"`
-	G *int64 `json:"g,omitempty"`
+type remoteUpdateOrigin struct {
+	slot    *suppressSlot
+	through int64
 }
-
-type remoteUpdateOrigin struct{ slot *suppressSlot }
 
 type catchUpOutcome int
 
@@ -244,7 +239,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
 	if !open {
 		return catchUpGone, nil
 	}
@@ -252,6 +247,12 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
+	}
+	taken := slices.Max(versions)
+	instance.cursor.othersTaken.Store(taken)
+	if applied == nil {
+		s.observeRoomDoc(room, live)
+		instance.cursor.othersMeasured.Store(taken)
 	}
 	for _, version := range versions {
 		instance.hold.add(version)
@@ -274,14 +275,14 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot}
+	origin := &remoteUpdateOrigin{slot: slot, through: through}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
@@ -342,7 +343,6 @@ type roomCatchUps struct {
 	catchUpSeams
 	service *Service
 	now     func() time.Time
-	ownHead string
 
 	mu       sync.Mutex
 	lane     *roomSyncLane
@@ -411,57 +411,6 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	}
 }
 
-func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
-	var head documentHead
-	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
-		c.ownHead = ""
-		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
-		return
-	}
-	defer c.noteDecided(head.R)
-	if head.G != nil {
-		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
-	}
-	own := head.P == c.service.processID
-	if own {
-		c.ownHead = head.R
-	} else {
-		c.ownHead = ""
-		c.service.noteOwnedUpdates(head.R, head.V)
-	}
-	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil {
-			generation := cursor.historyGeneration()
-			switch {
-			case head.G != nil && *head.G > generation:
-				c.request(head.R, catchUpNotified)
-				return
-			case own:
-				return
-			case head.G != nil && *head.G < generation:
-				return
-			case head.V <= cursor.heldThrough():
-				return
-			}
-		} else if own {
-			return
-		}
-	} else if own {
-		return
-	}
-	c.request(head.R, catchUpNotified)
-}
-
-func (c *roomCatchUps) changed(_ context.Context, room string) {
-	defer c.noteDecided(room)
-	own := c.ownHead == room
-	c.ownHead = ""
-	if own {
-		return
-	}
-	c.request(room, catchUpNotified)
-}
-
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
@@ -513,17 +462,14 @@ func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCau
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	loading, ok := c.loading[room]
-	if !ok {
-		return true
-	}
-	if live == nil {
+	if loading, ok := c.loading[room]; ok && live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
 			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
 	delete(c.loading, room)
+	delete(c.deferred, room)
 	return true
 }
 
@@ -609,5 +555,4 @@ func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
-	delete(c.deferred, room)
 }

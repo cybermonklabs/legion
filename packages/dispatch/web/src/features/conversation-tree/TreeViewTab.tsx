@@ -6,6 +6,7 @@ import { QueryError } from "../../components/QueryError";
 import { useKeymap } from "../shell/keymap";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
@@ -22,9 +23,12 @@ function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
   return tree;
 }
 
-interface DrawnProps extends TreeViewProps {
+interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly titles: ReadonlyMap<string, string>;
   readonly visible: boolean;
+  readonly refreshFailed: boolean;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
 }
 
 function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
@@ -33,10 +37,7 @@ function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
   return names.every((name) => Object.is(before[name], after[name]));
 }
 
-const NOTHING_HELD = {
-  forget: () => {},
-  isOpen: () => false,
-};
+const FORGET_NOTHING = () => {};
 
 const DrawnView = memo(function DrawnView({
   accept,
@@ -45,7 +46,10 @@ const DrawnView = memo(function DrawnView({
   maySettle,
   notes,
   onOpen,
+  onRetry,
+  refreshFailed,
   reject,
+  retrying,
   titles,
   tree,
   view,
@@ -62,7 +66,9 @@ const DrawnView = memo(function DrawnView({
         reject={reject}
         tree={tree}
         view={view}
-      />
+      >
+        <TreeRefreshLine failed={refreshFailed} onRetry={onRetry} retrying={retrying} />
+      </TreeView>
     </TreeTitlesProvider>
   );
 }, drawnAlready);
@@ -91,7 +97,7 @@ export default function TreeViewTab({
   const treeNow = useRef(tree);
   treeNow.current = tree;
   const login = useQuery(whoAmIQuery()).data?.login;
-  const acts = useNodeActs({ ...NOTHING_HELD, issueKey, login, treeNow });
+  const acts = useNodeActs({ forget: FORGET_NOTHING, issueKey, login, treeNow });
   useKeymap("issue", [
     {
       effect: "moves nothing",
@@ -102,7 +108,7 @@ export default function TreeViewTab({
       when: () => visible && acts.undoSteps.length > 0,
     },
   ]);
-  if (read.error !== null && read.nodes.length === 0) {
+  if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
         error={read.error}
@@ -121,6 +127,9 @@ export default function TreeViewTab({
       maySettle={!isClosed && read.first.may_settle === true}
       notes={acts.notes}
       onOpen={onOpen}
+      onRetry={read.retry}
+      refreshFailed={read.refreshFailed}
+      retrying={read.refreshFailed && read.retrying}
       reject={acts.reject}
       titles={titles}
       tree={tree}

@@ -26,6 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
+			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
+			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. A plan_needs tuple runs from a task, or its issue " +
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +
@@ -56,6 +58,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ask's current answer, superseded on each row of the branch names it, and superseded_answers on an ask lists each answer " +
 			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +
 			"and proposed while a requirement of the branch waits for a person's agreement. " +
+			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
+			"that attempt for each such mention, as the comment's own read gives it. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +

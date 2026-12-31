@@ -18,6 +18,7 @@ export interface TreeViewProps extends ViewActs {
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
+  readonly children?: ReactNode;
 }
 
 const VIEWS: Record<TreeViewName, () => ReactNode> = {
@@ -36,6 +37,7 @@ export function TreeView({
   accept,
   reject,
   notes,
+  children,
 }: TreeViewProps): ReactNode {
   const inForce = useMemo(() => treeInForce(tree), [tree]);
   const hands = useMemo(
@@ -61,7 +63,10 @@ export function TreeView({
         data-conversation-tree=""
         data-tree-view={view}
       >
-        <Drawn />
+        {children}
+        <div>
+          <Drawn />
+        </div>
       </section>
     </ViewProvider>
   );
