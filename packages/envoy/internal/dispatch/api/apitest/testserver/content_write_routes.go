@@ -60,7 +60,7 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 
 func DeclaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}

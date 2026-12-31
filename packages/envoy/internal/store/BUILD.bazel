@@ -1,8 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "store",
     srcs = [
+        "bucket_wrap_testhooks.go",
         "controller_delivery_claim.go",
         "diagnostic_names.go",
         "interest.go",
@@ -13,6 +16,7 @@ go_library(
         "interest_writes.go",
         "kv.go",
         "legacy_topics.go",
+        "nohooks.go",
         "reaper.go",
         "role_claim.go",
         "role_claim_repair.go",
@@ -22,6 +26,7 @@ go_library(
         "role_renewal.go",
         "roles.go",
         "subject_index.go",
+        "testhooks.go",
         "topic_matcher.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/store",
@@ -47,6 +52,7 @@ go_test(
     name = "store_test",
     size = "small",  # keep
     srcs = [
+        "callers_loss_recovery_hooks_test.go",
         "callers_loss_recovery_test.go",
         "callers_recovery_drive_test.go",
         "conditional_interest_write_test.go",
@@ -63,7 +69,10 @@ go_test(
         "interest_copied_marker_retry_test.go",
         "interest_delete_copy_behind_test.go",
         "interest_leader_lost_test.go",
+        "interest_markers_hooks_test.go",
         "interest_markers_test.go",
+        "interest_markers_unread_test.go",
+        "interest_restore_test.go",
         "interest_test.go",
         "interest_view_test.go",
         "interest_window_test.go",
@@ -84,6 +93,7 @@ go_test(
         "republished_row_test.go",
         "role_claim_abandonment_test.go",
         "role_claim_chunk_replacement_test.go",
+        "role_claim_controller_route_test.go",
         "role_claim_delayed_own_test.go",
         "role_claim_delayed_removal_test.go",
         "role_claim_grant_test.go",

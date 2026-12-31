@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -24,12 +25,15 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
+  e2eAgentToken,
   patchIssue,
   publishAgentStreamFrame,
+  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
+  userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -50,10 +54,20 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
+import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
   distCommit,
@@ -64,6 +78,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -135,7 +150,11 @@ const shown = {
   document: "The handbook explains the rollout.",
   issue: "Roll out two builds",
   issueArtifact: "These notes track the rollout.",
+  picture: "The rollout page as I see it.",
   spec: "Both builds serve every page.",
+  treeIssue: "Draw both builds in one outline",
+  treePost: "Each build draws the outline the other build wrote.",
+  treeRequirement: "Every row of the outline loads from either build.",
 };
 
 const longListItems = 300;
@@ -162,10 +181,51 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
+  readonly treeIssue: string;
+  readonly treePost: string;
+  readonly treeRequirement: string;
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "treeRequirement">> {
+  const issue = (await createIssue({ project: "CORE", title: shown.treeIssue })).key;
+  const posted = await fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
+    body: JSON.stringify({ body: shown.treePost, under: `dispatch://${issue}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the post in the tree: ${await posted.clone().text()}`).toBe(true);
+  const post = ((await posted.json()) as { readonly id: string }).id;
+  const proposed = await fetch(new URL(`/api/v2/issues/${issue}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: messageAuthor.actor,
+      ops: [
+        {
+          kind: "requirement",
+          op: "create",
+          text: shown.treeRequirement,
+          under: `dispatch://${issue}/comment/${post}`,
+        },
+      ],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(proposed.status, `the requirement in the tree: ${await proposed.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await proposed.json();
+  const [requirement] = answer.nodes;
+  if (requirement === undefined) throw new Error("the proposal wrote no requirement");
+  return {
+    treeIssue: issue,
+    treePost: post,
+    treeRequirement: requirement.address.replace(/^dispatch:\/\//, ""),
+  };
+}
+
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
@@ -221,6 +281,11 @@ async function seedEveryRoute(): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -237,6 +302,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
+  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
   await publishAgentStreamFrame(
     session.session_id,
     {
@@ -265,6 +331,28 @@ async function seedEveryRoute(): Promise<Seeded> {
           seq: 2,
           v: 1,
         },
+        {
+          kind: "message",
+          message: {
+            at: 3_000,
+            id: "u3000",
+            images: [
+              {
+                bytes: Buffer.byteLength(PNG_RED, "base64"),
+                cursor: "picture-1",
+                mimeType: "image/png",
+              },
+            ],
+            parts: [
+              { text: shown.picture, type: "text" },
+              { text: "[image]", type: "text" },
+            ],
+            role: "user",
+            streaming: false,
+          },
+          seq: 3,
+          v: 1,
+        },
       ],
       session_id: session.session_id,
       v: 1,
@@ -273,6 +361,17 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
+  if (hasChunk(dist, "DeliveryPage")) {
+    await sql(
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       ) VALUES
+         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
+          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
+         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
+          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
+    );
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -281,7 +380,9 @@ async function seedEveryRoute(): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
+    ...(await seedTree()),
   };
 }
 
@@ -328,6 +429,8 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   }
 }
 
+const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -342,23 +445,73 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
 const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
 const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
 
+const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js$/;
+
+const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
+
+const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+
+function treeRow(page: Page, row: string): Locator {
+  return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
+}
+
+const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
+
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
+  const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
+  const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
+  const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -458,6 +611,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .getByTestId("agent-message-assistant")
           .locator("li")
           .nth(agentReplyNotes - 1),
+        drawsPictures
+          ? page.getByRole("img", { name: /^PNG from the conversation/ })
+          : page.getByTestId("agent-message-user").filter({ hasText: shown.picture }),
       ],
       url: `${agent}/live`,
     },
@@ -513,6 +669,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/spec`,
     },
     {
+      after: async (page) => {
+        if (!drawsDatePicker) return;
+        const field = commentField(page);
+        await field.pressSequentially("@date");
+        await refPicker(page).getByRole("option", { exact: true, name: "Date" }).click();
+        const dialog = page.getByRole("dialog", { exact: true, name: "Pick a date" });
+        await expect(dialog).toBeVisible();
+        await dialog.getByLabel("Date", { exact: true }).press("Escape");
+        await expect(dialog).toBeHidden();
+        await field.clear();
+      },
       loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -538,6 +705,33 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           ? [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)]
           : [heading(page, "Page not found")],
       url: `${issue}/threads?threads=1`,
+    },
+    {
+      loads: ["conversation-tree"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTree
+          ? [
+              treeRow(page, `comment/${seed.treePost}`).getByText(shown.treePost),
+              treeRow(page, seed.treeRequirement).getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue), page.locator("#issue-conversation-panel")],
+      url: `/issues/${seed.treeIssue}/conversation?conversation=tree`,
+    },
+    {
+      loads: ["conversation-tree-views"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTreeViews
+          ? [
+              page
+                .locator(
+                  `[data-tree-view="spec"] [data-view-requirement="${seed.treeRequirement}"]`
+                )
+                .getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue)],
+      url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
     },
     {
       loads: ["issue-map"],
@@ -579,8 +773,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
-      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -692,22 +897,52 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     {
-      addsNoAsset: true,
       route: "/settings",
-      shows: (page) => [heading(page, "Settings")],
+      shows: (page) => [
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
+      ],
       url: "/settings",
     },
     {
       after: async (page) => {
-        if (!prList) return;
-        await page.getByRole("button", { exact: true, name: "List" }).click();
-        await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        if (!deliveryPage) await expect(page).toHaveURL((url) => url.pathname === "/");
+        if (prList || deliveryPage) {
+          await page.getByRole("button", { exact: true, name: "List" }).click();
+        }
+        if (prList) {
+          await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        }
+        if (!deliveryPage) return;
+        await expect(page).toHaveURL(
+          (url) =>
+            url.pathname === "/delivery" &&
+            url.searchParams.get("from") === "2024-06-01T00:00:00Z" &&
+            url.searchParams.get("to") === "2024-06-02T00:00:00Z" &&
+            url.searchParams.get("mode") === "list"
+        );
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#1"]')
+            .getByText("feat: a shipped widget", { exact: true })
+        ).toBeVisible();
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#2"]')
+            .getByText("fix: a waiting widget", { exact: true })
+        ).toBeVisible();
       },
+      loads: ["delivery-timeline", "delivery-list"],
       route: "/delivery",
-      shows: (page) => [
-        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
-      ],
-      url: "/delivery",
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -765,6 +1000,115 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
 
 function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
+}
+
+interface VisitReads {
+  readonly ended: { readonly route: string; readonly said: string }[];
+  readonly refused: string[];
+  readonly unanswered: Set<Request>;
+}
+
+function watchReads(page: Page, dist: Dist) {
+  const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
+  const visitOf = new WeakMap<Request, VisitReads>();
+  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  let visit = nextVisit();
+  let leaving = false;
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame() || !leaving) return;
+    leaving = false;
+    visit = nextVisit();
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== dashboardOrigin || !url.pathname.startsWith("/api/")) return;
+    visitOf.set(request, visit);
+    visit.unanswered.add(request);
+  });
+  page.on("requestfailed", (request) => {
+    const reads = visitOf.get(request);
+    const failure = request.failure()?.errorText;
+    if (failure !== "net::ERR_ABORTED") {
+      reads?.refused.push(
+        `${request.method()} ${new URL(request.url()).pathname} failed: ${failure}`
+      );
+    }
+    reads?.unanswered.delete(request);
+  });
+  page.on("response", async (response) => {
+    const request = response.request();
+    const reads = visitOf.get(request);
+    if (reads === undefined) return;
+    if (response.status() >= 400) {
+      const { pathname } = new URL(request.url());
+      const route = `${request.method()} ${pathname}`;
+      const body: { readonly code?: string; readonly error?: string } | null = await response
+        .json()
+        .catch(() => null);
+      if (
+        releasePage &&
+        response.status() === 410 &&
+        body?.code === "API_V1_ENDED" &&
+        pathname.startsWith("/api/v1/")
+      ) {
+        reads.ended.push({ route, said: body.error ?? "" });
+      } else {
+        reads.refused.push(
+          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
+        );
+      }
+    }
+    reads.unanswered.delete(request);
+  });
+  return {
+    leave: () => {
+      leaving = true;
+    },
+    visit: () => visit,
+  };
+}
+
+async function unlessEnded(
+  { ended }: VisitReads,
+  step: () => Promise<void> | undefined
+): Promise<void> {
+  try {
+    if (ended.length === 0) await step();
+  } catch (error) {
+    if (ended.length === 0) throw error;
+  }
+}
+
+function uncaughtBeside({ ended }: VisitReads, uncaught: readonly Error[]): string[] {
+  return uncaught
+    .filter((error) => !ended.some(({ said }) => said === error.message))
+    .map((error) => `uncaught ${error.name}: ${error.message}`);
+}
+
+async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly string[]> {
+  if (reads.ended.length === 0) return [];
+  await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
+  await expect(page.locator("#root")).not.toBeEmpty();
+  await expect(page.getByTestId("error-boundary")).toHaveCount(0);
+  return reads.refused;
+}
+
+interface ExcusedVisit {
+  readonly url: string;
+  readonly routes: readonly string[];
+}
+
+function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
+  return { routes: [...new Set(ended.map(({ route }) => route))], url };
+}
+
+function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
+  const said = [
+    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
+  ].join("\n");
+  test.info().annotations.push({ description: said, type: "excused visits" });
+  console.log(said);
 }
 
 const rumForwardPath = "/api/v2/rum/forward";
@@ -870,13 +1214,16 @@ async function walk(
   part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+    (visit) => partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -891,6 +1238,7 @@ async function walk(
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
   const page = await context.newPage();
+  const watched = watchReads(page, dist);
 
   const answers = new Map<string, number[]>();
   const trails = new Map<string, { requests: number; readonly events: string[] }>();
@@ -906,6 +1254,7 @@ async function walk(
   let documents = 0;
   let awaitingCommit = false;
   let problems: string[] = [];
+  let uncaught: Error[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -946,17 +1295,28 @@ async function walk(
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => problems.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
+  const unloaded = () =>
+    [...dist.files.keys()].filter(
+      (file) =>
+        /\.(js|css)$/.test(file) &&
+        !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
+        !answers.get(file)?.includes(200)
+    );
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+  const excused: ExcusedVisit[] = [];
   try {
     for (const [index, visit] of planned.entries()) {
       visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      uncaught = [];
+      let reads = watched.visit();
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
+        watched.leave();
         if (visit === planned[0]) {
           await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
             page.goto(visit.url)
@@ -964,23 +1324,29 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (problems.length > 0) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (problems.length === 0) {
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (problems.length + ended.length > 0) return true;
+                if (uncaught.length > 0) return reads.unanswered.size === 0;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+        });
+        if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          await unlessEnded(reads, () => visit.after?.(page));
+          problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -989,12 +1355,26 @@ async function walk(
         }
         problems.push(String(error));
       }
+      problems.push(...uncaughtBeside(reads, uncaught));
       if (problems.length > 0) failures.push({ problems, url: visit.url });
+      else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    if (excused.length > 0 && part === "the visits that load every asset") {
+      const files = unloaded();
+      visitAt = "the fetch of the files that no visit loaded";
+      await page.evaluate(async (paths) => {
+        for (const path of paths) await fetch(path, { cache: "no-store" });
+      }, files);
+      console.log(
+        `${files.length} files that no visit loaded, fetched from ${assetsFrom}: ` +
+          (files.join(", ") || "none")
+      );
     }
   } finally {
     await context.close();
   }
 
+  sayExcused(`${part}, page from Dispatch ${pageProcess.toUpperCase()}`, excused);
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
@@ -1004,12 +1384,7 @@ async function walk(
     )
     .toEqual([]);
   if (part === "the visits that add no asset") return;
-  const missed = [...dist.files.keys()].filter(
-    (file) =>
-      /\.(js|css)$/.test(file) &&
-      !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
-      !answers.get(file)?.includes(200)
-  );
+  const missed = unloaded();
   if (missed.length > 0) {
     const forwarded = await proxied();
     const lines = missed.slice(0, missedReported).map((file) => {
@@ -1055,16 +1430,29 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
+function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
+  if (path === "/api/v1/dashboard/builds") return { live, serving };
+  return {
+    items: live.map((entry) => ({ entry, serving: entry === serving })),
+    limit: 50,
+    offset: 0,
+    total: live.length,
+  } satisfies PageOfDashboardBuildV2;
+}
+
 async function focusedTab(
   browser: Browser,
-  process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+  process: DispatchProcess,
+  live: readonly string[]
+): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
-  const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+  const answered = page.waitForResponse((response) =>
+    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+      new URL(response.url()).pathname
+    )
   );
   await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
     page.goto("/")
@@ -1073,7 +1461,9 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  const builds: unknown = await response.json();
+  expect(await response.json(), "the builds that the page itself was told of").toEqual(
+    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
+  );
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {
@@ -1082,18 +1472,15 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  return page;
 }
 
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { a, b } = given.dists;
+  const page = await focusedTab(browser, "a", [...new Set([a.entry, b.entry])].sort());
   try {
-    expect(answer).toEqual({
-      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
-      serving: given.dists.a.entry,
-    });
     await expect(heading(page, "Inbox")).toBeVisible();
     expect(await page.getByRole("status", { name: "A new version is available" }).count()).toBe(0);
   } finally {
@@ -1121,9 +1508,7 @@ test("a tab of build B focused once only build A is live shows the new-version n
   let page: Page | undefined;
   try {
     expect(moved, "B's registry row").not.toEqual([]);
-    const tab = await focusedTab(browser, "b");
-    page = tab.page;
-    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    page = await focusedTab(browser, "b", [a.entry]);
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
       await expect(heading(page, "Inbox")).toBeVisible();
@@ -1190,13 +1575,15 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
+  const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
   let stopped = false;
@@ -1204,7 +1591,7 @@ async function roll(
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
   const refused: string[] = [];
-  const uncaught: string[] = [];
+  const uncaught: Error[] = [];
   let documents = 0;
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
@@ -1227,7 +1614,7 @@ async function roll(
       refused.push(`${url.pathname} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
   try {
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
@@ -1318,29 +1705,37 @@ async function roll(
 
     walking = true;
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+    const excused: ExcusedVisit[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
       const shows = visit.shows(page);
       const problems: string[] = [];
+      let reads = watched.visit();
       try {
         if (visit.outline) {
           await page.evaluate(() =>
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
+        watched.leave();
         await navigateInApp(page, visit.url);
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (refused.length > before.refused) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (refused.length === before.refused) await visit.after?.(page);
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (refused.length > before.refused || ended.length > 0) return true;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+          if (refused.length === before.refused) await visit.after?.(page);
+        });
+        problems.push(...(await refusedBeside(page, reads)));
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
@@ -1348,12 +1743,21 @@ async function roll(
         problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
-      if (problems.length > 0) {
-        failures.push({
-          problems: [...problems, ...uncaught.slice(before.uncaught)],
-          url: visit.url,
-        });
-      }
+      const thrown = uncaughtBeside(reads, uncaught.slice(before.uncaught));
+      if (problems.length > 0 || (reads.ended.length > 0 && thrown.length > 0)) {
+        failures.push({ problems: [...problems, ...thrown], url: visit.url });
+      } else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    sayExcused(`${direction}, page of ${from.name}`, excused);
+    if (excused[0] !== undefined) {
+      await navigateInApp(page, excused[0].url);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect
+        .soft(
+          page.getByRole("status", { name: "A new version is available" }),
+          "a page whose route has ended offers the newer build"
+        )
+        .toBeVisible();
     }
     expect
       .soft(failures, `every visit renders in the tab of ${from.name} after the roll to ${to.name}`)

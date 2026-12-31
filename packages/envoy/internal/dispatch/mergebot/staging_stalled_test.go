@@ -35,6 +35,7 @@ func TestStagingTypedStaleStackLeavesOnlyTheNamedMember(t *testing.T) {
 	if err != nil || s.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Reason != "stale_stack" || left[0].Test != "" {
 		t.Fatalf("stale stack was not isolated: %+v %+v %v", s, left, err)
 	}
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, s.Members)
 	if err != nil || len(excluded) != 1 || len(excluded[2]) != 1 || excluded[2][0] != "head-2" {
 		t.Fatalf("stale stack head was not held: %+v %v", excluded, err)

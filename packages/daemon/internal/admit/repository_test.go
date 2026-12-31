@@ -80,7 +80,9 @@ func TestARecordedRootsRepositoryFollowsDispatchAcrossAnEditAListingAndAReadmiss
 		{Key: "LEGION-LINGER", Title: "LEGION-LINGER", Status: "done", Rank: "A", HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets"},
 	}, 10, 10, true)
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
-	apply(t, pool, admission, "readmitted", rootTodo("LEGION-LINGER", 3, "acme/widgets"), engine)
+	reopened := rootTodo("LEGION-LINGER", 3, "acme/widgets")
+	reopened.StatusChanged = true
+	apply(t, pool, admission, "readmitted", reopened, engine)
 
 	got := issue(t, pool, "LEGION-LINGER")
 	if got.Generation != 4 || got.Repo != "acme/widgets" || got.DefaultBranch != "main" || got.GitHubRepo != "acme/widgets" {

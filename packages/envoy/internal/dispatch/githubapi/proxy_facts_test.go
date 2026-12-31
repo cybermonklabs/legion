@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, p
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, nil, cache)
 	return response
 }
 
@@ -176,16 +177,27 @@ func TestAPollTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestAPollWhoseFactsFailIsReadFromGitHub(t *testing.T) {
+	const canary = "PLANTED-facts-canary"
+	const cause = "dial postgres://dispatch:" + canary + "@db.example.invalid/dispatch: connection refused"
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)
-	facts := &fakeFacts{pulls: map[int]PullRequest{706: {State: "open"}}, err: errors.New("the database is gone")}
+	facts := &fakeFacts{pulls: map[int]PullRequest{706: {State: "open"}}, err: errors.New(cause)}
+	logged := captureProxyLog(t)
 	if got := factsRequest(client, facts, cache, "repos/acme/web/pulls/706"); got.Code != http.StatusOK || got.Body.String() != `{"state":"open","title":"Ship it"}` {
 		t.Fatalf("status %d body %q, want GitHub's answer", got.Code, got.Body.String())
 	}
 	if seen := fake.seen(); len(seen) != 1 {
 		t.Fatalf("GitHub reads %q, want one", seen)
+	}
+	if warned := logged.Lines("could not read the stored facts"); strings.Count(warned, "\n") != 1 ||
+		!strings.Contains(warned, "error_types=") || !strings.Contains(warned, "site=") {
+		t.Errorf("WARN lines %q, want one facts line with the error's types and site", warned)
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) || strings.Contains(logs, "connection refused") {
+		t.Errorf("the log holds the facts error's text:\n%s", logs)
 	}
 }
 
@@ -230,7 +242,7 @@ func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", nil)
 	request.Header.Set(SourceHeader, SourceGitHub)
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, nil, cache)
 	if response.Code != http.StatusOK || response.Body.String() != checkRunsTrimmed || response.Header().Get(SourceHeader) != SourceGitHub {
 		t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
 	}

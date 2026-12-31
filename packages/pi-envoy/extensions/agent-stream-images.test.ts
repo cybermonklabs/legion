@@ -108,7 +108,7 @@ describe("an image in an Oh My Pi session", () => {
       sessionManager: {
         ...base.sessionManager,
         getBranch: () => branch,
-        getEntries: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
       },
     };
     await envoyExtension(fixture.pi);
@@ -181,7 +181,7 @@ describe("an image in an Oh My Pi session", () => {
       sessionManager: {
         ...base.sessionManager,
         getBranch: () => branch,
-        getEntries: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
       },
     };
     await envoyExtension(fixture.pi);
@@ -249,7 +249,11 @@ describe("an image in an Oh My Pi session", () => {
     ];
     const context: SessionContext = {
       ...base,
-      sessionManager: { ...base.sessionManager, getBranch: () => branch, getEntries: () => branch },
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
+      },
     };
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
@@ -271,6 +275,143 @@ describe("an image in an Oh My Pi session", () => {
       expect(decoded()).toBe(1);
     } finally {
       decode.mockRestore();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  }, 30_000);
+
+  const outsideMessage = async (session: string, row: Record<string, unknown>) => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const fixture = createPi();
+    const base = sessionContext(session);
+    const branch = [
+      {
+        id: "older",
+        message: { content: [{ text: "before", type: "text" }], role: "user", timestamp: 10 },
+        parentId: null,
+        type: "message",
+      },
+      { ...row, parentId: "older" },
+      {
+        firstKeptEntryId: row.id,
+        id: "compaction",
+        parentId: row.id,
+        type: "compaction",
+      },
+    ];
+    const context: SessionContext = {
+      ...base,
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
+      },
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    return { context, fixture };
+  };
+
+  test("of a shell command's output is listed on the command's row and its bytes come back", async () => {
+    const data = randomBytes(900).toString("base64");
+    const session = "ses_shell_picture";
+    const { context, fixture } = await outsideMessage(session, {
+      id: "shell",
+      message: {
+        command: "open screen.png",
+        images: [{ data, mimeType: "image/png", type: "image" }],
+        output: "opened",
+        role: "bashExecution",
+        timestamp: 20,
+      },
+      timestamp: "2026-12-29T00:00:20.000Z",
+      type: "message",
+    });
+    try {
+      const { bytesOf } = controlReads(session, "inbox-shell");
+      const replay = await replayAnswer(session, "inbox-shell-replay");
+      const [listed] = listedIn(replay.frames);
+      expect(listed).toMatchObject({ bytes: 900, mimeType: "image/png" });
+      expect(await bytesOf(listed?.cursor)).toBe(data);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  }, 30_000);
+
+  test("of an @file mention is listed on the mention's row and its bytes come back", async () => {
+    const data = randomBytes(1_200).toString("base64");
+    const session = "ses_mention_picture";
+    const { context, fixture } = await outsideMessage(session, {
+      id: "mention",
+      message: {
+        files: [{ image: { data, mimeType: "image/jpeg", type: "image" }, path: "screen.jpg" }],
+        role: "fileMention",
+        timestamp: 20,
+      },
+      timestamp: "2026-12-29T00:00:20.000Z",
+      type: "message",
+    });
+    try {
+      const { bytesOf } = controlReads(session, "inbox-mention");
+      const replay = await replayAnswer(session, "inbox-mention-replay");
+      const [listed] = listedIn(replay.frames);
+      expect(listed).toMatchObject({ bytes: 1_200, mimeType: "image/jpeg" });
+      expect(await bytesOf(listed?.cursor)).toBe(data);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  }, 30_000);
+
+  test("delivered with an Envoy card is listed on the card and its bytes come back", async () => {
+    const data = randomBytes(1_500).toString("base64");
+    const session = "ses_card_picture";
+    const { context, fixture } = await outsideMessage(session, {
+      content: [
+        { text: "A peer sent a picture.", type: "text" },
+        { data, mimeType: "image/png", type: "image" },
+      ],
+      customType: "envoy-message",
+      details: { event_id: "card-1" },
+      display: true,
+      id: "card",
+      timestamp: "2026-12-29T00:00:20.000Z",
+      type: "custom_message",
+    });
+    try {
+      const { bytesOf } = controlReads(session, "inbox-card");
+      const replay = await replayAnswer(session, "inbox-card-replay");
+      const [listed] = listedIn(replay.frames);
+      expect(listed).toMatchObject({ bytes: 1_500, mimeType: "image/png" });
+      expect(await bytesOf(listed?.cursor)).toBe(data);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  }, 30_000);
+
+  test("a tool made is listed on the tool's own row from the facts it carries, and its bytes come back", async () => {
+    const data = randomBytes(2_000).toString("base64");
+    const session = "ses_made_picture";
+    const { context, fixture } = await outsideMessage(session, {
+      id: "made",
+      message: {
+        content: [{ text: "Generated 1 image(s):\n  /tmp/picture.png", type: "text" }],
+        details: { imageCount: 1, images: [{ data, mimeType: "image/png" }] },
+        isError: false,
+        role: "toolResult",
+        timestamp: 20,
+        toolCallId: "call-made",
+        toolName: "generate_image",
+      },
+      timestamp: "2026-12-29T00:00:20.000Z",
+      type: "message",
+    });
+    try {
+      const { bytesOf } = controlReads(session, "inbox-made");
+      const replay = await replayAnswer(session, "inbox-made-replay");
+      const [listed] = listedIn(replay.frames);
+      expect(listed).toMatchObject({ bytes: 2_000, mimeType: "image/png" });
+      expect(await bytesOf(listed?.cursor)).toBe(data);
+    } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   }, 30_000);

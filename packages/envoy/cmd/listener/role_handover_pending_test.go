@@ -282,6 +282,25 @@ func (rig *gateRig) envoyNotices(t *testing.T, sessionID string) []contracts.Env
 	return notices
 }
 
+func (rig *gateRig) requireNoNoticeOnLane(t *testing.T, sessionID string) {
+	t.Helper()
+	lane, err := native.NoticeSubject(contracts.NoProject, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := rig.stored(t, lane); len(held) != 0 {
+		t.Errorf("%s's notice lane holds %d notices; want none", sessionID, len(held))
+	}
+}
+
+func legacyHandoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
+	key := handoverPendingNoticePrefix + role + "." + previous + "." + successor
+	notice := handoverPendingNoticeBody(previous, successor, at, endsAt)
+	notice.EventID, notice.DedupeKey = id.Keyed(key), key
+	notice.SourceEventID = notice.EventID
+	return notice, key
+}
+
 func (rig *gateRig) requireOneNotice(t *testing.T) string {
 	t.Helper()
 	return rig.requireOneNoticeOf(t, gateClaimant, gateReplaced)
@@ -467,14 +486,14 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 			t.Fatalf("legacy fixture did not store unmarked agent mail: %+v", legacyStored.item)
 		}
 		at := rig.listenerClock.Now()
-		oldNotice, oldNoticeKey := handoverPendingNotice(gateHeldRole, "ses_before_the_replaced", gateReplaced, at, at.Add(time.Hour))
+		oldNotice, oldNoticeKey := legacyHandoverPendingNotice(gateHeldRole, "ses_before_the_replaced", gateReplaced, at, at.Add(time.Hour))
 		if err := rig.harness.config.publishDeadLetter(t.Context(), oldNotice.Topic, oldNotice, oldNoticeKey); err != nil {
 			t.Fatalf("store the predecessor's historical pending notice: %v", err)
 		}
 		if stored, ok := copiesStoredEvent(rig.stored(t, oldNotice.Topic), oldNotice.EventID); !ok || stored.item.DispatchDeliveryClass() != "" {
 			t.Fatalf("the predecessor does not hold the unmarked pending notice: %+v", stored.item)
 		}
-		rekeyed, rekeyedSource := handoverPendingNotice(gateRole, "ses_first_previous", "ses_first_successor", at, at.Add(time.Hour))
+		rekeyed, rekeyedSource := legacyHandoverPendingNotice(gateRole, "ses_first_previous", "ses_first_successor", at, at.Add(time.Hour))
 		rekeyed.Topic = oldNotice.Topic
 		rekeyed.DedupeKey = takenFrameDedupeKey(rekeyedSource, rekeyed.Source, 1)
 		if err := rig.harness.config.publishDeadLetter(t.Context(), rekeyed.Topic, rekeyed, handedOverMsgID(gateReplaced, rekeyed.EventID)); err != nil {
@@ -514,8 +533,7 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 					t.Errorf("%s's own subject holds %d copies of %s; want none", gateClaimant, n, eventID)
 				}
 			}
-			notice, _ := handoverPendingNotice(controller, gateReplaced, gateClaimant, time.Time{}, time.Time{})
-			copiesRequireNone(t, received, gateClaimant, notice.EventID)
+			rig.requireNoNoticeOnLane(t, gateClaimant)
 			if n := len(rig.envoyNotices(t, gateClaimant)); n != 0 {
 				t.Errorf("controller successor received %d stored Envoy notices; want zero", n)
 			}
@@ -524,10 +542,9 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 
 		t.Run("a controller that takes an ordinary role still receives no pending notice", func(t *testing.T) {
 			warnings := rig.claimNaming(t, token, gateClaimant, gateHeldRole, gateReplaced)
-			received := rig.watch(t, taker, gateClaimant, gateHeldRole, mail.roles[gateHeldRole])
+			rig.watch(t, taker, gateClaimant, gateHeldRole, mail.roles[gateHeldRole])
 			rig.requirePendingClaim(t, warnings, gateHeldRole)
-			notice, _ := handoverPendingNotice(gateHeldRole, gateReplaced, gateClaimant, time.Time{}, time.Time{})
-			copiesRequireNone(t, received, gateClaimant, notice.EventID)
+			rig.requireNoNoticeOnLane(t, gateClaimant)
 			if n := len(rig.envoyNotices(t, gateClaimant)); n != 0 {
 				t.Errorf("controller taking an ordinary role received %d stored Envoy notices; want zero", n)
 			}

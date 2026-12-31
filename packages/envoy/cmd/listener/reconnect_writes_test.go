@@ -410,7 +410,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	}
 	t.Cleanup(func() { relays.stop(ctx) })
 	relays.receiptWait = math.MaxInt64
-	relays.setOwned(true)
 	sessionID := "ses_relay_reconnect_" + id.New()
 	standIn := startSessionStandIn(t, uri, sessionID, nil)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1"))
@@ -423,6 +422,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		return item
 	}
 	first, second := store(), store()
+	leaveUnconfirmed(t, observer, sessionID, 2)
+	relays.setOwned(true)
 	collect := func(t *testing.T, session *sessionStandIn) []relayedFrame {
 		t.Helper()
 		return []relayedFrame{
@@ -471,13 +472,22 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		proxy.Restore()
 		reconnected(t, from)
 		relays.setOwned(true)
-		requireFrames(t, collect(t, standIn), first, second)
+		frames = collect(t, standIn)
+		requireFrames(t, frames, first, second)
 	}) {
 		return
 	}
 
 	pulledBefore := 0
 	if !t.Run("a relay through a NATS stop and start delivers its messages again", func(t *testing.T) {
+		standIn.reply(frames[0], bus.RelayReplyReceived)
+		testwait.Until(t, "the relay's next request to wait at the server", func() (int, bool) {
+			info, err := observer.Info(ctx, sessionID)
+			if err != nil {
+				return 0, false
+			}
+			return info.NumWaiting, info.NumWaiting == 1
+		})
 		pulledBefore = len(rig.harness.logs.String())
 		server.Stop(t)
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")

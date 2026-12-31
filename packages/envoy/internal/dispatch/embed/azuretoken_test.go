@@ -143,12 +143,8 @@ func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 // awaitExchange returns once the exchange that runs in the background, if one does, has ended.
 func awaitExchange(t *testing.T, source *EntraTokenSource) {
 	t.Helper()
-	source.mu.Lock()
-	running := source.running
-	source.mu.Unlock()
-	if running != nil {
-		testwait.Receive(t, "the running exchange to end", running.done)
-	}
+	ended := source.exchanges.DoChan("", func() (any, error) { return nil, nil })
+	testwait.Receive(t, "the running exchange to end", ended)
 }
 
 func TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry(t *testing.T) {
@@ -416,6 +412,25 @@ func TestEntraTokenSourceKeepsTheExchangeItsCallerLeft(t *testing.T) {
 	}
 	if hits := fake.hits.Load(); hits != 1 {
 		t.Errorf("exchanges = %d, want 1", hits)
+	}
+}
+
+// A caller finds no usable token, and the exchange that was under way ends before the caller starts
+// its own. The one it starts answers the token that is now held: Entra sees one exchange.
+func TestEntraTokenSourceExchangesNothingOnceATokenIsHeld(t *testing.T) {
+	t.Parallel()
+	fake := &fakeEntra{expiresIn: "3600"}
+	source, _, _ := testEntra(t, fake, "assertion")
+	if _, err := source.Token(t.Context()); err != nil {
+		t.Fatalf("the Token that fills the source: %v", err)
+	}
+	awaitExchange(t, source)
+	late := testwait.Receive(t, "the late caller's exchange to end", source.startExchange(t.Context()))
+	if late.Err != nil || late.Val != "token-1" {
+		t.Errorf("the late caller's exchange = %v, %v; want the held token-1", late.Val, late.Err)
+	}
+	if hits := fake.hits.Load(); hits != 1 {
+		t.Errorf("exchanges = %d, want 1: the source held a token when the late caller's began", hits)
 	}
 }
 

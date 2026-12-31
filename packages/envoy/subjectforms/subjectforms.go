@@ -20,3 +20,6 @@ const GithubEventStreamsKind = contracts.GithubEventStreamsKind
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return contracts.GithubFiltersWithoutNamedOnly(prefix)
 }
+
+// NotificationRetention is how long the notification stream keeps a message.
+const NotificationRetention = contracts.DeliveryDuplicateWindow

@@ -229,6 +229,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			life, seq := h.position()
 			h.subscribe(nil)
 			h.flush(nil, false)
+			h.expect("once the life is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
 			h.refuse(nc, replyRefusal)
 			h.tick()
 			h.subscribe(nil)

@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation
@@ -111,12 +114,19 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}
 	read, err = api.ServerLoadAnchorArtifactForTest(s, ctx, tx, core.DocumentOwnerForTest(photoID), photoID)
 	wantNoProject("loadAnchorArtifact on the file", read, err, photoID)
-	if anchor, err := api.ServerLoadAskAnchorArtifactForTest(s, ctx, tx, photoID); err != nil {
-		t.Errorf("loadAskAnchorArtifact: %v", err)
-	} else if anchor.Project != "" {
-		t.Errorf("loadAskAnchorArtifact project = %q, want none", anchor.Project)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(owner))
+	if err != nil {
+		t.Fatalf("hold the issue: %v", err)
 	}
-	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
+	if ask, _, err := asks.Open(ctx, asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), api.ServerDepsForTest(s).Origins), lock, asks.New{
+		IssueKey: &owner, Author: model.Actor{Kind: "user", ID: "alice"}, Kind: "question", Question: "Which photo?", Urgency: "normal",
+		Anchor: &model.Anchor{ArtifactID: photoID},
+	}); err != nil {
+		t.Errorf("asks.Open with an anchor on the file: %v", err)
+	} else if ask.AnchorArtifact.Project != "" {
+		t.Errorf("asks.Open with an anchor on the file = project %q, want none", ask.AnchorArtifact.Project)
+	}
+	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, nil, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
 		t.Errorf("commentEventPayload on the file: %v", err)
 	} else if payload.ProjectKey != "" || payload.ArtifactSlug != "photo-png" {
 		t.Errorf("commentEventPayload on the file = project %q slug %q, want no project and the slug", payload.ProjectKey, payload.ArtifactSlug)

@@ -928,7 +928,7 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(context.Background(), gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(context.Background(), gate, keys[1]); err != nil {
 		t.Fatal(err)
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)

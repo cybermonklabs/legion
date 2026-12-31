@@ -13,6 +13,8 @@ check=arguments
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
 . "$root/scripts/e2e/lib/target-go.sh"
 
@@ -208,7 +210,7 @@ if sys.argv[4] == "1":
     print("K9_SOURCE unpaced broker-client-manifest", hashlib.sha256((evidence / "candidate-client-sources.json").read_bytes()).hexdigest())
 overlay.write_text(json.dumps({"Replace": replacements}) + "\n")
 PY
-  go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
+  go -C "$tree/packages/daemon" test $(nats_server_stamp "$tree/packages/envoy") -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
   printf 'K9_SOURCE driver %s\n' "$(sha256sum "$out")"
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }

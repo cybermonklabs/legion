@@ -1,3 +1,5 @@
+//go:build testhooks || envoy_observation_test
+
 package eventline
 
 import (

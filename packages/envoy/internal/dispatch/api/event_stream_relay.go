@@ -6,10 +6,11 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-func newEventStreamRelay(s *server, lifetime context.Context) *core.EventStreamRelay {
-	return &core.EventStreamRelay{Server: s.Server, Lifetime: lifetime}
+func newEventStreamRelay(s *server, lifetime context.Context) *events.EventStreamRelay {
+	return core.NewEventStreamRelay(s.Server, lifetime)
 }
 
 func (s *server) takeBootMark() {

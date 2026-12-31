@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 //nolint:paralleltest // its bounds are on time, so it runs alone (ALONE in BUILD.bazel).
@@ -134,16 +134,16 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Run("lost answer", func(t *testing.T) {
 		t.Parallel()
 		acknowledgements := clocktest.New(time.Now())
-		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+		scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 		written := scene.append(t, 20, 0, 0, 0)
-		held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+		held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 		defer held.Release()
 		run := scene.scan(t)
 		testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
 		expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 		written = append(written, scene.append(t, 5, 20, 0, 0)...)
 		first := scene.firstBatch(t, run)
-		if !errors.Is(first.outcome.Err, bus.ErrNotAcknowledged) || first.outcome.Sent != 40 {
+		if !errors.Is(first.outcome.Err, envoybustest.ErrNotAcknowledged) || first.outcome.Sent != 40 {
 			t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
 		}
 		run.await(t)
@@ -193,7 +193,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	})
 	t.Run("past the max payload", func(t *testing.T) {
 		t.Parallel()
-		scene := newLaneScene(t, bus.WithMaxPayloadCap(4096))
+		scene := newLaneScene(t, envoybustest.WithMaxPayloadCap(4096))
 		written := scene.append(t, 20, 0, 5, 0)
 		scene.scan(t).await(t)
 		scene.requireCovered(t, 40)
@@ -202,7 +202,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		refusedOn := map[string]bool{}
 		for _, preflight := range scene.publisher.preflights {
 			for index, refusal := range preflight.refusals {
-				if item := preflight.items[index]; item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(refusal, bus.ErrTooLarge) {
+				if item := preflight.items[index]; item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(refusal, envoybustest.ErrTooLarge) {
 					refusedOn[item.Topic] = true
 				}
 			}
@@ -237,9 +237,9 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)
 		written := scene.append(t, 20, 0, 5, 0)
-		bustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
+		envoybustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
 		run := scene.scanHandingOff(t, 40)
-		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 {
+		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent < 16 {
 			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
 		}
 		run.await(t)
@@ -252,7 +252,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 				t.Fatalf("event %d has %+v, want it waiting unpublished behind the 5th with no attempt", event.ID, row)
 			}
 		}
-		bustest.SetStreamMaxMsgSize(t, scene.conn, -1)
+		envoybustest.SetStreamMaxMsgSize(t, scene.conn, -1)
 		scene.makeDue(t)
 		scene.scan(t).await(t)
 		scene.assertStored(t, written, "")
@@ -262,7 +262,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene := newLaneScene(t)
 		rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
 		const role, holder = "lane-reviewer", "lane-holder"
-		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		roleDeps := rig.deps()
 		scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
 		if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "role:"+role); err != nil {
@@ -315,7 +315,7 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
 			call := scene.firstBatch(t, run)
 			scene.assertStored(t, written[:4], "")
-			if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
+			if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
 				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
 			}
 			held.Drop()
@@ -364,17 +364,17 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
 	scene := newLaneScene(t)
-	bustest.SetStreamAllowsBatches(t, scene.conn, false)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
 	written := scene.append(t, 20, 0, 0, 0)
 	scene.scan(t).await(t)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 	calls, singles := scene.publisher.snapshot()
-	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, bus.ErrBatchStopped) || len(singles) != 40 {
+	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, envoybustest.ErrBatchStopped) || len(singles) != 40 {
 		t.Fatalf("on a stream that refuses batches: batches %+v and %d one-at-a-time sends, want one stop with nothing sent and 40", calls, len(singles))
 	}
 	scene.requireWindowCount(t, "one_at_a_time", 1)
-	bustest.SetStreamAllowsBatches(t, scene.conn, true)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, true)
 	written = append(written, scene.append(t, 20, 20, 0, 0)...)
 	scene.scan(t).await(t)
 	scene.assertStored(t, written, "")
@@ -413,8 +413,8 @@ func TestAnOldServerGetsNoFastBatch(t *testing.T) {
 func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
 	t.Parallel()
 	scene, acknowledgements := newOldServerScene(t)
-	bustest.SetStreamAllowsBatches(t, scene.conn, false)
-	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
+	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	scene.publisher.stopped = make(chan struct{})
 	if _, err := scene.database.Pool.Exec(t.Context(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -444,7 +444,7 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	written := scene.append(t, 2, 0, 0, 0)
 	other := appendEvent(t, scene.database, scene.broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"}},
 	})
 	otherSubjects := []string{
 		contracts.LegacyDispatchIssueSubject("T-2", "message.created"),
@@ -499,16 +499,15 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 	written := make([]model.Event, 5)
 	for index := range written {
 		number := index + 1
-		eventType := "message.created"
-		if number == 3 {
-			eventType = longType
-		}
 		written[index] = model.Event{
-			IssueKey: new("T-1"), Type: eventType, Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)}},
 		}
 	}
 	written = appendEvents(t, scene.database, scene.broker, written...)
+	if _, err := scene.database.Pool.Exec(t.Context(), `update events set type = $2 where id = $1`, written[2].ID, longType); err != nil {
+		t.Fatal(err)
+	}
 	scene.scan(t).await(t)
 	asked := false
 	for _, preflight := range scene.publisher.preflights {
@@ -517,8 +516,8 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 				continue
 			}
 			asked = true
-			if refusal := preflight.refusals[index]; !errors.Is(refusal, bus.ErrBatchSubjectTooLong) {
-				t.Fatalf("the window answered %v for a batch message on %d bytes of subject, want %v", refusal, len(item.Topic), bus.ErrBatchSubjectTooLong)
+			if refusal := preflight.refusals[index]; !errors.Is(refusal, envoybustest.ErrBatchSubjectTooLong) {
+				t.Fatalf("the window answered %v for a batch message on %d bytes of subject, want %v", refusal, len(item.Topic), envoybustest.ErrBatchSubjectTooLong)
 			}
 		}
 	}
@@ -570,7 +569,7 @@ func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t
 	requests := make([]model.Event, 20)
 	for index := range requests {
 		actor := model.Actor{Kind: "session", ID: "planner"}
-		requests[index] = unsubscribeEvent("subscription.remove_requested", actor, map[string]any{"request": index})
+		requests[index] = unsubscribeEvent(model.SubscriptionRemoveRequested, actor)
 		requests[index].IssueKey = new("T-1")
 	}
 	written := appendEvents(t, scene.database, scene.broker, requests...)

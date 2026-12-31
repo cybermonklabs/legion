@@ -81,10 +81,13 @@ def _notices(name, binaries, description):
 def _listener_and_dispatch_proof_images():
     binaries = {
         "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
+        "//packages/envoy/cmd/catchup": "envoy-catchup",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
+        "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
     go_notices(

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The single-node compose stack's `buckets` image builds again. `envoy-infra` embeds the account
+  layout's reviewed tables (`natslayout/reviewed/*.json`), which the image's build context left out,
+  so `docker compose up --build` stopped at `pattern crossings.json: no matching files found`.
+time: 2026-12-27T16:05:00Z
+custom:
+  Issue: INFRA-7052

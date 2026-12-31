@@ -255,7 +255,29 @@ def gate_history(artifacts):
     return aimed_classes(first["aimed_classes"], source="gate history aimed_classes"), len(versions)
 
 
-def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out):
+def _public_sides(sides):
+    def states(counts):
+        return fields(worked=counts["worked"], fell_back=counts["fell_back"], no_sign=counts["no_sign"])
+
+    def records(counts):
+        return fields(answered=counts["answered"], found=counts["found"])
+
+    items = sides["items"]
+    return fields(
+        marks=[fields(mark=token(row["mark"], "mark", "mark"), main=states(row["main"]), change=states(row["change"]))
+               for row in sides["marks"]],
+        no_mark=None if sides["no_mark"] is None else token(sides["no_mark"], "--no-mark", "reason"),
+        records={choice(mode, MODES, "search mode"): fields(main=records(pair["main"]), change=records(pair["change"]))
+                 for mode, pair in sides["records"].items()},
+        items=fields(late=items["late"], deleted=items["deleted"], not_found_ranked=items["not_found_ranked"],
+                     not_found_pool_only=items["not_found_pool_only"],
+                     not_found_first_ten=fields(main=items["not_found_first_ten"]["main"],
+                                                change=items["not_found_first_ten"]["change"]),
+                     undated=items["undated"]),
+    )
+
+
+def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out, sides):
     if query_set.version >= 3:
         record = fields(
             kind=phrase("dry_run") if dry_run else phrase("gate"), commit=public_commit(commit),
@@ -270,6 +292,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
                 modes=_public_modes(modes),
                 steps={token(name, "step label", "step"): _public_modes(value) for name, value in steps.items()},
             ),
+            sides=_public_sides(sides),
         )
         return PublicOutput().record(record)
     return {
@@ -278,6 +301,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
         "verdict": "pass" if all(numbers["verdict"] == "pass" for numbers in modes.values()) else "fail",
         "numbers": {"set_version": query_set.version, "judge": judged.judge_id, "seed": seed, "leave_out": leave_out,
                     "modes": modes, "steps": steps},
+        "sides": sides,
     }
 
 
@@ -329,8 +353,8 @@ def _public_modes(modes):
     }
 
 
-def print_aims(classes, count, *, out=print):
-    writer = PublicOutput(out)
+def print_aims(classes, count):
+    writer = PublicOutput(print)
     writer.line(message("First aimed classes: {}", join(choice(name, CLASSES, "aimed class") for name in classes)
                         if classes else phrase("none")))
     writer.line(message("Gate runs: {}", count))
@@ -360,13 +384,13 @@ def print_leave_out(numbers, query_set, left_out):
     writer.line(message("Scored tuning query IDs: {}", tuning_ids_text(kept)))
 
 
-def start_check(issue, classes, *, out=print):
+def start_check(issue, classes):
     """Read the kept classes and count before a build starts, without scoring or writing."""
     classes = aimed_classes(classes)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     first, count = gate_history(SetArtifacts(issue, client=client))
     kept = first or classes
-    print_aims(kept, count, out=out)
+    print_aims(kept, count)
     return kept, count
 
 

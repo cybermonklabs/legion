@@ -501,6 +501,7 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type RoleClaimRetryState = {
   conditioned: boolean;
   legacy: boolean;
+  unanswered?: true;
   previousSessionID?: string;
 };
 
@@ -703,6 +704,25 @@ export type EnvoyClient = {
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
+export type TransportSessionList = {
+  readonly sessions: readonly SessionInfo[];
+  readonly notice?: string;
+};
+
+export async function listTransportSessions(
+  listener: Pick<EnvoyClient, "listSessions">,
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
+}
+
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
@@ -739,6 +759,10 @@ export class EnvoyUnreachedError extends Error {
 
 export class EnvoyUnansweredError extends Error {
   override readonly name = "EnvoyUnansweredError";
+}
+
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
 }
 
 export function mayHaveReachedListener(error: unknown): boolean {
@@ -955,7 +979,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             init.method,
             url,
             outcome.reachedNothing,
-            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
@@ -1278,7 +1306,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
-          let afterUnanswered = conditioned;
+          let afterUnanswered = retryState.unanswered === true;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1308,6 +1336,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
               afterUnanswered ||= unanswered;
+              if (unanswered) {
+                retryState.conditioned = true;
+                retryState.unanswered = true;
+              }
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1323,10 +1355,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
                 throw error;
               }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
+              conditioned ||= unanswered;
               const notWritten = error instanceof EnvoyApiError && error.notSent;
               if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
                 throw error;

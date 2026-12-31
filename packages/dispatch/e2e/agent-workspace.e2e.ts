@@ -47,6 +47,7 @@ import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
+import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -534,6 +535,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+  await settingsDrawn(page);
   await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
   await issueLink.click();
   await page
@@ -1570,6 +1572,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
+    const originalWidth = await left.evaluate((node) => node.clientWidth);
+    await paneDivider(page).press("ArrowLeft");
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeLessThan(originalWidth);
     const thread = left.getByTestId("agent-thread");
     await expect(thread.locator("[data-message-id]")).toHaveCount(40);
     await expect(right.locator("[data-message-id]")).toHaveCount(0);
@@ -1617,6 +1622,8 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await nextFrames(page);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
+    const header = left.getByTestId("agent-view-header");
+    const headerBefore = await header.evaluate((node: HTMLElement) => node.offsetHeight);
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1632,7 +1639,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
       page,
       offsets,
       before,
-      "another tab removed the other pane beside the populated transcript"
+      `another tab removed the other pane beside the populated transcript (header ${headerBefore} → ${await header.evaluate((node: HTMLElement) => node.offsetHeight)} px)`
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
     await expect

@@ -6,7 +6,7 @@ import "strconv"
 // mailbox and ignores a push for an epoch that it does not hold. A push is the body of a message
 // with no header on the session's live subject (SessionLiveSubject). A message there with
 // HeaderMailboxID is a live copy of the session's mail (DecodeSessionLiveCopy), and any other with
-// HeaderNatsStream a frame (DecodeFrame). NATS puts HeaderNatsStream on both, so HeaderMailboxID
+// HeaderNatsStream a frame (DecodeFrame). Both have HeaderNatsStream, so HeaderMailboxID
 // comes first. Neither goes to DecodeRolePush, also where its own reader refuses it: that one sees
 // the body alone and can read a session's mail as a push.
 type RolePush struct {

@@ -343,7 +343,7 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		sink := &failAfterArmedWriter{ResponseRecorder: httptest.NewRecorder(), err: trailerErr}
-		handler := accesslog.Handler("/api/v1/issues/{key}/comments", api.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
+		handler := accesslog.HandlerOn("/api/v1/issues/{key}/comments", api.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			if _, err := w.Write(payload); err != nil {
@@ -356,7 +356,7 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 			if cancelBeforeReturn {
 				cancel()
 			}
-		}), nil)
+		}), nil, nil, nil)
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/PA-1/comments", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
 		return apitest.ServeWith(t, handler, logged, sink, req)

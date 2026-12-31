@@ -15,6 +15,7 @@ export const RelayHeader = {
   gapStreamID: "Envoy-Gap-Stream-Id",
   gapStreamSeq: "Envoy-Gap-Stream-Seq",
   probe: "Envoy-Probe",
+  scopeSubject: "Envoy-Scope-Subject",
   firstHandling: "Envoy-First-Handling",
   firstHandlingReply: "Envoy-First-Handling-Reply",
   controllerDeliveryEpoch: "Envoy-Controller-Delivery-Epoch",
@@ -33,6 +34,7 @@ export interface RelayMessage {
 
 export interface RelayFrame {
   readonly subject: string;
+  readonly scopeSubject?: string | undefined;
   readonly streamSeq: number;
   readonly streamID: string;
   readonly delivered: number;
@@ -76,6 +78,7 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   const storedAt = headers.get(RelayHeader.storedAt) ?? "";
   const storedAtMs = rfc3339Millis(storedAt);
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
+  const scopeSubject = headers.get(RelayHeader.scopeSubject) || undefined;
   const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
   const receipt = headers.get(RelayHeader.controllerFeedReceipt);
   const receiptMachine = receipt?.startsWith("2:") ? receipt.slice(2) : undefined;
@@ -93,6 +96,7 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   return {
     frame: {
       subject,
+      ...(scopeSubject === undefined ? {} : { scopeSubject }),
       streamSeq,
       streamID,
       delivered,

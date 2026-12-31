@@ -221,7 +221,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		for _, read := range asLogin {
 			read.name += " as " + login
 			read.login = login
-			c := pair.compare(t, read, nil)
+			c := pair.compare(t, read)
 			tally.add(c)
 			if read.ifNoneMatch != "" && c.head.status != http.StatusNotModified {
 				t.Errorf("UNKNOWN: the head answered %s %d, want 304: the read compares no conditional answer", read.name, c.head.status)

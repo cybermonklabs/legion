@@ -14,6 +14,8 @@ work=''
 . "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
@@ -36,6 +38,7 @@ trap 'finish "$?"' EXIT
 
 dsn=${LEGION_TEST_PG_DSN:-}
 dispatch_bin=${DISPATCH_BIN:-}
+hooked_bin=${DISPATCH_HOOKED_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
 tester_files=()
@@ -58,6 +61,9 @@ require_executable() {
   fi
 }
 require_executable DISPATCH_BIN "$dispatch_bin"
+require_executable DISPATCH_HOOKED_BIN "$hooked_bin"
+[ "${dispatch_bin:+set}" = "${hooked_bin:+set}" ] ||
+  fail 'DISPATCH_BIN and DISPATCH_HOOKED_BIN name the two builds of one source, without and with -tags testhooks: set both or neither'
 [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
 for tool in go python3 git tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -90,13 +96,16 @@ take_tree() {
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  hooked_bin=$work/bin/envoy-dispatch-hooked
+  go -C "$root/packages/envoy" build -tags testhooks -o "$hooked_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build with -tags testhooks"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
+  hooked_bin=$(absolute_bin "$hooked_bin")
 fi
 take_tree "$work/merge-base" "$merge_base"
 merge_base_bin=$work/bin/envoy-dispatch-merge-base
-go -C "$work/merge-base/packages/envoy" build -tags testhooks -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
+go -C "$work/merge-base/packages/envoy" build -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
 
 live() {
   local name=$1 tree=$2 bin=$3 run=$4 test missing status=0 tests=()
@@ -105,11 +114,12 @@ live() {
   (set -o pipefail
     DISPATCH_TEST_DATABASE_URL="$dsn" \
       DISPATCH_TEST_HEAD_BIN="$bin" \
+      DISPATCH_TEST_HOOKED_BIN="$hooked_bin" \
       DISPATCH_TEST_BASE_BIN="$merge_base_bin" \
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
       UNREADABLE_ROWS_INDEX_OUT="$work/out/$name-index.json" \
       TMPDIR="$work/tmp" \
-      go -C "$tree/packages/envoy" test -tags e2e -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$tree/packages/envoy" test $(nats_server_stamp "$tree/packages/envoy") -tags e2e,testhooks -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || status=$?
   for test in "$@"; do
     [[ $test == */* ]] || tests+=("$test")

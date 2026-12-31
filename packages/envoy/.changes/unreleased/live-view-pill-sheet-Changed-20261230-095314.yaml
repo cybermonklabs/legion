@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In an agent's live view narrower than 768 px, the to-do and subagents pills now open their list in a sheet along the bottom of the view instead of a small popover.
+  The sheet spans the view's width, takes at most about 70% of its height and scrolls on its own.
+  It closes with its × button, Escape or a press outside it, and the × and Escape put the focus back on the pill.
+  In a wider view the popover stays above its pill even when a long list does not fit there: it takes the height that is free above the pill and scrolls, so it no longer jumps beside the pill and covers the message box.
+time: 2026-12-30T09:53:14Z
+custom:
+  Issue: LINUX-2501

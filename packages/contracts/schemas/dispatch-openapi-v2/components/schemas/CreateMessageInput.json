@@ -53,6 +53,13 @@
       ]
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking",
+        null
+      ],
       "type": [
         "null",
         "string"

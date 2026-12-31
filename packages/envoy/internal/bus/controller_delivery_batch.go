@@ -137,7 +137,7 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 			effect.err = stoppedAutomaticBatch(err)
 			continue
 		}
-		message, err := automaticBatchMessage(item)
+		message, err := w.client.automaticBatchMessage(item)
 		if err != nil {
 			invalid[item.SessionID] = err
 			effect.err = unsentBy(err)
@@ -221,7 +221,7 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 	return published.handed, nil
 }
 
-func automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
+func (c *Client) automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
 	envelope := item.Envelope
 	subject := envelope.Topic
 	if !RequiresControllerDeliveryClass(subject, envelope) || (envelope.ControllerDelivery != ControllerDeliveryRoutine && envelope.ControllerDelivery != ControllerDeliverySearch) {
@@ -244,7 +244,11 @@ func automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &nats.Msg{Subject: subject, Data: data, Header: msgIDHeader(id)}, nil
+	header, err := c.envelopeHeader(subject, envelope, id, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: subject, Data: data, Header: header}, nil
 }
 
 func automaticBatchRecipientMatches(subject, session string) bool {

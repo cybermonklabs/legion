@@ -1,12 +1,25 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "stateevent",
-    srcs = ["stateevent.go"],
+    srcs = [
+        "stateevent.go",
+        "wire.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stateevent",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
+)
+
+go_test(
+    name = "stateevent_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["wire_test.go"],
+    deadline = 60,  # keep
+    embed = [":stateevent"],
 )

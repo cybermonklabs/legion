@@ -54,6 +54,7 @@ func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, 
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents:                api.ServerBackgroundForTest(served).RelayIntent,
 		ControllerDeliveryGate: admitted,
+		SessionCopyForm:        api.ServerDepsForTest(served).SessionCopyForm,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

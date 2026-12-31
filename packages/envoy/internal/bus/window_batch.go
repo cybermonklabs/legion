@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -126,8 +127,22 @@ func (w *window) payloadLimit() int64 {
 	return limit
 }
 
-func (w *window) checkSend(msg *nats.Msg) error {
-	refused := payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
+func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
+	limit := w.payloadLimit()
+	if err := w.checkSend(msg, laterCopy, limit); err != nil {
+		return err
+	}
+	if err := w.pinToSend(); err != nil {
+		return unsentBy(err)
+	}
+	if pinned := w.payloadLimit(); pinned != limit {
+		return w.checkSend(msg, laterCopy, pinned)
+	}
+	return nil
+}
+
+func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
+	refused := windowSendTooLarge(msg, laterCopy, limit)
 	if refused == nil {
 		return nil
 	}
@@ -137,7 +152,7 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	return refused
 }
 
-func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
+func (c *Client) batchMessage(item contracts.Envelope) (*nats.Msg, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return nil, err
 	}
@@ -148,14 +163,18 @@ func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &nats.Msg{Subject: item.Topic, Data: body, Header: windowHeader(StoredMsgID(item))}, nil
+	header, err := c.envelopeHeader(item.Topic, item, StoredMsgID(item), nil, windowHeader())
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: body, Header: header}, nil
 }
 
 func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 	if err := c.lineFits(msg, asyncReply); err != nil {
 		return err
 	}
-	if err := payloadTooLarge(int64(MessageBytes(msg)), limit); err != nil {
+	if err := windowSendTooLarge(msg, false, limit); err != nil {
 		return err
 	}
 	if c.lineFits(msg, batchReply) != nil {
@@ -170,8 +189,9 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // window's stop (ErrWindowStopped), its fence (ErrReplyPathShut) or, once an item is refused, the
 // loss of the pinned connection (window.pinLost). While the window is open, it
 // answers for each item the refusal a window send of it would meet there before anything is sent
-// (its subject, the topic the stream captures, its protocol line with a send's reply, its size
-// with its headers under its StoredMsgID); else ErrBatchSubjectTooLong where a batch message's
+// (its subject, the topic the stream captures, the coordinates a keyed copy on a kept lane needs
+// and no batch item carries, its protocol line with a send's reply, its size with its headers, the
+// storage id derived from its StoredMsgID among them); else ErrBatchSubjectTooLong where a batch message's
 // longer reply would take its protocol line past the server's limit, which is no refusal of the
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
@@ -196,7 +216,7 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals := make([]error, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := w.client.batchMessage(item)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -255,7 +275,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := w.client.batchMessage(item)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -269,7 +289,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
 		for _, msg := range messages {
-			if err := payloadTooLarge(int64(MessageBytes(msg)), pinned); err != nil {
+			if err := windowSendTooLarge(msg, false, pinned); err != nil {
 				return refuseItem(err)
 			}
 		}
@@ -578,6 +598,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 		readCtx, cancel := context.WithTimeout(ctx, wait)
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		cancel()
+		eventline.APIError("window.batchGate", "STREAM.INFO", err)
 		if err != nil && ctx.Err() != nil {
 			return 0, err
 		}

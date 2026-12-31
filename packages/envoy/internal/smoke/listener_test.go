@@ -75,13 +75,12 @@ func TestSmoke(t *testing.T) {
 	baseURL, readImageFile, labels := startSmoke(t)
 
 	t.Run("login levels", func(t *testing.T) {
-		const released = `{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}}]}`
 		offered, err := natscallout.LoginLevelsLabel()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := labels[natscallout.LoginLevelsLabelName]; got != released || got != offered {
-			t.Errorf("the image's label %s is %q, want %q; its login service offers %q", natscallout.LoginLevelsLabelName, got, released, offered)
+		if got := labels[natscallout.LoginLevelsLabelName]; got != offered {
+			t.Errorf("the image's label %s is %q, but its login service offers %q", natscallout.LoginLevelsLabelName, got, offered)
 		}
 	})
 

@@ -63,6 +63,8 @@ const PathAskEvery = 30 * time.Second
 // Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
 // its program gets no mail with this token, each as the broker words it and "" where it said none:
 // with a problem and no path the path is unknown, and with neither the broker told nothing of it.
+// PathPlace is how many times the path was changed until the broker read it, 0 for a session that
+// never moved, and nil where the broker did not say it.
 // ListDiffers is one or more of the words projects, access and identity, joined by one space.
 type Token struct {
 	AccessToken         string
@@ -73,6 +75,7 @@ type Token struct {
 	Scope               string
 	ApproveRequest      *ApproveRequest
 	Path                string
+	PathPlace           *int64
 	PathProblem         string
 	ListDiffers         string
 	authority           json.RawMessage
@@ -193,9 +196,9 @@ type outageGate struct {
 }
 
 // Config is what a Client trades and for whom. Paths are the mail paths that the session's program
-// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
-// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
-// either where it is empty.
+// can run; a trade that names them also asks for the word Member in the token's authority. Replaces
+// are the sessions that this one replaces, the newest first: each trade names the first 16 until the
+// session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -249,11 +252,12 @@ func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "
 
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
+	if err := brokerURL.RefuseProxiedLocalhost("brokerclient: the broker URL"); err != nil {
+		return nil, err
+	}
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
-	case ProxiedLocalhost(brokerURL.Raw()):
-		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -677,6 +681,7 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.paths != "" {
 		form.Set(oauthwire.FormPaths, c.paths)
+		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.replaces != "" && !c.admitted.Load() {
 		form.Set(oauthwire.FormReplaces, c.replaces)
@@ -720,6 +725,7 @@ type tokenAnswer struct {
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
 	Path             string          `json:"envoy_path"`
+	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
 	ListDiffers      string          `json:"envoy_list_differs"`
 	Authority        json.RawMessage `json:"authority"`
@@ -793,7 +799,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer, said)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(said)), withCode(sentence, said)}
+		return nil, shown, &quotingError{text: sentence + " " + c.brokerURL.Words(redact.Code(said)), unquoted: withCode(sentence, said), status: resp.StatusCode}
 	}
 	return body, shown, nil
 }
@@ -818,7 +824,10 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 // quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
 // it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
 // as AirlockPlaceholder answers it (unquotedAnswer).
-type quotingError struct{ text, unquoted string }
+type quotingError struct {
+	text, unquoted string
+	status         int
+}
 
 func (e *quotingError) Error() string { return e.text }
 
@@ -826,7 +835,7 @@ func (e *quotingError) Error() string { return e.text }
 // the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{text: sentence + ": " + c.brokerURL.Words(err.Error()), unquoted: sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a
@@ -951,6 +960,8 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
+func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
+
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
@@ -960,6 +971,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
 	case answer.RefreshToken != "":
 		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+	case !isPathPlace(answer.PathPlace):
+		return nil, fmt.Errorf("the broker at %s answered an %s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
 	}
 	seconds, err := answer.ExpiresIn.Int64()
 	if err != nil || seconds <= 0 {
@@ -973,6 +986,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
 		Path:         answer.Path,
+		PathPlace:    answer.PathPlace,
 		PathProblem:  answer.PathProblem,
 		ListDiffers:  answer.ListDiffers,
 		authority:    answer.Authority,

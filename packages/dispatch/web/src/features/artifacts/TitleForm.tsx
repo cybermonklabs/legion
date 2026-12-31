@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import {
   type FormEvent,
   type ReactNode,
@@ -11,7 +11,8 @@ import {
 
 import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses } from "../../theme/shell-classes";
+import { dangerText, pressClearance } from "../../theme/shell-classes";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
@@ -62,7 +63,7 @@ function TitleFields({
   return (
     <form
       aria-label={formLabel}
-      className="flex w-full min-w-0 flex-wrap items-center gap-2"
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={
         onSubmit ??
         ((event) => {
@@ -72,22 +73,21 @@ function TitleFields({
       }
       ref={formRef}
     >
-      <label className="block min-w-48 flex-1">
-        <span className="sr-only">Title</span>
-        <input
-          aria-label="Title"
-          className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-          onChange={(event) => {
-            const typed = event.target.value;
-            if (onTitleSubmit !== undefined) setDraft(typed);
-            onTitleChange?.(typed);
-          }}
-          placeholder="Title"
-          ref={titleBox}
-          required
-          value={title ?? draft}
-        />
-      </label>
+      <div className="min-w-48 flex-1">
+        <Field label="Title" labelHidden>
+          <Input
+            onChange={(event) => {
+              const typed = event.target.value;
+              if (onTitleSubmit !== undefined) setDraft(typed);
+              onTitleChange?.(typed);
+            }}
+            placeholder="Title"
+            ref={titleBox}
+            required
+            value={title ?? draft}
+          />
+        </Field>
+      </div>
       <Button
         onClick={armHeldClick}
         pending={pending}
@@ -115,15 +115,15 @@ function TitleFields({
 
 export function TitleForm({
   children,
-  idle,
   open,
   opener,
+  unanswered,
   ...fields
 }: {
   readonly children?: ReactNode;
-  readonly idle: ReactNode;
   readonly open: boolean;
   readonly opener?: () => HTMLElement | null;
+  readonly unanswered?: string;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
@@ -141,8 +141,12 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
-      {children}
+      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : children}
+      {unanswered === undefined ? null : (
+        <div className="w-full">
+          <LandedWithoutAnswer what={unanswered} />
+        </div>
+      )}
     </div>
   );
 }

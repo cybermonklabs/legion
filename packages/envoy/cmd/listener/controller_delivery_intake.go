@@ -298,7 +298,7 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 			return framePasses()
 		}
 	}
-	if item.ControllerDelivery == contracts.ControllerDeliveryArchitect && msg.Subject == contracts.LegacyAgentSubject(sessionID) {
+	if item.ControllerDelivery == contracts.ControllerDeliveryArchitect && sessionCopySubject(msg.Subject, sessionID) {
 		if streamID == "" || msg.StreamSeq == 0 {
 			return frameGivesBack()
 		}

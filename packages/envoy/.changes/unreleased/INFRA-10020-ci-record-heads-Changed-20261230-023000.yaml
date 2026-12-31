@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A read of an issue's results takes the CI record of all the issue's open pull requests in one pass instead of one pass for each, so an issue with many open pull requests answers faster. If that pass fails, the results of all of them read as unread.
+time: 2026-12-30T02:30:00Z
+custom:
+  Issue: INFRA-10020

@@ -143,6 +143,15 @@ sha=$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}") ||
 tree_sha=$(git -C "$root" rev-parse "$sha^{tree}")
 driver_commit=$(git -C "$root" rev-parse --verify HEAD) || fail "$root has no HEAD commit to name the driver by"
 
+legacy_head=0
+native_link_commit=fc85e44085b060de9398978c6ed51990af38de71
+if [ "$mode" = head ] && [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] &&
+  common=$(git -C "$root" merge-base "$sha" "$native_link_commit" 2>/dev/null) &&
+  [ "$common" != "$native_link_commit" ]; then
+  legacy_head=1
+  note "Git history places $sha before native document links"
+fi
+
 driver_files=()
 for path in "$root"/packages/dispatch/e2e/doc-links*.ts; do
   if [ -f "$path" ]; then
@@ -193,7 +202,7 @@ begin e2e
     cd "$work/tree/packages/dispatch" || exit 1
     export DOC_LINKS_MODE="$mode" DOC_LINKS_OUT="$out" DOC_LINKS_COMMIT="$sha"
     if [ "$mode" = head ]; then
-      export DOC_LINKS_BASE="$base_ledger"
+      export DOC_LINKS_BASE="$base_ledger" DOC_LINKS_LEGACY_HEAD="$legacy_head"
     fi
     bun run build:contracts &&
       bun --bun run build:web &&

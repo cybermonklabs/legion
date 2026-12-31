@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const ControllerDeliveryReturnArchitectOperation = "return-architect"
@@ -67,12 +68,13 @@ func (c *Client) ReadControllerArchitectCopy(ctx context.Context, request Contro
 	if stream != request.StreamID {
 		return proof, errors.New("the architect copy belongs to another broker stream")
 	}
-	subject := contracts.LegacyAgentSubject(request.SessionID)
-	stored, err := c.NextStoredMessage(ctx, subject, request.Sequence)
+	agent := contracts.LegacyAgentSubject(request.SessionID)
+	stored, err := c.StoredCopyAt(ctx, request.Sequence, agent, native.DispatchAgentPrefix+"*."+request.SessionID)
 	if err != nil {
 		return proof, fmt.Errorf("read the architect copy: %w", err)
 	}
-	if stored.Sequence != request.Sequence || stored.Subject != subject || stored.MsgID == "" {
+	subject := stored.Subject
+	if stored.Sequence != request.Sequence || (subject != agent && !contracts.DispatchFormFor(subject, request.SessionID)) || stored.MsgID == "" {
 		return proof, errors.New("the requested sequence does not identify an architect copy on the recipient's subject")
 	}
 	if (request.Handover || request.MessageID != "") && request.MessageID != stored.MsgID {
@@ -152,8 +154,18 @@ func (c *Client) ReadControllerArchitectCopy(ctx context.Context, request Contro
 
 // ControllerArchitectEventID identifies a guarded Dispatch architect envelope on its recipient's subject.
 func ControllerArchitectEventID(subject string, item contracts.Envelope) (int64, bool) {
+	topic, _ := sessionCopyOn(subject)
 	eventID, err := strconv.ParseInt(item.SourceEventID, 10, 64)
 	return eventID, err == nil && eventID > 0 && strconv.FormatInt(eventID, 10) == item.SourceEventID &&
 		item.Source == "dispatch" && item.EventID == "dispatch-"+item.SourceEventID &&
-		item.ControllerDelivery == ControllerDeliveryArchitect && item.Topic == subject
+		item.ControllerDelivery == ControllerDeliveryArchitect && item.Topic == topic
+}
+
+func sessionCopyOn(subject string) (topic, idSubject string) {
+	if project, session, ok := native.ParseDispatchAgentSubject(subject); ok {
+		if form, topic, err := contracts.DispatchSessionCopyNames(project, session); err == nil && form == subject {
+			return topic, contracts.LegacyAgentSubject(session)
+		}
+	}
+	return subject, subject
 }

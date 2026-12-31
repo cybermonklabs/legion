@@ -196,6 +196,14 @@ func (p *Proxy) WithholdAfter(subject, contains string, pass int) *Withheld {
 	return w
 }
 
+func (p *Proxy) WithholdDelivery(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	w := &Withheld{proxy: p, ackStream: stream, ackSequence: sequence, held: make(chan struct{})}
 	p.mu.Lock()

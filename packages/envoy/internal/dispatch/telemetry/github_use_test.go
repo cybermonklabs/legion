@@ -112,7 +112,7 @@ var githubUseWrongCopies = []struct {
 		{"GROUP BY program, hold_key", "GROUP BY program, hold_key\nHAVING dateDiff('second', started_at, until) >= 60"},
 	}, "holds", nil, "\tapp\t"},
 	{"a quiet hour read as no data", githubUseEngine, [][2]string{
-		{"AS heard_from\n            WHERE (", "AS heard_from\n            WHERE (hour, scope_kind, scope_id, program) IN (SELECT hour, scope_kind, scope_id, program FROM events.github_rate_hour_cells WHERE caller != '') AND ("},
+		{"AS heard_from\n            PREWHERE (", "AS heard_from\n            PREWHERE (hour, scope_kind, scope_id, program) IN (SELECT hour, scope_kind, scope_id, program FROM events.github_rate_hour_cells WHERE caller != '') AND ("},
 	}, "calls", []string{
 		"2026-12-18 12:00:00\tinstallation\t171974194\tdispatch\tidle_caller\t\t\t\\N\tnot collected",
 		"2026-12-18 12:00:00\tapp\t5341305\tdispatch\tplanted_caller\t\t\t\\N\tnot collected",
@@ -508,8 +508,8 @@ func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
 		t.Errorf("legion_reader sees %q for the public hour, want collected and 1 call", got)
 	}
 	view := githubUseViews(t)[githubUseEngine]
-	const rule = "FROM events.github_rate_stream_days\n            WHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
-	const without = "FROM events.github_rate_stream_days\n            WHERE 1\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	const rule = "FROM events.github_rate_stream_days\n            PREWHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	const without = "FROM events.github_rate_stream_days\n            PREWHERE 1\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
 	if n := strings.Count(view, rule); n != 1 {
 		t.Fatalf("control: the timeout step's project rule occurs %d times, want 1", n)
 	}
@@ -963,9 +963,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 			t.Errorf("the panel's read, %s: %v, want an answer", read.label, err)
 		}
 	}
-	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+

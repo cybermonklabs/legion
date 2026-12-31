@@ -329,7 +329,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					text.HeadRunes(ciUnreadDetail(head, at.read.err), CiUnreadDetailRunes), words)
 			case at.recordErr != nil:
 				atHead[key] = CiUnconcluded(*p.check, p.name, &head, model.CIStateUnread, CiCaseReadFailed,
-					text.HeadRunes(CiRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
+					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
 			default:
 				if at.undecided == ciCaseRecordUndecided {
 					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)
@@ -427,18 +427,26 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	if err != nil {
 		return nil, err
 	}
-	evidence := s.Deps.CiEvidence()
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
-		switch {
-		case err != nil:
+		if err != nil {
 			at.recordErr = err
 			counts.Failed++
 			continue
+		}
+		recorded := records[0]
+		records = records[1:]
+		switch {
 		case !recorded.Known:
 			counts.Unknown++
 		case recorded.Whole():
@@ -578,7 +586,7 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	if err != nil {
 		return atHeads, nil
 	}
-	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
+	reads := reader.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
@@ -844,6 +852,27 @@ type ciHeadRead struct {
 	runs []cichecks.Run
 	byID map[int64]*CiRun
 	err  error
+}
+
+func (c *ComparisonReader) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
+	keys := make([]string, len(heads))
+	unread := maps.Clone(ordinaryHeads)
+	for index, head := range heads {
+		names := slices.Sorted(maps.Keys(ciMaps[refs.RepoKey(head.Repo)].RunNames(asked)))
+		keys[index] = strings.Join(append([]string{refs.RepoKey(head.Repo), head.HeadSHA}, names...), "\n")
+		if _, held := c.ciRuns[keys[index]]; held {
+			delete(unread, ciHeadKeyOf(head.Repo, head.HeadSHA))
+		}
+	}
+	reads := c.server.readCIHeads(ctx, heads, asked, ciMaps, unread)
+	for index, head := range heads {
+		if unread[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
+			c.ciRuns[keys[index]] = reads[index]
+		} else if held, ok := c.ciRuns[keys[index]]; ok {
+			reads[index] = held
+		}
+	}
+	return reads
 }
 
 func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {

@@ -355,9 +355,9 @@ func (rp *ReplyPath) RelayFrameTooLarge(subject string, item contracts.Envelope,
 	return rp.client.RelayFrameTooLarge(subject, item, messageID, keep)
 }
 
-// TooLargeToStore measures an envelope against the reply path's connection.
-func (rp *ReplyPath) TooLargeToStore(item contracts.Envelope, messageID string) error {
-	return rp.client.TooLargeToStore(item, messageID)
+// FirstCopyTooLarge measures an envelope's first copy against the reply path's connection.
+func (rp *ReplyPath) FirstCopyTooLarge(item contracts.Envelope, messageID string, keep Keep) error {
+	return rp.client.FirstCopyTooLarge(item, messageID, keep)
 }
 
 // Close ends the reply path's goroutine and closes its connection.

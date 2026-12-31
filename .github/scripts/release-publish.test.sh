@@ -250,9 +250,6 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
     said '(HTTP 403)'
     if [ "$family" = envoy-infra-aws-v ]; then
       refused
-      said packages/envoy/infra/aws-provider/
-      said .github/envoy-infra-targets.json
-      said .github/workflows/aws-provider.yaml
     else
       deferred
     fi

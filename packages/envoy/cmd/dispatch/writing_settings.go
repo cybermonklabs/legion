@@ -121,17 +121,13 @@ type modelGroup struct {
 	TenantID        string
 	ClientID        string
 	FederatedToken  string
-	StandIn         bool
-	Effort          string
+	modelGroupTestSettings
 }
 
-const standInToken = "stand-in"
-
 func (g modelGroup) agentloopModel() (agentloop.Model, error) {
-	var token func(context.Context) (string, error)
+	token := g.standInToken()
 	switch {
-	case g.StandIn:
-		token = func(context.Context) (string, error) { return standInToken, nil }
+	case token != nil:
 	case g.Kind == modelKindAzure:
 		source, err := embed.NewEntraTokenSource(embed.EntraConfig{
 			TenantID: g.TenantID, ClientID: g.ClientID, TokenFile: g.FederatedToken, Scope: g.Scope,
@@ -165,10 +161,7 @@ func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 	default:
 		return agentloop.Model{}, fmt.Errorf("a model group of kind %q calls no model", g.Kind)
 	}
-	if g.Effort != "" {
-		effort = g.Effort
-	}
-	return agentloop.Model{Endpoint: endpoint, ID: g.Deployment, Effort: effort}, nil
+	return agentloop.Model{Endpoint: endpoint, ID: g.Deployment, Effort: g.effort(effort)}, nil
 }
 
 func (g modelGroup) share() (modelpace.Share, error) {
@@ -185,11 +178,6 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 		return nil, err
 	}
 	return pacer.Join(share), nil
-}
-
-type standInModel struct {
-	URL     string
-	Unknown bool
 }
 
 func resolveWritingSettings(env settingValues, problems *settingProblems) writingSettings {
@@ -220,7 +208,7 @@ func resolveWritingSettings(env settingValues, problems *settingProblems) writin
 	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
 	if kindRefused {
 		read := cfg.CommandBarModel
-		cfg.CommandBarModel = modelGroup{Endpoint: read.Endpoint, StandIn: read.StandIn, Deployment: read.Deployment, TokensPerMinute: read.TokensPerMinute}
+		cfg.CommandBarModel = modelGroup{Endpoint: read.Endpoint, Deployment: read.Deployment, TokensPerMinute: read.TokensPerMinute, modelGroupTestSettings: read.modelGroupTestSettings}
 	}
 	if problems.stop() {
 		return cfg
@@ -281,7 +269,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}} {
 		refuse(set.spec, set.group, set.spec.prefix+"TOKENS_PER_MINUTE", set.spec.prefix+"DEPLOYMENT")
 	}
-	refuseTestModelQuotas(cfg, refuse)
+	cfg.refuseTestModelQuotas(refuse)
 }
 
 func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {
@@ -347,7 +335,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			read.Kind = group.Kind
 		}
 		if !refused("ENDPOINT") {
-			read.Endpoint, read.StandIn = group.Endpoint, group.StandIn
+			read.Endpoint, read.modelGroupTestSettings = group.Endpoint, group.modelGroupTestSettings
 		}
 		if !refused("DEPLOYMENT") {
 			read.Deployment = group.Deployment
@@ -363,7 +351,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 	}
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
 	switch {
-	case standIn.URL != "" || standIn.Unknown:
+	case standIn.takesEndpoint():
 		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
 	case cmp.Or(group.Kind, soleKind) == modelKindAnthropic:
 		needed = append(needed, "KEY_FILE")
@@ -407,19 +395,9 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		}
 		return nil
 	}
-	switch {
-	case standIn.Unknown:
-		if endpoint := value("ENDPOINT"); endpoint != "" {
-			problems.invalid(prefix+"ENDPOINT", endpointRefusal(endpoint))
-		}
-	case standIn.URL != "":
-		for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
-			if value(field) != "" {
-				problems.add(prefix+field, "conflict", fmt.Errorf("%s%s set beside DISPATCH_TEST_MODEL_URL: the stand-in model takes the place of the group's endpoint and credential, so set one or the other", prefix, field))
-			}
-		}
-		group.Endpoint, group.StandIn = standIn.URL, true
-	default:
+	if standIn.takesEndpoint() {
+		standIn.giveEndpoint(&group, prefix, value, endpointRefusal, problems)
+	} else {
 		group.Endpoint = value("ENDPOINT")
 		if group.Endpoint != "" {
 			problems.invalid(prefix+"ENDPOINT", endpointRefusal(group.Endpoint))
@@ -439,7 +417,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			}
 		}
 	}
-	if len(problems.found) != before || standIn.Unknown {
+	if len(problems.found) != before || standIn.unknown() {
 		return refusedGroup()
 	}
 	return group
