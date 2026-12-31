@@ -30,20 +30,14 @@ func TestTaskIssueQueueRereadsTheIssueForItsFinalizedPullRequest(t *testing.T) {
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
-	applied := make(chan intake.IssueHint, 1)
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if snapshot.Issue != issue || snapshot.Revision != 4 {
-			return fmt.Errorf("workflow read was for %s at %d", snapshot.Issue, snapshot.Revision)
-		}
-		applied <- hint
+	applied := make(chan dispatch.WorkflowSnapshot, 1)
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		applied <- snapshot
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
-	defer consumers.Close()
-
 	const kind = "pull_request.finalized"
 	id := r.freshID()
 	payload, err := json.Marshal(map[string]any{
@@ -57,11 +51,16 @@ func TestTaskIssueQueueRereadsTheIssueForItsFinalizedPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: id, Revision: 4, Kind: kind, Reload: true,
+	}))
+	defer consumers.Close()
+
 	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", project, issue, kind)
 	through := r.publishEnvelope(subject, dispatchEnvelope(subject, id, payload))
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's workflow read", "the existing issue queue should reread the affected issue", applied)
-	if hint.Issue != issue || hint.Event != id || hint.Revision != 4 || !hint.Reload {
-		t.Fatalf("finalized pull request handoff = %+v, want a current read of %s for event %d at revision 4", hint, issue, id)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's workflow read", "the existing issue queue should reread the affected issue", applied)
+	if snapshot.Issue != issue || snapshot.Revision != 4 {
+		t.Fatalf("finalized pull request applied %s at revision %d, want %s at revision 4", snapshot.Issue, snapshot.Revision, issue)
 	}
 	r.handled(through)
 }
