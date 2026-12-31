@@ -83,8 +83,13 @@ const documentContent = [
   ...WINDOW_NOTES,
 ].join("\n");
 const ANCHORED_REPLY = "One hour, then replay gives up.";
+const RICH_ROOT =
+  "How far back does a cold start replay?\n\nThe `rewind` job.\n\nIt tries:\n\n- once a minute\n- three times";
 
-async function seedAnchoredThread(content = documentContent) {
+async function seedAnchoredThread(
+  content = documentContent,
+  rootBody = "How far back does a cold start replay?"
+) {
   await createProject({ key: "CORE", name: "Core" });
   const document = await createProjectDocument("CORE", {
     content,
@@ -92,7 +97,7 @@ async function seedAnchoredThread(content = documentContent) {
   });
   const root = await createArtifactComment(document.artifact.id, {
     anchor: { artifact: document.artifact.slug, quote: ANCHOR_QUOTE },
-    body: "How far back does a cold start replay?",
+    body: rootBody,
   });
   expect(root.anchor).not.toBeNull();
   const blockId = root.anchor?.block_id;
@@ -112,7 +117,7 @@ async function seedAnchoredThread(content = documentContent) {
 test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
   browser,
 }) => {
-  const { blockId, markId, root } = await seedAnchoredThread();
+  const { blockId, markId, root } = await seedAnchoredThread(documentContent, RICH_ROOT);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -178,20 +183,24 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
 
-    await openFootConversation(pane);
-    const reply = pane.locator("[data-foot-replies] [data-inbox-thread-turn]").last();
+    const firstComment = anchored.locator("[data-inbox-thread-turn]").first();
     for (const [part, space] of [
-      [reply.locator("p", { hasText: "gives up" }), "12px"],
-      [reply.getByText("It tries:", { exact: true }), "14px"],
-      [reply.getByRole("list"), "14px"],
-      [reply.getByRole("listitem").first(), "3.5px"],
+      [firstComment.locator("p").first(), "12px"],
+      [firstComment.getByText("It tries:", { exact: true }), "14px"],
+      [firstComment.getByRole("list"), "14px"],
+      [firstComment.getByRole("listitem").first(), "3.5px"],
     ] as const) {
       await expect(part).toBeVisible();
       await expect(part).toHaveCSS("margin-bottom", space);
     }
-    const code = reply.getByText("replay", { exact: true });
+    const code = firstComment.getByText("rewind", { exact: true });
     await expect(code).toHaveCSS("font-size", "12.6px");
     await expect(code).toHaveCSS("line-height", "20.16px");
+
+    await openFootConversation(pane);
+    await expect(pane.locator("[data-foot-replies] [data-inbox-thread-turn]").last()).toContainText(
+      ANCHORED_REPLY
+    );
   } finally {
     await alice.close();
   }
