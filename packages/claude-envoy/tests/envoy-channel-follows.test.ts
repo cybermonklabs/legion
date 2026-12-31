@@ -230,8 +230,19 @@ function unsubscribing(
     })
   const open = async (...args: Parameters<typeof options>) =>
     await startChannelSession(options(...args))
-  const reported = () => waitFor(async () => reports.length > 0, "the report")
-  return { directory, registry, reports, lists, options, open, reported }
+  const isSavedAs = async (state: string) => {
+    const lines = completeLines(await readFile(claudeHostRecordsFile(directory, SESSION), "utf8"))
+    return lines.some((line) => {
+      const { kind, payload } = JSON.parse(line)
+      return kind === "removal" && payload.state === state
+    })
+  }
+  const reported = () =>
+    waitFor(
+      async () => reports.length > 0 && (await isSavedAs("reported")),
+      "the report and its save",
+    )
+  return { directory, registry, reports, lists, options, open, isSavedAs, reported }
 }
 
 function heldFollowSaves(configDir: string) {
@@ -487,7 +498,7 @@ test("an unsubscribe ends a follow in the other spelling of its topic, also afte
 })
 
 test("a refused unsubscribe whose notice could not be shown is told at the next start", async () => {
-  const { directory, registry, open } = unsubscribing(async () => [])
+  const { registry, open, isSavedAs } = unsubscribing(async () => [])
   const told: string[] = []
   const start = (nats: FakeNats, isShown: boolean) =>
     open(nats, {
@@ -515,16 +526,9 @@ test("a refused unsubscribe whose notice could not be shown is told at the next 
     await session.shutdown()
   }
 
-  const isSavedAsRefused = async () => {
-    const lines = completeLines(await readFile(claudeHostRecordsFile(directory, SESSION), "utf8"))
-    return lines.some((line) => {
-      const { kind, payload } = JSON.parse(line)
-      return kind === "removal" && payload.state === "refused"
-    })
-  }
   const next = await start(new FakeNats(), true)
   try {
-    await waitFor(isSavedAsRefused, "the refusal to be saved")
+    await waitFor(() => isSavedAs("refused"), "the refusal to be saved")
     expect(told).toHaveLength(2)
   } finally {
     await next.shutdown()

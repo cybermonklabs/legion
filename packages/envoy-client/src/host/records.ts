@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lazySchema } from "@legion/contracts/lazy-schema";
+import { lazyList, lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
@@ -353,57 +353,71 @@ export interface DeliveryWork<Outcome = ConfirmedOutcome> {
 const text = z.string().min(1);
 const time = z.number().finite().nonnegative();
 const ordinal = z.number().int().nonnegative();
-const digest = z.string().regex(/^[0-9a-f]{64}$/);
-export const BindingSchema = z.object({ sessionId: text, journalId: text }).passthrough();
-export const JournalIdentitySchema = z.object({ journalId: text, incarnation: text }).passthrough();
-export const RowLocationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
+const digest = /* @__PURE__ */ lazySchema("digest", () => z.string().regex(/^[0-9a-f]{64}$/));
+export const BindingSchema = /* @__PURE__ */ lazySchema("BindingSchema", () =>
+  z.object({ sessionId: text, journalId: text }).passthrough()
+);
+export const JournalIdentitySchema = /* @__PURE__ */ lazySchema("JournalIdentitySchema", () =>
+  z.object({ journalId: text, incarnation: text }).passthrough()
+);
+export const RowLocationSchema = /* @__PURE__ */ lazySchema("RowLocationSchema", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
+    z
+      .object({
+        kind: z.literal("bytes"),
+        fileId: text,
+        startByte: ordinal,
+        endByteExclusive: ordinal,
+        digest,
+      })
+      .passthrough()
+      .refine((row) => row.endByteExclusive > row.startByte),
+  ])
+);
+export const PersonRowAttributionSchema = /* @__PURE__ */ lazySchema(
+  "PersonRowAttributionSchema",
+  () =>
+    PersonIdentitySchema.extend({
+      recipient: text,
+      uuid: text,
+      runId: text.optional(),
+      takeId: text.optional(),
+      contentDigest: digest.optional(),
+      queueAt: time.optional(),
+      queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
+      clientId: text.optional(),
+    })
+);
+export const RowReferenceSchema = /* @__PURE__ */ lazySchema("RowReferenceSchema", () =>
   z
     .object({
-      kind: z.literal("bytes"),
-      fileId: text,
-      startByte: ordinal,
-      endByteExclusive: ordinal,
-      digest,
+      binding: BindingSchema,
+      journal: JournalIdentitySchema,
+      location: RowLocationSchema,
+      person: PersonRowAttributionSchema.optional(),
     })
     .passthrough()
-    .refine((row) => row.endByteExclusive > row.startByte),
-]);
-export const PersonRowAttributionSchema = PersonIdentitySchema.extend({
-  recipient: text,
-  uuid: text,
-  runId: text.optional(),
-  takeId: text.optional(),
-  contentDigest: digest.optional(),
-  queueAt: time.optional(),
-  queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
-  clientId: text.optional(),
-});
-export const RowReferenceSchema = z
-  .object({
-    binding: BindingSchema,
-    journal: JournalIdentitySchema,
-    location: RowLocationSchema,
-    person: PersonRowAttributionSchema.optional(),
-  })
-  .passthrough()
-  .refine(
-    (row) =>
-      row.binding.journalId === row.journal.journalId &&
-      (row.person === undefined || row.person.recipient === row.binding.sessionId)
-  );
-export const FrontierSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
-  z
-    .object({
-      kind: z.literal("bytes"),
-      fileId: text,
-      startByte: ordinal,
-      endByteExclusive: ordinal,
-      digest,
-    })
-    .passthrough(),
-]);
+    .refine(
+      (row) =>
+        row.binding.journalId === row.journal.journalId &&
+        (row.person === undefined || row.person.recipient === row.binding.sessionId)
+    )
+);
+export const FrontierSchema = /* @__PURE__ */ lazySchema("FrontierSchema", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
+    z
+      .object({
+        kind: z.literal("bytes"),
+        fileId: text,
+        startByte: ordinal,
+        endByteExclusive: ordinal,
+        digest,
+      })
+      .passthrough(),
+  ])
+);
 export const RecordPrefixReferenceSchema = z
   .object({
     binding: BindingSchema,
@@ -413,146 +427,166 @@ export const RecordPrefixReferenceSchema = z
   })
   .passthrough()
   .refine((prefix) => prefix.binding.journalId === prefix.journal.journalId);
-export const DurableReceiptSchema = z
-  .object({
-    binding: BindingSchema,
-    journal: JournalIdentitySchema,
-    frontier: FrontierSchema,
-    fence: z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("keeper"), generation: text, owner: text }).passthrough(),
-      z.object({ kind: z.literal("local") }).passthrough(),
-    ]),
-    recordsThrough: RecordPrefixReferenceSchema.optional(),
-  })
-  .passthrough()
-  .refine(
-    (receipt) =>
-      receipt.binding.journalId === receipt.journal.journalId &&
-      (receipt.recordsThrough === undefined ||
-        sameBinding(receipt.binding, receipt.recordsThrough.binding))
-  );
-export const DurableEffectSchema = z
-  .object({
-    kind: z.literal("conversation"),
-    row: RowReferenceSchema,
-    receipt: DurableReceiptSchema,
-    confirmedAt: time,
-    seenAt: time.optional(),
-  })
-  .passthrough()
-  .refine((effect) => receiptCoversRow(effect.receipt, effect.row));
-export const DispatchAnswerSchema = z
-  .object({
-    kind: z.literal("dispatch-answer"),
-    resource: z.enum(["message", "comment"]),
-    id: text,
-    attempt: z.number().int().positive(),
-    confirmedAt: time,
-    target: text.optional(),
-    mode: z.enum(["aside", "btw", "steer"]).optional(),
-    answerId: text.optional(),
-    body: z.string().optional(),
-    commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
-  })
-  .passthrough();
-const answerOutcomes = [
+export const DurableReceiptSchema = /* @__PURE__ */ lazySchema("DurableReceiptSchema", () =>
   z
     .object({
-      kind: z.literal("answered-side-question"),
-      shown: z.literal(true),
-      answer: DispatchAnswerSchema,
+      binding: BindingSchema,
+      journal: JournalIdentitySchema,
+      frontier: FrontierSchema,
+      fence: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("keeper"), generation: text, owner: text }).passthrough(),
+        z.object({ kind: z.literal("local") }).passthrough(),
+      ]),
+      recordsThrough: RecordPrefixReferenceSchema.optional(),
     })
-    .passthrough(),
+    .passthrough()
+    .refine(
+      (receipt) =>
+        receipt.binding.journalId === receipt.journal.journalId &&
+        (receipt.recordsThrough === undefined ||
+          sameBinding(receipt.binding, receipt.recordsThrough.binding))
+    )
+);
+export const DurableEffectSchema = /* @__PURE__ */ lazySchema("DurableEffectSchema", () =>
   z
     .object({
-      kind: z.literal("answered-command"),
-      shown: z.literal(false),
-      answer: DispatchAnswerSchema,
+      kind: z.literal("conversation"),
+      row: RowReferenceSchema,
+      receipt: DurableReceiptSchema,
+      confirmedAt: time,
+      seenAt: time.optional(),
     })
-    .passthrough(),
+    .passthrough()
+    .refine((effect) => receiptCoversRow(effect.receipt, effect.row))
+);
+export const DispatchAnswerSchema = /* @__PURE__ */ lazySchema("DispatchAnswerSchema", () =>
   z
     .object({
-      kind: z.literal("stop-not-known"),
-      shown: z.literal(false),
-      answer: DispatchAnswerSchema,
+      kind: z.literal("dispatch-answer"),
+      resource: z.enum(["message", "comment"]),
+      id: text,
+      attempt: z.number().int().positive(),
+      confirmedAt: time,
+      target: text.optional(),
+      mode: z.enum(["aside", "btw", "steer"]).optional(),
+      answerId: text.optional(),
+      body: z.string().optional(),
+      commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
     })
-    .passthrough(),
-  ...(["refused", "withdrawn", "failed"] as const).map((kind) =>
+    .passthrough()
+);
+const answerOutcomes = /* @__PURE__ */ lazyList(
+  "answerOutcomes",
+  () =>
+    [
+      z
+        .object({
+          kind: z.literal("answered-side-question"),
+          shown: z.literal(true),
+          answer: DispatchAnswerSchema,
+        })
+        .passthrough(),
+      z
+        .object({
+          kind: z.literal("answered-command"),
+          shown: z.literal(false),
+          answer: DispatchAnswerSchema,
+        })
+        .passthrough(),
+      z
+        .object({
+          kind: z.literal("stop-not-known"),
+          shown: z.literal(false),
+          answer: DispatchAnswerSchema,
+        })
+        .passthrough(),
+      ...(["refused", "withdrawn", "failed"] as const).map((kind) =>
+        z
+          .object({
+            kind: z.literal(kind),
+            shown: z.literal(false),
+            reason: z.string(),
+            knownToDispatch: z.literal(true).optional(),
+          })
+          .passthrough()
+      ),
+      z
+        .object({
+          kind: z.literal("passed-over"),
+          shown: z.literal(false),
+          reason: z.string(),
+          knownToDispatch: z.literal(true).optional(),
+          heldElsewhere: z.literal(true).optional(),
+        })
+        .passthrough(),
+    ] as const
+);
+export const ConfirmedOutcomeSchema = /* @__PURE__ */ lazySchema("ConfirmedOutcomeSchema", () =>
+  z.union([
     z
       .object({
-        kind: z.literal(kind),
-        shown: z.literal(false),
-        reason: z.string(),
-        knownToDispatch: z.literal(true).optional(),
+        kind: z.literal("conversation"),
+        shown: z.literal(true),
+        effect: DurableEffectSchema,
       })
-      .passthrough()
-  ),
+      .passthrough(),
+    ...answerOutcomes,
+  ])
+);
+export const UnconfirmedOutcomeSchema = /* @__PURE__ */ lazySchema("UnconfirmedOutcomeSchema", () =>
+  z.union([
+    z
+      .object({
+        kind: z.literal("conversation"),
+        shown: z.literal(true),
+        row: RowReferenceSchema,
+        writtenAt: time,
+      })
+      .passthrough(),
+    ...answerOutcomes,
+  ])
+);
+export const LegacyEvidenceSchema = /* @__PURE__ */ lazySchema("LegacyEvidenceSchema", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("conversation"), effect: DurableEffectSchema }).passthrough(),
+    z
+      .object({
+        kind: z.literal("take"),
+        source: text,
+        fingerprint: text,
+        takenAt: z.number().optional(),
+      })
+      .passthrough(),
+    z.object({ kind: z.literal("command"), source: text, fingerprint: text }).passthrough(),
+  ])
+);
+export const ImportedOutcomeSchema = /* @__PURE__ */ lazySchema("ImportedOutcomeSchema", () =>
   z
     .object({
-      kind: z.literal("passed-over"),
-      shown: z.literal(false),
-      reason: z.string(),
-      knownToDispatch: z.literal(true).optional(),
-      heldElsewhere: z.literal(true).optional(),
+      kind: z.literal("legacy-unknown"),
+      shown: z.literal("unknown"),
+      evidence: LegacyEvidenceSchema,
     })
-    .passthrough(),
-] as const;
-export const ConfirmedOutcomeSchema = z.union([
-  z
-    .object({
-      kind: z.literal("conversation"),
-      shown: z.literal(true),
-      effect: DurableEffectSchema,
-    })
-    .passthrough(),
-  ...answerOutcomes,
-]);
-export const UnconfirmedOutcomeSchema = z.union([
-  z
-    .object({
-      kind: z.literal("conversation"),
-      shown: z.literal(true),
-      row: RowReferenceSchema,
-      writtenAt: time,
-    })
-    .passthrough(),
-  ...answerOutcomes,
-]);
-export const LegacyEvidenceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("conversation"), effect: DurableEffectSchema }).passthrough(),
-  z
-    .object({
-      kind: z.literal("take"),
-      source: text,
-      fingerprint: text,
-      takenAt: z.number().optional(),
-    })
-    .passthrough(),
-  z.object({ kind: z.literal("command"), source: text, fingerprint: text }).passthrough(),
-]);
-export const ImportedOutcomeSchema = z
-  .object({
-    kind: z.literal("legacy-unknown"),
-    shown: z.literal("unknown"),
-    evidence: LegacyEvidenceSchema,
-  })
-  .passthrough();
-export const CompletionPayloadSchema = z.discriminatedUnion("confirmation", [
-  z
-    .object({
-      identity: HandledIdentitySchema,
-      confirmation: z.literal("confirmed"),
-      outcome: z.union([ConfirmedOutcomeSchema, ImportedOutcomeSchema]),
-    })
-    .passthrough(),
-  z
-    .object({
-      identity: HandledIdentitySchema,
-      confirmation: z.literal("unconfirmed-host"),
-      outcome: UnconfirmedOutcomeSchema,
-    })
-    .passthrough(),
-]);
+    .passthrough()
+);
+export const CompletionPayloadSchema = /* @__PURE__ */ lazySchema("CompletionPayloadSchema", () =>
+  z.discriminatedUnion("confirmation", [
+    z
+      .object({
+        identity: HandledIdentitySchema,
+        confirmation: z.literal("confirmed"),
+        outcome: z.union([ConfirmedOutcomeSchema, ImportedOutcomeSchema]),
+      })
+      .passthrough(),
+    z
+      .object({
+        identity: HandledIdentitySchema,
+        confirmation: z.literal("unconfirmed-host"),
+        outcome: UnconfirmedOutcomeSchema,
+      })
+      .passthrough(),
+  ])
+);
 export const LegacySourcePositionSchema = z
   .object({
     source: text,
@@ -575,74 +609,82 @@ export const InitializationPayloadSchema = z
     checkpoint: TakeoverCheckpointSchema,
   })
   .passthrough();
-export const CommandPayloadSchema = z.discriminatedUnion("state", [
+export const CommandPayloadSchema = /* @__PURE__ */ lazySchema("CommandPayloadSchema", () =>
+  z.discriminatedUnion("state", [
+    z
+      .object({
+        identity: HandledIdentitySchema,
+        command: text,
+        state: z.enum(["queued", "result-not-known"]),
+      })
+      .passthrough(),
+    z
+      .object({
+        identity: HandledIdentitySchema,
+        command: text,
+        state: z.literal("started"),
+        process: z
+          .object({ pid: z.number().int().positive(), started: text })
+          .passthrough()
+          .optional(),
+      })
+      .passthrough(),
+    z
+      .object({
+        identity: HandledIdentitySchema,
+        command: text,
+        state: z.literal("answered"),
+        answer: DispatchAnswerSchema,
+      })
+      .passthrough(),
+  ])
+);
+const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
   z
     .object({
-      identity: HandledIdentitySchema,
-      command: text,
-      state: z.enum(["queued", "result-not-known"]),
+      topics: z.array(text).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
     })
-    .passthrough(),
-  z
-    .object({
-      identity: HandledIdentitySchema,
-      command: text,
-      state: z.literal("started"),
-      process: z
-        .object({ pid: z.number().int().positive(), started: text })
-        .passthrough()
-        .optional(),
-    })
-    .passthrough(),
-  z
-    .object({
-      identity: HandledIdentitySchema,
-      command: text,
-      state: z.literal("answered"),
-      answer: DispatchAnswerSchema,
-    })
-    .passthrough(),
-]);
-const FollowListsSchema = z
-  .object({
-    topics: z.array(text).optional(),
-    unfollowed: z.array(text).optional(),
-    unreleasedShortKeys: z.array(text).optional(),
-  })
-  .passthrough();
-export const FollowPayloadSchema = z.discriminatedUnion("operation", [
-  FollowListsSchema.extend({
-    operation: z.literal("replace"),
-    topics: z.array(text),
-    since: z.record(text, time).optional(),
-    ended: z.record(text, time).optional(),
-  }),
-  z
-    .object({
-      operation: z.literal("change"),
-      added: FollowListsSchema,
-      removed: FollowListsSchema,
-    })
-    .passthrough(),
-]);
-const DebtSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
-  z
-    .object({
-      kind: z.literal("answer"),
-      key: text,
-      reply: z
-        .object({
-          body: z.string().optional(),
-          error: z.string().optional(),
-          followUp: z.boolean().optional(),
-        })
-        .passthrough(),
-      mayBeStored: z.literal(true).optional(),
-    })
-    .passthrough(),
-  z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
-]);
+    .passthrough()
+);
+export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSchema", () =>
+  z.discriminatedUnion("operation", [
+    FollowListsSchema.extend({
+      operation: z.literal("replace"),
+      topics: z.array(text),
+      since: z.record(text, time).optional(),
+      ended: z.record(text, time).optional(),
+    }),
+    z
+      .object({
+        operation: z.literal("change"),
+        added: FollowListsSchema,
+        removed: FollowListsSchema,
+      })
+      .passthrough(),
+  ])
+);
+const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+    z
+      .object({
+        kind: z.literal("answer"),
+        key: text,
+        reply: z
+          .object({
+            body: z.string().optional(),
+            error: z.string().optional(),
+            followUp: z.boolean().optional(),
+          })
+          .passthrough(),
+        mayBeStored: z.literal(true).optional(),
+      })
+      .passthrough(),
+    z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
+  ])
+);
 const RemovalPayloadSchema = /* @__PURE__ */ lazySchema("RemovalPayloadSchema", () =>
   z
     .object({
@@ -660,146 +702,170 @@ const envelope = {
   id: text,
   recordedAt: time,
 };
-export const HostRecordSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("initialization"),
-      payload: InitializationPayloadSchema,
-    })
-    .passthrough(),
-  z
-    .object({ ...envelope, kind: z.literal("completion"), payload: CompletionPayloadSchema })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("display-confirmed"),
-      payload: z
-        .object({
-          completionId: text,
-          effect: DurableEffectSchema,
-        })
-        .passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("acceptance-attempt"),
-      payload: z
-        .object({
-          identity: HandledIdentitySchema,
-          acceptedAt: time,
-          stoppedAt: time.optional(),
-          takenAt: time.optional(),
-        })
-        .passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("hand-over"),
-      payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({ ...envelope, kind: z.literal("command-state"), payload: CommandPayloadSchema })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("person-row"),
-      payload: z.union([
-        z.object({ identity: HandledIdentitySchema, row: RowReferenceSchema }).passthrough(),
-        z
-          .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
+const InitializationRecordSchema = z
+  .object({
+    ...envelope,
+    kind: z.literal("initialization"),
+    payload: InitializationPayloadSchema,
+  })
+  .passthrough();
+const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
+  initialization: InitializationRecordSchema,
+  completion: /* @__PURE__ */ lazySchema("CompletionRecordSchema", () =>
+    z
+      .object({ ...envelope, kind: z.literal("completion"), payload: CompletionPayloadSchema })
+      .passthrough()
+  ),
+  "display-confirmed": /* @__PURE__ */ lazySchema("DisplayConfirmedRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("display-confirmed"),
+        payload: z
+          .object({
+            completionId: text,
+            effect: DurableEffectSchema,
+          })
           .passthrough(),
-      ]),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("owed"),
-      payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("gap"),
-      payload: z
-        .object({
-          gapId: text,
-          effect: DurableEffectSchema,
-          detail: z.string(),
-        })
-        .passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({ ...envelope, kind: z.literal("follow-change"), payload: FollowPayloadSchema })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("relay-position"),
-      payload: z
-        .object({
-          consumer: text,
-          sequence: ordinal,
-          follows: z.record(text, time).optional(),
-          ended: z.record(text, time).optional(),
-          drain: z
-            .object({
-              owed: z.array(
-                z.object({ seq: ordinal, subject: text, stored_at: text }).passthrough()
-              ),
-            })
-            .passthrough()
-            .optional(),
-        })
-        .passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("removal"),
-      payload: RemovalPayloadSchema,
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("session-thread"),
-      payload: z.object({ thread: text }).passthrough(),
-    })
-    .passthrough(),
-  z
-    .object({
-      ...envelope,
-      kind: z.literal("queued-input"),
-      payload: z
-        .object({
-          identity: HandledIdentitySchema,
-          thread: text,
-          digest: text,
-          clientId: text.optional(),
-          process: z
-            .object({
-              pid: z.number().int().positive(),
-              started: text.optional(),
-              generation: z.string().optional(),
-            })
+      })
+      .passthrough()
+  ),
+  "acceptance-attempt": /* @__PURE__ */ lazySchema("AcceptanceAttemptRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("acceptance-attempt"),
+        payload: z
+          .object({
+            identity: HandledIdentitySchema,
+            acceptedAt: time,
+            stoppedAt: time.optional(),
+            takenAt: time.optional(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+  ),
+  "hand-over": /* @__PURE__ */ lazySchema("HandOverRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("hand-over"),
+        payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
+      })
+      .passthrough()
+  ),
+  "command-state": /* @__PURE__ */ lazySchema("CommandStateRecordSchema", () =>
+    z
+      .object({ ...envelope, kind: z.literal("command-state"), payload: CommandPayloadSchema })
+      .passthrough()
+  ),
+  "person-row": /* @__PURE__ */ lazySchema("PersonRowRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("person-row"),
+        payload: z.union([
+          z.object({ identity: HandledIdentitySchema, row: RowReferenceSchema }).passthrough(),
+          z
+            .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
             .passthrough(),
-        })
-        .passthrough(),
-    })
-    .passthrough(),
-]);
+        ]),
+      })
+      .passthrough()
+  ),
+  owed: /* @__PURE__ */ lazySchema("OwedRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("owed"),
+        payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
+      })
+      .passthrough()
+  ),
+  gap: /* @__PURE__ */ lazySchema("GapRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("gap"),
+        payload: z
+          .object({
+            gapId: text,
+            effect: DurableEffectSchema,
+            detail: z.string(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+  ),
+  "follow-change": /* @__PURE__ */ lazySchema("FollowChangeRecordSchema", () =>
+    z
+      .object({ ...envelope, kind: z.literal("follow-change"), payload: FollowPayloadSchema })
+      .passthrough()
+  ),
+  "relay-position": /* @__PURE__ */ lazySchema("RelayPositionRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("relay-position"),
+        payload: z
+          .object({
+            consumer: text,
+            sequence: ordinal,
+            follows: z.record(text, time).optional(),
+            ended: z.record(text, time).optional(),
+            drain: z
+              .object({
+                owed: z.array(
+                  z.object({ seq: ordinal, subject: text, stored_at: text }).passthrough()
+                ),
+              })
+              .passthrough()
+              .optional(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+  ),
+  removal: /* @__PURE__ */ lazySchema("RemovalRecordSchema", () =>
+    z
+      .object({ ...envelope, kind: z.literal("removal"), payload: RemovalPayloadSchema })
+      .passthrough()
+  ),
+  "session-thread": /* @__PURE__ */ lazySchema("SessionThreadRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("session-thread"),
+        payload: z.object({ thread: text }).passthrough(),
+      })
+      .passthrough()
+  ),
+  "queued-input": /* @__PURE__ */ lazySchema("QueuedInputRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("queued-input"),
+        payload: z
+          .object({
+            identity: HandledIdentitySchema,
+            thread: text,
+            digest: text,
+            clientId: text.optional(),
+            process: z
+              .object({
+                pid: z.number().int().positive(),
+                started: text.optional(),
+                generation: z.string().optional(),
+              })
+              .passthrough(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+  ),
+};
+
 const optionalEnvelope = z
   .object({
     format: z.number().int().positive(),
@@ -812,6 +878,7 @@ const optionalEnvelope = z
     payload: z.unknown(),
   })
   .passthrough();
+
 const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
   initialization: "required",
   completion: "required",
@@ -828,6 +895,10 @@ const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
   "session-thread": "optional",
   "queued-input": "optional",
 };
+
+function isRecordKind(kind: string): kind is HostRecordKind {
+  return Object.hasOwn(recordSchemas, kind);
+}
 
 export class InvalidRecordError extends Error {
   override readonly name = "InvalidRecordError";
@@ -928,12 +999,12 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
     kind: "found",
     value: { preserved: { raw, record }, head, canonical },
   });
-  if (head.format !== 1 || !Object.hasOwn(kinds, head.kind)) {
+  if (head.format !== 1 || !isRecordKind(head.kind)) {
     return head.required
       ? { kind: "unavailable", reason: "Unsupported required host record semantics" }
       : decoded(undefined);
   }
-  const parsed = HostRecordSchema.safeParse(value);
+  const parsed = recordSchemas[head.kind].safeParse(value);
   if (!parsed.success) return broken(`Invalid ${head.kind} host record`);
   return decoded(parsed.data as HostRecord);
 }

@@ -20,11 +20,13 @@ export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
 
 export const DELIVERY_LEDGER_LIMIT = 20_000;
 
-export const LedgerEntrySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  at: z.number(),
-});
+export const LedgerEntrySchema = /* @__PURE__ */ lazySchema("LedgerEntrySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    at: z.number(),
+  })
+);
 
 export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 

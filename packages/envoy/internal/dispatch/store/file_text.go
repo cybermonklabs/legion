@@ -19,6 +19,22 @@ import (
 // state text or not_text. Every write of a result goes through WriteFileText, so a result is
 // written only for the version the row still owes.
 
+// FileSearch says which files have their file text in the search table. It decides nothing about
+// file_text, which holds every file's text at each value.
+type FileSearch int
+
+const (
+	// FileSearchOff writes no file's search item, and deletes the item of a file whose queue row
+	// the search items worker takes.
+	FileSearchOff FileSearch = iota
+	// FileSearchUploads writes the item of a file whose queue row the search items worker takes, as
+	// the write of a file's text queues it, and owes no item of the files stored before.
+	FileSearchUploads
+	// FileSearchAll also owes the item of each text file that the search table lacks
+	// (OweFileSearchItemsMissing).
+	FileSearchAll
+)
+
 // WriteFileText writes the text test's result for version $2 of file $1: state $3, text or
 // not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
 // row that still owes that version, so a result read from an older version's bytes, written after
@@ -92,7 +108,7 @@ const backlogFileTextsDueQuery = `
 	select extract(epoch from greatest(work.at, turn.next_at) - now())::float8
 	  from file_text_backlog_turn turn
 	 cross join lateral (
-	       select case when exists (select from file_text_search_owed)
+	       select case when $2 and exists (select from file_text_search_owed)
 	                     or exists (select from file_text where ` + fileTextClaimable + ` and owed_at < $1)
 	                   then now()
 	                   else (select min(claimed_at) + ` + fileTextClaimHold + ` from file_text where state = 'pending' and owed_at < $1)
@@ -101,14 +117,15 @@ const backlogFileTextsDueQuery = `
 
 // FileTextDue answers how long it is until lane has a batch to run, 0 or less where it has one now,
 // and false where it owes nothing: until the next claim on its rows ends, a stopped process's or a
-// failed read's backoff, and for the backlog lane until its turn too. It writes nothing.
+// failed read's backoff, and for the backlog lane until its turn too. A file owed its search item
+// counts only with FileSearchAll. It writes nothing.
 func (s *Store) FileTextDue(ctx context.Context, lane FileTextLane) (time.Duration, bool, error) {
-	query := freshFileTextsDueQuery
+	query, asked := freshFileTextsDueQuery, []any{lane.Since}
 	if lane.Backlog {
-		query = backlogFileTextsDueQuery
+		query, asked = backlogFileTextsDueQuery, append(asked, s.FileSearch == FileSearchAll)
 	}
 	var seconds *float64
-	switch err := s.Pool.QueryRow(ctx, query, lane.Since).Scan(&seconds); {
+	switch err := s.Pool.QueryRow(ctx, query, asked...).Scan(&seconds); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return 0, false, nil
 	case err != nil:
@@ -258,16 +275,19 @@ const oweFileSearchItemsMissingQuery = `
 	   and not exists (select from search_items s where s.kind = 'document' and s.id = f.artifact_id::text)
 	on conflict (artifact_id) do nothing`
 
-// OweFileSearchItemsMissing owes the backlog lane the item of every file in state text that the
-// search table lacks, and answers how many it owed. Those are the files whose text was written
-// before migration 20261229151922's trigger, and the files whose item a release before this one
-// deleted: its search items worker reads no file, so during a roll it deletes the item of a file
-// whose queue row it takes, which the trigger does not queue again. api's RunFileTextExtractor runs
-// it at its start and after each change of the live processes, once none of another build serves. A
-// file whose queue row is still to be written is owed too, which costs one more write of its item
-// and nothing wrong.
+// OweFileSearchItemsMissing owes the backlog lane, with FileSearchAll alone, the item of every file
+// in state text that the search table lacks, and answers how many it owed. Those are the files whose
+// text was written before migration 20261229151922's trigger, the files that a process with another
+// FileSearch left out, and the files whose item a release before this one deleted: its search items
+// worker reads no file, so during a roll it deletes the item of a file whose queue row it takes,
+// which the trigger does not queue again. api's RunFileTextExtractor runs it at its start and after
+// each change of the live processes, once none of another build serves. A file whose queue row is
+// still to be written is owed too, which costs one more write of its item and nothing wrong.
 // kept for one release: file-search-roll-repair
 func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
+	if s.FileSearch != FileSearchAll {
+		return 0, nil
+	}
 	tag, err := s.Pool.Exec(ctx, oweFileSearchItemsMissingQuery)
 	if err != nil {
 		return 0, fmt.Errorf("owe the search items of the text files the search table lacks: %w", err)
@@ -288,11 +308,12 @@ const (
 // their batches one after another, paced together, as one process's does. A lane calls it only once
 // FileTextDue has answered that it has work, so a lane with nothing to do writes nothing.
 //
-// The batch queues the search item of one file of file_text_search_owed, the one whose latest
-// version is the newest (file_text.owed_at), so a file uploaded during a roll never waits behind the
-// files stored before it. Where none is owed, it reads one file owed before since (ExtractFileTexts,
-// which opens a file with objects). For a queued item it answers the file in Wrote, in Texts where it
-// still has text, the bytes of its text in TextBytes, and Claimed 0.
+// With FileSearchAll the batch queues the search item of one file of file_text_search_owed, the one
+// whose latest version is the newest (file_text.owed_at), so a file uploaded during a roll never
+// waits behind the files stored before it. Where none is owed, and with every other FileSearch, it
+// reads one file owed before since (ExtractFileTexts, which opens a file with objects). For a queued
+// item it answers the file in Wrote, in Texts where it still has text, the bytes of its text in
+// TextBytes, and Claimed 0.
 //
 // Taking the turn holds it for two minutes, longer than a batch of one file can take
 // (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
@@ -304,7 +325,10 @@ func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOp
 	if err != nil || !took {
 		return FileTextBatchResult{}, err
 	}
-	result, err := s.queueOwedFileSearchItem(ctx)
+	var result FileTextBatchResult
+	if s.FileSearch == FileSearchAll {
+		result, err = s.queueOwedFileSearchItem(ctx)
+	}
 	if err == nil && len(result.Wrote) == 0 {
 		result, err = s.ExtractFileTexts(ctx, objects, FileTextLane{Since: since, Backlog: true})
 	}

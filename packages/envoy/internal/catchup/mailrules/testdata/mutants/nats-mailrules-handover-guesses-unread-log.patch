@@ -1,0 +1,15 @@
+# nats-mailrules-handover-guesses-unread-log: an unread identity before the log counts as none.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverUnderANewLogKeepsASharedNumber/unread/once
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -87,9 +87,6 @@
+ 	}
+ 	position := &LogPosition{entry.LogID, number}
+ 	if entry.LogID != f.LogID {
+-		if !f.PreviousRead {
+-			return 0, position
+-		}
+ 		if entry.LogID == f.PreviousLogID && number <= f.Through {
+ 			return number, nil
+ 		}

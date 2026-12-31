@@ -30,7 +30,6 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
-  inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -176,12 +175,14 @@ import {
   START_STOPPING,
   sessionAdmission,
 } from "./channel-connection"
+import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
 import {
   type ChannelConnection,
   type ChannelTopicSubscription,
   type ChannelTopics,
   createChannelTopics,
   deliveryIdentity,
+  relayDeliveryKey,
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import { createClaudeHostRecords } from "./claude-host-records"
@@ -322,7 +323,6 @@ const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
   "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
   "Load the `using-dispatch` skill for the workflow."
-const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const STOP_ANSWERS_WAIT_MS = 3_000
@@ -941,13 +941,6 @@ export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
 
-export interface ChannelInboxEntry {
-  readonly event_id: string
-  readonly at: string
-  readonly from: string
-  readonly summary: string
-}
-
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
@@ -1374,12 +1367,7 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
         `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
       )
     }
-    inbox.unshift({
-      event_id: eventId ?? "unknown",
-      at: inboundTimestamp(envelope.issued_at),
-      from: envelope.source_session ?? envelope.source,
-      summary: envelope.payload_summary ?? "unknown",
-    })
+    inbox.unshift(channelInboxEntry(envelope))
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
@@ -3173,7 +3161,7 @@ function installRelay(
             raw: frame.data,
             late: frame.late,
             frame,
-            deliveryKey: deliveryIdentity(frame.data)?.dedupe_key,
+            deliveryKey: relayDeliveryKey(deliveryIdentity(frame.data), frame.subject),
           },
           {
             isOpen: () => relayOpen(owner),
@@ -3237,7 +3225,7 @@ function installRelay(
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
+          deliveryKey: relayDeliveryKey(identityOf, frame.subject),
         },
         {
           isOpen: () => relayOpen(owner),
