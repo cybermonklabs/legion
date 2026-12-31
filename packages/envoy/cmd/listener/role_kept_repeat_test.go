@@ -379,9 +379,11 @@ func (r *passRig) registersTaking(t *testing.T, modes ...string) {
 func (r *passRig) requireDeadLetters(t *testing.T, item contracts.Envelope, want int) {
 	t.Helper()
 	letters := 0
-	for _, letter := range r.copies(t, contracts.LegacyAgentSubject(item.SourceSession)) {
-		if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
-			letters++
+	for _, subject := range []string{contracts.LegacyAgentSubject(item.SourceSession), noticeLaneOf(t, contracts.NoProject, item.SourceSession)} {
+		for _, letter := range r.copies(t, subject) {
+			if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
+				letters++
+			}
 		}
 	}
 	if letters != want {
@@ -833,7 +835,7 @@ func TestATakenCopyWithInvalidCoordinatesHoldsUpNoMessage(t *testing.T) {
 	rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
 	keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
 	keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
-	rig.drainsItsLane(t)
+	rig.requireDrained(t, *rig.deps.delivery)
 	requireInOrder(t, "the holder, past the frame stored late,", rig.forwards(t, passHolder), first, first, later)
 }
 

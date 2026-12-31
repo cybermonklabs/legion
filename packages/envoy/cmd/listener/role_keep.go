@@ -675,7 +675,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		if err != nil {
 			return fail(fmt.Errorf("the role %s message under %s: %w", role, msgID, err))
 		}
-		if inside {
+		if inside && !underAnothersKey(cfg, held.item, item) {
 			held.repeat = !ownSend || held.item.EventID != item.EventID
 			return held, nil
 		}
