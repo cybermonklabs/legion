@@ -1,0 +1,14 @@
+# nats-people-batch-in-order-of-arrival: a batch locks its rows in the order of arrival, so two copies can wait for each other.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheBatchesOfTwoCopiesLockTheirRowsInOneOrder
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -188,7 +188,7 @@
+ 
+ func (b *batch) send(conn *pgxpool.Conn) error {
+ 	slices.SortStableFunc(b.writes, func(one, other *waiting) int {
+-		return cmp.Or(cmp.Compare(one.Table, other.Table), cmp.Compare(one.Session, other.Session))
++		return cmp.Compare(0, 0)
+ 	})
+ 	writes := []Write{{SQL: boundTheLocks, Read: func(results pgx.BatchResults) error {
+ 		_, err := results.Exec()
