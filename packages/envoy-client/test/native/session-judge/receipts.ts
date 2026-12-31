@@ -1,6 +1,6 @@
 import { SESSION } from "./context";
 import { holding, UNNAMED } from "./dropped";
-import type { Facts } from "./facts";
+import { type Facts, PUT_OFF_MS } from "./facts";
 import { readingOf } from "./reading";
 
 import type { SessionRequest } from "./types";
@@ -97,10 +97,21 @@ export function duePlace(facts: Facts): bigint {
   return ownPlace(facts, had.store === store && had.seq < through ? had.seq : through);
 }
 
+/** @internal The library may keep a put-off copy that a page from the start leaves out until its five seconds are over. It holds
+ * the place as long. */
+function leastPlace(facts: Facts, now: number): bigint {
+  const own = duePlace(facts);
+  return facts.leftOut.reduce(
+    (least, { at, id, seq }) =>
+      now <= at + PUT_OFF_MS && !facts.completed.has(id) && seq <= least ? seq - 1n : least,
+    own
+  );
+}
+
 /** @internal A place that no receipt has named goes at once, and one that an answer showed lower only after a pause. */
 export function receiptDemands(facts: Facts, now: number): readonly string[] {
   const { sent, low } = facts.receipts;
-  const own = duePlace(facts);
+  const own = leastPlace(facts, now);
   if (own <= facts.confirmedPlace) return [];
   if (own > sent) return ["receipts: a place that was never sent does not go at once"];
   return low !== undefined && now >= low.at + pauseOf({ tries: low.most }) * 1.25
@@ -109,8 +120,8 @@ export function receiptDemands(facts: Facts, now: number): readonly string[] {
 }
 
 /** @internal Each receipt names the place that is owed, also one for a gap alone. One at or below the answered place may be left out. */
-const isLeftOut = (facts: Facts, place = 0n): boolean => {
-  const own = facts.pageThrough === undefined ? 0n : duePlace(facts);
+const isLeftOut = (facts: Facts, now: number, place = 0n): boolean => {
+  const own = facts.pageThrough === undefined ? 0n : leastPlace(facts, now);
   return own > facts.confirmedPlace && own > place;
 };
 
@@ -123,7 +134,7 @@ export function receiptSent(
   const { sent, low } = receipts;
   const place = places.get(SESSION)?.seq;
   if (mailbox_id !== facts.store) return { receipts, faults: [] };
-  if (isLeftOut(facts, place))
+  if (isLeftOut(facts, now, place))
     return { receipts, faults: ["receipts: a receipt leaves out a finished place"] };
   if (place === undefined) return { receipts, faults: [] };
   if (place > sent) return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
