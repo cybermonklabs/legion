@@ -358,7 +358,9 @@ func (s *server) tryIntent(
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
+		attempted := intent
+		attempted.AttemptCount++
+		deadline := state.deadline(attempted, attempt.createdAt(), now)
 		again = s.intentShouldRetry(intent, attempt.createdAt(), deadline, answer.outcome, now)
 	}
 	if again || answer.cutoff != nil {
