@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -51,6 +53,37 @@ func NewBoundReportObservationReplayFixture(t *testing.T) *reportObservationRepl
 
 func newReportObservationReplayFixture(t *testing.T, number int, nameOnly, bindPull bool) *reportObservationReplayFixture {
 	t.Helper()
+	tasks := []map[string]any{{"id": "work", "role": "implementer", "merges": !bindPull}}
+	if bindPull {
+		tasks = append(tasks, map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"work"}})
+	}
+	f, team := prepareReportObservationReplayFixture(t, number, apitest.TaskWorkflowHead, nameOnly, tasks...)
+	f.Github.RejectRequests(t)
+	var binding string
+	if bindPull {
+		repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+		f.ObserveSignedPull(t, repositoryID, pullID)
+		settlement := TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig, Team: team}
+		binding = settlement.ConfirmAt(t, f.run, f.submitter, f.facts.Commit)
+	} else {
+		binding = f.Confirm(t, f.run, team, f.submitter)
+	}
+	f.setReportBinding(t, binding)
+	return f
+}
+
+func NewResultFirstReportObservationReplayFixture(t *testing.T) *reportObservationReplayFixture {
+	t.Helper()
+	f, team := prepareReportObservationReplayFixture(t, apitest.SettlementPull, apitest.NewHeadCommit, false,
+		map[string]any{"id": "work", "role": "implementer", "merges": true})
+	f.recordResultBeforePullEvent(t)
+	f.Github.RejectRequests(t)
+	f.setReportBinding(t, f.confirmAfterResult(t, team))
+	return f
+}
+
+func prepareReportObservationReplayFixture(t *testing.T, number int, head string, nameOnly bool, tasks ...map[string]any) (*reportObservationReplayFixture, string) {
+	t.Helper()
 	rig := NewTaskWorkflowRig(t)
 	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
 	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
@@ -60,18 +93,13 @@ func newReportObservationReplayFixture(t *testing.T, number int, nameOnly, bindP
 	SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, rig.Database, "record the protected default branch", `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
-	tasks := []map[string]any{{"id": "work", "role": "implementer", "merges": !bindPull}}
-	if bindPull {
-		tasks = append(tasks, map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"work"}})
-	}
 	rig.SetPlan(t, tasks...)
 	team := uuid.NewString()
 	run := rig.Take(t, "work", team)
-	rig.Github.RejectRequests(t)
 	worker := rig.Worker(t, "session-pull-report-"+uuid.NewString())
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
 	facts := report.Facts{
-		Summary: "Completed the work at the bound revision", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		Summary: "Completed the work at the bound revision", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: number, RepositoryID: repositoryID, PullID: pullID},
 	}
 	if nameOnly {
@@ -80,21 +108,135 @@ func newReportObservationReplayFixture(t *testing.T, number int, nameOnly, bindP
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads where lower(repo) = lower($1) and number = $2`, apitest.SettlementRepo, number); got != 0 {
 		t.Fatalf("Dispatch already observed %s#%d in %d rows", apitest.SettlementRepo, number, got)
 	}
-	f := &reportObservationReplayFixture{TaskWorkflowRig: rig, run: run, submitter: worker, facts: facts}
-	var binding string
-	if bindPull {
-		f.ObserveSignedPull(t, repositoryID, pullID)
-		settlement := TaskSettlementFixture{TaskWorkflowRig: rig, Team: team}
-		binding = settlement.ConfirmAt(t, run, worker, facts.Commit)
-	} else {
-		binding = rig.Confirm(t, run, team, worker)
-	}
-	body, err := json.Marshal(report.Submission{Launch: 1, BindingID: binding, Facts: facts})
+	return &reportObservationReplayFixture{TaskWorkflowRig: rig, run: run, submitter: worker, facts: facts}, team
+}
+
+func (f *reportObservationReplayFixture) setReportBinding(t *testing.T, binding string) {
+	t.Helper()
+	body, err := json.Marshal(report.Submission{Launch: 1, BindingID: binding, Facts: f.facts})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.requestBody = body
-	return f
+}
+
+func (f *reportObservationReplayFixture) recordResultBeforePullEvent(t *testing.T) {
+	t.Helper()
+	pull, head := f.facts.PullRequest, f.facts.Commit
+	verification := f.IssueDocument(t, f.Issue.Key, "verification.md", apitest.TourChecks)
+	f.RequireMounted(t, http.MethodPost, "/issues/{key}/results")
+	commitPath := fmt.Sprintf("/repos/%s/commits/%s", pull.Repository, head)
+	var verificationReads, pullReads atomic.Int64
+	f.Github.Answer(http.MethodGet, commitPath, func(w http.ResponseWriter, _ *http.Request) {
+		verificationReads.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintln(w, head)
+	})
+	updatedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	title := f.Issue.Key + ": Pull discovered while recording the result"
+	repository := map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}
+	f.Github.Answer(http.MethodGet, commitPath+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		pullReads.Add(1)
+		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+			"id": pull.PullID, "number": pull.Number, "state": "open", "title": title,
+			"body": "Add support for a configurable widget.", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number),
+			"user": map[string]any{"login": "example-author"}, "updated_at": updatedAt,
+			"head": map[string]any{"sha": head, "ref": "legion/work", "repo": repository},
+			"base": map[string]any{"ref": "main", "repo": repository},
+		}})
+	})
+	f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d/commits", pull.Repository, pull.Number), func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+			"sha": head, "commit": map[string]any{"message": "Add widget support"},
+		}})
+	})
+
+	answer := f.Call(t, http.MethodPost, "/results", TourPerson("alice"), apitest.ResultBody("k1", "pass", head, nil))
+	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the before-merge result", answer, http.StatusCreated)).Result
+	if result.ID == "" || apitest.CountRows(t, f.Database, `select count(*) from check_results
+		where id = $1 and issue_key = $2 and check_issue_key = $2 and check_artifact_id = $3
+			and check_block_id = 'k1' and verdict = 'pass' and commit_sha = $4`, result.ID, f.Issue.Key, verification.ID, head) != 1 {
+		t.Fatalf("the result POST returned %+v, want a committed pass of k1 at %s", result, head)
+	}
+	verified, lookedUp := verificationReads.Load(), pullReads.Load()
+	t.Logf("before signed pull_request delivery: result=%s head=%s GitHub commit verification GET %s calls=%d; GitHub result read-through GET %s/pulls calls=%d",
+		result.ID, head, commitPath, verified, commitPath, lookedUp)
+	if verified == 0 || lookedUp == 0 {
+		t.Errorf("the result must verify its commit and separately look up its exact pull")
+	}
+	f.checkPullHeadApplications(t, "before the signed webhook", "", 0)
+	observed := f.readReportPullHead(t, "after GitHub result read-through")
+	if observed != nil && (observed.HeadSHA != head || observed.PullRepositoryID != pull.RepositoryID ||
+		observed.PullRequestID != pull.PullID || observed.Title != title || observed.EventAt == nil || !observed.EventAt.Equal(updatedAt)) {
+		t.Errorf("the result read-through stored a pull head that differs from the GitHub response: %+v", observed)
+	}
+}
+
+func (f *reportObservationReplayFixture) confirmAfterResult(t *testing.T, team string) string {
+	t.Helper()
+	settlement := TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig, Team: team}
+	answer, binding := settlement.LaunchAt(t, f.run, f.submitter, f.facts.Commit)
+	pull := f.facts.PullRequest
+	t.Logf("launch before the signed webhook for %s#%d at %s returned HTTP %d", pull.Repository, pull.Number, f.facts.Commit, answer.Code)
+	if answer.Code == http.StatusServiceUnavailable {
+		apitest.RequireRefused(t, answer, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		if count := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches
+			where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, f.run); count != 0 {
+			t.Fatalf("the pending named launch committed %d rows", count)
+		}
+		binding = f.Confirm(t, f.run, team, f.submitter)
+		f.CheckLaunchPull(t, 0, 0)
+		return binding
+	}
+	apitest.WantStatus(t, "confirm the named launch with result evidence alone", answer, http.StatusOK)
+	var placement report.Placement
+	if err := f.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1 and binding_id = $3`, f.Issue.Key, f.run, binding).Scan(&placement); err != nil {
+		t.Fatalf("read the launch confirmed with result evidence alone: %v", err)
+	}
+	t.Logf("stored launch before the signed webhook: run=%s binding=%s placement=%+v exact_pull_ids=%t",
+		f.run, binding, placement, placement.RepositoryID == pull.RepositoryID && placement.PullID == pull.PullID)
+	if placement.Repository != pull.Repository || placement.RepositoryID != pull.RepositoryID || placement.Revision != f.facts.Commit ||
+		placement.PullRequest != pull.Number || (placement.PullID != 0 && placement.PullID != pull.PullID) {
+		t.Errorf("stored launch placement differs from the requested pull and head: %+v", placement)
+	}
+	return binding
+}
+
+func (f *reportObservationReplayFixture) checkPullHeadApplications(t *testing.T, stage, deliveryID string, want int64) {
+	t.Helper()
+	got := apitest.CountRows(t, f.Database, `select count(*) from applied_deliveries
+		where effect = 'pull_request_head' and ($1 = '' or delivery_id = $1)`, deliveryID)
+	t.Logf("%s pull_request_head applications=%d delivery=%q", stage, got, deliveryID)
+	if got != want {
+		t.Errorf("%s: got %d pull_request_head applications, want %d", stage, got, want)
+	}
+}
+
+func (f *reportObservationReplayFixture) readReportPullHead(t *testing.T, stage string) *delivery.PullRequestHead {
+	t.Helper()
+	pull := f.facts.PullRequest
+	head := delivery.PullRequestHead{Repo: pull.Repository, Number: pull.Number}
+	err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
+		issue_key, head_sha, attribution_source, attribution_complete, title, event_at, checked_at
+		from pull_request_heads where lower(repo) = lower($1) and number = $2`, pull.Repository, pull.Number).
+		Scan(&head.PullRepositoryID, &head.PullRequestID, &head.IssueKey, &head.HeadSHA, &head.AttributionSource, &head.AttributionComplete,
+			&head.Title, &head.EventAt, &head.CheckedAt)
+	if err == pgx.ErrNoRows {
+		t.Logf("%s %s#%d has no stored head", stage, pull.Repository, pull.Number)
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("%s: read %s#%d from pull_request_heads: %v", stage, pull.Repository, pull.Number, err)
+	}
+	issue := ""
+	if head.IssueKey != nil {
+		issue = *head.IssueKey
+	}
+	t.Logf("%s %s#%d repository_id=%d pull_id=%d head=%s issue=%q attribution_source=%q attribution_complete=%t title=%q event_at=%v checked_at=%v",
+		stage, pull.Repository, pull.Number, head.PullRepositoryID, head.PullRequestID, head.HeadSHA, issue,
+		head.AttributionSource, head.AttributionComplete, head.Title, head.EventAt, head.CheckedAt)
+	return &head
 }
 
 func (f *reportObservationReplayFixture) CheckLaunchPull(t *testing.T, number int, pullID int64) {
@@ -195,12 +337,13 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 		return fmt.Sprintf("push bound = %t", info.PushBound), info.PushBound
 	})
 
-	at := time.Now().UTC().Format(time.RFC3339)
+	at := time.Now().UTC().Truncate(time.Second)
+	title := f.Issue.Key + ": Add widget support"
 	repository := map[string]any{"id": repositoryID, "full_name": pull.Repository, "name": name, "owner": map[string]any{"login": owner}}
 	body, err := json.Marshal(map[string]any{
 		"action": "opened", "number": pull.Number, "repository": repository,
 		"pull_request": map[string]any{
-			"id": pullID, "number": pull.Number, "state": "open", "title": f.Issue.Key + ": Add widget support",
+			"id": pullID, "number": pull.Number, "state": "open", "title": title,
 			"body": "Add support for a configurable widget.", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number),
 			"user": map[string]any{"login": "example-author"}, "updated_at": at,
 			"head": map[string]any{"sha": f.facts.Commit, "ref": "legion/work", "repo": repository},
@@ -212,11 +355,17 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 	}
 	const secret = "report-pull-webhook-test"
 	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, nil)
-	apitest.PostSignedDelivery(t, route, secret, "pull_request", uuid.NewString(), body, nil)
+	deliveryID := uuid.NewString()
+	apitest.PostSignedDelivery(t, route, secret, "pull_request", deliveryID, body, nil)
 	subject := contracts.GithubResourceSubject(owner, name, "pr", fmt.Sprint(pull.Number))
 	stored, err := js.GetLastMsg(stream, subject, wait)
 	if err != nil {
 		t.Fatalf("read the signed pull_request envelope on %s: %v", subject, err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &envelope); err != nil || envelope.Source != "github" ||
+		envelope.SourceEventID != deliveryID || envelope.Topic != subject {
+		t.Fatalf("the envelope at sequence %d does not name signed pull_request delivery %s on %s: %v", stored.Sequence, deliveryID, subject, err)
 	}
 	testwait.Until(t, "the delivery intake to acknowledge the pull_request webhook", func() (string, bool) {
 		info, err := js.ConsumerInfo(stream, durable, wait)
@@ -227,22 +376,21 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 			info.AckFloor.Stream >= stored.Sequence
 	})
 
-	var gotRepositoryID, gotPullID int64
-	var gotIssue, gotHead string
-	var complete bool
-	err = f.Database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
-		coalesce(issue_key, ''), head_sha, attribution_complete from pull_request_heads where repo = $1 and number = $2`,
-		pull.Repository, pull.Number).Scan(&gotRepositoryID, &gotPullID, &gotIssue, &gotHead, &complete)
-	if err != nil {
-		t.Fatalf("read the signed webhook observation for %s#%d: %v", pull.Repository, pull.Number, err)
+	t.Logf("signed pull_request delivery=%s acknowledged at stream sequence %d", deliveryID, stored.Sequence)
+	f.checkPullHeadApplications(t, "after the signed webhook", deliveryID, 1)
+	head := f.readReportPullHead(t, "after signed pull_request intake")
+	if head == nil {
+		t.Fatalf("the signed webhook did not store %s#%d", pull.Repository, pull.Number)
 	}
-	if gotRepositoryID != repositoryID || gotPullID != pullID {
+	if head.PullRepositoryID != repositoryID || head.PullRequestID != pullID {
 		t.Fatalf("webhook observation for %s#%d stored repository ID %d and pull request ID %d, want %d and %d",
-			pull.Repository, pull.Number, gotRepositoryID, gotPullID, repositoryID, pullID)
+			pull.Repository, pull.Number, head.PullRepositoryID, head.PullRequestID, repositoryID, pullID)
 	}
-	if gotIssue != f.Issue.Key || gotHead != f.facts.Commit || !complete {
-		t.Fatalf("webhook observation for %s#%d at %s credited %q (complete %t), want %s at %s with complete attribution",
-			pull.Repository, pull.Number, gotHead, gotIssue, complete, f.Issue.Key, f.facts.Commit)
+	if head.IssueKey == nil || *head.IssueKey != f.Issue.Key || head.HeadSHA != f.facts.Commit || !head.AttributionComplete {
+		t.Fatalf("webhook observation for %s#%d lacks complete attribution to %s at %s", pull.Repository, pull.Number, f.Issue.Key, f.facts.Commit)
+	}
+	if head.Title != title || head.EventAt == nil || !head.EventAt.Equal(at) {
+		t.Errorf("stored pull head does not carry the title %q and timestamp %v from signed delivery %s", title, at, deliveryID)
 	}
 }
 

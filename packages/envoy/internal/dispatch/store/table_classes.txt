@@ -316,6 +316,7 @@ project_role_holder_marks project content
 projects project content
 pull_request_attribution_moves link repositories
 pull_request_closes server repositories
+pull_request_commit_read_heads server repositories
 pull_request_deploys server repositories
 pull_request_event_window_checks link repositories
 pull_request_former_heads link repositories
