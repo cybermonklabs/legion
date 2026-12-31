@@ -658,11 +658,13 @@ test("an ask's address read is the pane's read of the ask, a read the pane alrea
 
     const found = open("found-ask");
     await waitFor(() => expect(found.current).toMatchObject({ kind: "row" }));
-    expect(client.getQueryData(askThreadQuery("found-ask").queryKey)).toEqual(readOf("found-ask"));
+    const answered: unknown = client.getQueryData(askThreadQuery("found-ask").queryKey);
+    expect(answered).toEqual(readOf("found-ask"));
 
     const kept = open("held-ask");
     await waitFor(() => expect(kept.current).toMatchObject({ kind: "row" }));
-    expect(client.getQueryData(askThreadQuery("held-ask").queryKey)).toBe(held);
+    const stayed: unknown = client.getQueryData(askThreadQuery("held-ask").queryKey);
+    expect(stayed).toBe(held);
 
     const refused = open("refused-ask");
     await waitFor(() => expect(refused.current).toEqual({ kind: "missing" }));
@@ -685,7 +687,7 @@ test("an ask's pane that opens while the address read is out takes that read, an
     http.get("/api/v1/issues/:key/messages/:id", absent),
     http.get("/api/v1/handoffs/:id", absent)
   );
-  const out = new Map<string, PromiseWithResolvers<AskRead>>();
+  const out = new Map<string, ReturnType<typeof Promise.withResolvers<AskRead>>>();
   const calls: string[] = [];
   const getAsk = spyOn(api, "getAsk").mockImplementation((id: string) => {
     calls.push(id);

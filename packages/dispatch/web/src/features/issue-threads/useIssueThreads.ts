@@ -747,12 +747,13 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
+  const client = useQueryClient();
   const [ask, comment, message, handoff] = useQueries({
     queries: [
       {
         ...askQuery(id),
         enabled: look,
-        queryFn: ({ client }) => lookedUpAsk(client, id ?? ""),
+        queryFn: () => lookedUpAsk(client, id ?? ""),
         retry: false,
       },
       { ...commentQuery(id), enabled: look, retry: false },
