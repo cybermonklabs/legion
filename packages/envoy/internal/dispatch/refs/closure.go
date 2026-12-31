@@ -25,8 +25,14 @@ type Member struct {
 	Via     model.ReferenceVia
 }
 
+type MemberLink struct {
+	model.ReferenceLink
+	DocumentID string
+}
+
 type References struct {
 	Members           []Member
+	MemberLinks       []MemberLink
 	Links, LinkedFrom []model.ReferenceLink
 }
 
@@ -412,27 +418,37 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
-	members := []Member{}
+	members, memberLinks := []Member{}, []MemberLink{}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]
 		if !found {
 			continue
 		}
+		member, refKey, moved := node, node.refKey, false
 		if row.movedTo != nil {
 			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
-				members = append(members, Member{Kind: graphstore.KindLens, Address: lens.Ref, RefKey: row.id, Depth: 1, Via: row.via})
-				continue
+				member, refKey, moved = lens, row.id, true
 			}
 		}
-		if node.Kind == graphstore.KindArtifact {
-			members = append(members, Member{Kind: graphstore.KindArtifact, Address: node.Ref, RefKey: node.refKey, Depth: 1, Via: row.via})
+		if !moved && node.Kind != graphstore.KindArtifact {
+			continue
 		}
+		members = append(members, Member{Kind: member.Kind, Address: member.Ref, RefKey: refKey, Depth: 1, Via: row.via})
+		memberLinks = append(memberLinks, MemberLink{
+			ReferenceLink: model.ReferenceLink{Node: member.GraphNode, Name: member.name(origins), Kinds: row.kinds, Via: row.via},
+			DocumentID:    cmp.Or(node.retiredDocument, node.ID),
+		})
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
+	slices.SortFunc(memberLinks, func(left, right MemberLink) int {
+		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID),
+			strings.Compare(left.DocumentID, right.DocumentID))
+	})
 	return References{
-		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Members:     members,
+		MemberLinks: memberLinks,
+		Links:       related(out, nodes, origins),
+		LinkedFrom:  related(in, nodes, origins),
 	}, nil
 }
 
