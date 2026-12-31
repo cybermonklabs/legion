@@ -319,6 +319,26 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "stub_known_misses_test",
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],
@@ -868,8 +888,8 @@ filegroup(
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
         "web/src/api/comment-pages.ts",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
+        "web/src/api/whole-list.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
     ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
@@ -2349,8 +2369,8 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/comment-pages.ts",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
+        "web/src/api/whole-list.ts",
     ],
     reads = {
         path: module

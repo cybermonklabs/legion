@@ -1,16 +1,21 @@
-import { everyRow, type PagedList, pageSlots, type RowsPage } from "./every-row";
 import type { CommentWithTrees } from "./types";
+import { type PageRequest, wholeList } from "./whole-list";
 
-const COMMENT_PAGE_ROWS = 200;
+interface CommentPage {
+  readonly items: readonly CommentWithTrees[] | null;
+  readonly total: number;
+}
 
-const COMMENTS: PagedList<CommentWithTrees> = {
-  ifItKeepsMoving: { error: "The comments kept changing while they were read. Try again." },
+const wholeCommentList = wholeList<CommentPage, CommentWithTrees>({
+  keptChanging: "The comments kept changing while they were read. Try again.",
   keyOf: ({ id }) => id,
-  slot: pageSlots(),
-};
+  limit: 200,
+  rowsJoinAtEnd: true,
+  rowsOf: ({ items }) => items,
+});
 
-export function everyComment(
-  readPage: (page: { limit: number; offset: number }) => Promise<RowsPage<CommentWithTrees>>
+export async function everyComment(
+  readPage: (page: PageRequest) => Promise<CommentPage>
 ): Promise<CommentWithTrees[]> {
-  return everyRow((offset) => readPage({ limit: COMMENT_PAGE_ROWS, offset }), COMMENTS);
+  return (await wholeCommentList(readPage)).rows;
 }

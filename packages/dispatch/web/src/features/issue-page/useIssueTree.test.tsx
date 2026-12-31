@@ -233,10 +233,9 @@ test("leaving an issue stops the rest of its comments, so the next issue's are r
     const offset = Number(url.searchParams.get("offset"));
     asked.push(`${url.pathname.split("/")[4]} ${offset}`);
     if (offset === 0) {
-      const items = Array.from({ length: 200 }, (_, index) => ({ id: `comment-${index}` }));
-      return Promise.resolve(
-        Response.json({ items, total: url.pathname.includes(KEY) ? 2000 : 200 })
-      );
+      const [length, total] = url.pathname.includes(KEY) ? [200, 2000] : [199, 199];
+      const items = Array.from({ length }, (_, index) => ({ id: `comment-${index}` }));
+      return Promise.resolve(Response.json({ items, total }));
     }
     return new Promise((_, reject) => {
       init?.signal?.addEventListener("abort", () => {
@@ -264,7 +263,7 @@ test("leaving an issue stops the rest of its comments, so the next issue's are r
     await new Promise((resolve) => setTimeout(resolve));
     expect(stopped).toBe(4);
     const next = reader("CORE-2");
-    await waitFor(() => expect(next.observer.getCurrentResult().data).toHaveLength(200));
+    await waitFor(() => expect(next.observer.getCurrentResult().data).toHaveLength(199));
     expect(asked).toEqual([...pagesOut, "CORE-2 0"]);
     next.leave();
   } finally {
