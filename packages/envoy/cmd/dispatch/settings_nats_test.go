@@ -249,8 +249,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
 			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		for id, refusal := range map[string]string{
+			"dispatch.*":  " holds a wildcard",
+			`host"1`:      " holds a double quote",
+			"host\u200b1": " holds a double quote, a character that does not print",
+			"host%2e1":    " holds '%'",
+			"ci-repairs":  " makes the durable name listener-ci-repairs, which the CI repair reader owns",
+		} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
 		}
 	},
 })

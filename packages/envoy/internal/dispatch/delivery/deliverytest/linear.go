@@ -15,8 +15,8 @@ func ShipAsALinearHistory(t testing.TB, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("read the delivery settings: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `delete from pull_request_deploys`); err != nil {
-		t.Fatalf("clear pull_request_deploys: %v", err)
+	if _, err := pool.Exec(ctx, `update delivery_pull_requests set deploy_id=null, deploy_merge_sha=null, deploy_attributed_at=null where deploy_id is not null`); err != nil {
+		t.Fatalf("clear deploy attributions: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `delete from deploys`); err != nil {
 		t.Fatalf("clear deploys: %v", err)
