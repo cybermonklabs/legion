@@ -6,8 +6,10 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -82,10 +84,14 @@ const windowPending = "pending"
 // cancellation of any App's newest run fails it, though another App's run of it is newer and
 // passed, and it passes only where every App's newest run passed (#11225, #11280); each context's
 // newest status merges with the runs of its name (MergeStatuses); and a name a gap of the record
-// touches reads unread, whatever its runs and status say. No rule of INFRA-7388's selection
-// (cichecks.Select, which the results routes and the settler apply) and no list of the runs
-// Dispatch writes apply here: the window leaves out its own checks by its own rule, and takes the
-// approval check from the trusted App's run.
+// touches reads unread, whatever its runs and status say. A gap of a context alone (Gap.FromStatus
+// with the context's name) hides nothing of a name checknames.DispatchWritten holds: the window
+// reads no status of such a name (spec R32), so no gap in the statuses of that context can hide
+// evidence of it. A hold of the head as a whole hides every name, statuses alone its cause or not:
+// it says the head is older than the CI lane's activation, so a delivery of any run of it may have
+// been lost. No rule of INFRA-7388's selection (cichecks.Select, which the results routes and the
+// settler apply) and no list of the runs Dispatch writes apply here: the window leaves out its own
+// checks by its own rule, and takes the approval check from the trusted App's run.
 func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
@@ -107,14 +113,57 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
 	for _, name := range names {
-		if gap, touched := h.Touched(name); touched {
+		for _, gap := range h.Touching(name) {
+			if gap.FromStatus && gap.Name == name && checknames.DispatchWritten(name) {
+				continue
+			}
 			delete(view.Passed, name)
 			delete(view.Failed, name)
 			delete(view.Running, name)
-			view.NotPassed[name] = "unread: " + gap.words()
+			view.NotPassed[name] = unreadPrefix + gap.words()
+			break
 		}
 	}
 	return view
+}
+
+const unreadPrefix = "unread: "
+
+// RedecideSelfPosted takes the decision of each name checknames.DispatchWritten holds that v holds
+// a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
+// statuses of those names were left out (spec R32) can still hold such a name passed, failed or
+// running by its status; a reader of a stored view calls this before it reads the four sets. A name
+// that a gap left unread stays unread, the safe side, until the record is projected again; a name
+// with no run is in no set.
+func (v *WindowChecks) RedecideSelfPosted() {
+	for _, status := range v.Statuses {
+		name := status.Context
+		if !checknames.DispatchWritten(name) || strings.HasPrefix(v.NotPassed[name], unreadPrefix) {
+			continue
+		}
+		for _, set := range []map[string]string{v.Passed, v.Failed, v.Running, v.NotPassed} {
+			delete(set, name)
+		}
+		var runs []RunRef
+		for _, run := range v.AppRuns {
+			if run.Name == name {
+				runs = append(runs, run)
+			}
+		}
+		if len(runs) == 0 {
+			continue
+		}
+		if v.Passed == nil {
+			v.Passed = map[string]string{}
+		}
+		if v.Failed == nil {
+			v.Failed = map[string]string{}
+		}
+		if v.Running == nil {
+			v.Running = map[string]string{}
+		}
+		v.decide(runs)
+	}
 }
 
 func (v *WindowChecks) decide(runs []RunRef) {
@@ -194,10 +243,15 @@ func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string, 
 // whatever its runs say; a pending status runs it where nothing failed it and no read left it
 // unread; a success passes a name no run decides and leaves every other as its runs decide it, so a
 // name passes only where its runs passed too; and a state GitHub does not document keeps the name
-// from passing. v.Statuses becomes statuses, in context order.
+// from passing. A status named for a check that Dispatch's or Legion's own processes post
+// (checknames.DispatchWritten) merges into no set, so such a name stands only on its runs (spec R32,
+// R11e). v.Statuses becomes statuses, in context order.
 func (v *WindowChecks) MergeStatuses(statuses []WindowStatus) {
 	for _, status := range statuses {
 		name := status.Context
+		if checknames.DispatchWritten(name) {
+			continue
+		}
 		_, failed := v.Failed[name]
 		_, notPassed := v.NotPassed[name]
 		_, running := v.Running[name]

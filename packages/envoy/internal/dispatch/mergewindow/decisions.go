@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -132,8 +131,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 }
 
 func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+	if slices.ContainsFunc(s.RequiredChecks, IsWindowCheck) {
 		return time.Time{}
 	}
 	var wake time.Time

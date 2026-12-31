@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
 type deliveryBootConfig struct {
 	ClosePullRequests              bool
 	MergeWindowRepos               []string
+	VerificationRepos              verification.RepoEntries
 	MergeWindowWorkerURL           string
 	MergeWindowContentsTokens      githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps           mergewindow.QueueCaps
@@ -79,6 +81,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeWindowCIGateWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
+	if mergeWindowReposValid {
+		boot.VerificationRepos, err = verificationRepos(env, boot.MergeWindowRepos)
+	} else {
+		err = verificationReposWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_VERIFICATION_REPOS", err)
 	boot.MergeBotBroker = mergeBotBroker(env, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -212,6 +220,21 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 func mergeBotStacksWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return nil
+}
+
+func verificationRepos(env settingValues, windowRepos []string) (verification.RepoEntries, error) {
+	entries, err := verification.ParseRepoEntries(env.get("DISPATCH_VERIFICATION_REPOS"), windowRepos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_VERIFICATION_REPOS: %w", err)
+	}
+	return entries, nil
+}
+
+func verificationReposWithoutRepos(env settingValues) error {
+	if err := verification.CheckRepoEntries(env.get("DISPATCH_VERIFICATION_REPOS")); err != nil {
+		return fmt.Errorf("DISPATCH_VERIFICATION_REPOS: %w", err)
 	}
 	return nil
 }

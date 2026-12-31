@@ -225,7 +225,8 @@ func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, num
 // (windowCheckLists over cievents.WindowView, the head's statuses merged in): failed is never nil,
 // each list is sorted and holds a name once, a neutral or skipped run passes its name for the
 // window but is no strict success for the merge bot, a pending or failed status of a name its runs
-// passed runs or fails it, and a name a gap of the record touches is in no list.
+// passed runs or fails it, a commit status of a check that Dispatch's or Legion's own processes post
+// counts for nothing (spec R32, R11e), and a name a gap of the record touches is in no list.
 func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	t.Parallel()
 	type lists struct {
@@ -233,6 +234,13 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 	touched := windowRecord(1, windowRecordRun{"deploy", 1, "success"})
 	touched.Missing = []cievents.Gap{{SuiteID: 1, Name: "deploy", Reason: cievents.GapUnresolved}}
+	statusGap := windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"}, windowRecordRun{"lint", 2, "success"})
+	statusGap.Missing = []cievents.Gap{
+		{Name: "Dispatch verification", Reason: cievents.GapBodyOmitted, FromStatus: true},
+		{Name: "lint", Reason: cievents.GapBodyOmitted, FromStatus: true},
+	}
+	runGap := windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"})
+	runGap.Missing = []cievents.Gap{{SuiteID: 1, Name: "Dispatch verification", Reason: cievents.GapUnresolved}}
 	for _, row := range []struct {
 		name     string
 		record   cievents.Head
@@ -276,6 +284,32 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			want:   lists{failed: []string{"action"}},
 		},
 		{name: "a name a gap of the record touches is in no list", record: touched, want: lists{failed: []string{}}},
+		{
+			name:   "a gap in the statuses of a self-posted check hides nothing of its run, and still hides an ordinary check",
+			record: statusGap,
+			want:   lists{failed: []string{}, passed: []string{"Dispatch verification"}, strict: []string{"Dispatch verification"}},
+		},
+		{name: "a gap in the runs of a self-posted check still hides it", record: runGap, want: lists{failed: []string{}}},
+		{
+			name:   "a status of a self-posted check counts for nothing",
+			record: windowRecord(1),
+			statuses: []cievents.WindowStatus{
+				{Context: "Dispatch verification", State: "success"},
+				{Context: "Legion verification", State: "success"},
+				{Context: "legion-verdict", State: "success"},
+				{Context: "Legion merge order", State: "success"},
+				{Context: "merge-window", State: "failure"},
+				{Context: "merge-bot", State: "pending"},
+				{Context: "lint", State: "success"},
+			},
+			want: lists{failed: []string{}, passed: []string{"lint"}, strict: []string{"lint"}},
+		},
+		{
+			name:     "a self-posted check's run keeps its own conclusion beside a status of its name",
+			record:   windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"}),
+			statuses: []cievents.WindowStatus{{Context: "Dispatch verification", State: "failure"}},
+			want:     lists{failed: []string{}, passed: []string{"Dispatch verification"}, strict: []string{"Dispatch verification"}},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			view := cievents.WindowView(row.record, "")
@@ -348,6 +382,17 @@ func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			name: "an unclassified conclusion is neither passed nor running",
 			runs: []cirecord.CheckRunRef{{Name: "action", Conclusion: "action_required"}},
 			want: lists{failed: []string{}},
+		},
+		{
+			name: "a status of a self-posted check counts for nothing",
+			runs: []cirecord.CheckRunRef{{Name: "Dispatch verification", Conclusion: "success"}},
+			statuses: []cirecord.StatusRef{
+				{Context: "Dispatch verification", State: "failure"},
+				{Context: "Legion merge order", State: "success"},
+				{Context: "legion-verdict", State: "pending"},
+				{Context: "lint", State: "success"},
+			},
+			want: lists{failed: []string{}, passed: []string{"Dispatch verification", "lint"}, strict: []string{"Dispatch verification", "lint"}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

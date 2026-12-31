@@ -7,7 +7,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 ## Where each contract's source is
 
-The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants) and the capability check's copy of the `dispatch` command's requests.
+The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants), the capability check's copy of the `dispatch` command's requests, and `DISPATCH_WRITTEN_CHECKS` (`src/dispatch-tools-constants.ts`), the hand-written copy of `checknames.DispatchWritten` that the tool texts are built from and `TestTheToolDescriptionsNameEverySelfPostedCheck` holds to it.
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the `delivery_ready` wake report (`src/legion-wake-report.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` and the `delivery_ready` reader `DecodeDeliveryReady` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.

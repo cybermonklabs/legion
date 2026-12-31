@@ -31,6 +31,19 @@ var t0 = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
+// A waiting review reads the CI of the head its placement binds, whatever the pull request's state:
+// with no CI record of that head it reads checks_unread and is held. A completed check suite with no
+// run holds nothing the gate judges, so it leaves the head unread too. A run of a check that
+// Dispatch's or Legion's own processes post is no CI evidence (spec R32), so a completed
+// merge-window run alone, a completed Dispatch verification run beside it, and a commit status of
+// Legion verification beside them leave the head unread and the review held; a commit status of an
+// ordinary context makes the head known and reads checks_complete, and so does a completed lint run
+// (the controls). Once CI runs at the head a queued run holds the review, also after the merge, and
+// a pending merge check alone does not.
+// Mutants: the head known by any row of it (the suite alone and the own runs read checks_complete;
+// fails); the head known by a suite too (the suite alone reads checks_complete; fails); the head
+// known by any status (the Legion verification status reads checks_complete; fails); the head known
+// by no status (the ordinary status reads checks_unread; fails).
 func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	const repo = "example-org/source"
@@ -63,6 +76,39 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	}
 	record(1, original, "ci-ok", "completed", "success")
 	assert("only H1 has evidence", "checks_unread", true)
+	if _, err := pool.Exec(t.Context(), `
+		insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
+			latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, first_stored_at, last_message_at,
+			stream_seq, stream_epoch, delivery)
+		values (90, 1, $1, $2, 15368, 'github-actions', 'completed', 'success', 0, true, now(), 1, now(), now(), 90, 1, 'fixture')
+	`, repo, corrected); err != nil {
+		t.Fatal(err)
+	}
+	assert("only a completed suite with no run at H2", "checks_unread", true)
+	record(3, corrected, "merge-window", "completed", "success")
+	assert("only Dispatch's own merge-window run at H2", "checks_unread", true)
+	record(4, corrected, "Dispatch verification", "completed", "success")
+	assert("only Dispatch's own runs at H2", "checks_unread", true)
+	status := func(context, state string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `
+			insert into ci_commit_statuses (repo, repository_id, head_sha, context, state, created_at,
+				first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values ($1, 1, $2, $3, $4, now(), now(), now(), now(), 1, 1, 'fixture-' || $3)
+		`, repo, corrected, context, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status("Legion verification", "success")
+	assert("a status of Legion verification beside Dispatch's own runs at H2", "checks_unread", true)
+	status("ci/coverage", "success")
+	assert("an ordinary status beside Dispatch's own runs at H2", "checks_complete", false)
+	if _, err := pool.Exec(t.Context(), `delete from ci_commit_statuses where head_sha = $1 and context = 'ci/coverage'`, corrected); err != nil {
+		t.Fatal(err)
+	}
+	assert("the ordinary status gone again", "checks_unread", true)
+	record(5, corrected, "lint", "completed", "success")
+	assert("a lint run beside Dispatch's own runs at H2", "checks_complete", false)
 	record(2, corrected, "ci-ok", "queued", "")
 	record(3, corrected, "merge-window", "in_progress", "")
 	assert("H2 ci-ok queued", "checks_pending", true, "ci-ok")

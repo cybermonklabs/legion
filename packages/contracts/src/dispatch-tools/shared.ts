@@ -10,6 +10,7 @@ import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
+  DISPATCH_WRITTEN_CHECKS,
   ISSUE_COMPONENTS_MODES,
   MAX_COMMENT_MENTIONS,
   NODE_VISIBILITIES,
@@ -850,11 +851,15 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing a spec.";
 
+const SELF_POSTED_CHECKS = `${DISPATCH_WRITTEN_CHECKS.slice(0, -1).join(", ")} or ${DISPATCH_WRITTEN_CHECKS.at(-1)}`;
+
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "Use a specific job name, not ci, not a check that Dispatch's or Legion's own processes post " +
+  `(${SELF_POSTED_CHECKS}), ` +
+  "and not ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
   "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +
@@ -882,7 +887,8 @@ const CHECK_PROVED_BY_CI =
   "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
   "no runs or only skipped runs at the repository and commit you tested. Dispatch treats the whole-suite " +
   "job named `ci` as absent for an individual check. For any other job, " +
-  "a counted run takes precedence there, even if Dispatch finds it after you record your result";
+  "a counted run takes precedence there, even if Dispatch finds it after you record your result. " +
+  `A ci_check never names a check that Dispatch's or Legion's own processes post (${SELF_POSTED_CHECKS})`;
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z

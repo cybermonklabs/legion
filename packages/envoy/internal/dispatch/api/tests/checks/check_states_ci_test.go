@@ -262,19 +262,26 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			},
 			write: func(sha string) { r.Webhook(repo, sha, "acme-unit", 520, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-recorded": {state: model.PassStandsNo, reason: model.PassSubjectReasonFail}, "k-sibling": yes}},
-		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
+		row{name: "a ci_check naming a check that Dispatch's or Legion's own processes post", prs: current(53),
 			checks: []displaymodel.CheckBlock{
 				apitest.StateCheckBlock("k3", "acme-unit"),
+				apitest.StateCheckBlock("k-dispatch", checknames.DispatchVerificationCheck),
+				apitest.StateCheckBlock("k-order", checknames.MergeOrderCheck),
 				apitest.StateCheckBlock("k-bot", checknames.MergeBotCheck),
 				apitest.StateCheckBlock("k-window", checknames.MergeWindowCheck),
 			},
 			write: func(sha string) {
 				r.Webhook(repo, sha, "acme-unit", 530, "completed", "success", at)
+				r.Webhook(repo, sha, checknames.DispatchVerificationCheck, 533, "completed", "success", at)
+				r.Webhook(repo, sha, checknames.MergeOrderCheck, 534, "completed", "success", at)
 				r.Webhook(repo, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
 				r.Webhook(repo, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
 			},
-			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
-				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}},
+			want: map[string]ciStateWant{"k3": yes,
+				"k-dispatch": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-order":    {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-bot":      {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-window":   {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}},
 	)
 
 	for _, row := range rows {
@@ -2002,19 +2009,26 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 			},
 			write: func(sha string) { r.Webhook(owner, repo, 52, sha, "acme-unit", 520, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-recorded": {state: model.PassStandsNo, reason: model.PassSubjectReasonFail}, "k-sibling": yes}, settles: true},
-		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
+		row{name: "a ci_check naming a check that Dispatch's or Legion's own processes post", prs: current(53),
 			checks: []displaymodel.CheckBlock{
 				apitest.StateCheckBlock("k3", "acme-unit"),
+				apitest.StateCheckBlock("k-dispatch", checknames.DispatchVerificationCheck),
+				apitest.StateCheckBlock("k-order", checknames.MergeOrderCheck),
 				apitest.StateCheckBlock("k-bot", checknames.MergeBotCheck),
 				apitest.StateCheckBlock("k-window", checknames.MergeWindowCheck),
 			},
 			write: func(sha string) {
 				r.Webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
+				r.Webhook(owner, repo, 53, sha, checknames.DispatchVerificationCheck, 533, "completed", "success", at)
+				r.Webhook(owner, repo, 53, sha, checknames.MergeOrderCheck, 534, "completed", "success", at)
 				r.Webhook(owner, repo, 53, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
 				r.Webhook(owner, repo, 53, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
 			},
-			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
-				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
+			want: map[string]ciStateWant{"k3": yes,
+				"k-dispatch": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-order":    {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-bot":      {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-window":   {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
 	)
 	down.Close()
 

@@ -28,6 +28,7 @@ Passes are scheduled by the evaluator's interval (`PassInterval`), not at the en
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it.
 
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
+The name is never one of the window's own check run, `merge-window` or `Legion merge order`: Dispatch refuses to start with either.
 
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
@@ -284,7 +285,7 @@ The plan counts every state but `QUEUED` as being built, `UNMERGEABLE` and a sta
 GitHub starts building entries while the removal runs, so before each dequeue read that entry again.
 Dequeue it only while it is still `QUEUED` and behind every entry that is not; otherwise stop, and run the command again once a newer read of the queue is recorded.
 Exit status 1 with `lists nothing` gives the reason there is no plan: run it again once that reason is gone.
-It says `has no queue cap` also where the recorded rules do not require `merge-window`, or no complete read is recorded.
+It says `has no queue cap` also where the recorded rules require neither `merge-window` nor `Legion merge order`, or no complete read is recorded.
 
 ### The decision journal
 

@@ -12,7 +12,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
 const dispatchMergeWindowPort = 8780
@@ -36,6 +38,30 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 	for i, repo := range repos {
 		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
+	for i, entry := range entries {
+		if strings.TrimSpace(entry) == "" || strings.Contains(entry, ",") {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d] %q must be one owner/name=PROJECT entry", i, entry)
+		}
+		if _, err := verification.ParseRepoEntries(entry, windowRepos); err != nil {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d]: %v", i, err)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchVerificationAppIds(ids []string) error {
+	for i, id := range ids {
+		if strings.TrimSpace(id) == "" || strings.Contains(id, ",") {
+			return core.InputErrorf("verificationAppIds", "verificationAppIds[%d] %q must be one GitHub App id", i, id)
+		}
+		if _, err := contracts.ParseVerificationAppIDs(id); err != nil {
+			return core.InputErrorf("verificationAppIds", "verificationAppIds[%d]: %v", i, err)
 		}
 	}
 	return nil

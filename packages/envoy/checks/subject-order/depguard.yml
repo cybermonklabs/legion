@@ -137,6 +137,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "platform stands below delivery"}
@@ -277,6 +279,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "access stands below delivery"}
@@ -409,6 +413,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "github stands below delivery"}
@@ -528,6 +534,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "search stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "search stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "search stands below delivery"}
@@ -833,6 +841,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "issues stands below delivery"}
@@ -933,6 +943,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "asks stands below delivery"}
@@ -1184,6 +1196,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "conversations stands below delivery"}
@@ -1278,6 +1292,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "documents stands below delivery"}
@@ -1356,6 +1372,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "checks stands below delivery"}
@@ -1423,6 +1441,7 @@ linters:
             - "**/internal/dispatch/mergewindow/**"
             - "**/internal/dispatch/mergebot/**"
             - "**/internal/dispatch/prclose/**"
+            - "**/internal/dispatch/verification/**"
             - "**/internal/dispatch/redeliver/**"
             - "**/internal/dispatch/brokertokens/**"
             - "!$test"
@@ -1894,6 +1913,7 @@ linters:
             - "!**/internal/dispatch/mergewindow/**"
             - "!**/internal/dispatch/mergebot/**"
             - "!**/internal/dispatch/prclose/**"
+            - "!**/internal/dispatch/verification/**"
             - "!**/internal/dispatch/redeliver/**"
             - "!**/internal/dispatch/brokertokens/**"
             - "!**/internal/dispatch/goingrun/**"
@@ -2083,6 +2103,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification$", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/verification/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "a package of no subject stands below delivery"}

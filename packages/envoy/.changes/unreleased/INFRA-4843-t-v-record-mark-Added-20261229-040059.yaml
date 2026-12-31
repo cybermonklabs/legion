@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `ENVOY_VERIFICATION_APP_ID`, a comma-separated list of GitHub App ids, names the Apps that post
+  `Dispatch verification`. The listener and Dispatch's CI reconcile mark a run of that name from
+  one of them as Dispatch's own, by the one rule that also marks the merge window's and the merge
+  bot's runs; a `Legion merge order` run of the window's App now counts as the window's run. A
+  marked run stays in `check_runs` with its conclusion, out of the settled CI snapshot, every
+  summary group and `failing_checks`, and a completed marked run re-arms a settled head. A run of
+  that name from any other App is dropped: the listener logs the drop once its write lands, and
+  its `envoy.webhook` line has the new observation `dropped`. The Dispatch component renders the
+  setting from its `verificationAppIds` input.
+time: 2026-12-29T04:00:59Z
+custom:
+    Issue: INFRA-4843

@@ -137,6 +137,9 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
+// SummaryOf is the settlement summary of s. A marked run whose mark the summary does not group
+// (ownMark.grouped), Dispatch verification, stays in CheckRuns with its conclusion and out of every
+// group and FailingChecks, so it never holds, reddens or passes the settlement (spec R32, R25b).
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
@@ -150,6 +153,9 @@ func SummaryOf(s State) Summary {
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, Status: openStatus(check.Status),
 				AppID: checkAppID(check)})
+		}
+		if !check.own().grouped() {
+			continue
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)

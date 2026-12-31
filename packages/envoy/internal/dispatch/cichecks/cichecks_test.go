@@ -430,6 +430,26 @@ func TestParseRefusesEachRule(t *testing.T) {
 			wantAll: []string{"workflows", `"merge-window"`, "own check"},
 		},
 		{
+			name:    "Dispatch's own check as a mapped name",
+			content: []byte("checks:\n  build:\n    - Dispatch verification\n"),
+			wantAll: []string{`checks["build"]`, `"Dispatch verification"`, "own check"},
+		},
+		{
+			name:    "the window's check by its other name as an apps name",
+			content: []byte("apps:\n  Legion merge order: 5341305\n"),
+			wantAll: []string{"apps", `"Legion merge order"`, "own check"},
+		},
+		{
+			name:    "the Legion daemon's verdict as a workflows name",
+			content: []byte("workflows:\n  legion-verdict: .github/workflows/ci.yaml\n"),
+			wantAll: []string{"workflows", `"legion-verdict"`, "own check"},
+		},
+		{
+			name:    "the old name of Dispatch's check as a mapped name",
+			content: []byte("checks:\n  build:\n    - Legion verification\n"),
+			wantAll: []string{`checks["build"]`, `"Legion verification"`, "own check"},
+		},
+		{
 			name:    "status_creator with no login",
 			content: []byte("status_creator:\n  id: 4242\n"),
 			wantAll: []string{"status_creator", "login", "empty"},

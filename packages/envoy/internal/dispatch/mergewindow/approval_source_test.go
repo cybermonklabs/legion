@@ -118,3 +118,31 @@ func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
 		t.Errorf("the configured App passed and the other App was neutral: got %+v, want ready", got)
 	}
 }
+
+// Both names of the window's own check are refused as the approval check (spec R40 (1)), and
+// Dispatch verification, which another writer posts, is not.
+func TestParseApprovalCheckRefusesTheWindowsOwnNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refusal string
+	}{
+		{name: checknames.MergeWindowCheck, refusal: `the approval check "merge-window" is the merge window's own check run`},
+		{name: checknames.MergeOrderCheck, refusal: `the approval check "Legion merge order" is the merge window's own check run`},
+		{name: checknames.DispatchVerificationCheck},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseApprovalCheck(row.name, 7, []string{"acme/widgets"})
+			if row.refusal != "" {
+				if err == nil || err.Error() != row.refusal {
+					t.Fatalf("ParseApprovalCheck(%q) = %+v, %v; want %q", row.name, got, err, row.refusal)
+				}
+				return
+			}
+			if want := (ApprovalCheck{Name: row.name, AppID: 7}); err != nil || got != want {
+				t.Fatalf("ParseApprovalCheck(%q) = %+v, %v; want %+v, nil", row.name, got, err, want)
+			}
+		})
+	}
+}

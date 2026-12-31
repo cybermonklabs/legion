@@ -24,7 +24,7 @@ func RequiredHeadChecks(rules []string) []string {
 		}
 	}
 	for _, name := range rules {
-		if name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || slices.Contains(checks, name) {
+		if IsWindowCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
@@ -46,7 +46,15 @@ func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 // IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
 // Treating these outputs as inputs to the readiness decision would make that decision circular.
 func IsMergeOutputCheck(name string) bool {
-	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
+	return IsWindowCheck(name) || name == checknames.MergeBotCheck
+}
+
+// IsWindowCheck reports whether name is the merge window's own check run by either of its names,
+// merge-window or Legion merge order (spec R40). It is the one test of the two names: the required
+// checks that exclude it, the queue cap, the peer read's publications and the refusal of the
+// approval check each ask it.
+func IsWindowCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's

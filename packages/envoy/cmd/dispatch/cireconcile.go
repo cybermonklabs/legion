@@ -34,7 +34,9 @@ func (r *registeredInstance) get() string {
 	return ""
 }
 
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
+const ciReconcileUserAgent = "envoy-dispatch-ci-reconcile"
+
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string, verificationApps []string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
 	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
@@ -42,7 +44,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	limits := ratelimit.New(database.Pool)
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
-		githubapp.WithConditionalReads(conditional))
+		githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciReconcileUserAgent))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -53,6 +55,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	opts := []cistore.WriterOption{
 		cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10)),
+		cistore.WithWriterVerificationApps(verificationApps),
 		cistore.WithWriterClock(recordClock),
 	}
 	open := func() (cireconcile.Writer, error) {

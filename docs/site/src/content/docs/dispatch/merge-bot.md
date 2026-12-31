@@ -150,6 +150,10 @@ not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
+A commit status named for a check that Dispatch's or Legion's own processes post
+(`Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+`merge-window` or `merge-bot`) counts in none of the window's check lists: only that check's run
+does.
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
 
@@ -260,9 +264,10 @@ By that selection:
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
-- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
-  (`merge-window`, `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and
-  the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
+- in event serving, a run Dispatch writes itself proves nothing: a run of any of the six checks
+  that Dispatch's or Legion's own processes post (`Dispatch verification`, `Legion verification`,
+  `legion-verdict`, `Legion merge order`, `merge-window` and `merge-bot`), whichever App posted it,
+  and the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
   `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`);
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run

@@ -468,7 +468,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			if !held.Known && saved != report.TaskWaiting {
+			if !reviewCIKnown(held) && saved != report.TaskWaiting {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
@@ -480,8 +480,13 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	return reads, nil
 }
 
+func reviewCIKnown(held ReviewCIEvidence) bool {
+	return held.Known && (slices.ContainsFunc(held.Runs, func(run cievidence.CheckRun) bool { return !checknames.DispatchWritten(run.Name) }) ||
+		slices.ContainsFunc(held.Statuses, func(status cievidence.Status) bool { return !checknames.DispatchWritten(status.Context) }))
+}
+
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
-	if !held.Known {
+	if !reviewCIKnown(held) {
 		return "checks_unread", nil
 	}
 	type checkSource struct {

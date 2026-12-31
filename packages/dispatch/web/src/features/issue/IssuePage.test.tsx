@@ -1497,6 +1497,83 @@ for (const fixture of [
     name: "a cancelled Actions check its newer run of the same listed workflow passed",
     workflowRuns: [prTitleOnPullRequest, { ...prTitleOnPullRequest, check_suite_id: 11 }],
   },
+  {
+    checkRuns: [
+      {
+        app: { id: 5341305 },
+        check_suite: { id: 30 },
+        conclusion: "success",
+        name: "merge-window",
+        status: "completed",
+      },
+    ],
+    checks: "none",
+    name: "only a run of a check that Dispatch posts",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 5341305 },
+        check_suite: { id: 30 },
+        conclusion: "success",
+        id: 1,
+        name: "merge-window",
+        status: "completed",
+      },
+      { check_suite: { id: 10 }, conclusion: "failure", id: 2, status: "completed" },
+    ],
+    checks: "failure",
+    name: "a passing run of a check that Dispatch posts beside a failed check",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 5341305 },
+        check_suite: { id: 30 },
+        conclusion: "failure",
+        id: 1,
+        name: "merge-window",
+        status: "completed",
+      },
+      {
+        app: { id: 5341305 },
+        check_suite: { id: 31 },
+        conclusion: null,
+        id: 2,
+        name: "Dispatch verification",
+        status: "in_progress",
+      },
+      { check_suite: { id: 10 }, conclusion: "success", id: 3, status: "completed" },
+    ],
+    checks: "success",
+    name: "a failed and a waiting run of checks that Dispatch posts beside a passing check",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      ...[
+        "Dispatch verification",
+        "Legion verification",
+        "legion-verdict",
+        "Legion merge order",
+        "merge-window",
+        "merge-bot",
+      ].map((name, i) => ({
+        app: { id: 5341305 },
+        check_suite: { id: 40 + i },
+        conclusion: "failure",
+        id: 10 + i,
+        name,
+        status: "completed",
+      })),
+      { check_suite: { id: 10 }, conclusion: "success", id: 3, status: "completed" },
+    ],
+    checks: "success",
+    name: "a failed run of each of the six checks that Dispatch's and Legion's processes post beside a passing check",
+    workflowRuns: [prTitleOnPullRequest],
+  },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
     const restore = stubIssuePage(

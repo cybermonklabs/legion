@@ -157,6 +157,112 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 	}
 }
 
+// verificationRepos renders DISPATCH_VERIFICATION_REPOS, its items comma-joined in input order,
+// and an unset or empty list renders nothing.
+func TestDispatchRendersTheVerificationSettings(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_VERIFICATION_REPOS"
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		wantValue string
+	}{
+		{name: "unset"},
+		{name: "explicitly empty", repos: []string{}},
+		{name: "configured in input order", repos: []string{"Owner-B/Repo-B=SECOND", "owner-a/repo-a=FIRST"},
+			wantValue: "Owner-B/Repo-B=SECOND,owner-a/repo-a=FIRST"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a", "owner-b/repo-b")
+			if row.repos != nil {
+				inputs["verificationRepos"] = stringArray(row.repos...)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+// A verificationRepos item whose repository the window does not serve is refused, naming the
+// item, and so is any item with the window off.
+func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		window  []string
+		entries []string
+		refusal string
+	}{
+		{name: "outside another repository's window", window: []string{"owner-a/repo-a"}, entries: []string{"owner-a/repo-a=AAA", "owner-c/repo-c=CCC"},
+			refusal: `verificationRepos[1]: entry "owner-c/repo-c=CCC": repository "owner-c/repo-c" is not in DISPATCH_MERGE_WINDOW_REPOS`},
+		{name: "window off", entries: []string{"owner-a/repo-a=AAA"},
+			refusal: `verificationRepos[0]: entry "owner-a/repo-a=AAA": repository "owner-a/repo-a" is not in DISPATCH_MERGE_WINDOW_REPOS`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.window != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.window...)
+			}
+			inputs["verificationRepos"] = stringArray(row.entries...)
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, row.refusal)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+// The component refuses, in preview, each verificationRepos item that Dispatch's boot would
+// refuse, naming the item: an item that is blank or holds a comma (a list in one item, which the
+// parser would read as several entries or, for a repeated repository, as one), a repository
+// outside the window, a bad repository and a bad project key. A repository that a later item
+// names again keeps its first item, as boot keeps it.
+func TestDispatchRefusesEveryVerificationRepoEntryBootRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entry   string
+		refusal string
+	}{
+		{name: "blank", entry: " \t ", refusal: `verificationRepos[1] " \t " must be one owner/name=PROJECT entry`},
+		{name: "packed-duplicate", entry: "owner-a/repo-a=AAA,owner-a/repo-a=AAA", refusal: "must be one owner/name=PROJECT entry"},
+		{name: "packed-distinct", entry: "owner-a/repo-a=AAA,owner-b/repo-b=BBB", refusal: "must be one owner/name=PROJECT entry"},
+		{name: "missing-project", entry: "owner-a/repo-a", refusal: `entry "owner-a/repo-a" must be owner/name=PROJECT`},
+		{name: "empty-project", entry: "owner-a/repo-a=", refusal: `"" is not a Dispatch project key`},
+		{name: "invalid-project", entry: "owner-a/repo-a=not-a-key", refusal: `"not-a-key" is not a Dispatch project key`},
+		{name: "invalid-repo", entry: "owner-a/-repo-a=AAA", refusal: `repository "owner-a/-repo-a": must be a GitHub owner/name`},
+		{name: "outside-window", entry: "owner-c/repo-c=CCC", refusal: `repository "owner-c/repo-c" is not in DISPATCH_MERGE_WINDOW_REPOS`},
+		{name: "duplicate-keeps-first", entry: "Owner-A/Repo-A=ZZZ"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a", "owner-b/repo-b")
+			inputs["verificationRepos"] = stringArray("owner-a/repo-a=AAA", row.entry)
+			m, _, err := constructDispatch(t, inputs, true)
+			if row.refusal != "" {
+				require.ErrorContains(t, err, "verificationRepos[1]")
+				require.ErrorContains(t, err, row.refusal)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "owner-a/repo-a=AAA,Owner-A/Repo-A=ZZZ", appEnv(t, m)["DISPATCH_VERIFICATION_REPOS"])
+		})
+	}
+}
+
 func TestMergeWindowQueueCapsRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
@@ -429,4 +535,62 @@ func TestMergeWindowRepositoryRule(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, repo, appEnv(t, m)["DISPATCH_MERGE_WINDOW_REPOS"])
 	})
+}
+
+// verificationAppIds renders ENVOY_VERIFICATION_APP_ID, its items comma-joined in input order, so
+// Dispatch's CI reconcile marks the runs of the Apps the listener names; an unset or empty list
+// renders nothing.
+func TestDispatchRendersTheVerificationAppIds(t *testing.T) {
+	t.Parallel()
+	const variable = "ENVOY_VERIFICATION_APP_ID"
+	for _, row := range []struct {
+		name      string
+		ids       []string
+		wantValue string
+	}{
+		{name: "unset"},
+		{name: "explicitly empty", ids: []string{}},
+		{name: "one App", ids: []string{"5341305"}, wantValue: "5341305"},
+		{name: "both Apps of a cutover in input order", ids: []string{"5341305", "5341240"}, wantValue: "5341305,5341240"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			if row.ids != nil {
+				inputs["verificationAppIds"] = stringArray(row.ids...)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+// The component refuses, in preview, each verificationAppIds item that Dispatch's boot would
+// refuse, naming the item: a blank item, an item holding a comma, and an id that is not a whole
+// number above 0 with no leading zero.
+func TestDispatchRefusesEveryVerificationAppIdBootRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, id, refusal string
+	}{
+		{name: "blank", id: " ", refusal: `verificationAppIds[1] " " must be one GitHub App id`},
+		{name: "packed", id: "5341305,5341240", refusal: `verificationAppIds[1] "5341305,5341240" must be one GitHub App id`},
+		{name: "leading zero", id: "05341240", refusal: `verificationAppIds[1]: ENVOY_VERIFICATION_APP_ID entry "05341240" is not a GitHub App id`},
+		{name: "not a number", id: "app", refusal: `verificationAppIds[1]: ENVOY_VERIFICATION_APP_ID entry "app" is not a GitHub App id`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["verificationAppIds"] = stringArray("5341305", row.id)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, row.refusal)
+			require.Empty(t, m.Registrations())
+		})
+	}
 }

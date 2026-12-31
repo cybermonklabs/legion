@@ -590,6 +590,78 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 	github.requireNoCIRead(t, "the reads of heads whose maps were not read")
 }
 
+// TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads: c1 is read at #70 of
+// acme/widgets, where Dispatch's CI record holds a failure of go-checks, and #9 of acme/infra,
+// where it holds a pass. The version of acme/widgets's map its head row names gives merge-window an
+// App, which Parse refuses, so that repository's map fails alone (cichecks.RepositoryErrors): c1 is
+// unread for read_failed at #70, and passes at #9, whose repository's map is read as before. The
+// read orders #70 before #9. Mutants: ReadHeads fails the whole read on that version (#9 reads
+// read_failed too; fails); the record read asks for #70 too, so #9 is given #70's record (#9 reads
+// the failure; fails).
+func TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads(t *testing.T) {
+	t.Parallel()
+	github := newCIEachHeadGitHub()
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	issue := testserver.IssueInRepository(t, handler, "RESMD", "acme/widgets", "A map that names a self-posted check")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
+	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
+	github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "failure"))
+	github.Deliver(t, "acme/infra", ciEachHeadH3, apitest.CompletedRun(96, "go-checks", "success"))
+	storeSelfPostedCIChecksMap(t, database)
+
+	subjects := ciEachHeadRead(t, handler, issue.Key)
+	ciEachHeadWants(t, "the head whose map names merge-window", subjects, ciEachHeadH1, "unknown", "read_failed")
+	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "yes", "")
+}
+
+// TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeadsInLegacyMode: c1 is read at #70
+// of acme/widgets and #9 of acme/infra, where GitHub lists a pass of go-checks at each and the
+// listener's record holds the facts of its suite. Where acme/widgets's map gives merge-window an
+// App, c1 is unread for read_failed at #70 and GitHub is never asked for #70's check runs, and c1
+// passes at #9, whose check runs are read. Mutants: ReadHeads fails the whole read (#9 reads
+// read_failed; fails); the legacy reader asks GitHub for a head whose repository's map failed
+// (#70's check runs asked; fails).
+func TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeadsInLegacyMode(t *testing.T) {
+	t.Parallel()
+	github := newLegacyEachHeadGitHub()
+	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	issue := testserver.IssueInRepository(t, handler, "RESMD", "acme/widgets", "A map that names a self-posted check")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
+	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
+	github.Set("acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "success"))
+	github.Deliver(t, "acme/widgets", 70, ciEachHeadH1)
+	github.Set("acme/infra", ciEachHeadH3, apitest.CompletedRun(96, "go-checks", "success"))
+	github.Deliver(t, "acme/infra", 9, ciEachHeadH3)
+	storeSelfPostedCIChecksMap(t, database)
+
+	subjects := ciEachHeadRead(t, handler, issue.Key)
+	ciEachHeadWants(t, "the head whose map names merge-window", subjects, ciEachHeadH1, "unknown", "read_failed")
+	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "yes", "")
+	if asked := github.Requests("acme/widgets", ciEachHeadH1); asked != 0 {
+		t.Errorf("GitHub was asked %d times for the check runs of acme/widgets at %s, want never: its map failed", asked, ciEachHeadH1)
+	}
+	if asked := github.Requests("acme/infra", ciEachHeadH3); asked == 0 {
+		t.Errorf("GitHub was never asked for the check runs of acme/infra at %s, want its runs read", ciEachHeadH3)
+	}
+}
+
+func storeSelfPostedCIChecksMap(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		with version as (
+			insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
+			values ('acme/widgets', $1, 'blob-self-posted', null, '{"merge-window": 5341240}', '{}', '{}')
+			returning id
+		)
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
+	`, apitest.CiMapCommit); err != nil {
+		t.Fatalf("store a CI checks map of acme/widgets that gives merge-window an App: %v", err)
+	}
+}
+
 func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `

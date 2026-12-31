@@ -350,6 +350,7 @@ go_library(
         "role_document_lookup.go",
         "route_api_v1_issues_{key}+get.go",
         "route_api_v1_issues_{key}_artifacts+post.go",
+        "route_api_v1_issues_{key}_results+get.go",
         "route_api_v2_issues_{key}_close+post.go",
         "route_api_v2_issues_{key}_node-operations+post.go",
         "route_api_v2_issues_{key}_status-writes+post.go",
@@ -478,6 +479,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/attributiontext",
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",

@@ -165,23 +165,32 @@ func suppliedValues(t *testing.T) map[string]string {
 }
 
 // The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
-// production's settings build them with the approval check's two settings added: the approval
-// check is keyed on both, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion
-// verification` in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240),
-// so a run of that name by that App is left out and one by App 5341305, Dispatch's own App
-// (DISPATCH_APP_ID, which posts the merge window's runs), is not, and the results routes'
-// SelectionInput leaves out the first and keeps the second; legion-verdict is left out by
-// DISPATCH_VERDICT_APP_ID's App.
-// Production alone sets neither approval setting, so no approval run is on its list. Mutant: the
-// approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
+// production's settings build them with the approval check's two settings added. The approval
+// check the fixture names, `Legion verification` (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK) by App
+// 5341240 (DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), is one of the checks Dispatch's or Legion's own
+// processes post (checknames.DispatchWritten), so a run of that name is left out whichever App
+// posted it: by App 5341240, and by App 5341305, Dispatch's own App (DISPATCH_APP_ID, which posts
+// the merge window's runs), and the results routes' SelectionInput keeps neither; legion-verdict
+// and merge-window are left out by name too. An approval check whose name is on no such list is
+// keyed on both settings: with the name team-approval in its place, a run of that name by App
+// 5341240 is left out and one by App 5341305 is not, and SelectionInput keeps the second alone.
+// Production alone sets neither approval setting, so no approval run is on its list: a
+// team-approval run of App 5341240 counts there. Mutants: the approval entry keyed on
+// DISPATCH_APP_ID (the 5341240 team-approval run counts; fails); the approval entry keyed on the
+// name alone (the 5341305 team-approval run is left out; fails); the list of names left out of
+// Written (the 5341305 Legion verification run counts; fails).
 func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing.T) {
 	t.Parallel()
 	production := readSettingsFile(t, productionGitHubLoopsFile)
-	checksOf := func(files ...settingsFile) (cievents.DispatchChecks, map[string]string) {
+	const otherApproval = "team-approval"
+	checksOf := func(approvalName string, files ...settingsFile) (cievents.DispatchChecks, map[string]string) {
 		t.Helper()
 		values := settingsFileValues(files...)
 		for name, value := range suppliedValues(t) {
 			values[name] = value
+		}
+		if approvalName != "" {
+			values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"] = approvalName
 		}
 		boot, err := resolveBootConfig(bootEnvironment(values))
 		if err != nil {
@@ -189,11 +198,11 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 		}
 		return dispatchChecks(boot), values
 	}
-	checks, values := checksOf(production, readSettingsFile(t, approvalCheckFile))
+	checks, values := checksOf("", production, readSettingsFile(t, approvalCheckFile))
 	approval := values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"]
 	approvalApp, err := strconv.ParseInt(values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], 10, 64)
-	if err != nil || approval == "" {
-		t.Fatalf("the approval check fixture gives check %q and App %q: %v", approval, values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], err)
+	if err != nil || approval != "Legion verification" {
+		t.Fatalf("the approval check fixture gives check %q and App %q, want Legion verification: %v", approval, values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], err)
 	}
 	dispatchApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
 	if err != nil || dispatchApp == approvalApp {
@@ -203,31 +212,44 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 	if err != nil {
 		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q: %v", values["DISPATCH_VERDICT_APP_ID"], err)
 	}
+	other, _ := checksOf(otherApproval, production, readSettingsFile(t, approvalCheckFile))
+	alone, _ := checksOf("", production)
 	for _, row := range []struct {
-		name  string
-		app   int64
-		holds bool
+		settings string
+		checks   cievents.DispatchChecks
+		name     string
+		app      int64
+		holds    bool
 	}{
-		{approval, approvalApp, true},
-		{approval, dispatchApp, false},
-		{"legion-verdict", verdictApp, true},
-		{"merge-window", dispatchApp, true},
-		{"ci-ok", 15368, false},
+		{"the fixture", checks, approval, approvalApp, true},
+		{"the fixture", checks, approval, dispatchApp, true},
+		{"the fixture", checks, "legion-verdict", verdictApp, true},
+		{"the fixture", checks, "merge-window", dispatchApp, true},
+		{"the fixture", checks, "ci-ok", 15368, false},
+		{"team-approval", other, otherApproval, approvalApp, true},
+		{"team-approval", other, otherApproval, dispatchApp, false},
+		{"team-approval", other, approval, dispatchApp, true},
+		{"production alone", alone, otherApproval, approvalApp, false},
+		{"production alone", alone, approval, dispatchApp, true},
 	} {
-		if got := checks.Written(cievidence.CheckRun{Name: row.name, AppID: row.app}); got != row.holds {
-			t.Errorf("Dispatch's own checks %+v write a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
+		if got := row.checks.Written(cievidence.CheckRun{Name: row.name, AppID: row.app}); got != row.holds {
+			t.Errorf("%s: Dispatch's own checks %+v write a run %q of App %d: %t, want %t", row.settings, row.checks, row.name, row.app, got, row.holds)
 		}
 	}
-	input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: []cievidence.CheckRun{
-		{ID: 1, Name: approval, AppID: approvalApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-		{ID: 2, Name: approval, AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-	}}, checks)
-	if len(input.Runs) != 1 || input.Runs[0].ID != 2 {
-		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, approval, dispatchApp)
+	if alone.Approval != (mergewindow.ApprovalCheck{}) {
+		t.Errorf("production's settings alone give the approval check %+v, want none", alone.Approval)
 	}
-	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) ||
-		alone.Written(cievidence.CheckRun{Name: approval, AppID: dispatchApp}) {
-		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which write a run %q", alone, approval)
+	runs := func(name string) []cievidence.CheckRun {
+		return []cievidence.CheckRun{
+			{ID: 1, Name: name, AppID: approvalApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+			{ID: 2, Name: name, AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+		}
+	}
+	if input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: runs(approval)}, checks); len(input.Runs) != 0 {
+		t.Errorf("SelectionInput keeps %+v of the %q runs; want none", input.Runs, approval)
+	}
+	if input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: runs(otherApproval)}, other); len(input.Runs) != 1 || input.Runs[0].ID != 2 {
+		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, otherApproval, dispatchApp)
 	}
 }
 

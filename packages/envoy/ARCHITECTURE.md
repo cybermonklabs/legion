@@ -884,7 +884,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A separate horizon or set of marks would repeat observations and break that reuse.
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
-- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
+- A check's `ci_check` names an individual CI job, never a check that Dispatch's or Legion's own processes post (`INVALID_CI_CHECK`): `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` and `merge-bot`, whichever App posted the run (`checknames.DispatchWritten`, which document validation, the CI checks map, the CI selection, the review gate and the merge window share).
+  Such a run is a merge or approval decision, not CI evidence, and waiting for it as approval evidence would create a cycle.
+  A commit status of one of those names counts for nothing in the window's check lists: only the check's run does.
+  The dashboard's checks chip judges no run of those names either (`DISPATCH_WRITTEN_CHECKS` in `packages/contracts`, which the tool texts are built from and a test holds to `checknames`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
   A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.

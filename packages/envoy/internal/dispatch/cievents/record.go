@@ -71,7 +71,9 @@ const (
 	// it holds a fact made before the activation by its GitHub source time, or held one
 	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
 	// the activation. It touches every name, and only a complete backfill read made after the
-	// activation (ci_lane_covers) clears it.
+	// activation (ci_lane_covers) clears it. A status of any context dates the head, one of the checks
+	// that Dispatch's or Legion's own processes post included: it proves no check, but its time proves
+	// that the head is older than the activation.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )

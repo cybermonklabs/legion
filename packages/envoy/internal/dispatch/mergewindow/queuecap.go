@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -64,11 +63,12 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name merge-window. It is
-// the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
+// Apply is s with its repository's cap only while its required checks name the window's check run
+// by either of its names, merge-window or Legion merge order (spec R40). It is the one place a cap
+// enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
+	if slices.ContainsFunc(s.RequiredChecks, IsWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s

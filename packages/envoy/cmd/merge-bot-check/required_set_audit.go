@@ -327,7 +327,7 @@ func (a requiredSetAudit) checkSettings(out *result, verification, verificationR
 			case reviews < 0 || reviews > 1:
 				out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", id, reviews)
 			case reviews == 0 && verificationRead && !verification:
-				out.fail("ruleset %d's pull_request rule requires %d approving reviews while the Dispatch check is not required from its own App on %s", id, reviews, branch)
+				out.fail("ruleset %d requires no approving review and not Dispatch verification from Dispatch's own App on %s; a pull request would merge on no approval at all", id, branch)
 			}
 		})
 	}

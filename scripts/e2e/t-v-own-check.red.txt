@@ -1,0 +1,51 @@
+# INFRA-4843 t-v-own-check: each test below passes at this head and is red at the base (main): it
+# fails there (RED), or it does not compile there because it needs code main lacks (BUILD-FAILED).
+# Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-own-check.red.txt
+# Guards that pass at the base and are proved by planted faults instead (see the pull request):
+# TestRequiredHeadChecksKeepsDispatchVerification,
+# TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses,
+# TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsTheHead,
+# TestTheApprovalChecksOwnRunIsNoCIEvidence, TestTheMergeBotGateReadsTheOneSelection, and the rows
+# today, stage-d-a and stage-d-b of TestRequiredSetFromFile.
+# TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews passes at the base too; its
+# control is the build that left a stored view unread until a pass took it again (see the pull request).
+go packages/envoy/checknames ^TestDispatchWrittenListNamesEveryCheckDispatchWrittenHolds$ packages/envoy/checknames/checknames_test.go packages/envoy/checknames/BUILD.bazel
+go packages/envoy/internal/dispatch/docs ^TestACheckCannotTakeDispatchVerificationAsItsProof$ packages/envoy/internal/dispatch/docs/ci_check_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheToolDescriptionsNameEverySelfPostedCheck$ packages/envoy/internal/dispatch/api/tests/checks/ci_check_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestEveryDocumentWriteRefusesACICheckThatBreaksARule$ packages/envoy/internal/dispatch/api/tests/checks/ci_check_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites$ packages/envoy/internal/dispatch/api/tests/checks/ci_check_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsState$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsStateInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_dispatch_runs_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeadsInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
+go packages/envoy/internal/dispatch/cichecks ^TestParseRefusesEachRule$ packages/envoy/internal/dispatch/cichecks/cichecks_test.go
+go packages/envoy/internal/dispatch/cichecks ^TestReadHeadsFailsOnlyTheRepositoryWhoseStoredVersionNamesASelfPostedCheck$ packages/envoy/internal/dispatch/cichecks/read_heads_test.go
+go packages/envoy/internal/dispatch/cievents ^TestARunDispatchWritesIsNoCIEvidence$ packages/envoy/internal/dispatch/cievents/selection_test.go
+go packages/envoy/internal/dispatch/cievents ^TestTheApprovalCheckIsKeyedOnItsSettings$ packages/envoy/internal/dispatch/cievents/selection_test.go
+go packages/envoy/internal/dispatch/cievents ^TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns$ packages/envoy/internal/dispatch/cievents/window_test.go
+go packages/envoy/internal/dispatch/cievents ^TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlone$ packages/envoy/internal/dispatch/cievents/window_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestReviewChecksUseTheBoundHeadEvenAfterMerge$ packages/envoy/internal/dispatch/workflowstore/workflowstore_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
+go packages/envoy/internal/dispatch/delivery ^TestLegacyWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowUsesCurrentHeadCheckFacts$ packages/envoy/internal/dispatch/delivery/window_facts_test.go
+go packages/envoy/internal/dispatch/mergewindow ^TestParseApprovalCheckRefusesTheWindowsOwnNames$ packages/envoy/internal/dispatch/mergewindow/approval_source_test.go
+go packages/envoy/internal/dispatch/mergewindow ^TestTheQueueCapIsKeptUnderEitherWindowName$ packages/envoy/internal/dispatch/mergewindow/queuecap_test.go
+go packages/envoy/cmd/merge-bot-check ^TestRequiredSetFromFile$/^(no-review-no-check|verification-not-required-on-main|verification-not-required-in-ruleset|verification-from-wrong-app-no-approval)$ packages/envoy/cmd/merge-bot-check/required_set_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesReadsEachRepositoryAndItsProject$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesARepositoryOutsideTheWindow$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnEntryWithNoProject$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnInvalidRepositoryName$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesKeepsTheFirstEntryOfARepositoryNamedTwice$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnEmptyEntry$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestBlankVerificationReposIsOff$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestCheckRepoEntriesRefusesEachMalformedEntryWithoutTheWindowList$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/cmd/dispatch ^TestVerificationRepositoriesSetting$ packages/envoy/cmd/dispatch/window_settings_test.go packages/envoy/cmd/dispatch/settings_merge_window_test.go
+go packages/envoy/cmd/dispatch ^TestMergeWindowApprovalCheckSetting$ packages/envoy/cmd/dispatch/window_settings_test.go packages/envoy/cmd/dispatch/settings_merge_window_test.go
+go packages/envoy/cmd/dispatch ^TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs$ packages/envoy/cmd/dispatch/production_settings_test.go
+go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationSettings$ packages/envoy/infra/gcp/dispatch_merge_window_test.go packages/envoy/infra/gcp/dispatch_cluster_only_test.go packages/envoy/infra/gcp/dispatch_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesAVerificationRepoOutsideTheWindow$ packages/envoy/infra/gcp/dispatch_merge_window_test.go packages/envoy/infra/gcp/dispatch_cluster_only_test.go packages/envoy/infra/gcp/dispatch_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesEveryVerificationRepoEntryBootRefuses$ packages/envoy/infra/gcp/dispatch_merge_window_test.go packages/envoy/infra/gcp/dispatch_cluster_only_test.go packages/envoy/infra/gcp/dispatch_test.go
+go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go packages/envoy/infra/gcp/dispatch_merge_window_test.go packages/envoy/infra/gcp/dispatch_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$ packages/envoy/infra/gcp/dispatch_test.go packages/envoy/infra/gcp/dispatch_merge_window_test.go packages/envoy/infra/gcp/dispatch_cluster_only_test.go
+bun packages/dispatch only\sa\srun\sof\sa\scheck\sthat\sDispatch\sposts$|a\sfailed\sand\sa\swaiting\srun\sof\schecks\sthat\sDispatch\sposts|a\sfailed\srun\sof\seach\sof\sthe\ssix\schecks packages/dispatch/web/src/features/issue/IssuePage.test.tsx

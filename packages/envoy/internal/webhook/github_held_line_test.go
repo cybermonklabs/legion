@@ -30,6 +30,7 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 	newTo := []cistore.HeldRecord{record("7", cistore.DecisionNew, true)}
 	changed := []cistore.HeldRecord{record("7", cistore.DecisionTransition, true)}
 	redelivered := []cistore.HeldRecord{record("7", cistore.DecisionRepeat, false)}
+	dropped := []cistore.HeldRecord{record("7", cistore.DecisionDropped, true)}
 	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	run := heldRunBody("unit", "15368", "feature/x", []any{})
 	suite := map[string]any{
@@ -82,6 +83,13 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 		{"a run that changed a record beside one past its bounds", "check_run", run, changed, tooLarge, false, http.StatusOK, "stored", "change"},
 		{"a run whose held write failed after a record it changed", "check_run", run, changed, errors.New("store unavailable"), false, http.StatusServiceUnavailable, "refused", "change"},
 		{"a run whose held write failed after a repeated record", "check_run", run, redelivered, errors.New("store unavailable"), false, http.StatusServiceUnavailable, "refused", "redelivery"},
+		{"a run a record dropped", "check_run", run, dropped, nil, false, http.StatusOK, "ignored", "dropped"},
+		{"a run a record dropped with a stored CI copy", "check_run", run, dropped, nil, true, http.StatusOK, "stored", "dropped"},
+		{
+			"a run one record dropped and another held already", "check_run", run,
+			[]cistore.HeldRecord{record("7", cistore.DecisionDropped, true), record("8", cistore.DecisionRepeat, false)},
+			nil, false, http.StatusOK, "duplicate", "redelivery",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hook := fmt.Sprintf("%d", 9000+i)

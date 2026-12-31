@@ -170,3 +170,12 @@ export const COMMIT_ID_RULE_WORDS = COMMIT_ID_FORMATS.map(({ name, hexLength }, 
     ? `${hexLength} lowercase hex characters`
     : `${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
 ).join(", or ");
+
+export const DISPATCH_WRITTEN_CHECKS = [
+  "Dispatch verification",
+  "Legion verification",
+  "legion-verdict",
+  "Legion merge order",
+  "merge-window",
+  "merge-bot",
+] as const;

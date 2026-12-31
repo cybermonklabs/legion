@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  A Verification check's `ci_check`, and a mapped name, an `apps` name or a `workflows` name in a
+  repository's `.dispatch/ci-checks.yaml`, may no longer name any check that Dispatch's or Legion's
+  own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion
+  merge order`, `merge-window` or `merge-bot`. Before, only `merge-bot` and `merge-window` were
+  refused. A write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`,
+  and settlement removes one from a browser's write. No CI run proves a check stored earlier with
+  such a `ci_check`, and a stored version of the map that names one fails each read of that
+  repository's map, and of no other repository's, where before the read dropped a whole map only
+  where it named `merge-bot` or `merge-window`. In event
+  serving, the CI selection that the results routes, the check settler and the merge bot's gate
+  share counts no run of those names from any App; before, a
+  `Dispatch verification` run counted where the approval check was not set, and a
+  `legion-verdict` run of another App than the verdict App counted. A waiting review whose head
+  holds only runs or statuses of those names, or only a check suite, reads unread and stays held;
+  before, one completed `merge-window` run let it pass. The issue page's checks chip judges no run
+  of those names, and reads `none` for a head with no other run. The merge window counts a commit
+  status of one of those names in none of its check lists; only the check's run counts, also in a
+  view of a head's checks that an older build stored. The queue cap applies, and the approval check is refused, under either name of the window's check,
+  `merge-window` or `Legion merge order`. The new setting `DISPATCH_VERIFICATION_REPOS` (gcp input
+  `verificationRepos`) names the repositories, as `owner/name=PROJECT` entries in
+  `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write `Dispatch verification`. Dispatch
+  reads and checks it at startup, and no part of Dispatch writes that check. `merge-bot-check
+  required-set` now names a ruleset that requires no approving review and not `Dispatch
+  verification` from Dispatch's own App as one where a pull request would merge on no approval at
+  all.
+time: 2026-12-29T03:35:06Z
+custom:
+    Issue: INFRA-4843

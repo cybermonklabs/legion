@@ -194,6 +194,8 @@ func withoutParameter(kind, key string) func(map[string]any) {
 	}
 }
 
+const noApprovalFailure = "FAIL: ruleset 12331919 requires no approving review and not Dispatch verification from Dispatch's own App on main; a pull request would merge on no approval at all"
+
 func TestRequiredSetFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -202,20 +204,21 @@ func TestRequiredSetFromFile(t *testing.T) {
 		code       int
 		fault      string
 	}{
-		{"cutover-base", "cutover-base", nil, 0, ""},
-		{"cutover", "cutover", nil, 0, ""},
+		{"today", "cutover-base", nil, 0, ""},
+		{"stage-d-a", "cutover", nil, 0, ""},
 		{"stage-d-b", "stage-d-b", nil, 0, ""},
 		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
-		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
+		{"no-review-no-check", "no-review-or-verification", nil, 1, noApprovalFailure},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
+		{"verification-from-wrong-app-no-approval", "verification-from-wrong-app", nil, 1, noApprovalFailure},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
 			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
-		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
+		}, 1, noApprovalFailure},
 		{"verification-not-required-in-ruleset", "stage-d-b", func(r *requiredSetRecord) {
 			checks := &r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
-		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
+		}, 1, noApprovalFailure},
 		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
 		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 3, "ruleset.id: the record holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement = "disabled" }, 1, "enforcement is disabled"},

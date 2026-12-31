@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const dispatchSOCKS5Port = 1055
@@ -715,6 +716,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if len(args.MergeWindowRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_REPOS", strings.Join(args.MergeWindowRepos, ",")))
+	}
+	if len(args.VerificationRepos) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERIFICATION_REPOS", strings.Join(args.VerificationRepos, ",")))
+	}
+	if len(args.VerificationAppIds) > 0 {
+		appEnv = append(appEnv, valueEnv(contracts.VerificationAppIDsSetting, strings.Join(args.VerificationAppIds, ",")))
 	}
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))

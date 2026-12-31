@@ -212,13 +212,14 @@ const (
 )
 
 // Observation is what the listener's record of a check run made of a delivery of it:
-// cistore.DecisionNew, DecisionTransition and DecisionRepeat.
+// cistore.DecisionNew, DecisionTransition, DecisionRepeat and DecisionDropped.
 type Observation string
 
 const (
 	ObservationNew        Observation = "new"
 	ObservationChange     Observation = "change"
 	ObservationRedelivery Observation = "redelivery"
+	ObservationDropped    Observation = "dropped"
 )
 
 // Webhook is the line envoy.webhook: one webhook the listener took in.

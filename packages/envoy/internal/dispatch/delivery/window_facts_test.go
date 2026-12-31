@@ -581,6 +581,22 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("store a failed_checks the view does not hold: %v, %v", tag, err)
 			}
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
+		{"a view stored with a status of a self-posted check, as a build before R32 stored it", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ok}, windowRecordRun{"Legion verification", 101, ok}))
+			tag, err := pool.Exec(ctx, `
+				update pull_request_event_window_checks
+				set settlement = jsonb_set(jsonb_set(jsonb_set(settlement,
+					'{passed,Dispatch verification}', '"success"'),
+					'{failed,Legion verification}', '"failure"'),
+					'{statuses}', '[{"context": "Dispatch verification", "state": "success", "created_at": "2026-12-01T00:00:00Z"},
+						{"context": "Legion verification", "state": "failure", "created_at": "2026-12-01T00:00:00Z"}]')
+					#- '{passed,Legion verification}'
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store a view with statuses of self-posted checks: %v, %v", tag, err)
+			}
+		}, "checks=h1 failed=[] passed=[Legion verification ci-ok] running=[] unread=false"},
 		{"a required check a gap of the record touches", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			record := windowRecord(1, windowRecordRun{"ci-ok", 100, ok})

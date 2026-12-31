@@ -103,10 +103,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch's CI record, which only the CI lane's events write " +
 			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
 			"them and the backfill) when event serving is enabled. In event mode the read sends GitHub no request for CI; " +
-			"in legacy mode it reads each head's check runs from GitHub and each GitHub Actions suite's facts from the listener's record. In event mode a run Dispatch writes itself is " +
-			"never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the server " +
-			"names one, and the merge window's approval check by its App where the server names both. A run " +
-			"of a name counts only by the CI App of that name: " +
+			"in legacy mode it reads each head's check runs from GitHub and each GitHub Actions suite's facts from the listener's record. " +
+			core.SelfPostedCICheckText + core.DispatchWrittenRunsText + "A run of a name counts only by the CI App of that name: " +
 			"the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else the " +
 			"file's app_id, else GitHub Actions (App 15368); a run of that name by any other App proves nothing. " +
 			"The run of the check's own name decides where the head holds one; else each name that the file's " +

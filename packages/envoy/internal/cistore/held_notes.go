@@ -108,23 +108,8 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	if observation.SuiteID == "" || observation.CheckRunID == 0 || !contracts.GithubSuiteCanHold(observation.AppID) {
 		return "", nil
 	}
-	id := checkRunID(observation.CheckRunID)
-	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
-	mutate := func(st *State) bool {
-		if st.trimmedRun(observation.SuiteID, id) {
-			return false
-		}
-		ids := st.DroppedRuns[observation.SuiteID]
-		i, found := slices.BinarySearch(ids, id)
-		if found {
-			return false
-		}
-		if st.DroppedRuns == nil {
-			st.DroppedRuns = map[string][]checkRunID{}
-		}
-		st.DroppedRuns[observation.SuiteID] = slices.Insert(slices.Clip(ids), i, id)
-		return true
-	}
+	note := fmt.Sprintf("dropped run %d of suite %s", observation.CheckRunID, observation.SuiteID)
+	mutate := func(st *State) bool { return st.noteDroppedRun(observation) }
 	if observation.Number != "" {
 		pending := s.noteMutation(note, false, observation.Repository, mutate)
 		if _, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, pending); err != nil {
@@ -133,6 +118,31 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 		return pending.decision, nil
 	}
 	return s.noteHeld(ctx, observation.Owner, observation.Repo, observation.SHA, note, observation.Repository, mutate)
+}
+
+func (st *State) noteDroppedRun(observation contracts.CIObservation) bool {
+	id := checkRunID(observation.CheckRunID)
+	if observation.SuiteID == "" || id == 0 || !contracts.GithubSuiteCanHold(observation.AppID) || st.trimmedRun(observation.SuiteID, id) {
+		return false
+	}
+	changed := false
+	if observation.RunAttempt > 1 && st.JobAttempts[id] < observation.RunAttempt {
+		if st.JobAttempts == nil {
+			st.JobAttempts = map[checkRunID]int{}
+		}
+		st.JobAttempts[id] = observation.RunAttempt
+		changed = true
+	}
+	ids := st.DroppedRuns[observation.SuiteID]
+	i, found := slices.BinarySearch(ids, id)
+	if found {
+		return changed
+	}
+	if st.DroppedRuns == nil {
+		st.DroppedRuns = map[string][]checkRunID{}
+	}
+	st.DroppedRuns[observation.SuiteID] = slices.Insert(slices.Clip(ids), i, id)
+	return true
 }
 
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
