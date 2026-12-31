@@ -1,0 +1,3 @@
+v1 v2 AS_OF_TOKEN_NOT_SERVED 403, v1 AS_OF_TOKEN_NOT_SERVED 403	403	application/json	{}	{"code":"AS_OF_TOKEN_NOT_SERVED","error":"m"}
+v2 problem v2 AS_OF_TOKEN_NOT_SERVED 403, v1 AS_OF_TOKEN_NOT_SERVED 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_token_not_served","title":"Forbidden","status":403,"detail":"m","code":"AS_OF_TOKEN_NOT_SERVED","error":"m"}
+v2 v2 AS_OF_TOKEN_NOT_SERVED 403, v1 AS_OF_TOKEN_NOT_SERVED 403	403	application/json	{}	{"code":"AS_OF_TOKEN_NOT_SERVED","error":"m"}

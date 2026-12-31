@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -250,7 +251,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 			drawn.LastReply, ask.ID)
 	}
 
-	answeredAt := core.TimestampValueForTest(first.Answer.At)
+	answeredAt := apiform.Timestamp(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "bob", "Hold", &answeredAt)
 	changed := apitest.ThreadRowWrites(t, database, "alice", ask.ID)
 	if changed.LastReply != drawn.LastReply {
@@ -677,4 +678,7 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	if payload.Login != "alice" || payload.ThreadID != "" {
 		t.Fatalf("event payload = %#v, want the login alone, as a mark-all's event carries", payload)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": payloadcases.Absent,
+	})
 }

@@ -35,6 +35,8 @@ func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(contex
 			return
 		case errors.Is(err, store.ErrIndexRetirementHeld):
 			slog.Info(indexRetirementHeldLine, "retry", retry.String())
+		case errors.Is(err, store.ErrIndexRetirementBehindBuild):
+			slog.Info(indexRetirementDeferredLine, "error", err, "dropped", dropped, "retry", retry.String())
 		case errors.Is(err, store.ErrIndexRetirementDeferred):
 			slog.Warn(indexRetirementDeferredLine, "error", err, "dropped", dropped, "retry", retry.String())
 		default:
@@ -48,7 +50,7 @@ func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(contex
 
 const (
 	indexesRetiredLine          = "dispatch: retired the indexes this release no longer reads"
-	indexRetirementHeldLine     = "dispatch: another session holds the index retirement's advisory lock (another process retiring the indexes); trying again later"
+	indexRetirementHeldLine     = "dispatch: another session holds the index retirement's advisory lock (another process's retirement, or a search index build); trying again later"
 	indexRetirementDeferredLine = "dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later"
 	indexRetirementFailedLine   = "dispatch: the retirement of the retired indexes failed; trying again later"
 )

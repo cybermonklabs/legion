@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The description of `envoy_subscribe` no longer tells an agent to ignore a message whose `id` it has
+  had before.
+time: 2026-12-29T13:10:25Z
+custom:
+  Issue: INFRA-8612

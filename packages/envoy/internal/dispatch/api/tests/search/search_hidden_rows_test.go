@@ -78,6 +78,7 @@ const (
 const (
 	hiddenRowsWide   = "wide"
 	hiddenRowsNarrow = "narrow"
+	hiddenRowsAuthor = "author"
 	hiddenRowsNoRead = ""
 )
 
@@ -257,7 +258,7 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 		}
 	}
 	testserver.AwaitBackgroundWrites(t, served)
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, document)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, document)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, hiddenRowsEmbedder{})
 	apitest.DrainSearchItems(t, context.Background(), database)
@@ -531,7 +532,7 @@ func (w *hiddenTwinWorld) requireAddedVectors(t *testing.T, changed bool) {
 			t.Fatalf("%s: read the vectors of %s: %v", w.side, w.label(item), err)
 		}
 		if held == 0 || copied != held || !marked {
-			t.Fatalf("%s: PRIV's partition holds the present vector of %d of the %d windows of %s, one of them holding %q: %t; want each window's, one holding it",
+			t.Fatalf("%s: meaning_vectors holds the present vector of %d of the %d windows of %s, one of them holding %q: %t; want each window's, one holding it",
 				w.side, copied, held, w.label(item), marker, marked)
 		}
 	}
@@ -618,7 +619,7 @@ func (w *hiddenTwinWorld) changeRowsOfAnotherProject(t *testing.T) {
 	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
 	w.write(t, http.MethodPatch, "/api/v1/issues/"+id(w.added.issue), map[string]any{"title": "Concealed aurora tidewater private issue revised"}, "alice", http.StatusOK)
 	w.write(t, http.MethodPost, "/api/v1/artifacts/"+id(w.added.document)+"/edits", apitest.InsertAtEnd("Concealed tidewater tidewater revised paragraph."), "alice", http.StatusOK)
-	apitest.SettleDocumentNow(t, w.documents(), w.database, id(w.added.document))
+	apitest.SettleNow(t, w.documents(), w.database, id(w.added.document))
 	w.write(t, http.MethodPatch, "/api/v1/comments/"+id(w.added.comment), map[string]any{"body": "Concealed tidewater tidewater aurora revised comment."}, "alice", http.StatusOK)
 	w.write(t, http.MethodPatch, "/api/v1/asks/"+id(w.added.openAsk), map[string]any{"question": "Concealed aurora tidewater open question, revised?"}, "alice", http.StatusOK)
 	w.write(t, http.MethodPatch, "/api/v1/messages/"+id(w.added.message), map[string]any{"body": "Concealed aurora tidewater revised message."}, "alice", http.StatusOK)
@@ -916,7 +917,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	reads = append(reads,
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsAuthor),
 		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
 			hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
@@ -1333,6 +1334,8 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	graphs(t, w.database)
+	markMeaningVectorGraphsResident(t, w.database)
 	added := w.added
 	every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message}, added.tidewaterOnly...)
 	requireSearchesHold(t, w, "once the rows are readable", every, every)

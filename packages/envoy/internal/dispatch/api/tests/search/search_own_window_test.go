@@ -474,11 +474,11 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 	w.embedPost(t, "comment", hiddenComment, apitest.AngledVector(0.95, 5))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, apitest.AngledVector(0.95, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
-	testserver.MakeProjectPrivate(t, w.database, (*api.ServerDepsForTest(w.served)), hidden)
 	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 	graphs(t, w.database)
+	testserver.MakeProjectPrivate(t, w.database, (*api.ServerDepsForTest(w.served)), hidden)
 	var copied int
-	if err := w.database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors where project_key = $1 and owner_id = any($2)`,
+	if err := w.database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors_p_ownh where project_key = $1 and owner_id = any($2)`,
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}

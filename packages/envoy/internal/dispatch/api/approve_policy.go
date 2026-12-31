@@ -13,7 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func approveOnlyRefusalFor(routes []core.ApiRoute) string {
@@ -133,12 +136,16 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 		if !s.RequireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
-		kind, err := askKind(r.Context(), s.Deps.Store.Pool, id)
+		pool, err := s.ReadyPool()
+		var kind string
+		if err == nil {
+			kind, err = askKind(r.Context(), pool, id)
+		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
-			err = core.AskNotFoundV2(id)
+			err = askroutes.NoAsk(id)
 		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+			err = asking.RefuseApproveOnly(kind)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -149,45 +156,14 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 }
 
 func askKind(ctx context.Context, q core.Queryer, id string) (string, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	facts, err := askFacts(ctx, q, id)
+	return facts.Kind, err
+}
+
+func askFacts(ctx context.Context, q core.Queryer, id string) (asks.Facts, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", pgx.ErrNoRows
+		return asks.Facts{}, pgx.ErrNoRows
 	}
-	if core.HidesID(ctx, id) {
-		return "", pgx.ErrNoRows
-	}
-	var kind string
-	switch err := q.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	case err != nil:
-		return "", fmt.Errorf("read the kind of ask %s: %w", id, err)
-	}
-	return kind, nil
-}
-
-func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
-	credential, ok := s.AdmittedCredential(w, r)
-	if !ok {
-		return true
-	}
-	if err := personPodRefusal(credential, decision); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
-	return false
-}
-
-func personPodRefusal(credential *model.Credential, decision string) error {
-	if credential == nil || !credential.PersonPod {
-		return nil
-	}
-	return core.Errorf(apicode.PersonPodToken, "%s", core.PersonPodDecisionRefusal(decision+" is the person's own decision"))
-}
-
-func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
-	if approveOnly && kind != "approval" {
-		return core.Errorf(apicode.ApproveOnlyToken,
-			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
-	}
-	return nil
+	return asks.FactsUnchecked(ctx, q, id)
 }

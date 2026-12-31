@@ -9,8 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store and pmdoc and on nothing else of the
-// server, because api is not the only package that writes the table: the architecture importer,
+// It is a package of its own, because api is not the only package that writes the table: the architecture importer,
 // which api imports, and the background fill (texttreefill) write it too. Everything each of them
 // needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
 // that every path touching one must agree with lives here too (VisitAskTexts).
@@ -166,8 +165,8 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 //
 // The statement inserts its rows in the order of their keys, the sum and then the mode, which is
 // the primary key's order, whatever order trees holds. Two stores of overlapping texts run at once
-// wherever two callers store them - a read's store of what it read (api's
-// displayTreeReader.storeOf) beside a write's store of what it committed, two reads of one page,
+// wherever two callers store them - a read's store of what it read
+// (Reader.storeOf) beside a write's store of what it committed, two reads of one page,
 // the background fill beside either - and an insert that meets a key the other has inserted and
 // not yet committed waits for that one to end. Taken in two orders, each could hold a key the
 // other waits for, which Postgres ends by killing one of them (40P01); in one order, a store
@@ -213,8 +212,7 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
-// a named method so keyedwrite's Allowed list names the write itself.
+// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with.
 func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
 	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
 	return err

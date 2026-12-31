@@ -10,29 +10,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func delegationWireAnswer(t *testing.T, jkt, session string) string {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"active": true, "sub": session, "session": session,
-		"act":    map[string]any{"sub": "legion-daemon:ACME"},
-		"person": "alice", "project_scope": "delegated", "projects": []string{"ACME"},
-		"scope": "", "exp": time.Now().Add(time.Hour).Unix(),
-		"client_id": ciphertoken.ExchangeClientID, "jkt": jkt, "valid_for": 8,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(body)
-}
 
 func requireDelegationRefusal(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()

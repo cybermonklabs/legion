@@ -315,7 +315,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	apitest.SeedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
 	evict := func(t *testing.T) {
 		t.Helper()
-		apitest.SeedExec(t, w.database, "evict every relation", `select count(pg_buffercache_evict_relation(c.oid)) from pg_class c
+		evictRelations(t, w.database, `select c.oid from pg_class c
 			where c.relkind in ('r', 'i', 't') and c.relnamespace in ('public'::regnamespace, 'pg_toast'::regnamespace)`)
 	}
 	allRecorded := func(t *testing.T) bool {

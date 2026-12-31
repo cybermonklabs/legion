@@ -27,7 +27,7 @@ func TestAWriteScopedTokenCannotNamePeopleOfAnUnreadProject(t *testing.T) {
 			viewer := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, Sees: row.sees}
 			ctx := core.WithHeldViewerForTest(t.Context(), viewer)
 			api.HoldListedProjectForTest(ctx, viewer, apitest.NamedPersonProject)
-			if held, _ := core.ViewerFromForTest(ctx); !core.ViewerReadsForTest(held, apitest.NamedPersonProject) {
+			if held, _ := core.ViewerFromForTest(ctx); !held.Reads(apitest.NamedPersonProject) {
 				t.Fatal("test did not exercise a project-scoped write allowed to reach the handler")
 			}
 			target := func() (string, error) { return apitest.NamedPersonProject, nil }

@@ -2,9 +2,12 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -42,24 +45,26 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"state refuses, 409 ISSUE_CLOSED on a closed issue. 404 ASK_NOT_FOUND for an id no ask has and, before " +
 			"every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does " +
 			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Handler:  (&server{Server: s}).putAskStateV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
+		},
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  answerAskStateInput{},
-			"resolved":  resolveAskStateInput{},
-			"retracted": resolveAskStateInput{},
-			"declined":  declineAskStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"answered":  reflect.TypeFor[askroutes.AnswerAskStateInput](),
+			"resolved":  reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"retracted": reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"declined":  reflect.TypeFor[askroutes.DeclineAskStateInput](),
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.AskWriteV2{},
+			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
-		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
-			core.ValuePastBoundRefusal, askBlockMissingRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			core.ValuePastBoundRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -74,7 +79,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			core.ReasonMissingRefusal,
 			core.SpecFormBrokenRefusal,
-		),
-		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
+			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

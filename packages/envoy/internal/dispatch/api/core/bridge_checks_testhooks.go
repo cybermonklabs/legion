@@ -9,8 +9,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -44,14 +43,6 @@ func CheckStateCIResultForTest(v *CheckStateCI) *displaymodel.CheckResult { retu
 
 func CheckStateCIResultOfForTest(v CheckStateCI) *displaymodel.CheckResult { return v.Result }
 
-type CheckStateHeadFieldsForTest struct {
-	Checks       []displaymodel.CheckBlock
-	CiMap        cichecks.Map
-	PullRequests []checkStatePullRequest
-	Repo         string
-	Sha          string
-}
-
 type CheckStateHeadForTest = CheckStateHead
 
 func CheckStateHeadPullRequestsForTest(v *CheckStateHead) []checkStatePullRequest {
@@ -69,14 +60,6 @@ func CheckStatePullRequestNumberForTest(v *checkStatePullRequest) int { return v
 func CheckStatePullRequestRowRepoForTest(v *checkStatePullRequest) string { return v.RowRepo }
 
 func CheckStateSubjectCurrentForTest(v *CheckStateSubject) bool { return v.Current }
-
-func CheckStateSubjectHeadForTest(v *CheckStateSubject) string { return v.Head }
-
-func CheckStateSubjectPullRequestsForTest(v *CheckStateSubject) []checkStatePullRequest {
-	return v.PullRequests
-}
-
-func CheckStateSubjectRepoForTest(v *CheckStateSubject) string { return v.Repo }
 
 var CheckStateSubjectsForTest = CheckStateSubjects
 
@@ -148,9 +131,19 @@ func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
 
 const CiReadDeadlineForTest = CiReadDeadline
 
+type CiRecordReadFieldsForTest struct {
+	Held   bool
+	Number int
+	State  cistore.State
+}
+
 type CiRecordReadForTest = ciRecordRead
 
 type CiRecordedHeadForTest = ciRecordedHead
+
+var CiRecordedHeadOfForTest = CiRecordedHeadOf
+
+var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
 
 const CiResultActorKindForTest = ciResultActorKind
 
@@ -244,16 +237,16 @@ const MergeHeldForTest = mergeHeld
 
 const MergeUnknownForTest = mergeUnknown
 
-func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
-	return &CheckStateHead{Checks: f.Checks, CiMap: f.CiMap, PullRequests: f.PullRequests, Repo: f.Repo, Sha: f.Sha}
-}
-
 func NewCheckStatesHooksForTest(f CheckStatesHooksFieldsForTest) *CheckStatesHooks {
 	return &CheckStatesHooks{AfterCompute: f.AfterCompute, AfterMarks: f.AfterMarks}
 }
 
 func NewCiHeadKeyForTest(f CiHeadKeyFieldsForTest) *ciHeadKey {
 	return &ciHeadKey{commit: f.Commit, repo: f.Repo}
+}
+
+func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *ciRecordRead {
+	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
 }
 
 func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {

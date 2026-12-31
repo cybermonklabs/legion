@@ -12,6 +12,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -43,6 +44,8 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch has not confirmed this session's new use; try again.", nil, "numbered_uses.go"},
+	{oauth2.ErrTemporarilyUnavailable, "The broker's record of session uses did not answer in time; try again.", nil, "numbered_uses.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", []any{corpusPerson}, "exchange.go"},
@@ -113,6 +116,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
 	{"%w: the entry of %s names the issuers %q, and its token is of %q", []any{exchange.ErrIssuerNotNamed, corpusAccount, []string{"home", "other"}, "third"}, kubernetesSource},
 	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
+	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, exchange.FixedSessions("example-probe>example-probe-sender")}, kubernetesSource},
 	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
 	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.DaemonSessionRule}, kubernetesSource},
 	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, githubSource},
@@ -144,10 +148,16 @@ var policyRefusals = []policyRefusal{
 	{"%w: the subject token names no machine credential id, so it is not a machine login's token", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, exchange.FixedSessions("example-probe>example-probe-sender>example-probe-native")}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusRepository + "/" + corpusWorkflow, github.ResultSession(corpusRepository, corpusWorkflow)}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionNotChosen, corpusAccount, exchange.FixedSessions("example-probe>example-probe=sender,1")}, policySource},
 	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}, policySource},
+	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusRepository + "/" + corpusWorkflow}, policySource},
 	{"%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none", []any{exchange.ErrSessionRequired, corpusAccount}, kubernetesSource},
 	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}, policySource},
+	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, 230, corpusSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.DaemonSessionRule}, policySource},
+	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, exchange.DaemonSessionRule}, policySource},
 	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},
 	{"%w: the subject token's %s claim is not a non-empty string", []any{exchange.ErrClaimMissing, "sub"}, policySource},
 	{"%w: %s's entry names no project, and the request named %s", []any{exchange.ErrProjectsFixed, corpusAccount, oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},

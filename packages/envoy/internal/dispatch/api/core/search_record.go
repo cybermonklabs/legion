@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -142,7 +141,7 @@ func (d *searchColdDrops) add(kind, project string) {
 
 func (d *searchColdDrops) KeepReadable(viewer model.Viewer) {
 	if d != nil {
-		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !ViewerReads(viewer, slice[1]) })
+		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
 	}
 }
 
@@ -155,12 +154,18 @@ type SearchRecordFilters struct {
 	Projects      []string `json:"projects,omitempty"`
 	ProjectCount  int      `json:"project_count,omitempty"`
 	NumberProject string   `json:"number_project,omitempty"`
-	Status        string   `json:"status,omitempty"`
+	Status        string   `json:"status,omitempty" closedset:"issue_status"`
 	Author        string   `json:"author,omitempty"`
 	Since         string   `json:"since,omitempty"`
 	Until         string   `json:"until,omitempty"`
 	Kinds         []string `json:"kinds,omitempty"`
 	AsOf          string   `json:"as_of,omitempty"`
+}
+
+func (p SearchParameters) NamingEveryKindReorders() bool {
+	unnamed := p
+	unnamed.KindsNamed = false
+	return p.Versions == nil && p.Kinds == 0 && p.listsWordsFirst() != unnamed.listsWordsFirst()
 }
 
 func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
@@ -179,6 +184,9 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 		filters.Until = parameters.Until.UTC().Format(time.RFC3339Nano)
 	}
 	filters.Kinds = parameters.Kinds.ranked()
+	if parameters.NamingEveryKindReorders() {
+		filters.Kinds = SearchIndexedKinds[:]
+	}
 	if parameters.Versions != nil {
 		filters.AsOf = parameters.Versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
@@ -197,7 +205,7 @@ type SearchTrace struct {
 	offset                  int
 	steps                   []SearchStep
 	statement               searchStepClock
-	shape                   string
+	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
 	noted, notedCause       string
 	degraded, degradedCause string
@@ -371,7 +379,18 @@ func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embe
 
 func (t *SearchTrace) noteShape(shape string) {
 	if t != nil {
-		t.shape = shape
+		t.Shape = shape
+	}
+}
+
+func (t *SearchTrace) noteKeyProjects(projects []string) {
+	if t == nil {
+		return
+	}
+	for _, project := range projects {
+		if !slices.Contains(t.filters.Projects, project) {
+			t.filters.ProjectCount++
+		}
 	}
 }
 
@@ -452,7 +471,7 @@ func searchOutcome(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return SearchOutcomeOK
-	case errors.Is(err, ErrSearchTimedOut):
+	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
@@ -538,10 +557,9 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 		degradedCause = &trace.degradedCause
 	}
 	origin := trace.origin
-	_, err = s.Deps.Store.Pool.Exec(ctx, searchRecordInsert,
+	return s.ExecRecord(ctx, searchRecordInsert,
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
-		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
+		trace.Shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
 		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
-	return err
 }

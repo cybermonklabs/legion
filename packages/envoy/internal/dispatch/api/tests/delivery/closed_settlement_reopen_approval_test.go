@@ -59,17 +59,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}
 }
 
-func requireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
-	t.Helper()
-	read := apitest.ReadApproval(t, handler, artifactID)
-	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
-		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
-		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
-		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
-			what, apitest.DescribeApproval(read), number, from)
-	}
-}
-
 func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAttributes(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
@@ -348,7 +337,7 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open, with no state on its opener, the one version the reopen wrote", reopened, written, closed+1)
 	}
 	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="open"`)
-	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
+	apitest.RequireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
 const closeReopenSpec = "Context\n\n" +

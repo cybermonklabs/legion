@@ -34,7 +34,7 @@ var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
 
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: core.Deps{TestHooksEnabled: true}}}).routes() {
+	for _, route := range (&server{Server: &core.Server{Deps: everyRouteDeps()}}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {

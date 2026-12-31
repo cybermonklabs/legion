@@ -8,10 +8,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
@@ -58,13 +58,6 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"owner/name"`, want: "owner/name"},
 			{raw: `"nope"`, code: apicode.InvalidProject},
 		}},
-		{"answer precondition", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return api.ParseAnswerPreconditionForTest("expected_answer_at", raw)
-		}), nil, []valueCase{
-			{raw: `"null"`, want: "null"},
-			{raw: `"2026-12-02T00:00:00Z"`, want: "2026-12-02T00:00:00Z"},
-			{raw: `5`, code: apicode.InvalidAnswer},
-		}},
 		{"components", testDecoderValue(core.ParseIssueComponentsForTest), core.ComponentsInputForTest{Mode: "inherit"}, []valueCase{
 			{raw: `"null"`, code: apicode.ComponentsInput},
 			{raw: `{"mode":"explicit","ids":["dispatch-server"]}`, want: core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"dispatch-server"}}},
@@ -84,11 +77,11 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 					}
 					return
 				}
-				var refusal *core.ApiErrorForTest
+				var refusal *apicode.Refused
 				if !errors.As(err, &refusal) {
 					t.Errorf("decode(%q) error = %v, want %s", raw, err, wantCode)
-				} else if core.ApiErrorCodeForTest(refusal) != wantCode {
-					t.Errorf("decode(%q) code = %s, want %s", raw, core.ApiErrorCodeForTest(refusal), wantCode)
+				} else if refusal.Code != wantCode {
+					t.Errorf("decode(%q) code = %s, want %s", raw, refusal.Code, wantCode)
 				}
 			}
 
@@ -145,7 +138,7 @@ func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 					return &value
 				}
 			}
-			got, provided, err := core.DecodeTriStateForTest(row.raw, onNull, func(raw json.RawMessage) (*string, error) {
+			got, provided, err := apiform.TriState(row.raw, onNull, func(raw json.RawMessage) (*string, error) {
 				parses++
 				if string(raw) != string(row.raw) {
 					t.Errorf("parser got %q, want the unchanged input %q", raw, row.raw)
@@ -157,7 +150,7 @@ func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 				return &value, nil
 			})
 			if !reflect.DeepEqual(got, row.want) || provided != row.wantProvided || err != row.wantErr {
-				t.Errorf("decodeTriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
+				t.Errorf("apiform.TriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
 			}
 			if parses != row.parses || nulls != row.nulls {
 				t.Errorf("called parser %d times and null factory %d times, want %d and %d", parses, nulls, row.parses, row.nulls)

@@ -21,7 +21,7 @@ const meaningVectorRepeatStatementBound = 5 * time.Second
 var meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; ` + StatementTimeoutSetting(meaningVectorRepeatStatementBound)
 
 var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from public.projects p
-	where ` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)")
+	where ` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)") + ` or ` + HiddenProjectSQL
 
 const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, array_agg(q.id order by q.id)
 	from public.meaning_vectors_repeat_queue q
@@ -42,10 +42,11 @@ type queuedRepeatOwner struct {
 // MarkMeaningVectorRepeats keeps text_repeat for each owner meaning_vectors_repeat_queue names,
 // in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), for up
 // to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes only owners of
-// a partition that has had its first graph build, and owners the queue names with no project:
-// before a partition's first build, BuildMeaningVectorIndexes sets the partition's marks and leaves
-// queued only the owners a writer holds. An owner a writer holds, and one whose marking fails, stays
-// queued for a later pass while this one goes on. The caller holds the maintenance sweep's lease.
+// a partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
+// which has no graph, and owners the queue names with no project: before a partition's first build,
+// BuildMeaningVectorIndexes sets the partition's marks and leaves queued only the owners a writer
+// holds. An owner a writer holds, and one whose marking fails, stays queued for a later pass while
+// this one goes on. The caller holds the maintenance sweep's lease.
 // The pass records on pool how many rows still wait, for the gauge
 // RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {

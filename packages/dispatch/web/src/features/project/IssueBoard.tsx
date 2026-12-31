@@ -14,7 +14,16 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
@@ -134,14 +143,10 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
+        className={`min-h-[52px] rounded-lg border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
-        <div
-          // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
-          className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
-        >
+        <div className="flex items-center justify-between gap-2">
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.total ?? "–"}</Pill>
         </div>
@@ -150,8 +155,7 @@ const BoardColumnView = memo(function BoardColumnView({
         <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
       ) : column.issues.length === 0 ? (
         <div
-          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
-          className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
+          className={`mt-3 min-h-40 rounded-lg border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
           {...{ elementtiming: "board-empty" }}
@@ -218,8 +222,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
-        // biome-ignore lint/plugin: a type style outside the type scale; the shared design's migration replaces it
-        className={`mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
+        className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
         <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
@@ -342,14 +345,13 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  useEffect(
-    () =>
-      startFirstLoad(
-        { kind: "board", lanes, project },
-        firstLoadTrigger(pathname, { opening: openedBy, pushed })
-      ),
-    []
+  const startBoardLoad = useEffectEvent(() =>
+    startFirstLoad(
+      { kind: "board", lanes, project },
+      firstLoadTrigger(pathname, { opening: openedBy, pushed })
+    )
   );
+  useEffect(() => startBoardLoad(), []);
   useEffect(() => {
     const forgetDrop = () => {
       clickBelongsToDrop.current = false;
@@ -502,8 +504,8 @@ export function IssueBoard({
 
   useLayoutEffect(() => {
     readMoveFocusLoss();
-  }, [columns, boardLanes, isCollapsed, projection.reading]);
-  useLayoutEffect(() => {
+  });
+  const focusFirstNew = useEffectEvent(() => {
     const next = nextFocus.current;
     if (next === null) return;
     if (document.activeElement !== next.held) {
@@ -521,7 +523,9 @@ export function IssueBoard({
         moveWithFocus(key, { status, insertionIndex: next.shown }, lane, "keys");
       }
     }
-  }, [projection.snapshot]);
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `projection.snapshot` is the trigger: a column's first new card can be focused only once the cards the board shows have changed
+  useLayoutEffect(() => focusFirstNew(), [projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
     lanes && laneId !== null
       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
@@ -954,8 +958,7 @@ export function IssueBoard({
       {error === undefined ? null : (
         <div
           aria-live="assertive"
-          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
-          className={`mb-4 rounded-xl border px-4 py-3 text-sm ${card} ${textPrimaryOnSurface}`}
+          className={`mb-4 rounded-lg border px-4 py-3 text-sm ${card} ${textPrimaryOnSurface}`}
           role="alert"
         >
           {error}

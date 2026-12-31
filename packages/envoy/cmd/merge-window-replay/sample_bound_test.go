@@ -53,7 +53,12 @@ type fixtureData struct {
 
 func buildFixture(t *testing.T) fixtureData {
 	t.Helper()
-	origin := mergewindowtest.NewOrigin(t)
+	return buildFixtureFormat(t, "sha1")
+}
+
+func buildFixtureFormat(t *testing.T, format string) fixtureData {
+	t.Helper()
+	origin := mergewindowtest.NewOriginFormat(t, format)
 	work := origin.Clone(t)
 
 	base1 := origin.SHA("main")
@@ -356,6 +361,46 @@ func TestSampleModePlainJSONAndWorktree(t *testing.T) {
 	}
 	if got.Disagreements != 0 || got.Agreements != len(fx.needed.Bases[1].Questions) {
 		t.Errorf("agreements=%d disagreements=%d, want %d and 0", got.Agreements, got.Disagreements, len(fx.needed.Bases[1].Questions))
+	}
+}
+
+func TestSampleModeReplaysTheQuestionsOfASHA256Clone(t *testing.T) {
+	t.Parallel()
+	fx := buildFixtureFormat(t, "sha256")
+	if len(fx.base2) != 64 {
+		t.Fatalf("control: the clone names its base %s, want 64 digits", fx.base2)
+	}
+	questionsPath := writeQuestionsPlain(t, fx.needed)
+	for name, git := range map[string]string{"bare": fx.bareGit, "worktree": fx.worktreeGit} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			outPath := filepath.Join(t.TempDir(), "sample.json")
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
+			err := run(t.Context(), []string{
+				"sample",
+				"--git", git,
+				"--questions", questionsPath,
+				"--clean", "3",
+				"--conflicting", "4",
+				"--out", outPath,
+			}, slog.New(logging.NewCloudHandler(&stderr)), &stdout)
+			if err != nil {
+				t.Fatalf("sample failed: %v\nstderr=%s", err, stderr.String())
+			}
+			raw, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got sampleOutput
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Clean != fx.expected.clean || got.Conflict != fx.expected.conflict || got.ChangeConflictsBase != fx.expected.changeConflictsBase ||
+				got.Errors != 0 || got.Disagreements != 0 {
+				t.Errorf("sample = %+v, want %+v with no error and no disagreement", got, fx.expected)
+			}
+		})
 	}
 }
 

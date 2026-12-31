@@ -3,7 +3,9 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func CommentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (api.CommentBodyV2ForTest, string, int) {
@@ -65,4 +69,23 @@ func CommentBodyRead(t *testing.T, handler http.Handler, id string) (api.Comment
 	target := "/api/v2/comments/" + id + "/body"
 	answer, etag, _ := CommentBodyAnswer(t, "GET "+target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
 	return answer, etag
+}
+
+func CommentBodyState(t *testing.T, handler http.Handler, database *store.Store, issueKey, id string) string {
+	t.Helper()
+	stored := ReadThreadComment(t, handler, id)
+	layout, revision := apitest.CommentBlockLayout(t, database, id)
+	var replaced int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from post_body_history where comment_id = $1`, id).Scan(&replaced); err != nil {
+		t.Fatalf("count the bodies the history of comment %s keeps: %v", id, err)
+	}
+	edits := 0
+	for _, event := range apitest.CommentEventTypes(t, handler, issueKey) {
+		if event == "comment.edited" {
+			edits++
+		}
+	}
+	return fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; %d replaced bodies; %d comment.edited",
+		stored.Body, core.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
 }

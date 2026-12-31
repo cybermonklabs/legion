@@ -42,35 +42,35 @@ func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before,
 	return core.NewIssueEventPayload(ctx, tx, to, changes, changed)
 }
 
-func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (any, error) {
+func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (model.IssueClaimEventPayload, error) {
 	issue, err := seededIssue(ctx, tx, key)
 	if err != nil {
-		return nil, err
+		return model.IssueClaimEventPayload{}, err
 	}
 	ancestors, err := core.IssueAncestors(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return model.IssueClaimEventPayload{}, err
 	}
 	claimed(&issue)
 	if issue.Claim == nil {
-		return nil, fmt.Errorf("issue %s holds no claim", key)
+		return model.IssueClaimEventPayload{}, fmt.Errorf("issue %s holds no claim", key)
 	}
-	return core.ClaimEvent("issue.claimed", key, issue.Claim.Actor, issue, nil, "claimed", ancestors).Payload, nil
+	return model.IssueClaimed.Payload(core.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors))
 }
 
-func SeedArtifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, changes model.ReferenceChanges) (any, error) {
+func SeedArtifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, changes model.ReferenceChanges) (model.ArtifactCreatedEventPayload, error) {
 	artifact, err := core.LoadArtifactRowByID(ctx, tx, id)
 	if err != nil {
-		return nil, err
+		return model.ArtifactCreatedEventPayload{}, err
 	}
 	if err := core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
-		return nil, err
+		return model.ArtifactCreatedEventPayload{}, err
 	}
 	return docs.ArtifactCreatedEventPayload(artifact, changes), nil
 }
 
-func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) any {
-	return core.AnswerTransition(model.Actor{}, nil, nil, core.AnswerOptions{}).Payload(model.NewAskEventPayload(ask, changes, scope))
+func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) model.AskAnsweredEventPayload {
+	return model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, changes, scope)}
 }
 
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {

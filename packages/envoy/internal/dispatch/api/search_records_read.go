@@ -39,17 +39,26 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
+	seen := func(key string) string {
+		return access.ProjectClause(key, viewerParam) + ` or (` + open + ` and not ` + access.HiddenPrivateProjectClause(key, viewerParam) + `)`
+	}
 	everyProject := access.EveryProjectClause(viewerParam)
+	directKey := alias + `.shape = ` + store.QuoteLiteral(core.SearchShapeIssueKey)
+	keyProjects := core.SearchKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
-		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
-		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
+		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
-	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
+	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
+		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
+	and (not ` + directKey + ` or exists (
+		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		and not exists (
+			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
@@ -399,7 +408,16 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
-	reading, err := s.readSearchRecordTargets(ctx, caller, viewer, records)
+	var items []searchRecordShown
+	for _, record := range records {
+		for _, result := range record.Results {
+			items = append(items, result.searchRecordShown)
+		}
+		for _, hit := range record.OpenedHits {
+			items = append(items, hit.searchRecordShown)
+		}
+	}
+	reading, err := s.readSearchRecordTargets(ctx, s.Deps.Store.Pool, caller, viewer, items)
 	if err != nil {
 		return err
 	}
@@ -421,31 +439,19 @@ type searchRecordReading struct {
 	viewer model.Viewer
 }
 
-func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) (searchRecordReading, error) {
-	seen := map[refs.Target]bool{}
-	var targets []refs.Target
-	for _, record := range records {
-		for _, result := range record.Results {
-			if target := searchHitTarget(result.Kind, result.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-		for _, hit := range record.OpenedHits {
-			if target := searchHitTarget(hit.Kind, hit.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-	}
-	if len(targets) == 0 {
+func (s *server) readSearchRecordTargets(ctx context.Context, q store.Queryer, caller model.Actor, viewer model.Viewer, items []searchRecordShown) (searchRecordReading, error) {
+	if len(items) == 0 {
 		return searchRecordReading{}, nil
+	}
+	targets := make([]refs.Target, len(items))
+	for index, item := range items {
+		targets[index] = searchHitTarget(item.Kind, item.ID)
 	}
 	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
 		return searchRecordReading{}, err
 	}
-	nodes, err := refs.TargetNodes(ctx, s.Deps.Store.Pool, reader.Reader(), targets, s.Deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, q, reader.Reader(), targets, s.Deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}
@@ -459,9 +465,14 @@ func searchHitTarget(kind, id string) refs.Target {
 	return refs.Target{Kind: kind, ID: id}
 }
 
-func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+func (reading searchRecordReading) readable(item searchRecordShown) (refs.TargetNode, bool) {
 	node, found := reading.nodes[searchHitTarget(item.Kind, item.ID)]
-	if !found || node.DeletedAt != nil || !(reading.viewer.All || slices.Contains(reading.viewer.Sees, node.Project)) {
+	return node, found && node.DeletedAt == nil
+}
+
+func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+	node, readable := reading.readable(item)
+	if !readable || !reading.viewer.Reads(node.Project) {
 		return searchRecordShown{}
 	}
 	return searchRecordShown{

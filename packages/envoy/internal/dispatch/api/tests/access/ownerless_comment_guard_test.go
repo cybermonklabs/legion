@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -97,7 +98,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 		})
 	}
 
-	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, tour.Database, "the post and its reply with no owner",
 		`update comments set issue_key = null, artifact_id = null where id = any($1::uuid[])`, []string{thread.post, thread.reply})
 	testserver.AwaitBackgroundWrites(t, tour.Served)
@@ -247,7 +248,7 @@ var ownerlessReaders = []struct {
 func readTreesAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	reader(request)
-	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -508,7 +509,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	rig := testserver.NewDelegationAPIRig(t)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
-	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
 	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)

@@ -18,18 +18,15 @@ import (
 
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
-	ShapeBuilt(WantsDisplayTrees(r), func(reader *DisplayTreeReader) {
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
 				reader.FirstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})
-	code, status := RefusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      ambiguous.Error(),
+	WriteBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
+		return ambiguousIDError{Candidates: candidates, Code: name, Error: ambiguous.Error()}
 	})
 }
 

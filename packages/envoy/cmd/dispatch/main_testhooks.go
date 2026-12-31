@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -63,16 +65,18 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	}
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.RoomFaults = boot.RoomFaults
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooksEnabled = true
-	built.TestRouteHooks = boot.TestRouteHooks
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Enabled = true
+	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
+	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
+	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Routes = boot.TestRouteHooks
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -110,15 +114,22 @@ func repairTestHooks(deps *core.Deps) {
 	if testHooksOff {
 		return
 	}
-	deps.TestHooksEnabled = true
+	deps.TestHooks.Enabled = true
 }
 
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
-func logDeferredIndexBuildDone() {
-	if !testHooksOff {
-		slog.Info(deferredIndexBuildDoneLine)
+func logOutsideTurns() {
+	if testHooksOff {
+		return
 	}
+	var logged sync.Map
+	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if seen.InTurn {
+			return
+		}
+		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
+			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		}
+	})
 }
 
 func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
@@ -162,4 +173,23 @@ type giveUpTimeouts struct{ at clock.Deadline }
 
 func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	return g.at.WithTimeout(clock.Real(), ctx, bound)
+}
+
+const blockIndexTestWakeChannel = "dispatch_test_block_index"
+
+type blockIndexTestWake struct{ wake <-chan struct{} }
+
+func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, string) <-chan struct{}) blockIndexTestWake {
+	if !boot.BlockIndexTestWake {
+		return blockIndexTestWake{}
+	}
+	return blockIndexTestWake{wake: wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)}
+}
+
+func (w blockIndexTestWake) run(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
+	if w.wake == nil {
+		return false
+	}
+	documents.RunBlockIndexReconciliationOnWake(ctx, leases, w.wake)
+	return true
 }

@@ -84,6 +84,14 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+RUN set -eu; \
+    biome_pkg="$(bun -e "console.log(require('path').dirname(require.resolve('@biomejs/biome/package.json')))")"; \
+    biome_bin="$(bun -e "const p=require('path');console.log(require.resolve('@biomejs/cli-linux-x64/biome',{paths:[p.dirname(require.resolve('@biomejs/biome/package.json'))]}))")"; \
+    mkdir -p /out; \
+    cp -L "$biome_bin" /out/biome && chmod +x /out/biome; \
+    cp -L "$biome_pkg/LICENSE-MIT" /out/biome-LICENSE-MIT; \
+    version="$(/out/biome --version)"; echo "biome: $version"; \
+    test "$version" = "Version: 2.5.15"
 
 FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
@@ -132,6 +140,8 @@ COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
+RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
@@ -320,8 +330,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
-COPY tools/moves/cmd tools/moves/cmd
-COPY tools/moves/internal tools/moves/internal
+COPY tools tools
 WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices
@@ -843,6 +852,7 @@ COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/cla
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/acp-sdk-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md /in/claude-agent-sdk-LICENSE.md
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
+COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -871,6 +881,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
+      "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
@@ -1197,6 +1208,44 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
+# Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
+# and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
+# Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
+# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# This has no dependency on pi-legion extensions, only its bundled community packages.
+USER root
+RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
+    set -eu; \
+    install -d -m 0755 -o root -g root /opt/legion/roles; \
+    install -d -m 0755 -o 1000 -g 1000 /opt/legion/role-files; \
+    for role in architect planner implementer tester reviewer merger; do \
+      src="/tmp/role-text-src/$role.md"; \
+      test -f "$src" || { echo "role text missing: $src" >&2; exit 1; }; \
+      install -m 0644 -o root -g root "$src" "/opt/legion/roles/$role.md"; \
+    done; \
+    echo "role-files: installed role text for 6 roles"
+USER 1000:1000
+COPY --chmod=0755 scripts/install-role-files.sh /opt/legion/bin/install-role-files
+COPY --from=plugin --chmod=0644 /out/codex-skill-transform.js /opt/legion/bin/codex-skill-transform.js
+COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
+RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp/role-skills.json \
+    set -eu; \
+    sp=/opt/legion/pi-legion/node_modules/superpowers/skills; \
+    ce=/opt/legion/pi-legion/node_modules/compound-engineering/skills; \
+    for role in architect planner implementer tester reviewer merger controller; do \
+      for host in omp claude codex; do \
+        dest="/opt/legion/role-files/$role/$host/skills"; \
+        install-role-files \
+          --role "$role" --host "$host" \
+          --target-dir "$dest" \
+          --skill-table /tmp/role-skills.json \
+          --skills-source /opt/legion/pi-legion/dist/skills \
+          --roles-source /nonexistent \
+          --community-root "superpowers=$sp" \
+          --community-root "compound-engineering=$ce"; \
+      done; \
+    done; \
+    echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1204,6 +1253,7 @@ COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
+COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1324,6 +1374,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
+    biome="$(command -v biome)"; echo "biome: $biome"; test "$biome" = /opt/legion/bin/biome; \
+    biome_version="$(biome --version)"; echo "biome --version: $biome_version"; test "$biome_version" = "Version: 2.5.15"; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \

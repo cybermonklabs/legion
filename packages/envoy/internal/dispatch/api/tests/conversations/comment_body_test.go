@@ -53,13 +53,6 @@ func commentBodyGet(t *testing.T, handler http.Handler, id, ifNoneMatch string, 
 	return response
 }
 
-func putCommentBody(t *testing.T, handler http.Handler, id string, ifMatch []string, input map[string]any) *httptest.ResponseRecorder {
-	t.Helper()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, apitest.CommentBodyPutRequest(t, id, "alice", ifMatch, input))
-	return response
-}
-
 func requireBodyRefusal(t *testing.T, step string, response *httptest.ResponseRecorder, code apicode.Code) string {
 	t.Helper()
 	got, text := testserver.RefusalOf(t, response)
@@ -67,25 +60,6 @@ func requireBodyRefusal(t *testing.T, step string, response *httptest.ResponseRe
 		t.Fatalf("%s: status=%d code=%s error=%q, want %d %s", step, response.Code, got, text, code.Status(), code.Name())
 	}
 	return text
-}
-
-func commentBodyState(t *testing.T, handler http.Handler, database *store.Store, issueKey, id string) string {
-	t.Helper()
-	stored := testserver.ReadThreadComment(t, handler, id)
-	layout, revision := apitest.CommentBlockLayout(t, database, id)
-	var replaced int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from post_body_history where comment_id = $1`, id).Scan(&replaced); err != nil {
-		t.Fatalf("count the bodies the history of comment %s keeps: %v", id, err)
-	}
-	edits := 0
-	for _, event := range commentEventTypes(t, handler, issueKey) {
-		if event == "comment.edited" {
-			edits++
-		}
-	}
-	return fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; %d replaced bodies; %d comment.edited",
-		stored.Body, core.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
 }
 
 func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T) {
@@ -112,7 +86,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	betaRef := withBlocks.Blocks.Blocks[1].Ref
 
 	const saved = "Alpha.\n\nGamma.\n\nBeta, said otherwise."
-	response := putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
+	response := apitest.PutCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
 		"body": saved, "blocks": apitest.CarriedBlocks("b1", 0, "b3", 8, "b2", 16),
 	})
 	written, writtenETag, writtenRevision := commentBodyWriteAnswer(t, "PUT at "+etag, response)
@@ -171,7 +145,7 @@ func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	}
 
 	const saved = "Alpha.\n\nBeta, saved."
-	commentBodyWriteAnswer(t, "the save", putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{"body": saved}))
+	commentBodyWriteAnswer(t, "the save", apitest.PutCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{"body": saved}))
 	again, moved, _ := testserver.CommentBodyAnswer(t, "the read naming the tag from before the save", commentBodyGet(t, handler, comment.ID, etag, false))
 	if moved == etag || again.Body != saved {
 		t.Fatalf("the read naming %s after the save answers %q under %s, want the saved %q under a new tag", etag, again.Body, moved, saved)
@@ -185,14 +159,14 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	_, read := testserver.CommentBodyRead(t, handler, comment.ID)
 
-	_, current, _ := commentBodyWriteAnswer(t, "the other tab's save", putCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
+	_, current, _ := commentBodyWriteAnswer(t, "the other tab's save", apitest.PutCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
 		"body": "Alpha.\n\nBeta, reworded.", "blocks": apitest.CarriedBlocks("b1", 0, "b2", 8),
 	}))
 	if current == read {
 		t.Fatalf("the other tab's save left the body at ETag %s, the one read, want it moved", read)
 	}
 	apitest.RequireCommentBlocks(t, database, comment.ID, "the other tab's save", "b1@1 b2@2", 2)
-	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 
 	for _, stale := range []struct {
 		name    string
@@ -204,11 +178,11 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 		{"the current ETag written weak", "W/" + current, map[string]any{"body": "This tab's words."}},
 	} {
 		step := "PUT at " + stale.name
-		text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{stale.ifMatch}, stale.input), apicode.PreconditionFailed)
+		text := requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, []string{stale.ifMatch}, stale.input), apicode.PreconditionFailed)
 		if !strings.Contains(text, current) {
 			t.Fatalf("%s: the refusal says %q, want it to name %s, the ETag the body holds", step, text, current)
 		}
-		if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as the other save left it:\n\t%s", step, after, before)
 		}
 	}
@@ -280,19 +254,19 @@ func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing
 
 	indexOwedComment(t, database, comment.ID)
 	apitest.RequireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", 1)
-	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 	_, current := testserver.CommentBodyRead(t, handler, comment.ID)
 	if current == owedETag {
 		t.Fatalf("the index left the body at ETag %s, the one read while owed, want it moved", current)
 	}
 
 	const step = "PUT at the ETag read while owed"
-	text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{owedETag},
+	text := requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, []string{owedETag},
 		map[string]any{"body": "Alpha.\n\nBeta, reworded."}), apicode.PreconditionFailed)
 	if !strings.Contains(text, current) {
 		t.Fatalf("%s: the refusal says %q, want it to name %s, the ETag the body holds", step, text, current)
 	}
-	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+	if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 		t.Fatalf("%s left the comment at\n\t%s\nwant it as the index left it:\n\t%s", step, after, before)
 	}
 	if _, etag := testserver.CommentBodyRead(t, handler, comment.ID); etag != current {
@@ -305,7 +279,7 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A body saved with no ETag", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words."}, "alice")
-	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 	for _, missing := range []struct {
 		name    string
 		ifMatch []string
@@ -316,8 +290,8 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 		{"* beside an ETag", []string{`"1", *`}},
 	} {
 		step := "PUT with " + missing.name
-		requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."}), apicode.PreconditionRequired)
-		if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."}), apicode.PreconditionRequired)
+		if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as it was:\n\t%s", step, after, before)
 		}
 	}
@@ -350,14 +324,15 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		}()
 	}
 	var early *httptest.ResponseRecorder
-	testwait.Until(t, "both saves to wait on the comment's owner lock, or one to answer (the owner-lock waiters last read)", func() (int, bool) {
+	testwait.Until(t, "one save to wait in memory behind the other at the comment's owner lock, or one to answer (how many writes last waited at the lock and in memory)", func() ([2]int, bool) {
 		select {
 		case early = <-responses:
-			return 0, true
+			return [2]int{}, true
 		default:
 		}
-		waiting, _ := storetest.OwnerLockWaiters(t, database)
-		return waiting, waiting >= len(bodies)
+		atLock, _ := storetest.OwnerLockWaiters(t, database)
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return [2]int{atLock, inMemory}, atLock > 0 && inMemory >= len(bodies)-1
 	})
 	if early != nil {
 		t.Fatalf("a save answered %d %s while this test held the comment's owner lock", early.Code, early.Body.String())
@@ -386,7 +361,7 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	layout, revision := apitest.CommentBlockLayout(t, database, comment.ID)
 	want := fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; 1 replaced bodies; 1 comment.edited",
 		written, core.DerefForTest(testserver.ReadThreadComment(t, handler, comment.ID).EditedAt), layout, revision)
-	if got := commentBodyState(t, handler, database, issue.Key, comment.ID); got != want || revision != 2 {
+	if got := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); got != want || revision != 2 {
 		t.Fatalf("after the two saves the comment is at\n\t%s\nwant the one save written, at revision 2:\n\t%s", got, want)
 	}
 }
@@ -493,7 +468,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				t.Fatalf("the save left the comment at ETag %s, the one read before it, want it moved", current)
 			}
 			step := fmt.Sprintf("the editor's save at ETag %s, the body's at revision %d, the one the read answered", held, racedRevision)
-			text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{held},
+			text := requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, []string{held},
 				map[string]any{"body": "This tab's words."}), apicode.PreconditionFailed)
 			if !strings.Contains(text, current) {
 				t.Fatalf("%s: the refusal says %q, want it to name %s", step, text, current)
@@ -554,7 +529,7 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A body saved unchanged", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	read, etag := testserver.CommentBodyRead(t, handler, comment.ID)
-	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 	for _, unchanged := range []struct {
 		name  string
 		input map[string]any
@@ -563,12 +538,12 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 		{"with its current blocks", map[string]any{"body": read.Body, "blocks": apitest.CarriedBlocks("b1", 0, "b2", 8)}},
 	} {
 		step := "PUT of the stored body " + unchanged.name
-		answer, answerETag, _ := commentBodyWriteAnswer(t, step, putCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
+		answer, answerETag, _ := commentBodyWriteAnswer(t, step, apitest.PutCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
 		if answerETag != etag || answer.Body != read.Body || describeBodyBlocks(answer.Blocks) != describeBodyBlocks(read.Blocks) {
 			t.Fatalf("%s answers %q under %s with %s, want the read's %q under %s with %s", step, answer.Body, answerETag,
 				describeBodyBlocks(answer.Blocks), read.Body, etag, describeBodyBlocks(read.Blocks))
 		}
-		if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as it was:\n\t%s", step, after, before)
 		}
 	}
@@ -581,12 +556,12 @@ func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 	const words = "Alice's own words."
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": words}, "alice")
 	_, etag := testserver.CommentBodyRead(t, handler, comment.ID)
-	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 
 	bob := httptest.NewRecorder()
 	handler.ServeHTTP(bob, apitest.CommentBodyPutRequest(t, comment.ID, "bob", []string{etag}, map[string]any{"body": "Bob's words."}))
 	requireBodyRefusal(t, "bob's PUT at "+etag, bob, apicode.NotAuthor)
-	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+	if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 		t.Fatalf("bob's PUT left the comment at\n\t%s\nwant it as it was:\n\t%s", after, before)
 	}
 
@@ -602,7 +577,7 @@ func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 		t.Fatalf("the delete left the body at ETag %s, the one it had before, want the delete's index to move the revision", etag)
 	}
 	requireBodyRefusal(t, "alice's PUT of the deleted comment at "+deletedETag,
-		putCommentBody(t, handler, comment.ID, []string{deletedETag}, map[string]any{"body": "Words after the delete."}), apicode.PostDeleted)
+		apitest.PutCommentBody(t, handler, comment.ID, []string{deletedETag}, map[string]any{"body": "Words after the delete."}), apicode.PostDeleted)
 	if stored := testserver.ReadThreadComment(t, handler, comment.ID); stored.Body != "" || stored.DeletedAt == nil {
 		t.Fatalf("after the refused PUT the deleted comment reads %q, deleted at %v, want it deleted with no body", stored.Body, stored.DeletedAt)
 	}

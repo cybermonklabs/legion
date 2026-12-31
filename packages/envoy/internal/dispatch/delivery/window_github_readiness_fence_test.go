@@ -543,8 +543,8 @@ type readinessWebhookSink struct {
 }
 
 func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contracts.Envelope, published func(string, bool, bool)) error {
-	if _, err := sink.in.route(ctx, nil, &e); err != nil {
-		return err
+	if _, failures := sink.in.route(ctx, nil, &e); failures != nil {
+		return joined(failures)
 	}
 	if published != nil {
 		published(e.Topic, false, false)
