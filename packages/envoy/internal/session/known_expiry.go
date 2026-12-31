@@ -171,9 +171,15 @@ type ExpiryReport struct {
 	Notices []ExpiryKey `json:"notices,omitempty"`
 }
 
-// NamesMessage reports whether the report knows of a loss from a message itself, and not only from the front that moved.
-func (r ExpiryReport) NamesMessage() bool {
-	return slices.ContainsFunc(r.Losses, func(lost ExpiryKey) bool { return !strings.HasPrefix(lost.StreamID, afterKeyPrefix) })
+// FirstMessage is the lowest number of a lost message that the report names, and 0 where it knows of a loss only from
+// the front that moved.
+func (r ExpiryReport) FirstMessage() (first uint64) {
+	for _, lost := range r.Losses {
+		if !strings.HasPrefix(lost.StreamID, afterKeyPrefix) && (first == 0 || lost.Sequence < first) {
+			first = lost.Sequence
+		}
+	}
+	return first
 }
 
 // ExpiryReportKey is the key of a report that is written over the record at revision. One write lands there, so no
