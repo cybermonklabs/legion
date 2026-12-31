@@ -138,10 +138,9 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
   (entry) => {
     if (entry.shape === "readonly") return [];
-    const pattern = `/api/v1${entry.write}`;
     return dispatchSettingWriteMethods(entry).map((method) => ({
       method,
-      pattern,
+      pattern: entry.write,
       commands: ["config"],
     }));
   }

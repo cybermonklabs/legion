@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
+    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
   );
 });
 

@@ -21,8 +21,12 @@ type SettingListRow = {
   error?: string;
 };
 
+const PAGE_LIMIT = 200;
+
+type RouteReader = (path: string) => Promise<RouteAnswer>;
+
 function route(path: string, project: string | undefined, repo?: string): string {
-  let result = `/api/v1${path}`.replace("{key}", encodeURIComponent(project ?? ""));
+  let result = path.replace("{key}", encodeURIComponent(project ?? ""));
   if (repo !== undefined) {
     const parts = repo.split("/");
     result = result
@@ -32,28 +36,45 @@ function route(path: string, project: string | undefined, repo?: string): string
   return result;
 }
 
+async function readJSON(read: RouteReader, path: string): Promise<unknown> {
+  const answer = await read(path);
+  if (!("payload" in answer)) throw new Error("Dispatch returned a non-JSON setting.");
+  return answer.payload;
+}
+
+async function readEveryPage(read: RouteReader, path: string): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  const query = path.includes("?") ? "&" : "?";
+  for (;;) {
+    const page = asObject(
+      await readJSON(read, `${path}${query}limit=${PAGE_LIMIT}&offset=${rows.length}`)
+    );
+    const { items, total } = page ?? {};
+    if (!Array.isArray(items) || typeof total !== "number")
+      throw new Error("Dispatch returned an invalid list.");
+    rows.push(...items);
+    if (items.length === 0 || rows.length >= total) return rows;
+  }
+}
+
 async function readSetting(
   context: CommandContext,
   setting: DispatchSetting,
   project?: string,
-  read: (path: string) => Promise<RouteAnswer> = (path) => context.client.readRoute(path)
+  read: RouteReader = (path) => context.client.readRoute(path)
 ): Promise<unknown> {
-  const answer = await read(route(setting.read, project));
-  if (!("payload" in answer)) throw new Error("Dispatch returned a non-JSON setting.");
-  if (setting.projectField !== undefined) {
-    if (!Array.isArray(answer.payload))
-      throw new Error("Dispatch returned an invalid project list.");
-    const found = answer.payload.find((item: unknown) => {
-      const record = asObject(item);
-      if (record === null) return false;
-      const { key, project: rowProject } = record;
-      return key === project || rowProject === project;
-    });
-    const row = asObject(found);
-    if (row === null) throw new Error(`Project ${project} was not found.`);
-    return row[setting.projectField] ?? null;
-  }
-  return answer.payload;
+  const path = route(setting.read, project);
+  if (!setting.paged) return await readJSON(read, path);
+  const rows = await readEveryPage(read, path);
+  if (setting.projectField === undefined) return rows;
+  const row = asObject(
+    rows.find((candidate) => {
+      const { key } = asObject(candidate) ?? {};
+      return key === project;
+    })
+  );
+  if (row === null) throw new Error(`Project ${project} was not found.`);
+  return row[setting.projectField] ?? null;
 }
 
 export async function configCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -64,7 +85,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     if (action === "list") {
       const entries = Object.entries(DISPATCH_SETTINGS);
       const reads = new Map<string, Promise<RouteAnswer>>();
-      const readRoute = (path: string): Promise<RouteAnswer> => {
+      const readRoute: RouteReader = (path) => {
         let answer = reads.get(path);
         if (answer === undefined) {
           answer = context.client.readRoute(path);
@@ -103,10 +124,10 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       return { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } };
     }
     if (setting.shape === "readonly") throw new Error(setting.readOnlyReason);
-    let method: "PUT" | "DELETE" =
-      action === "unset" && dispatchSettingWriteMethods(setting).includes("DELETE")
-        ? "DELETE"
-        : "PUT";
+    const methods = dispatchSettingWriteMethods(setting);
+    const [write = "PUT"] = methods;
+    const method = action === "unset" && methods.includes("DELETE") ? "DELETE" : write;
+    const unsets = action === "unset" || (setting.shape === "boolean" && value === "false");
     let body: Record<string, unknown> = { actor: context.actor };
     let repo: string | undefined;
     if (setting.shape === "source") {
@@ -123,16 +144,13 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         // biome-ignore lint/complexity/useLiteralKeys: Claude Envoy's tsconfig requires bracket access on an index signature.
         body["actor"] = context.actor;
       }
-    } else if (action === "unset") {
-      if (setting.shape === "string" && setting.unset === "null") body[setting.field] = null;
     } else if (setting.shape === "boolean") {
-      if (value === "false") method = "DELETE";
+      body[setting.projectField] = !unsets;
+    } else if (action === "unset") {
+      if (setting.unset === "null") body[setting.field] = null;
     } else body[setting.field] = value;
     let path = route(setting.write, project, repo);
-    if (
-      setting.sessionQuery === "always" ||
-      (setting.sessionQuery === "delete" && method === "DELETE")
-    ) {
+    if (setting.sessionQuery === "always" || (setting.sessionQuery === "unset" && unsets)) {
       path += `?session=${encodeURIComponent(context.actor.id)}`;
     }
     const answer = await context.client.sendRoute(method, path, JSON.stringify(body));

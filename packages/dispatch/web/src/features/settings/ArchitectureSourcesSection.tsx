@@ -1,12 +1,19 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type UseQueryResult,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
-import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
+import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -42,6 +49,23 @@ interface SourceKey {
   readonly repo: string;
 }
 
+function sourcesKey(project: string): QueryKey {
+  return projectArchitectureSourcesQuery(project).queryKey;
+}
+
+function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
+  const failed = reads.filter((read) => read.isError);
+  return {
+    isError: failed.length > 0,
+    isFetching: failed.some((read) => read.isFetching),
+    isPending: reads.some((read) => read.isPending),
+    refetch: () => {
+      for (const read of failed) void read.refetch();
+    },
+    rows: reads.flatMap((read) => read.data ?? []),
+  };
+}
+
 function sourceName(source: SourceKey): string {
   return `the architecture source ${source.repo} for ${source.project}`;
 }
@@ -55,8 +79,11 @@ export function ArchitectureSourcesSection(): ReactNode {
   const [repository, setRepository] = useState("");
   const [branch, setBranch] = useState("main");
   const submitGuard = useSubmitGuard();
-  const sources = useQuery(architectureSourcesQuery());
   const projects = useQuery(projectsQuery());
+  const sources = useQueries({
+    combine: sourcesOfEveryProject,
+    queries: (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key)),
+  });
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -65,15 +92,13 @@ export function ArchitectureSourcesSection(): ReactNode {
     write: (input, bounds) =>
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+    onSuccess: (_result, { project: saved }) => {
+      void queryClient.invalidateQueries({ queryKey: sourcesKey(saved) });
       setProject("");
       setRepository("");
       setBranch("main");
     },
   });
-  const readKey = architectureSourcesQuery().queryKey;
-  const [, holdThrough] = useReadBound(readKey);
   const deleteSource = useKeyedWrite({
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
     method: "DELETE",
@@ -83,16 +108,23 @@ export function ArchitectureSourcesSection(): ReactNode {
         isSourceNotFound
       ),
     onMutate: pressOfWrite,
-    onSuccess: (_result, _source, press) =>
-      holdThrough(invalidateWaitingForPaused(queryClient, readKey), press),
+    onSuccess: (_result, source, press) => {
+      const readKey = sourcesKey(source.project);
+      return holdReadThrough(
+        queryClient,
+        readKey,
+        invalidateWaitingForPaused(queryClient, readKey),
+        press
+      );
+    },
   });
   const refreshSource = useKeyedWrite({
     label: (source: SourceKey) =>
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () =>
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    onSettled: (_result, _error, source) =>
+      void queryClient.invalidateQueries({ queryKey: sourcesKey(source.project) }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
   const refreshing = (source: SourceKey) =>
@@ -109,8 +141,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     submitGuard.guard(() => saveSource.mutate({ branch, project, repo: repository }));
   };
   const listed = (source: SourceKey) =>
-    sources.data?.some((row) => row.project === source.project && row.repo === source.repo) ===
-    true;
+    sources.rows.some((row) => row.project === source.project && row.repo === source.repo);
   const deleteRefused = useRefusalOfSubject(deleteSource, listed)
     ? deleteSource.variables
     : undefined;
@@ -141,16 +172,16 @@ export function ArchitectureSourcesSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
+            onRetry={sources.refetch}
             retrying={sources.isFetching}
           />
         </div>
       ) : null}
-      {sources.isSuccess && projects.isSuccess ? (
+      {projects.isSuccess && !sources.isPending && !sources.isError ? (
         <>
           <TableShell
             className="mt-6"
-            holdsControls={sources.data.length > 0}
+            holdsControls={sources.rows.length > 0}
             label="Architecture sources"
           >
             <TableHead>
@@ -163,10 +194,10 @@ export function ArchitectureSourcesSection(): ReactNode {
               </TableHeadCell>
             </TableHead>
             <TableBody>
-              {sources.data.length === 0 ? (
+              {sources.rows.length === 0 ? (
                 <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
               ) : (
-                sources.data.map((source) => {
+                sources.rows.map((source) => {
                   const busy = formHeld || refreshing(source);
                   return (
                     <TableRow key={`${source.project} ${source.repo}`}>

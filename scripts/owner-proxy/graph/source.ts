@@ -226,6 +226,21 @@ export async function listOk(get: DispatchGet, path: string, key: string): Promi
   return list;
 }
 
+async function everyRowOk(get: DispatchGet, path: string): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  for (;;) {
+    const page = `${path}&limit=200&offset=${rows.length}`;
+    const body = await getOk(get, page);
+    const items = field(body, "items");
+    const total = field(body, "total");
+    if (!Array.isArray(items) || typeof total !== "number") {
+      throw new Unreadable(`${page} answered no page of rows`);
+    }
+    rows.push(...items);
+    if (items.length === 0 || rows.length >= total) return rows;
+  }
+}
+
 const ASK_STATES = ["open", "answered", "resolved"];
 
 function askIdOf(row: unknown, path: string): string {
@@ -260,11 +275,9 @@ export async function readGraphAsks(
   get: DispatchGet
 ): Promise<GraphAsksRead> {
   try {
-    const path = "/api/v1/settings/project-default-assignees";
-    const assignees = await getOk(get, path);
-    if (!Array.isArray(assignees)) throw new Unreadable(`${path} answered no list`);
-    const row = assignees.find((a) => field(a, "project") === config.recordsProject);
-    const assignee = stringField(row, "assignee", "nobody");
+    const settings = await everyRowOk(get, "/api/v2/projects?include=default_assignee");
+    const row = settings.find((project) => field(project, "key") === config.recordsProject);
+    const assignee = stringField(row, "default_assignee", "nobody");
     if (assignee !== config.ownerEmail) {
       return {
         ok: false,

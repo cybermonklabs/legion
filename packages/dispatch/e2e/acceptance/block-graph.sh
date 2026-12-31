@@ -618,6 +618,30 @@ component_node() {
     "[$component_parent_node]" "$defs"'[.edges[] | select(.kind == "part_of") | .node | same]'
 }
 
+read_source_projects() {
+  local listing total sources key
+  local -a keys projects=()
+  source_projects=()
+  while :; do
+    get "/api/v2/projects?limit=200&offset=${#projects[@]}"
+    want_status 200 R12 "list the projects"
+    listing="$(jq -er '"\(.total) \([.items[].key] | join(" "))"' "$work/body")" ||
+      fail R12 "list the projects" "$(body)"
+    read -r total listing <<<"$listing"
+    read -ra keys <<<"$listing"
+    ((${#keys[@]})) || break
+    projects+=("${keys[@]}")
+    ((${#projects[@]} < total)) || break
+  done
+  for key in "${projects[@]}"; do
+    get "/api/v2/projects/$key/architecture-sources?limit=1"
+    want_status 200 R12 "list the architecture sources of $key"
+    sources="$(jq -er '.total' "$work/body")" ||
+      fail R12 "list the architecture sources of $key" "$(body)"
+    ((sources == 0)) || source_projects+=("$key")
+  done
+}
+
 case "$component_source" in
   fixture)
     [[ -n "$dev_login" ]] || fail R12 component \
@@ -633,26 +657,23 @@ case "$component_source" in
       "http://127.0.0.1:$FAKE_GITHUB_PORT/__fixture/repos" 2>"$work/curl")" ||
       status="curl failed: $(<"$work/curl")"
     want_status 200 R12 "seed the fake GitHub with $arch_repo"
-    source_path="/api/v1/projects/$project/architecture-sources/$arch_repo"
+    source_path="/api/v2/projects/$project/architecture-sources/$arch_repo"
     person_send PUT "$source_path" '{"branch": "main"}'
     want_status 200 R12 "add $arch_repo as an architecture source of $project"
-    send POST "$source_path/sync"
+    send POST "/api/v2/projects/$project/architecture-syncs" \
+      "$(jq -cn --arg repo "$arch_repo" '{repos: [$repo]}')"
     want_status 200 R12 "sync $arch_repo"
     expect R12 "the sync of $arch_repo imports its two components" '[null,2]' \
-      '[.last_error, .components]'
+      '.items[0] | [.last_error, .components]'
     component_project="$project"
     component=web
     component_parent=platform
     component_node recorded
     ;;
   existing)
-    get "/api/v1/settings/architecture-sources"
-    want_status 200 R12 "list the architecture sources"
-    projects="$(jq -r '[.[].project] | unique | .[]' "$work/body")" ||
-      fail R12 "list the architecture sources" "$(body)"
-    [[ -n "$projects" ]] || fail R12 component \
+    read_source_projects
+    ((${#source_projects[@]})) || fail R12 component \
       "this server has no architecture source: COMPONENT_SOURCE=existing needs one"
-    mapfile -t source_projects <<<"$projects"
     pick=""
     for component_project in "${source_projects[@]}"; do
       get "/api/v1/projects/$component_project/architecture"
@@ -669,10 +690,9 @@ component with a parent: COMPONENT_SOURCE=existing needs one"
     component_node unrecorded
     ;;
   none)
-    get "/api/v1/settings/architecture-sources"
-    want_status 200 R12 "list the architecture sources"
-    jq -e 'length == 0' "$work/body" >/dev/null || fail R12 component \
-      "this server has architecture sources, so run with COMPONENT_SOURCE=existing: $(body)"
+    read_source_projects
+    ((${#source_projects[@]} == 0)) || fail R12 component \
+      "these projects have architecture sources, so run with COMPONENT_SOURCE=existing: ${source_projects[*]}"
     pass R12 "component: this server has no architecture source, so it holds no component node"
     ;;
   "")

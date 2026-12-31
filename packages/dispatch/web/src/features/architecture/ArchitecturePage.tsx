@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
@@ -148,7 +148,9 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
-      queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery(project).queryKey,
+      }),
     ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,

@@ -234,15 +234,20 @@ test("a ctx failure keeps ctx's own error message in the reason", async () => {
 });
 
 function get(stubs: {
-  assignees?: { project: string; assignee: string }[];
+  projects?: { key: string; default_assignee: string }[];
   open?: Record<string, unknown[] | number>;
   ask?: Record<string, Record<string, unknown>>;
 }): DispatchGet {
   return async (path) => {
-    if (path === "/api/v1/settings/project-default-assignees") {
+    const page = /^\/api\/v2\/projects\?include=default_assignee&limit=200&offset=(\d+)$/.exec(
+      path
+    );
+    if (page !== null) {
+      const rows = stubs.projects ?? [{ key: "ACME", default_assignee: "ada@example.org" }];
+      const offset = Number(page[1]);
       return {
         status: 200,
-        body: stubs.assignees ?? [{ project: "ACME", assignee: "ada@example.org" }],
+        body: { items: rows.slice(offset, offset + 200), limit: 200, offset, total: rows.length },
       };
     }
     const open = /^\/api\/v1\/asks\/open\?project=([A-Z0-9]+)$/.exec(path);
@@ -295,11 +300,31 @@ test("asks: the records project's default assignee must be the owner", async () 
     await readGraphAsks(
       cfg,
       [],
-      get({ assignees: [{ project: "ACME", assignee: "grace@example.org" }] })
+      get({ projects: [{ key: "ACME", default_assignee: "grace@example.org" }] })
     )
   ).toEqual({
     ok: false,
     reason: "an ask on ACME reaches grace@example.org, not the owner ada@example.org",
+  });
+});
+
+test("asks: the records project is found past the first page of projects", async () => {
+  const others = Array.from({ length: 200 }, (_, n) => ({
+    key: `P${n}`,
+    default_assignee: "grace@example.org",
+  }));
+  const projects = [...others, { key: "ACME", default_assignee: "ada@example.org" }];
+  expect(await readGraphAsks(cfg, [], get({ projects }))).toEqual({ ok: true, asks: new Map() });
+});
+
+test("asks: a projects answer that is no page is unreadable, never no assignee", async () => {
+  const bare: DispatchGet = async () => ({
+    status: 200,
+    body: [{ key: "ACME", default_assignee: "ada@example.org" }],
+  });
+  expect(await readGraphAsks(cfg, [], bare)).toEqual({
+    ok: false,
+    reason: "/api/v2/projects?include=default_assignee&limit=200&offset=0 answered no page of rows",
   });
 });
 
