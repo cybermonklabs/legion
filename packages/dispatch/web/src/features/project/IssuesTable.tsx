@@ -510,6 +510,7 @@ export function IssuesTable({
   const placeOf = (key: string) => table.getRowModel().rows.findIndex(({ id }) => id === key);
   const followsPriorityPick = usePriorityPick();
   const watchLanding = useDelayedFocus();
+  const followedRow = useRef<{ at?: number; key: string; landing: AbortController } | null>(null);
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
     const { target } = event;
@@ -543,8 +544,19 @@ export function IssuesTable({
       if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
     } else if (listAt === lost.listAt) return;
     const bound = listAt === undefined ? undefined : AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    const landing = watchLanding(() => false, bound);
-    landing.signal.addEventListener("abort", model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR));
+    followedRow.current = { key: lost.key, landing: watchLanding(() => false, bound) };
+  });
+  useLayoutEffect(() => {
+    const followed = followedRow.current;
+    if (followed === null || followed.landing.signal.aborted) return;
+    const at = placeOf(followed.key);
+    if (at === followed.at) return;
+    followed.at = at;
+    if (at === -1) followed.landing.abort();
+    else {
+      const cancel = model.focusRow(followed.key, PRIORITY_TRIGGER_SELECTOR);
+      followed.landing.signal.addEventListener("abort", cancel);
+    }
   });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key

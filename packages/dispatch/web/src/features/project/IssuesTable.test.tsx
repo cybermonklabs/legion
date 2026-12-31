@@ -3368,12 +3368,16 @@ test.each(sortedPicks)(
   }
 );
 
-async function longSortedList() {
+async function longSortedList(own = 1, others: readonly number[] = [2]) {
   const rows = [
-    issue("CORE-1", { priority: 1 }),
-    ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
+    issue("CORE-1", { priority: own }),
+    ...others.flatMap((priority, level) =>
+      Array.from({ length: 40 }, (_, index) =>
+        issue(`CORE-${level * 40 + index + 2}`, { priority })
+      )
+    ),
   ];
-  const { client } = table(rows, "?sort=priority,key", { inMain: true });
+  const { client } = table(rows, "?sort=priority,key&size=100", { inMain: true });
   await tick(100);
   const box = tableBox();
   if (box === null) throw new Error("The List drew no box for its rows");
@@ -3475,6 +3479,55 @@ test.each([
     }
   }
 );
+
+test("in the List sorted by priority, a row that moves again before it is drawn under its open priority list takes the List and the focus to its last place", async () => {
+  sizeVirtualRows();
+  jest.useFakeTimers();
+  try {
+    const { box, client, end, priority, rows, scrolledTo } = await longSortedList(0, [1, 2]);
+    act(() => priority().focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    scrolledTo.length = 0;
+    for (const priority of [3, 2]) {
+      rows[0] = issue("CORE-1", { priority });
+      await act(() => client.invalidateQueries());
+      await tick(1_000);
+    }
+    expect(scrolledTo[0], "Where the List scrolled to first").toBe(end);
+    const last = scrolledTo.at(-1) ?? 0;
+    expect(last, "Where the List scrolled to last").toBeLessThan(end);
+    scrollListBoxTo(box, last);
+    await tick(100);
+    expect(document.activeElement === priority(), `Focus was ${focusedName()}`).toBe(true);
+  } finally {
+    realClock();
+  }
+});
+
+test("in the List sorted by priority, a row that leaves the List under its open priority list and comes back later does not pull the List to it", async () => {
+  sizeVirtualRows();
+  jest.useFakeTimers();
+  try {
+    const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+    act(() => priority().focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    const opened = priority();
+    scrolledTo.length = 0;
+    rows.shift();
+    await act(() => client.invalidateQueries());
+    await tick(1_000);
+    expect(opened).not.toBeInTheDocument();
+    rows.unshift(issue("CORE-1", { priority: 3 }));
+    await act(() => client.invalidateQueries());
+    await tick(1_000);
+    expect(scrolledTo).toEqual([]);
+    scrollListBoxTo(box, end);
+    await tick(100);
+    expect(priority()).toBeInTheDocument();
+  } finally {
+    realClock();
+  }
+});
 
 test("in the List sorted by priority, a row that the reader scrolls out of the drawn window under its open priority list does not pull the List back", async () => {
   sizeVirtualRows();
