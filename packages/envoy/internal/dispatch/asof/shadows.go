@@ -3,6 +3,8 @@ package asof
 import (
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
@@ -166,13 +168,10 @@ func noRowAtAnyCut(table string) func(cut string) string {
 }
 
 // sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a
-// constant of this package, never the text of a request.
+// constant of this package, never the text of a request; store.QuoteLiteral writes each, so a
+// literal reads as written whatever the connection's standard_conforming_strings.
 func sqlList(values []string) string {
-	quoted := make([]string, len(values))
-	for index, value := range values {
-		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
-	}
-	return "(" + strings.Join(quoted, ", ") + ")"
+	return "(" + store.QuoteLiterals(values) + ")"
 }
 
 // jsonArray is the JSON value expr when it is an array, else an empty array: a payload of an

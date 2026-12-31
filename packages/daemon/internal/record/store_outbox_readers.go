@@ -156,9 +156,9 @@ func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue stri
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+		where issue = $1 and id < $3 and kind = $4
 			and payload->>'role' = $2 and payload->'conflict' is null)`,
-		issue, role, id).Scan(&queued); err != nil {
+		issue, role, id, string(OutboxKindRoleMessage)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
 	}
 	return queued, nil
@@ -166,9 +166,9 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 
 func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+		where issue = $1 and id <> $3 and kind = $4
 			and payload->>'role' = $2 and payload->'conflict' is null
-		order by id limit 1`, issue, role, except))
+		order by id limit 1`, issue, role, except, string(OutboxKindRoleMessage)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
 	}

@@ -222,6 +222,8 @@ func releasable(holds []Hold, session, sessionFile string) []Hold {
 	return free
 }
 
+// SQLLiteral writes s as an escape string literal, E'…' with each backslash and each quote
+// doubled, so a session reads it as s whatever its standard_conforming_strings.
 func SQLLiteral(s string) string {
 	return "E'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
 }
