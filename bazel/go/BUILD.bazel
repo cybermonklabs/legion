@@ -24,6 +24,7 @@ all_files()
 exports_files(
     ["by-hand.sh"],
     visibility = [
+        "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
