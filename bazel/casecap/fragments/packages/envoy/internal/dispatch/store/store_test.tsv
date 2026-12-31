@@ -62,6 +62,7 @@
 ["TestARowWhoseOwnerIsGoneIsInsertedWithNoProject"]	1800
 ["TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations"]	1800
 ["TestARunWrittenAfterTheMigrationStartsIncomplete"]	1800
+["TestASearchIndexBuildInAProcessThatIsKilledChild"]	1800
 ["TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets"]	1800
 ["TestASearchIndexBuildSendsItsClientNoMessage"]	1800
 ["TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning"]	1800

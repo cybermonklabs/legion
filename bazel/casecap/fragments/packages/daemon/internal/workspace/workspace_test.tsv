@@ -99,6 +99,7 @@
 ["TestGitHubTransfersKeepThePodRoute"]	300
 ["TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace"]	300
 ["TestGitWorktreeEntriesThroughASymlinkedClone"]	300
+["TestHelperProvision"]	300
 ["TestHostProvisioningIgnoresAmbientGitCredentialHelpers"]	300
 ["TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles"]	300
 ["TestJJWorkspaceRootIsTheRepositoryFlagAlone"]	300

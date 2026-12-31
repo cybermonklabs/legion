@@ -556,6 +556,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheIncludesHeadersAndEOFTrailersInItsAnswerBound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestTheCacheIncludesHeadersAndEOFTrailersInItsAnswerBound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheKeepsDifferentAuthoritiesAndAmbiguousCredentialsApart"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestTheCacheKeepsDifferentAuthoritiesAndAmbiguousCredentialsApart"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheKeepsItsMetadataGuardWithinTheAnswerBound"]	300	-
+//packages/daemon/cmd/legion:legion_test	go	["TestTheCacheLockHolder"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestTheCacheLockHolder"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheLockPermitsRelayShutdown"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheLockWaitEndsWithItsRequest"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestTheCacheLockWaitEndsWithItsRequest"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheCacheMarksAWriteBeforeCreatingItsTemporaries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestTheCacheMarksAWriteBeforeCreatingItsTemporaries"]]
@@ -2251,6 +2252,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestConfigure"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestE6AResultOfAnotherTurnBeforeTheTake"]	300	-
+//packages/daemon/internal/claudebridge:claudebridge_test	go	["TestE6ScratchClaudeCode"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestEnvoyDeliveriesBecomeUserTurns"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestInterruptedResultNeverReportsCompleted"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestNativeBackgroundResultBeforeQueuedLifecycle"]	300	-
@@ -9415,6 +9417,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestGitHubTransfersKeepThePodRoute"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestGitWorktreeEntriesThroughASymlinkedClone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestGitWorktreeEntriesThroughASymlinkedClone"]]
+//packages/daemon/internal/workspace:workspace_test	go	["TestHelperProvision"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestHostProvisioningIgnoresAmbientGitCredentialHelpers"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestHostProvisioningIgnoresAmbientGitCredentialHelpers"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestJJWorkspaceRootIsTheRepositoryFlagAlone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestJJWorkspaceRootIsTheRepositoryFlagAlone"]]
@@ -21740,7 +21743,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDelimitersInsideACodeSpanAreNeverCounted"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompare"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompareWithNoBase"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialDump"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeReadingsAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText"]	300	-
@@ -21827,6 +21832,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHardBreaksWeighAsTheirTextAndABlock"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderGuards"]	300	-
@@ -22929,6 +22935,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckLetsTheWordIncidentStand"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckRefusesEachFormFault"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckTakesTwoSentencesOfTwentyFiveWords"]	300	-
+//packages/envoy/internal/dispatch/specform:specform_test	go	["TestCountedWorkOfOneJudgment"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestDefinitionOfTwoSentencesIsRefused"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestEachHardFindingOfSteLintIsAFindingOfTheForm"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestEachHardRuleOfSteLintIsARuleOfTheForm"]	300	-
@@ -23276,6 +23283,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARowWhoseOwnerIsGoneIsInsertedWithNoProject"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestARowWhoseOwnerIsGoneIsInsertedWithNoProject"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARunWrittenAfterTheMigrationStartsIncomplete"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_3","go",["TestARunWrittenAfterTheMigrationStartsIncomplete"]]
+//packages/envoy/internal/dispatch/store:store_test	go	["TestASearchIndexBuildInAProcessThatIsKilledChild"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_27","go",["TestASearchIndexBuildInAProcessThatIsKilledChild"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestASearchIndexBuildSendsItsClientNoMessage"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_25","go",["TestASearchIndexBuildSendsItsClientNoMessage"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_19","go",["TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning"]]
