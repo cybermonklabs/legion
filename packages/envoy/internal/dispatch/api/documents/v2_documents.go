@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,20 +31,28 @@ var (
 
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
-const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
+const artifactRetiredText = "The answer for a retired document also carries " + contracts.DispatchDocumentRetiredHeader + ": " +
+	contracts.DispatchDocumentRetiredValue + ". A list of its owner's documents leaves it out unless slug= names its exact slug, " +
+	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
+
+const artifactSlugText = "A retired document is left out unless slug= names its exact slug. " +
+	"slug=<slug or file name> keeps the artifacts at that slug and the standing documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
-	"another's slug or documents share a file name."
+	"another's slug or standing documents share a file name."
 
 const typelessVersionAtACut = ", a newest version at the cut that stores no markdown, no bytes and no hash is refused as " +
 	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
 	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
 
+const roleDocumentAtACut = "An issue's plan.md or verification.md that was a file or an image then, and that a Markdown upload made a document later, has its present kind and role. "
+
 const documentAtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
-	"and a document's approval at the cut. include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
+	"and a document's approval at the cut. It carries " + contracts.DispatchDocumentRetiredHeader + " and retired only where the document was retired by then. " + roleDocumentAtACut +
+	"include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
 	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
 
 const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
-	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
+	"and include=blocks gives each document the blocks of its newest version at the cut. " + roleDocumentAtACut + "With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
 func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -111,8 +120,10 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
-	Slug           string `query:"slug"`
+	Slug           string         `query:"slug"`
+	Sort           core.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
 }
 
 var agentArtifactListAuthority = core.AuthorityRuleForAPI{
@@ -125,6 +136,9 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), query.Slug)) {
+		return
+	}
 	if query.Slug == "" {
 		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
 			return
@@ -148,7 +162,16 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
+	list.Sort(query.Sort)
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+}
+
+func refuseListWithoutSlugAtCut(ctx context.Context, slug string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || slug != "" {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed,
+		"a list with no slug: a conversation's files are read one at a time at a past time; send the request with slug=<slug>")
 }
 
 func refuseListTextAtCut(ctx context.Context, include []string) error {
@@ -249,8 +272,11 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	}
 	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, core.ArtifactIncludeOf(include))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteArtifactRowsError(w, r, err)
 		return
+	}
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
 	}
 	core.WriteJSON(w, http.StatusOK, row)
 }
@@ -285,6 +311,7 @@ type ApprovalRequestV2 struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +338,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactCommentsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 }
 
@@ -335,24 +363,42 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	generation := s.ListAnswerGeneration()
-	basis, err := s.ReadCommentListBasis(r.Context(), owner)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	page := func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := s.CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees); err != nil {
 			return nil, err
 		}
 		reader := s.ReadDisplayTrees(r.Context(), trees)
 		reads := texttrees.ShapedComments(listed.Items, reader)
 		reader.Resolve()
 		return core.NewPage(reads, listed.Total, query), nil
-	})
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		past, err := page()
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		encoded, err := core.EncodeListAnswer(past)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	generation := s.ListAnswerGeneration()
+	basis, err := s.ReadCommentListBasis(r.Context(), owner)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
+	s.AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, page)
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +410,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r))
+	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r), model.RemovalNeedsToken)
 }
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -538,6 +584,7 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 }
 
 type artifactVersionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
 }
@@ -590,6 +637,7 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactVersionV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`

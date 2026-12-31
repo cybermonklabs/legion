@@ -123,6 +123,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 		"/api/v1/issues/" + results.parent + "/results", "/api/v1/issues/" + results.parent + "/results?results=standing",
 		"/api/v1/issues/" + results.parent + "/results?" + past, "/api/v1/issues/" + results.parent + "/results?results=standing&" + past,
 		"/api/v1/issues/" + results.parent + "/results?check=both&at=" + apitest.FormerA, "/api/v2/issues/" + results.parent + "/checks",
+		"/api/v2/issues/" + results.parent + "/checks?" + past, "/api/v2/issues/" + results.parent + "/checks?results=standing&" + past,
 	} {
 		every, _ := results.checks(t, path, apitest.SightControl)
 		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) || !strings.Contains(path, "standing") && !slices.Contains(both, shown.ID) {

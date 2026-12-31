@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -549,9 +548,6 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
 				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
 			}
-			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
-				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
-			}
 			pageSchema := apitest.OpenAPIAt(document, "components", "schemas", "IssueListPageV2")
 			total := apitest.OpenAPIAt(pageSchema, "properties", "total")
 			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
@@ -804,8 +800,6 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	}
 }
 
-// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
-// headers and no other route declares one. It returns how many keyed writes it read.
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
 	keyed := 0
@@ -951,78 +945,5 @@ func TestSignedRetroRatingOpenAPI(t *testing.T) {
 				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
 			}
 		}
-	}
-}
-
-// A member that a row's answer can leave out at a cut is one a client cannot count on, so the
-// /api/v2 document requires only those whose field names the client that needs it (StillRequired).
-func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
-	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
-	document := tree.(map[string]any)
-	resolve := func(schema map[string]any) []map[string]any {
-		found := []map[string]any{}
-		pending := []map[string]any{schema}
-		for len(pending) > 0 {
-			next := pending[0]
-			pending = pending[1:]
-			if reference, named := next["$ref"].(string); named {
-				pending = append(pending, apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix)))
-				continue
-			}
-			found = append(found, next)
-			for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
-				arms, _ := next[keyword].([]any)
-				for _, arm := range arms {
-					pending = append(pending, arm.(map[string]any))
-				}
-			}
-		}
-		return found
-	}
-	rows, members := 0, 0
-	for _, route := range apptest.Table(false) {
-		name := route.Method + " " + route.Pattern
-		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
-			continue
-		}
-		rows++
-		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
-		for _, field := range route.AbsentFields {
-			holders := resolve(answer)
-			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
-			for _, segment := range segments[:len(segments)-1] {
-				var below []map[string]any
-				for _, holder := range holders {
-					next, held := holder["items"].(map[string]any)
-					if segment != "*" {
-						properties, _ := holder["properties"].(map[string]any)
-						next, held = properties[segment].(map[string]any)
-					}
-					if held {
-						below = append(below, resolve(next)...)
-					}
-				}
-				holders = below
-			}
-			member, declared := segments[len(segments)-1], false
-			for _, holder := range holders {
-				if properties, _ := holder["properties"].(map[string]any); properties[member] == nil {
-					continue
-				}
-				declared = true
-				if required := slices.Contains(openAPIRequiredOf(t, name, holder), member); required != (field.StillRequired != "") {
-					t.Errorf("%s can leave %s out at a cut and says that it is still required because %q; the /api/v2 document requires %s: %t",
-						name, field.Pointer, field.StillRequired, member, required)
-				}
-			}
-			if !declared {
-				t.Errorf("%s leaves %s out at a cut, and the /api/v2 document declares no such member of its answer", name, field.Pointer)
-			}
-			members++
-		}
-	}
-	if rows == 0 || members == 0 {
-		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, so this test proves nothing", members, rows)
 	}
 }

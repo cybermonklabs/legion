@@ -72,9 +72,6 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	return false, refusal
 }
 
-// recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
-// query and have not read the list: a refused query is no use, and a list read before the record is
-// judged without it, while its cursor passes over what it left out.
 func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
 	if hidden {
 		return true
@@ -268,19 +265,19 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
-	if start.Before(now.Add(-sessionAnswersOldest)) {
+	oldest := now.Add(-sessionAnswersOldest)
+	if atCut {
+		if start.Before(oldest) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
+		return start, nil
+	}
+	if start.Before(oldest) {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
 	if start.After(now) {
