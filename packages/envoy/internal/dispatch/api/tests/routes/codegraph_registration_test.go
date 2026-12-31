@@ -38,7 +38,7 @@ func TestCodegraphEngineRegistrationSelectsExactScope(t *testing.T) {
 	call := func(query string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, codegraphRegistrationPath+query, nil, "alice")
 	}
-	insertRegistrationTestEngine(t, db, false, "v1.0.0", "active", `{"Z":"<&","A":"alpha","M":"a=b"}`)
+	insertRegistrationTestEngine(t, db, false, "v1.0.0", "active", `{"D":"<&","B":"alpha","CC":"a=b","AA":"1"}`)
 	if answer := call("?hash=" + registrationTestHash + "&test=true"); answer.Code != http.StatusNotFound {
 		t.Fatalf("test lookup when only production exists = %d %s, want 404", answer.Code, answer.Body)
 	}
@@ -50,8 +50,8 @@ func TestCodegraphEngineRegistrationSelectsExactScope(t *testing.T) {
 		{"false", codegraphRegistrationResponse{
 			Buckets: map[string]string{"us-west1": "example-west", "us-central1": "example-central"},
 			Hash:    registrationTestHash, Release: "v1.0.0", State: "active",
-			Settings:       []string{"A=alpha", "M=a=b", "Z=<&"},
-			SettingsDigest: "2829d6bc1a9b07b76b438275ae49b7dad1c15d6ad59b299985722c0716c1ba57",
+			Settings:       []string{"AA=1", "B=alpha", "CC=a=b", "D=<&"},
+			SettingsDigest: "6fab32e588f2bf732214c51a8ff97093d4a904a90da93a8f09038fcf0b867793",
 		}},
 		{"true", codegraphRegistrationResponse{
 			Buckets: map[string]string{"us-west1": "example-test-west", "us-central1": "example-test-central"},
