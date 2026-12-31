@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api } from "../../api/client";
+import { api, revokeCredentialGrantRequest } from "../../api/client";
 import type { ApproverGrantResp } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -62,6 +62,7 @@ export function GrantsSection(): ReactNode {
         queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })
       }
       query={grants}
+      request={(grant) => revokeCredentialGrantRequest(grant.grant_id)}
       revoke={(grant, bounds) => api.revokeCredentialGrant(grant.grant_id, bounds)}
       rowKey={(grant) => grant.grant_id}
       rowName={({ enrollment, names }) => {

@@ -51,12 +51,12 @@
     "/api/v1/reference-reads",
     "/api/v1/reference-targets",
     "/api/v1/references",
-    "/api/v1/signins",
     "/api/v1/whoami",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",
     "/api/v2/me/inbox",
     "/api/v2/me/push",
+    "/api/v2/me/signins",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",
     "/api/v2/settings/delivery"
