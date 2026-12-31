@@ -165,6 +165,48 @@ const orders = [
     order:
       "list is refused as malformed → a new connection takes the place of the old one → the rights shrink → the rights grow → the service takes a topic off",
   },
+  {
+    name: "a remembered list goes out in the stay for which the host has named its topics, also before its save",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "the session moves on its path → another program has stored a list → list is answered → the newest list in both are restored → list is answered",
+  },
+  {
+    name: "a topic is added back where the list that waits for its save is of another stay",
+    start: "a marked wish without a saved list",
+    order:
+      "list is answered late → the session moves on its path → another program has stored a list → list gets its late answer → the host no longer knows its list → list is answered, and its topics have to wait",
+  },
+  {
+    name: "an end of one second leaves out a refusal that only the reading before has shown",
+    start: "a remembered list on its way",
+    order:
+      "a copy is stored, and its live copy is late → list is answered late, and its topics have to wait → list gets its late answer → a late live copy comes with a damaged header → mail is answered → mail is answered with more → the host refuses the oldest and gives the end a second",
+  },
+  {
+    name: "a receipt that was answered with a lower place stands not still while another mailbox is the present one",
+    start: "a refused read whose mail has all come",
+    order:
+      "a message gets a second number → receipt is answered with a lower place → mail is answered by another copy of the service → time passes",
+  },
+  {
+    name: "a repeat after a lower place begins its own silence",
+    start: "a change that has found no list twice",
+    order:
+      "another program ends a topic → a message gets a second number → receipt is answered with a lower place → the rights shrink → time passes",
+  },
+  {
+    name: "a receipt that was answered with a lower place stands not still while a sign-in is owed",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail is answered with a message that is given again → the log are restored → heartbeat is answered by another copy of the service → list is refused as malformed → time passes",
+  },
+  {
+    name: "a stop leaves out a refusal whose message the last page of the present reading lacks",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "the host refuses the oldest → refuse is answered by another copy of the service → the program stops → mail is answered from behind",
+  },
 ];
 
 for (const { name, start, order } of orders) {
