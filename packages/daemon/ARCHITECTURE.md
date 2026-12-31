@@ -85,7 +85,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The finish of the sent message keeps what it told of the design, so a start that comes later says only what the agent was not yet told.
   Until then a waiting message counts as a queued start of the news that it carries, so the look at the owed news, also at boot, queues no second start of the same news.
   While a person's or the controller's stop holds the claim, the look stores the news as a message too, in place of a start: it waits until the agent is started again, and it starts nobody.
-  A start of news that meets such a stop when it runs, or that the stop cuts short, stores its news in the same way, because the look can read the claim just before the stop is saved.
+  The look can read the claim just before the stop is saved, so a start of news that meets such a stop, or that the stop cuts short, starts nobody and queues one more look, which stores the news as that message.
   A message of news alone ends unsent when a newer one waits for the same agent.
   A message with news whose words no longer hold ends unsent and queues one more look at the owed news.
   Words that no longer hold end unsent with one line that says why; a check that fails keeps the message for its next try.

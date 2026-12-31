@@ -78,14 +78,10 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	return &finishedWith{successor: message}
 }
 
-func (r *outbox) newsOfStoppedStart(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	token claim.Token, task *supervise.RequestDeliver, news startNews) error {
-	r.log.Info("outbox start of news met a stop of its claim; its news waits in a message", "row", row.ID, "issue", issue.Key, "claim", token)
-	words, err := r.startWords(ctx, issue, payload, token, false, news)
-	if err != nil || words.task == "" {
-		return err
-	}
-	return r.queueStartWords(row, payload, task, words)
+func (r *outbox) newsLooksAgain(tree string) error {
+	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
+		return record.QueueDesignNews(ctx, r.records, tx, tree, r.now().UTC())
+	}}
 }
 
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
@@ -150,9 +146,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		if len(stored.News) == 0 {
 			return nil
 		}
-		return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-			return record.QueueDesignNews(ctx, r.records, tx, held.Tree, r.now().UTC())
-		}}
+		return r.newsLooksAgain(held.Tree)
 	}
 	if supervise.SaidReady(held.State) {
 		text := d.Task

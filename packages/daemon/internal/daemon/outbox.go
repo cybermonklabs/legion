@@ -3344,6 +3344,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if stop != 0 {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
+			if payload.News && found && machine.TakesTasksByCommand() {
+				return r.newsLooksAgain(issue.Tree)
+			}
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if r.passedStartStop != nil {
@@ -3554,7 +3557,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			err = machine.StartedBy(ctx, row.ID, typed)
 		}
 		if newsByCommand && errors.Is(err, supervise.ErrStopHolds) {
-			return r.newsOfStoppedStart(ctx, row, issue, payload, token, task, news)
+			r.log.Info("outbox start of news met a stop of its claim; it starts nothing", "row", row.ID, "issue", issue.Key, "claim", token)
+			return r.newsLooksAgain(issue.Tree)
 		}
 		if err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
@@ -3648,7 +3652,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			if newsByCommand {
-				return r.newsOfStoppedStart(ctx, row, issue, payload, token, task, news)
+				return r.newsLooksAgain(issue.Tree)
 			}
 			return nil
 		}
