@@ -107,7 +107,7 @@ func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
 		t.Fatalf("checked empty batch token = %q, want the document's current token %q", token, fresh.Token)
 	}
 	blocks := apitest.ReadDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)
-	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []any{},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": blocks[0].ID, "token": blocks[0].Token}}},
 	}, "alice")
@@ -515,7 +515,7 @@ func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
 	handler, _, _ := testserver.PreconditionTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Marker delete unguarded", "- Parent\n  - Child\n- Other\n")
 	artifact := issue.PrimaryArtifactID
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "delete", "find": "- Parent"}},
 	}, "alice")
 	if response.Code != http.StatusOK {
