@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -79,7 +80,7 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 			t.Errorf("%s: the access-log line names the code %q, want %q: %s", row.name, got, row.code, line)
 		}
 		if row.status == http.StatusOK {
-			members := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response).Items
+			members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response).Items
 			if len(members) != 3 || members[0].Status != http.StatusNotFound || members[1].Status != http.StatusBadRequest || members[2].Status != http.StatusOK {
 				t.Errorf("%s: the members are %+v, want a 404, a 400 and a 200", row.name, members)
 			}

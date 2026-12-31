@@ -1,0 +1,32 @@
+package issues
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, OutsideTeam: core.OutsideTeamOfRun,
+		Description: "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. " +
+			"A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. " +
+			"The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. " +
+			"A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. " +
+			"A task confirmation can save the text of the task for the launch's worker, in task_text with the plan and the review inputs that it was written from. " +
+			"Dispatch saves it only while the launch still has these inputs, and a saved text never changes: a later confirmation answers the saved text, also when it brings another one. " +
+			"The task_text of each answer to a task confirmation is empty while the launch has no text. " +
+			"A downgrade seal consumes its exact launch number. A task can confirm the next number once every preceding number is accounted for.",
+		Handler: (&Server{Server: s}).putRunLaunch, Resource: "launches", Kind: core.KindItemForAPI, Key: "{run}/{number}",
+		Query: runLaunchBindingQuery{},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Binding{}}, BodyLimit: taskTextBodyLimit, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Confirmation{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-launch",
+		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
+			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+			core.ProjectNotCoveredRefusal,
+			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable}}...)...),
+	}
+})

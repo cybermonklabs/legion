@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -129,11 +130,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			continue
 		}
 		want := http.StatusNotFound
-		if route.IDs != nil && route.IDs.NoNotFound || api.HoldsSegmentsForTest(route.Pattern, "/me/threads/{id}") {
+		if route.IDs != nil && route.IDs.NoNotFound || access.HoldsSegmentsForTest(route.Pattern, "/me/threads/{id}") {
 			want = http.StatusNoContent
 		}
 		kinds := []string{""}
-		if api.HoldsSegmentsForTest(route.Pattern, "/marks/{kind}/{id}") {
+		if access.HoldsSegmentsForTest(route.Pattern, "/marks/{kind}/{id}") {
 			kinds = []string{"ask", "thread"}
 		}
 		for _, kind := range kinds {
@@ -163,7 +164,7 @@ type afterTheIssueCheck struct {
 }
 
 func (h *afterTheIssueCheck) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == api.SeenIssueStatementForTest {
+	if data.SQL == access.SeenIssueStatementForTest {
 		return context.WithValue(ctx, issueCheckKey{}, true)
 	}
 	return ctx

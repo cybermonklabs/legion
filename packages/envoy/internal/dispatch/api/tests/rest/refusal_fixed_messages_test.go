@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -256,27 +257,27 @@ type brokerRelayRequest struct {
 }
 
 var brokerRelayRequests = []brokerRelayRequest{
-	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, api.BrokerGrantsCallForTest},
-	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, api.BrokerRevokeGrantCallForTest},
-	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, api.BrokerPendingCallForTest},
+	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
+	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
+	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerPendingCallForTest},
 	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, core.BrokerLookupCallForTest},
-	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, api.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, api.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, api.BrokerDismissalCallForTest},
-	{"GET /api/v1/machine-logins", "/api/v1/machine-logins", nil, api.BrokerMachineLoginsCallForTest},
-	{"POST /api/v1/machine-logins/{id}/revoke", "/api/v1/machine-logins/" + brokerFixedLogin + "/revoke", nil, api.BrokerRevokeMachineLoginCallForTest},
-	{"GET /api/v1/signins", "/api/v1/signins", nil, api.BrokerSignInsCallForTest},
-	{"POST /api/v1/signins/{id}/revoke", "/api/v1/signins/" + brokerFixedSignIn + "/revoke", nil, api.BrokerRevokeSignInCallForTest},
-	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, api.BrokerGrantsCallForTest},
-	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, api.BrokerRevokeGrantCallForTest},
-	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, api.BrokerPendingCallForTest},
-	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, api.BrokerDecisionCallForTest},
-	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, api.BrokerDismissalCallForTest},
+	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, access.BrokerDecisionCallForTest},
+	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, access.BrokerDecisionCallForTest},
+	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, access.BrokerDismissalCallForTest},
+	{"GET /api/v1/machine-logins", "/api/v1/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
+	{"POST /api/v1/machine-logins/{id}/revoke", "/api/v1/machine-logins/" + brokerFixedLogin + "/revoke", nil, access.BrokerRevokeMachineLoginCallForTest},
+	{"GET /api/v1/signins", "/api/v1/signins", nil, access.BrokerSignInsCallForTest},
+	{"POST /api/v1/signins/{id}/revoke", "/api/v1/signins/" + brokerFixedSignIn + "/revoke", nil, access.BrokerRevokeSignInCallForTest},
+	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
+	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, access.BrokerRevokeGrantCallForTest},
+	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
+	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest},
+	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest},
 	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, core.BrokerLookupCallForTest},
-	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, api.BrokerMachineLoginsCallForTest},
-	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, api.BrokerRevokeMachineLoginCallForTest},
-	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, api.BrokerSignInsCallForTest},
-	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, api.BrokerRevokeSignInCallForTest},
+	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
+	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, access.BrokerRevokeMachineLoginCallForTest},
+	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
+	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, access.BrokerRevokeSignInCallForTest},
 }
 
 var brokerFixedWords = map[apicode.Code]string{

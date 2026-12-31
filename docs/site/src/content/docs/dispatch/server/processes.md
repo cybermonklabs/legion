@@ -42,7 +42,7 @@ A restart of a step-on process without `worker`, such as an `api` pod, repairs n
 
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
-Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
@@ -78,7 +78,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
   A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:

@@ -16,7 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -350,7 +351,7 @@ func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
 	const log = "https://github.com/acme/widgets/actions/runs/123/job/456"
 	const job = "Linux / build"
 	failure := testserver.FailedBuild()
-	(*api.CheckStateAtCiResultForTest(&failure)), (*api.CheckStateAtCiLogURLForTest(&failure)), (*api.CheckStateAtCiJobNameForTest(&failure)) = "provider-run-456", log, job
+	(*delivery.CheckStateAtCiResultForTest(&failure)), (*delivery.CheckStateAtCiLogURLForTest(&failure)), (*delivery.CheckStateAtCiJobNameForTest(&failure)) = "provider-run-456", log, job
 	f.PublishAt(t, apitest.LifecycleNextHead, nil, failure)
 	if failures := f.Workflow(t).CIFailures; len(failures) != 0 {
 		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -464,7 +465,7 @@ func TestInvocationRefusalEnriches5xx(t *testing.T) {
 			core.AdmitCallerForTest(r, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true}))
 			core.WriteErrorForTest(w, r, apicode.InternalError, "failed after a write of its own")
 		case "refused":
-			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
+			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 		}
 	})
 	digest := strings.Repeat("a", 64)
@@ -576,7 +577,7 @@ func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testin
 				t.Error(err)
 			}
 		}
-		core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
+		core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 	})
 	const generation = "40000000-0000-4000-8000-000000000099"
 	digest := strings.Repeat("c", 64)
@@ -613,7 +614,7 @@ func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testin
 				Status int    `json:"status"`
 			} `json:"invocation_steps"`
 		}
-		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || refusal.Code != api.RequestKeyMalformedRefusalForTest.Code.Name() {
+		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || refusal.Code != platform.RequestKeyMalformedRefusalForTest.Code.Name() {
 			t.Fatalf("refusal of %d bytes: code=%q, %v", response.Body.Len(), refusal.Code, err)
 		}
 		keys := make([]string, 0, len(refusal.Steps))

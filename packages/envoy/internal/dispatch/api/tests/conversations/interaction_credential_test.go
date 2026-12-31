@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -304,7 +305,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	if changed.Code != http.StatusOK {
 		t.Fatalf("write the comment's state under the run with alice's personal token: status=%d body=%s", changed.Code, changed.Body.String())
 	}
-	if moved := apitest.DecodeBody[api.NodeStateWrittenForTest](t, changed); moved.Previous != graphstore.StateLive || moved.Node.State != graphstore.StateProposed {
+	if moved := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, changed); moved.Previous != graphstore.StateLive || moved.Node.State != graphstore.StateProposed {
 		t.Fatalf("the second write of the comment answers %+v, want it moved from live to proposed", moved)
 	}
 	if held := apitest.ChangedByRunCount(t, database, graphstore.KindComment, comment, run); held != 1 {

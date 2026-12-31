@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -137,7 +138,7 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
 	s := testserver.DirectServer(core.Deps{Store: database, CIEvidence: plantedCIEvidence{canary: canary}})
-	var check api.ResolvedCheckForTest
+	var check issues.ResolvedCheckForTest
 	check.BlockID, check.Attributes.CICheck = "c1", "test"
 	subject := *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("ab", 20)})
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
@@ -168,7 +169,7 @@ func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testi
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
 	s := testserver.DirectServer(core.Deps{Store: database, StagedCI: true, CIRecords: plantedCIRecords{canary: canary}})
-	var check api.ResolvedCheckForTest
+	var check issues.ResolvedCheckForTest
 	check.BlockID, check.Attributes.CICheck = "c1", "test"
 	subject := *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("cd", 20), PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})}})
 	bucket := core.ReadHeadCIRecordsForTest(context.Background(), api.ServerDepsForTest(s).CIRecords, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: core.CheckStateSubjectRepoForTest(&subject), Sha: core.CheckStateSubjectHeadForTest(&subject), PullRequests: core.CheckStateSubjectPullRequestsForTest(&subject)}))

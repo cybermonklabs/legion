@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -325,7 +326,7 @@ func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T)
 			t.Fatalf("the repeated stale close answered %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 		}
 	}
-	if record := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
+	if record := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
 		t.Fatalf("the first answer has request_id %q, want %q", record.RequestID, strings.ToLower(request))
 	}
 	testserver.WantCloseError(t, rig.Close(t, rig.Daemon, request, current), apicode.CloseRequestReused)
@@ -574,7 +575,7 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	if state := rig.CloseState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, joiner) {
 		t.Fatalf("the actor reads request %+v, want its reason naming %s", state.Request, joiner)
 	}
-	wantRestrictedReason := func(t *testing.T, state api.IssueCloseStateForTest) {
+	wantRestrictedReason := func(t *testing.T, state issues.IssueCloseStateForTest) {
 		t.Helper()
 		if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil ||
 			*state.Request.Code != apicode.CloseDeliveryMissing.Name() {

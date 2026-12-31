@@ -658,7 +658,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 
 func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
 	f := newPeopleReviewFixture(t)
-	recipient := "role:" + api.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
+	recipient := "role:" + core.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
 	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
 		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
 	}, "alice")
