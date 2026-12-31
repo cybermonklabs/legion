@@ -15,7 +15,7 @@ import {
   read as readExperimentItem,
 } from "../../../../server/surfaces/experiment/read.fixture";
 import { experimentSurface } from "../../../../server/surfaces/experiment/storage";
-import type { Selection } from "../../../../shared/contract";
+import { type Selection, withheldReason, withheldSessionsText } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import {
   ago,
@@ -1311,6 +1311,30 @@ function withSecondRole(experiment: Experiment) {
 }
 
 const firstLine = (text = "") => text.split("\n")[0];
+
+// Fails if a withheld session keeps its title or its issue on the page, or if a count that includes
+// it (its role, the agent work figure, the other sessions on the hosts) does not say that it is
+// withheld and why.
+test("a withheld session shows neither its title nor its issue, and each count that includes it says it is withheld", () => {
+  const experiment = fixture();
+  const [prover] = experiment.roles;
+  const session = prover?.top[0];
+  if (!prover || !session || !experiment.others) throw new Error("Missing session fixture.");
+  const withheld = { count: 1, reason: withheldReason } as const;
+  prover.top = [{ ...session, title: null, issueKey: null, withheldSessions: withheld }];
+  prover.withheldSessions = withheld;
+  experiment.total.withheldSessions = withheld;
+  experiment.others.withheldSessions = withheld;
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const text = view.container.textContent ?? "";
+  expect({
+    title: text.includes("Prove wren_read"),
+    issue: text.includes("FIXTURE-1") || text.includes("No issue"),
+    withheldTitle: view.container.querySelectorAll("[data-withheld-title]").length,
+    counts: text.split(withheldSessionsText(1)).length - 1,
+    agentWork: page(experiment).figures.get("Agent work")?.text.includes(withheldSessionsText(1)),
+  }).toEqual({ title: false, issue: false, withheldTitle: 1, counts: 3, agentWork: true });
+});
 
 test("sub-dollar costs retain their precision in the summary, roles, sessions and outside costs", () => {
   const experiment = fixture({ perProof: { usd: 0.2 } });

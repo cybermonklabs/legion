@@ -5,6 +5,7 @@ import {
   type Receipt,
   type Selection,
   selectionParams,
+  transcriptWithheldCode,
 } from "../../shared/contract";
 
 const revisionHeader = "Activity-Revision";
@@ -48,6 +49,11 @@ export class ActivityReadError extends Error {
 
 export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
+}
+
+/** Whether a read was refused because its session's title and transcript are withheld. */
+export function isTranscriptWithheld(error: unknown): error is ActivityReadError {
+  return error instanceof ActivityReadError && error.code === transcriptWithheldCode;
 }
 
 /** Whether an Activity error code says access was withdrawn or could not be verified. */

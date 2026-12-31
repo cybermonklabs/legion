@@ -55,6 +55,13 @@ export const accessUnverified = "access_unverified";
 export const withheldReason = "access_withdrawn";
 /** The words for `withheldReason`, after "withheld because". */
 export const withheldWords = "access to a project was withdrawn";
+/** The sentence for how many of the sessions a count includes are withheld, and why. */
+export function withheldSessionsText(count: number) {
+  const one = count === 1;
+  return `${count.toLocaleString("en-US")} session${one ? " is" : "s are"} withheld because ${withheldWords}.`;
+}
+/** The words shown in place of a withheld session's title. */
+export const withheldTitleText = `Title withheld because ${withheldWords}.`;
 /** How many of the rows a figure counts are withheld, and why. */
 export const withheldSchema = z.strictObject({
   count: z.int().positive(),

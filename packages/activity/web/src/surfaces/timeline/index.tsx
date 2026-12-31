@@ -20,6 +20,8 @@ import {
   sessionCutCoverageSources,
   sessionsBeingAddedSource,
   type Window,
+  withheldSessionsText,
+  withheldTitleText,
 } from "../../../../shared/contract";
 import {
   activityResolutionMs,
@@ -351,6 +353,11 @@ function TimelineRows({
                 {target.kind === "session" && target.session.title && (
                   <span className="session-suffix">…{target.session.sessionId.slice(-6)}</span>
                 )}
+                {target.kind === "session" && target.session.withheldSessions && (
+                  <span className="row-description" data-withheld-title>
+                    {withheldTitleText}
+                  </span>
+                )}
               </button>
             </div>
           );
@@ -393,6 +400,8 @@ function TimelineRows({
           const partial = data.partialWorkSessions;
           const incomplete = workCoverageLabel(partial, sessions);
           const unknown = unknownTimeLabel(parts);
+          // A session row says that it is withheld in its label.
+          const withheld = target.kind === "session" ? undefined : data.withheldSessions;
           // Each line shows a short form that fits the column in full. Its title and the
           // screen-reader text keep the full words; the phone also hides the trailing word.
           return (
@@ -423,6 +432,19 @@ function TimelineRows({
               ) : sessions !== undefined ? (
                 <small>{countLabel(sessions, "session")}</small>
               ) : null}
+              {withheld && (
+                <small
+                  className="row-work-coverage"
+                  title={withheldSessionsText(withheld.count)}
+                  data-withheld-sessions
+                >
+                  <span className="sr-only">{withheldSessionsText(withheld.count)}</span>
+                  <span aria-hidden="true">
+                    {cellCount(withheld.count, sessions ?? withheld.count)}
+                    <span className="coverage-word"> withheld</span>
+                  </span>
+                </small>
+              )}
             </div>
           );
         },
@@ -817,6 +839,12 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               {sessionCountUnknown
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
+              {!sessionCountUnknown && first.totals.withheldSessions && (
+                <small className="work-coverage-note" data-withheld-sessions>
+                  {" "}
+                  · {withheldSessionsText(first.totals.withheldSessions.count)}
+                </small>
+              )}
             </span>
             {sessionCountUnknown ? (
               <span>Active effort: Unknown</span>

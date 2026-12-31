@@ -4,14 +4,25 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { caller, type HoldService, heldText, holdService } from "../../server/access-hold.fixture";
+import {
+  caller,
+  type HoldService,
+  heldText,
+  holdService,
+  sharedTitle,
+} from "../../server/access-hold.fixture";
 import {
   holdIssueTimelineVisibility,
   restoreIssueTimelineVisibility,
 } from "../../server/model/issue-timeline";
 import { fixtureQuery } from "../../server/surfaces/overview/claims-fixture";
 import type { AskJob } from "../../shared/ask";
-import { accessMessage, type Selection } from "../../shared/contract";
+import {
+  accessMessage,
+  type Selection,
+  withheldSessionsText,
+  withheldTitleText,
+} from "../../shared/contract";
 import { registerDom } from "../test/dom";
 import { activityQueryClient } from "./query-client";
 import type { SurfaceDescriptor } from "./surface";
@@ -32,6 +43,8 @@ const modelDirectory = temporaryDirectory("activity-held-pages", { root: memory 
 let service: HoldService;
 /** Answers to Ask requests that a test gives in place of the service, or undefined. */
 let askAnswer: ((path: string, method: string) => Response | undefined) | undefined;
+/** Each path and query that a page read from the service. */
+const requested: string[] = [];
 const realFetch = globalThis.fetch;
 beforeAll(async () => {
   service = await holdService(join(modelDirectory, "model.sqlite"));
@@ -40,6 +53,7 @@ beforeAll(async () => {
     const method = init?.method ?? "GET";
     const standIn = askAnswer?.(url.pathname, method);
     if (standIn) return standIn;
+    requested.push(`${url.pathname}${url.search}`);
     const headers = new Headers(init?.headers);
     headers.set("Tailscale-User-Login", caller);
     return service.handle(new ServiceRequest(url, { method, headers, body: init?.body }));
@@ -242,6 +256,99 @@ test("Overview: another project's open work shows a held project's prerequisite 
       row.getAttribute("data-work-issue")
     ),
   }).toEqual({ named: false, refused: false, withheld: 2, rows: ["OTHER-1", "OTHER-2"] });
+});
+
+// Fails if the Timeline of another project names a session that links to a held project, reads
+// its transcript or Skills, or shows a count that includes it without saying that it is withheld
+// and why.
+test("Timeline: another project's page withholds a shared session's title and transcript, and its counts say so", async () => {
+  const client = activityQueryClient();
+  const view = show(client, timeline, { scope: { kind: "project", project: "OTHER" }, window });
+  const page = within(view.container);
+  fireEvent.click(await page.findByRole("button", { name: "Expand OTHER-1" }));
+  fireEvent.click(await page.findByRole("button", { name: "Expand Reviewer for OTHER-1" }));
+  await page.findByText(sharedTitle);
+  const marks = () => ({
+    titles: [...document.querySelectorAll("[data-withheld-title]")].map((node) => node.textContent),
+    counts: [...document.querySelectorAll("[data-withheld-sessions]")].map((node) =>
+      node.textContent?.includes(withheldSessionsText(1))
+    ),
+  });
+  expect(marks()).toEqual({ titles: [], counts: [] });
+  hold();
+  await client.refetchQueries();
+  await waitFor(() => expect(document.body.textContent).not.toContain(sharedTitle), {
+    timeout: 4_000,
+  });
+  // The OTHER-1 row, the Reviewer row and the scope's totals each count the shared session.
+  expect(marks()).toEqual({ titles: [withheldTitleText], counts: [true, true, true] });
+  requested.length = 0;
+  fireEvent.click(page.getByRole("button", { name: "Inspect Session …ed-run" }));
+  const inspector = within(document.body);
+  fireEvent.click(await inspector.findByRole("tab", { name: "Transcript" }));
+  await inspector.findByText(/This session's title and transcript are withheld/);
+  fireEvent.click(inspector.getByRole("tab", { name: "Skills" }));
+  await waitFor(() =>
+    expect(document.querySelectorAll("[data-withheld-transcript]").length).toBeGreaterThan(0)
+  );
+  expect({
+    refused: document.body.textContent?.includes(accessMessage),
+    named: document.body.textContent?.includes(sharedTitle),
+    reads: requested.filter((path) => path.includes("session=shared-run")),
+  }).toEqual({ refused: false, named: false, reads: [] });
+});
+
+// Fails if a transcript or Skills read refused because a hold landed after the session list was
+// read shows a retry, or refuses the rest of the page, in place of the withheld note.
+test("Timeline: a transcript refused after the list was read says that it is withheld and keeps the page", async () => {
+  const client = activityQueryClient();
+  const view = show(client, timeline, { scope: { kind: "project", project: "OTHER" }, window });
+  const page = within(view.container);
+  fireEvent.click(await page.findByRole("button", { name: "Expand OTHER-1" }));
+  fireEvent.click(await page.findByRole("button", { name: "Expand Reviewer for OTHER-1" }));
+  await page.findByText(sharedTitle);
+  hold();
+  fireEvent.click(page.getByRole("button", { name: `Inspect ${sharedTitle}` }));
+  const inspector = within(document.body);
+  fireEvent.click(await inspector.findByRole("tab", { name: "Transcript" }));
+  const note =
+    "This session's title and transcript are withheld because access to a project was withdrawn.";
+  await inspector.findByText(note);
+  // A refusal of this one session is final: the tab offers no retry.
+  expect(inspector.queryAllByRole("button", { name: "Retry" }).length).toBe(0);
+  fireEvent.click(inspector.getByRole("tab", { name: "Skills" }));
+  // The Skills tab shows the same note once its own read is refused.
+  const skillsRead = () =>
+    requested.some(
+      (path) => path.startsWith("/api/timeline/skills?") && path.includes("shared-run")
+    );
+  await waitFor(
+    () => expect([skillsRead(), inspector.getAllByText(note).length]).toEqual([true, 1]),
+    {
+      timeout: 4_000,
+    }
+  );
+  expect({
+    retry: inspector.queryAllByRole("button", { name: "Retry" }).length,
+    refused: document.body.textContent?.includes(accessMessage),
+    rows: view.container.textContent?.includes("OTHER-1"),
+  }).toEqual({ retry: 0, refused: false, rows: true });
+});
+
+// Fails if the experiment list counts a session linked to a held project without saying that it is
+// withheld and why.
+test("Experiment: the experiment list says how many of an experiment's sessions are withheld", async () => {
+  const client = activityQueryClient();
+  const view = show(client, experiment, { scope: { kind: "project", project: "OTHER" }, window });
+  const item = async () =>
+    (await within(view.container).findByRole("button", { name: "exp-held" })).parentElement
+      ?.textContent ?? "";
+  expect(await item()).not.toContain(withheldSessionsText(1));
+  hold();
+  await client.refetchQueries();
+  await waitFor(async () => expect(await item()).toContain(withheldSessionsText(1)), {
+    timeout: 4_000,
+  });
 });
 
 const job = { id: "0194224e-0000-7000-8000-0000000000a1", elapsedMs: 900 };

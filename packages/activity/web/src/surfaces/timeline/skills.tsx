@@ -21,7 +21,12 @@ import {
   workflowSkillSessionsReplacedSource,
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
-import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
+import {
+  ActivityReadError,
+  isStaleGeneration,
+  isTranscriptWithheld,
+  readActivity,
+} from "../../api";
 import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import { stamp } from "./present";
 
@@ -233,6 +238,8 @@ function SkillEvidence({
     },
   });
   if (query.isPending) return <p role="status">Loading skill reads…</p>;
+  // A hold recorded after the session list was read refuses this session, not the selection.
+  if (isTranscriptWithheld(query.error)) return <p className="ins-note">{query.error?.message}</p>;
   const replicaHeld =
     query.error instanceof ActivityReadError && query.error.code === "skills_replica_held";
   if (query.error && !(replicaHeld && query.data)) {

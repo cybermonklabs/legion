@@ -23,6 +23,8 @@ import {
   type Selection,
   selectionParams,
   sessionCutCoverageSources,
+  withheldSessionsText,
+  withheldTitleText,
 } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity, readActivityResponse, untilWarm } from "../../api";
@@ -281,7 +283,17 @@ function RoleRows({
             {role.role}
           </button>
         </th>
-        <td className={`${numberCell} ${textSecondaryOnSurface}`}>{count.format(role.sessions)}</td>
+        <td className={`${numberCell} ${textSecondaryOnSurface}`}>
+          {count.format(role.sessions)}
+          {role.withheldSessions && (
+            <span
+              className={`block text-xs font-normal ${textMutedOnSurface}`}
+              data-withheld-sessions
+            >
+              {withheldSessionsText(role.withheldSessions.count)}
+            </span>
+          )}
+        </td>
         <td className={numberCell}>
           <Figure
             value={role.parts ? hours(role.parts.work) : "Unknown"}
@@ -322,12 +334,17 @@ function RoleRows({
                 <a className={linkText} href={timelineHref(session.issueKey, timelineWindow)}>
                   {session.issueKey}
                 </a>
-              ) : (
+              ) : session.withheldSessions ? null : (
                 <span className={textMutedOnSurface}>No issue</span>
               )}
               <span className={textSecondaryOnSurface}>
                 {session.title ?? <span className="font-mono text-xs">{session.sessionId}</span>}
               </span>
+              {session.withheldSessions && (
+                <span className={textMutedOnSurface} data-withheld-title>
+                  {withheldTitleText}
+                </span>
+              )}
             </span>
           </td>
           <td className={numberCell}>
@@ -607,6 +624,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             value={work === null ? "Unknown" : hours(work)}
             detail={`${confirmedSessions}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
             notes={[
+              ...(total.withheldSessions
+                ? [withheldSessionsText(total.withheldSessions.count)]
+                : []),
               ...ages("sessions"),
               ...unmeasured,
               ...why(total.workMsReason, work !== null),
@@ -731,6 +751,11 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                     ? "in the window; their cost is unknown"
                     : `cost ${usd(experiment.others.usd)} in the window`}
                 </p>
+                {experiment.others.withheldSessions && (
+                  <p className={`mt-1 text-xs ${textSecondaryOnSurface}`} data-withheld-sessions>
+                    {withheldSessionsText(experiment.others.withheldSessions.count)}
+                  </p>
+                )}
                 {why(experiment.others.usdReason, experiment.others.usd !== null).map((text) => (
                   <p key={text} className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
                     {text}
@@ -1024,6 +1049,8 @@ function ExperimentChooser({
                       experiment.sessions_unknown !== total_unknown?.detail
                     ? sentence(`Sessions unknown: ${experiment.sessions_unknown}`)
                     : "Sessions unknown."}
+                {experiment.sessions_withheld &&
+                  ` ${withheldSessionsText(experiment.sessions_withheld.count)}`}
               </span>
             </li>
           ))}

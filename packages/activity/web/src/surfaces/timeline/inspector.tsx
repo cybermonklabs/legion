@@ -15,6 +15,9 @@ import {
   type Selection,
   selectionSchema,
   type Window,
+  withheldSessionsText,
+  withheldTitleText,
+  withheldWords,
 } from "../../../../shared/contract";
 import {
   type ExperimentRow,
@@ -26,7 +29,7 @@ import {
   type Transcript,
   transcriptSchema,
 } from "../../../../shared/timeline";
-import { isAccessRefusal, isStaleGeneration } from "../../api";
+import { isAccessRefusal, isStaleGeneration, isTranscriptWithheld } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
@@ -283,7 +286,7 @@ function Events({
 }
 
 /** The transcript's pages for a session target. The panel starts the first read when it opens, and
- * the Transcript tab reads the same query. Other targets read nothing. */
+ * the Transcript tab reads the same query. Other targets, and a withheld session, read nothing. */
 export function transcriptPages(target: Target, selection: Selection, receipt: Receipt) {
   return activityPageOptions(
     "/api/timeline/transcript",
@@ -298,7 +301,16 @@ export function transcriptPages(target: Target, selection: Selection, receipt: R
         }
       : {},
     (page) => page.entries,
-    target.kind === "session"
+    target.kind === "session" && !target.session.withheldSessions
+  );
+}
+
+/** The note of a session whose title and transcript are withheld, in place of what it read. */
+function WithheldTranscript() {
+  return (
+    <p className="ins-note" data-withheld-transcript>
+      This session's title and transcript are withheld because {withheldWords}.
+    </p>
   );
 }
 
@@ -309,6 +321,8 @@ function TranscriptPanel({
   query: UseInfiniteQueryResult<InfiniteData<Transcript>>;
   reload: () => void;
 }) {
+  // A hold recorded after the session list was read refuses the transcript, not the selection.
+  if (isTranscriptWithheld(query.error)) return <WithheldTranscript />;
   const stale = isStaleGeneration(query.error);
   const pages = query.data?.pages ?? [];
   const entries = pages.flatMap((page) => page.entries.rows);
@@ -473,10 +487,21 @@ export function Inspector({
               <div>
                 <dt>Linked sessions</dt>
                 <dd>{countLabel(sessions, "session")}</dd>
+                {target.kind !== "session" && data.withheldSessions && (
+                  <dd className="work-coverage-note" data-withheld-sessions>
+                    {withheldSessionsText(data.withheldSessions.count)}
+                  </dd>
+                )}
               </div>
             )}
             {target.kind === "session" && (
               <>
+                {target.session.withheldSessions && (
+                  <div>
+                    <dt>Title</dt>
+                    <dd data-withheld-title>{withheldTitleText}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Host</dt>
                   <dd>{target.session.host}</dd>
@@ -532,19 +557,27 @@ export function Inspector({
         )}
         {target.kind === "session" && (
           <TabPanel value="transcript" className="ins-body">
-            <TranscriptPanel query={transcript} reload={reload} />
+            {target.session.withheldSessions ? (
+              <WithheldTranscript />
+            ) : (
+              <TranscriptPanel query={transcript} reload={reload} />
+            )}
           </TabPanel>
         )}
         {target.kind === "session" && (
           <TabPanel value="skills" className="ins-body">
-            <SkillsPanel
-              selection={selection}
-              receipt={receipt}
-              group={group}
-              host={target.session.host}
-              session={target.session.sessionId}
-              reload={reload}
-            />
+            {target.session.withheldSessions ? (
+              <WithheldTranscript />
+            ) : (
+              <SkillsPanel
+                selection={selection}
+                receipt={receipt}
+                group={group}
+                host={target.session.host}
+                session={target.session.sessionId}
+                reload={reload}
+              />
+            )}
           </TabPanel>
         )}
         {target.kind === "group" && issue && (
