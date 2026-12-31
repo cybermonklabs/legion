@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `asking-well` skill is now one short page. It asks for ASD-STE100, a 20-second read with no
+  word limit, and no coined terms. A question goes in the section of the spec that it is about.
+  Three optional templates cover being stuck, a decision and an act. The other rules of the old page
+  are gone, among them the check of each question by a second agent. `references/sending.md` is gone
+  too. The help of `dispatch doc-edit` and `dispatch ask` now shows how to write an ask block, and
+  the warning for a mistyped one points to that help.
+time: 2026-12-23T19:02:54Z
+custom:
+    Issue: INFRA-9603
