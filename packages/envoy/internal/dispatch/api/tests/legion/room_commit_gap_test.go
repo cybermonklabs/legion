@@ -146,24 +146,22 @@ func holdGapPersistence(t *testing.T, rig *refusedWriteRig, artifact string) fun
 	return release
 }
 
-func failGapCommit(t *testing.T, database *store.Store, artifact string, pid uint32, state string) {
+func failGapCommit(t *testing.T, database *store.Store, artifact string, server serverIdentity, state string) {
 	t.Helper()
 	apitest.SeedExec(t, database, "create the failed backend control", `create table gap_failed_backend (pid integer primary key)`)
 	apitest.SeedExec(t, database, "install the deferred commit failure", `
 		create function fail_gap_commit() returns trigger language plpgsql as $$
 		begin
 			if new.artifact_id::text = TG_ARGV[0]
-				and exists (select from gap_failed_backend where pid = pg_backend_pid()) then
+				and (TG_ARGV[2] <> '' and right(current_setting('application_name'), 36) = TG_ARGV[2]
+					or exists (select from gap_failed_backend where pid = pg_backend_pid())) then
 				raise exception 'the served gap test fails this commit' using errcode = TG_ARGV[1];
 			end if;
 			return new;
 		end $$`)
 	apitest.SeedExec(t, database, "arm the deferred commit failure", fmt.Sprintf(`
 		create constraint trigger fail_gap_commit after insert on doc_updates
-		deferrable initially deferred for each row execute function fail_gap_commit('%s', '%s')`, artifact, state))
-	if pid != 0 {
-		apitest.SeedExec(t, database, "select the failed backend", `insert into gap_failed_backend values ($1)`, pid)
-	}
+		deferrable initially deferred for each row execute function fail_gap_commit('%s', '%s', '%s')`, artifact, state, server))
 }
 
 func gapStoredTreeAt(t *testing.T, database *store.Store, artifact string, head int64) *pmdoc.Node {
@@ -363,10 +361,10 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 				testcleanup.Add(t, peer.Close)
 				releasePersistence := holdGapPersistence(t, rig, artifact)
 				typeGapParagraph(t, rig, peer, true)
-				writer, writerPID := rig.oneConnectionServer(t)
-				waiting, waitingPID := rig.oneConnectionServer(t)
+				writer, writerBackend := rig.oneConnectionServer(t)
+				waiting, waitingBackend := rig.oneConnectionServer(t)
 				if outcome.commitState != "" {
-					failGapCommit(t, rig.Database, artifact, writerPID, outcome.commitState)
+					failGapCommit(t, rig.Database, artifact, writerBackend, outcome.commitState)
 				}
 				if err := rig.documents.ArmLiveWritePause(artifact, docs.PauseAfterFirstAppend); err != nil {
 					t.Fatal(err)
@@ -381,13 +379,13 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 					t.Fatal(err)
 				}
 				queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
-				awaitFenceLockWait(t, rig.Database, waitingPID, store.OwnerLockNamespace, "the queued "+kind, queued)
+				awaitFenceLockWait(t, rig.Database, waitingBackend, store.OwnerLockNamespace, "the queued "+kind, queued)
 				if outcome.commitState == "" {
 					requireFenceAnswer(t, "raise before the live write's commit", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 				}
 				releaseWrite()
 				testwait.Receive(t, "the failed live write to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, true, nil)
+				answer := gapResumeRequest(t, rig, artifact, waitingBackend, queued, resumeFailure, true, nil)
 				writeAnswer := testwait.Receive(t, "the failed live write", failed)
 				if outcome.commitState == "" {
 					requireFenceRefusal(t, "the live write", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -420,7 +418,7 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 					t.Fatal("the stored document needs no block id, so the settlement cannot leave an unstored id")
 				}
 				if outcome.commitState != "" {
-					failGapCommit(t, rig.Database, artifact, 0, outcome.commitState)
+					failGapCommit(t, rig.Database, artifact, "", outcome.commitState)
 				}
 				afterHook, atFailure, resumeFailure := holdGapRoom(t, artifact)
 				evictionHook, _, reload := holdGapRoom(t, artifact)
@@ -430,17 +428,17 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 				rig.watched.Store(&artifact)
 				failed := rig.sent(rig.closeAt(t, issue, 2))
 				testwait.Receive(t, "the close settlement to queue its version", rig.atVersion)
-				waiting, waitingPID := rig.oneConnectionServer(t)
+				waiting, waitingBackend := rig.oneConnectionServer(t)
 				queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
-				awaitFenceLockWait(t, rig.Database, waitingPID, store.OwnerLockNamespace, "the queued "+kind, queued)
+				awaitFenceLockWait(t, rig.Database, waitingBackend, store.OwnerLockNamespace, "the queued "+kind, queued)
 				if outcome.commitState != "" {
-					apitest.SeedExec(t, rig.Database, "select the failed settlement backend", `insert into gap_failed_backend select unnest(pg_blocking_pids($1))`, waitingPID)
+					apitest.SeedExec(t, rig.Database, "select the failed settlement backend", `insert into gap_failed_backend select unnest(pg_blocking_pids($1))`, waitingBackend.pid(t, rig.Database))
 				} else {
 					requireFenceAnswer(t, "raise before the settlement's commit", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 				}
 				rig.resume()
 				testwait.Receive(t, "the failed settlement to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, nil)
+				answer := gapResumeRequest(t, rig, artifact, waitingBackend, queued, resumeFailure, false, nil)
 				writeAnswer := testwait.Receive(t, "the failed close", failed)
 				if outcome.commitState == "" {
 					requireFenceRefusal(t, "the close", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -474,20 +472,20 @@ func holdTriggerLock(t *testing.T, database *store.Store, number int) func() {
 	return release
 }
 
-func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uint32) func() {
+func holdGapInsert(t *testing.T, database *store.Store, artifact string, server serverIdentity) func() {
 	t.Helper()
 	release := holdTriggerLock(t, database, 1)
 	apitest.SeedExec(t, database, "install the insert hold", `
 		create function hold_gap_insert() returns trigger language plpgsql as $$
 		begin
-			if new.artifact_id::text = TG_ARGV[0] and TG_ARGV[1] in ('0', pg_backend_pid()::text) then
+			if new.artifact_id::text = TG_ARGV[0] and TG_ARGV[1] in ('', right(current_setting('application_name'), 36)) then
 				perform pg_advisory_xact_lock(7307, 1);
 			end if;
 			return new;
 		end $$`)
 	apitest.SeedExec(t, database, "arm the insert hold", fmt.Sprintf(`
 		create trigger hold_gap_insert before insert on doc_updates
-		for each row execute function hold_gap_insert('%s', '%d')`, artifact, pid))
+		for each row execute function hold_gap_insert('%s', '%s')`, artifact, server))
 	return release
 }
 
@@ -517,7 +515,7 @@ func awaitGapDrop(t *testing.T, rig *refusedWriteRig) {
 	})
 }
 
-func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, pid uint32, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
+func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, waiter fenceBackend, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
 	t.Helper()
 	var answered *httptest.ResponseRecorder
 	testwait.Eventually(t, "the queued request to answer or reach the failed commit's barrier", func() bool {
@@ -533,7 +531,7 @@ func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, pid u
 				and database=(select oid from pg_database where datname=current_database()))
 			and ($3 or exists(select from pg_stat_activity where pid=$1 and datname=current_database()
 				and state='idle in transaction' and query like '%select h.latest, h.oldest%'))`,
-			pid, store.OwnerLockNamespace, live).Scan(&holds); err != nil {
+			waiter.pid(t, rig.Database), store.OwnerLockNamespace, live).Scan(&holds); err != nil {
 			t.Fatal(err)
 		}
 		return holds
@@ -567,18 +565,18 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 				testcleanup.Add(t, peer.Close)
 				releasePersistence := holdGapPersistence(t, rig, artifact)
 				typeGapParagraph(t, rig, peer, true)
-				writer, writerPID := rig.oneConnectionServer(t)
-				waiting, waitingPID := rig.oneConnectionServer(t)
+				writer, writerBackend := rig.oneConnectionServer(t)
+				waiting, waitingBackend := rig.oneConnectionServer(t)
 				if outcome.commitState != "" {
-					failGapCommit(t, rig.Database, artifact, writerPID, outcome.commitState)
+					failGapCommit(t, rig.Database, artifact, writerBackend, outcome.commitState)
 				}
-				release := holdGapInsert(t, rig.Database, artifact, writerPID)
+				release := holdGapInsert(t, rig.Database, artifact, writerBackend)
 				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/versions", 2, map[string]any{
 					"summary": "The version whose commit fails", "actor": apitest.DaemonSessionOf(fenceTestProject),
 				}))
-				awaitFenceLockWait(t, rig.Database, writerPID, 7307, "the version flushing the browser's edit", failed)
+				awaitFenceLockWait(t, rig.Database, writerBackend, 7307, "the version flushing the browser's edit", failed)
 				queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
-				awaitFenceLockWait(t, rig.Database, waitingPID, store.OwnerLockNamespace, "the queued "+kind, queued)
+				awaitFenceLockWait(t, rig.Database, waitingBackend, store.OwnerLockNamespace, "the queued "+kind, queued)
 				if outcome.commitState == "" {
 					requireFenceAnswer(t, "raise before the browser flush's commit", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 				}
@@ -591,7 +589,7 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 						awaitGapDrop(t, rig)
 					}
 				}
-				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, dropEdit)
+				answer := gapResumeRequest(t, rig, artifact, waitingBackend, queued, resumeFailure, false, dropEdit)
 				writeAnswer := testwait.Receive(t, "the failed browser flush", failed)
 				if outcome.commitState == "" {
 					requireFenceRefusal(t, "the browser flush", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -609,8 +607,8 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 
 func holdFailingGapSave(t *testing.T, rig *refusedWriteRig, artifact string, edit func()) (uint32, func()) {
 	t.Helper()
-	failGapCommit(t, rig.Database, artifact, 0, gapOutcomeUnknown)
-	commit := holdGapInsert(t, rig.Database, artifact, 0)
+	failGapCommit(t, rig.Database, artifact, "", gapOutcomeUnknown)
+	commit := holdGapInsert(t, rig.Database, artifact, "")
 	edit()
 	save := testwait.Until(t, "the browser's save to hold the document's lock", func() (uint32, bool) {
 		var pid uint32
@@ -638,11 +636,11 @@ func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testin
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 			testcleanup.Add(t, peer.Close)
 			save, commit := holdFailingGapSave(t, rig, artifact, func() { typeGapParagraph(t, rig, peer, true) })
-			waiting, waitingPID := rig.oneConnectionServer(t)
+			waiting, waitingBackend := rig.oneConnectionServer(t)
 			queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
 			testwait.UntilBeforeAnswer(t, "the browser's save to block the request", "the queued "+kind, queued, func() (bool, bool) {
 				var blocked bool
-				if err := rig.Database.Pool.QueryRow(context.Background(), `select $1 = any(pg_blocking_pids($2))`, save, waitingPID).Scan(&blocked); err != nil {
+				if err := rig.Database.Pool.QueryRow(context.Background(), `select $1 = any(pg_blocking_pids($2))`, save, waitingBackend.pid(t, rig.Database)).Scan(&blocked); err != nil {
 					t.Fatal(err)
 				}
 				return blocked, blocked
