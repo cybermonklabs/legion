@@ -2712,6 +2712,8 @@ for (const edited of [true, false]) {
       await afterFrameAndTasks();
       expect(answer).toHaveBeenCalledTimes(2);
       expect(answerDraft(open.id)).toBe(edited ? typed : "");
+      if (edited) expect(scope.getByTestId("ask-unsent-answer")).toHaveTextContent(typed);
+      else expect(scope.queryByTestId("ask-unsent-answer")).toBeNull();
     } finally {
       drawn.view.unmount();
     }

@@ -883,8 +883,9 @@ export function useAskAnswerForm({
   useEffect(() => {
     if (completed !== null && answerReadAgain) spendAnswer();
   }, [answerReadAgain, completed, spendAnswer]);
+  const answeredText = justAnswered?.answer?.text ?? "";
   const unsentAnswer = useWordsFact(words, (text) =>
-    completed !== null && justAnswered === null ? text : ""
+    completed !== null && (justAnswered === null || text.trim() !== answeredText.trim()) ? text : ""
   );
   const reasonFieldShownBefore = useRef(false);
   const upload = useDraftUploadWithCounter<string>({
