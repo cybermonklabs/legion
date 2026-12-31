@@ -90,7 +90,6 @@ func newRDSLogin(database Database, credentials aws.CredentialsProvider) (*RDSLo
 	if !roots.AppendCertsFromPEM(bundle) {
 		return nil, errors.New("the trusted RDS CA bundle contains no PEM certificate")
 	}
-	// ParseConfig supplies pgx's defaults. Set every connection and TLS input before replacing them with the RDS settings.
 	config, err := pgconn.ParseConfig("host=localhost port=5432 user=postgres dbname=postgres password='' passfile='' " +
 		"sslmode=disable sslrootcert='' sslnegotiation=postgres sslcertmode=disable connect_timeout=15 target_session_attrs=read-write " +
 		"channel_binding=disable require_auth=password min_protocol_version=3.0 max_protocol_version=3.0")

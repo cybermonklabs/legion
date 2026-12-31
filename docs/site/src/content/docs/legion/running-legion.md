@@ -2449,17 +2449,17 @@ summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
 `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
 where the alert names a role; and `instructions`, the whole text.
 
-On Google, the daemon uses Application Default Credentials and needs `roles/pubsub.publisher` on the topic.
+Grant `roles/pubsub.publisher` on the Google topic to the identity the daemon uses through Application Default Credentials.
+On Google Kubernetes Engine (GKE), grant it to the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+Use the cluster's Google Cloud project number and ID and the daemon pod's namespace and ServiceAccount name in `principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/subject/ns/<namespace>/sa/<service-account>`.
 On Amazon, the daemon uses the AWS SDK's default credential chain and needs `sns:Publish` on the named topic.
-An invalid topic or two configured topics stop the daemon at boot.
-`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
-unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
-or the daemon stops.
+The daemon checks alert topic settings only at startup and refuses an invalid topic or two configured topics.
+After a failed publish, the outbox keeps a notice's row for its next attempt.
+For an unapplied claim fact, the daemon retries its alert every five seconds at first, doubling the wait up to five minutes until the topic accepts it or the daemon stops.
 Leave both variables unset for log-only alerts.
 Each alert line is followed by `legion alert has no recipient: no alert topic is set` at ERROR level.
 Neither a notice's outbox row nor a fact's alert is tried again then.
-Set the variable before upgrading.
+Set the variable for your destination before upgrading.
 
 ### Read a wait on a delivery issue
 

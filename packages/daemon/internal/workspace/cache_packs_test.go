@@ -305,6 +305,18 @@ func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 				_, _ = w.Write([]byte(`{"bucket":"` + testPacksBucket + `","refs":[`))
 			})
 		}, source: SourceTar, reason: reasonInvalid + ": GET ", says: "/packs answered no manifest"},
+		{name: "a manifest with an invalid S3 bucket name", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
+			const bucket = "example_legion_packs"
+			const signing = "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature="
+			signature := strings.Repeat("a", 64)
+			c.edit(func(m *PackManifest) {
+				m.Bucket = "s3://" + bucket
+				for i := range m.Objects {
+					object := &m.Objects[i]
+					object.URL = "http://" + c.host + "/" + bucket + "/" + object.Name + signing + signature
+				}
+			})
+		}, source: SourceTar, reason: reasonInvalid, says: `it names the bucket "example_legion_packs", which is no general-purpose Amazon S3 bucket's name`},
 		{name: "a manifest that lists no ref", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
 			c.edit(func(m *PackManifest) { m.Refs = []PackRef{} })
 		}, source: SourceTar, reason: reasonInvalid, says: "it lists no ref"},

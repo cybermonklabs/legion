@@ -256,7 +256,7 @@ The cache signs as the account the metadata server names (`openBucketAt`, `repoc
 On Amazon EKS, associate the cache's ServiceAccount with a role scoped to the S3 bucket and its repository pack prefixes.
 Keep the bucket in the Pod Identity region.
 Enable S3 Versioning if the cache should retire unused packs, and allow `s3:DeleteObjectVersion` on the pack prefixes.
-See [Running Legion on Amazon](/legion/legion/running-legion-on-amazon/#serve-repository-cache-packs-from-amazon-s3).
+See [Running Legion on Amazon](https://cybermonklabs.github.io/legion/legion/running-legion-on-amazon/#serve-repository-cache-packs-from-amazon-s3).
 
 An issue pod's `workspace-init provision` asks `/packs` once the cache is ready and `defaultBranchOnly`, presenting the cache's token, and reads the answer within one minute.
 It holds the whole answer to check before it asks for any object:

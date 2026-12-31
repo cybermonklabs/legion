@@ -545,7 +545,13 @@ Confirm that the receiver accepts messages with the `legion` origin.
 
 ## Use a passwordless Amazon RDS session database
 
-For a Legion runtime with RDS session proxy support, enable Identity and Access Management (IAM) database authentication on the Amazon Relational Database Service (RDS) PostgreSQL instance or Aurora cluster.
+With Agent Sandbox, set `runtime.kubernetes.session_store` to `postgres` and set `session_dsn_secret` to the key that holds the session database's URL in the providers Secret.
+[Legion configuration](/legion/legion/running-legion/#legionyaml)
+
+Both `legion config check` and `legion start` refuse `runtime.kubernetes.session_store: rds-iam` on Agent Sandbox.
+Passwordless Amazon Relational Database Service (RDS) authentication for the session database requires a Legion release with the Agent Substrate runtime and a session proxy that admits its local peers.
+
+For a Legion release that supports `rds-iam`, enable Identity and Access Management (IAM) database authentication on the RDS PostgreSQL instance or Aurora cluster.
 Create a PostgreSQL login for the session store and grant `rds_iam` to it.
 Give the login `CONNECT` on the session database and `USAGE, CREATE` on its `public` schema.
 When switching an existing session database, grant the IAM login `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the existing session tables and any companion tables used by your release, or migrate ownership of those tables.

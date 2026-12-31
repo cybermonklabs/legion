@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,8 +201,10 @@ func TestTheAmazonAlertRouteReportsARefusalAndPublishesTheAlert(t *testing.T) {
 	}
 	alert := alertline.Alert{Project: "LEGION", Kind: "claim-write-refused", Issue: "LEGION-208",
 		Role: "implementer", Key: "outbox/7/1", Text: "the store refused the claim"}
-	if err := route.Deliver(t.Context(), alert); err == nil || !strings.Contains(err.Error(), "topic refused the publish") {
-		t.Fatalf("delivery = %v, want the refusal from SNS", err)
+	err = route.Deliver(t.Context(), alert)
+	if err == nil || !strings.Contains(err.Error(), "SNS Publish") || !strings.Contains(err.Error(), "HTTP status 403") ||
+		!strings.Contains(err.Error(), topic) || strings.Contains(err.Error(), "topic refused the publish") {
+		t.Fatalf("delivery = %v, want the SNS Publish refusal with its HTTP status and topic", err)
 	}
 	if err := route.Deliver(t.Context(), alert); err != nil {
 		t.Fatalf("retry an alert: %v", err)
@@ -214,6 +218,75 @@ func TestTheAmazonAlertRouteReportsARefusalAndPublishesTheAlert(t *testing.T) {
 	for _, message := range messages {
 		if message["origin"] != "legion" || message["key"] != "legion/LEGION/"+alert.Key || message["instructions"] != alert.Text {
 			t.Errorf("SNS received %v, want a Legion notification with the original alert key and instructions", message)
+		}
+	}
+}
+
+func TestTheAmazonAlertRouteDoesNotExposeCredentialProcessOutput(t *testing.T) {
+	// Not parallel: the SDK reads the process environment for AWS settings.
+	const topic = "arn:aws:sns:us-west-2:111122223333:legion-alerts"
+	const output = "synthetic-sns-credential-process-output"
+	dir := t.TempDir()
+	profile, credentials, receipt := filepath.Join(dir, "config"), filepath.Join(dir, "credentials"), filepath.Join(dir, "process-ran")
+	const command = `printf ran > "$LEGION_TEST_SNS_CREDENTIAL_RECEIPT" && printf '%s' '` + output + `'`
+	if err := os.WriteFile(profile, []byte("[default]\ncredential_process = "+command+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentials, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the alert reached SNS despite the failed credential process")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_TEST_SNS_CREDENTIAL_RECEIPT", receipt)
+	t.Setenv(alertline.TopicVariable, "")
+	t.Setenv(alertline.SNSTopicVariable, topic)
+	t.Setenv("AWS_CONFIG_FILE", profile)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL_SNS", server.URL)
+
+	now := time.Now()
+	var logged bytes.Buffer
+	runner, _ := routedOutbox(t, &logged, func() time.Time { return now })
+	route, err := alertRouteFromEnvironment(t.Context(), runner.log, "LEGION")
+	if err != nil {
+		t.Fatalf("open the alert route: %v", err)
+	}
+	runner.alerts = route
+	notice := record.ControllerNotice{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
+		Reason: "the store refused the claim"}
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, now))
+	id := noticeRowID(t, runner.pool)
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	if got, err := os.ReadFile(receipt); err != nil || string(got) != "ran" {
+		t.Fatalf("credential process receipt = %q, %v, want the process to have run", got, err)
+	}
+
+	var attempts int
+	var lastError string
+	if err := runner.pool.QueryRow(t.Context(), "select attempts, last_error from outbox where id = $1", id).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the alert's retry row: %v", err)
+	}
+	if attempts != 1 {
+		t.Errorf("alert attempts = %d, want one failed attempt kept for retry", attempts)
+	}
+	for name, text := range map[string]string{"outbox last_error": lastError, "daemon log": logged.String()} {
+		if strings.Contains(text, output) {
+			t.Errorf("%s contains raw credential process output", name)
+		}
+		if !strings.Contains(text, "publish the alert") || !strings.Contains(text, topic) {
+			t.Errorf("%s lacks the publish operation and topic: %s", name, text)
 		}
 	}
 }

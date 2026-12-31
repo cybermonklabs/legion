@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1694,7 +1696,10 @@ func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
 	const foreign = "acme/gadgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
 	const unversioned = "acme/widgets/objects/pack/pack-f234567890123456789012345678901234567890.pack"
 	const etag = `"aaaabbbbccccddddeeee000011112222"`
+	const changedETag = `"11112222333344445555666677778888"`
 	const oldVersion, newVersion = "old-s3-version", "identical-reupload"
+	legacyPack := writeLocal(t, []byte("legacy pack"))
+	legacyChecksum := base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, legacyPack.CRC32C))
 	type writtenPack struct {
 		length, checksum, digest string
 	}
@@ -1703,8 +1708,12 @@ func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
 	var mu sync.Mutex
 	originalTime := packsStart.Add(-time.Hour)
 	modified := originalTime
+	headETag := etag
+	var headTimeOffset time.Duration
 	version := oldVersion
 	unversionedPresent := true
+	var legacyVersion string
+	var denyLegacyHead bool
 	endpoint := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1721,7 +1730,7 @@ func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
 					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>%s</ETag><LastModified>%s</LastModified><Size>1</Size></Contents>`, stale, etag, modified.Format(time.RFC3339))
 				}
 				if unversionedPresent {
-					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>%s</ETag><LastModified>%s</LastModified><Size>1</Size></Contents>`, unversioned, etag, originalTime.Format(time.RFC3339))
+					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>%s</ETag><LastModified>%s</LastModified><Size>%d</Size></Contents>`, unversioned, etag, originalTime.Format(time.RFC3339), legacyPack.Size)
 				}
 				for key, pack := range objects {
 					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>"11111111111111111111111111111111"</ETag><Size>%s</Size></Contents>`, key, pack.length)
@@ -1740,14 +1749,25 @@ func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
 		case http.MethodHead:
 			switch {
 			case key == stale && version != "":
-				w.Header().Set("ETag", etag)
-				w.Header().Set("Last-Modified", modified.Format(http.TimeFormat))
+				w.Header().Set("ETag", headETag)
+				w.Header().Set("Last-Modified", modified.Add(headTimeOffset).Format(http.TimeFormat))
 				w.Header().Set("X-Amz-Version-Id", version)
 				return
 			case key == unversioned && unversionedPresent:
+				if denyLegacyHead {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 				w.Header().Set("ETag", etag)
 				w.Header().Set("Last-Modified", originalTime.Format(http.TimeFormat))
-				w.Header().Set("X-Amz-Version-Id", "null")
+				if legacyVersion != "" {
+					w.Header().Set("X-Amz-Version-Id", legacyVersion)
+				}
+				w.Header().Set("Content-Length", strconv.FormatInt(legacyPack.Size, 10))
+				if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+					w.Header().Set("X-Amz-Checksum-Crc32c", legacyChecksum)
+				}
+				w.Header().Set("X-Amz-Meta-Sha256", legacyPack.SHA256)
 				return
 			}
 			pack, present := objects[key]
@@ -1818,27 +1838,52 @@ func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		elapsed time.Duration
-		want    []string
-		current string
+		elapsed        time.Duration
+		headETag       string
+		headTimeOffset time.Duration
+		legacyVersion  string
+		denyLegacyHead bool
+		want           []string
+		current        string
 	}{
-		{29 * time.Minute, nil, oldVersion},
-		{30 * time.Minute, []string{stale + " " + oldVersion}, newVersion},
-		{31 * time.Minute, []string{stale + " " + oldVersion}, newVersion},
-		{60 * time.Minute, []string{stale + " " + oldVersion}, newVersion},
-		{61 * time.Minute, []string{stale + " " + oldVersion, stale + " " + newVersion}, ""},
+		{elapsed: 29 * time.Minute, current: oldVersion},
+		{elapsed: 30 * time.Minute, headETag: changedETag, denyLegacyHead: true, current: oldVersion},
+		{elapsed: 30 * time.Minute, headTimeOffset: time.Second, legacyVersion: "null", current: oldVersion},
+		{elapsed: 30 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 31 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 60 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 61 * time.Minute, want: []string{stale + " " + oldVersion, stale + " " + newVersion}},
 	} {
+		mu.Lock()
+		headETag, headTimeOffset = etag, tc.headTimeOffset
+		if tc.headETag != "" {
+			headETag = tc.headETag
+		}
+		legacyVersion, denyLegacyHead = tc.legacyVersion, tc.denyLegacyHead
+		mu.Unlock()
 		clock.Set(packsStart.Add(tc.elapsed))
+		before := len(log.all())
 		c.syncPacks(ctx)
 		mu.Lock()
 		got := slices.Clone(deletes)
 		active, legacyPresent := version, unversionedPresent
 		mu.Unlock()
 		if !slices.Equal(got, tc.want) {
-			t.Fatalf("after %s, S3 delete requests are %q, want %q", tc.elapsed, got, tc.want)
+			t.Fatalf("after %s with HEAD ETag %q and time offset %s, S3 delete requests are %q, want %q", tc.elapsed, headETag, tc.headTimeOffset, got, tc.want)
 		}
 		if active != tc.current || !legacyPresent {
 			t.Fatalf("after %s, current version = %q, want %q, unversioned object present = %t", tc.elapsed, active, tc.current, legacyPresent)
 		}
+		lines := log.all()[before:]
+		retry := "retire " + unversioned + " from bucket " + opts.Bucket + " failed; tried again at the next sync:"
+		if got := logged(lines, retry); got != tc.denyLegacyHead {
+			t.Errorf("after %s, retirement retry logged = %t, want %t for the unversioned pack: %q", tc.elapsed, got, tc.denyLegacyHead, lines)
+		}
+		if logged(lines, "deleted "+unversioned+" from bucket ") {
+			t.Errorf("after %s, the cache reported deleting the unversioned pack: %q", tc.elapsed, lines)
+		}
+	}
+	if uploaded, err := c.store.put(ctx, unversioned, legacyPack); err != nil || uploaded {
+		t.Fatalf("reuse of the unversioned pack returned uploaded=%t, err=%v", uploaded, err)
 	}
 }

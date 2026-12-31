@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "peer_linux.go",
         "peer_other.go",
+        "rds.go",
         "sessionproxy.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/sessionproxy",

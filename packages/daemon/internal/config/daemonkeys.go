@@ -129,17 +129,10 @@ func snsCredentialFiles(value func(string) string) []KeyFile {
 }
 
 func snsTokenFile(home, credentials, settings string, value func(string) string) KeyFile {
-	// The SNS route uses the SDK's default credential chain without a programmatic profile option.
 	accessKey := cmp.Or(value("AWS_ACCESS_KEY_ID"), value("AWS_ACCESS_KEY"))
 	secretKey := cmp.Or(value("AWS_SECRET_ACCESS_KEY"), value("AWS_SECRET_KEY"))
 	if accessKey != "" && secretKey != "" {
 		return KeyFile{}
-	}
-	if token := value("AWS_WEB_IDENTITY_TOKEN_FILE"); token != "" {
-		if value("AWS_ROLE_ARN") == "" {
-			return KeyFile{}
-		}
-		return KeyFile{"AWS_WEB_IDENTITY_TOKEN_FILE", token}
 	}
 
 	regularFile := func(path string) []string {
@@ -148,15 +141,22 @@ func snsTokenFile(home, credentials, settings string, value func(string) string)
 		}
 		return []string{}
 	}
-	name := cmp.Or(value("AWS_PROFILE"), value("AWS_DEFAULT_PROFILE"))
+	explicitProfile := value("AWS_PROFILE")
+	name := cmp.Or(explicitProfile, value("AWS_DEFAULT_PROFILE"))
 	profile, err := awsconfig.LoadSharedConfigProfile(context.Background(), cmp.Or(name, "default"), func(opts *awsconfig.LoadSharedConfigOptions) {
 		opts.CredentialsFiles = regularFile(credentials)
 		opts.ConfigFiles = regularFile(settings)
 	})
 	if err != nil {
-		if _, missing := err.(awsconfig.SharedConfigProfileNotExistError); name != "" || !missing {
+		if _, missing := err.(awsconfig.SharedConfigProfileNotExistError); explicitProfile != "" || !missing {
 			return KeyFile{}
 		}
+	}
+	if token := value("AWS_WEB_IDENTITY_TOKEN_FILE"); token != "" {
+		if value("AWS_ROLE_ARN") == "" {
+			return KeyFile{}
+		}
+		return KeyFile{"AWS_WEB_IDENTITY_TOKEN_FILE", token}
 	}
 	for profile.Source != nil {
 		profile = *profile.Source

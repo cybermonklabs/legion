@@ -52,7 +52,6 @@ func openS3Bucket(ctx context.Context, name string, repo ghrepo.Repository) (*s3
 	client := s3.NewFromConfig(config, func(options *s3.Options) {
 		options.UsePathStyle = true
 		options.HTTPClient = awsbody.Client(options.HTTPClient)
-		// The reader does a bare GET. Do not sign an x-amz-checksum-mode header.
 		options.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 	return &s3Bucket{
@@ -207,6 +206,8 @@ func (b *s3Bucket) uploadMultipart(ctx context.Context, name string, file *os.Fi
 	return err
 }
 
+var errUnversionedS3Object = errors.New("S3 object has no immutable version ID")
+
 func (b *s3Bucket) deleteObject(ctx context.Context, object storedObject) error {
 	if _, err := b.clonePath(object.Name); err != nil {
 		return err
@@ -227,9 +228,8 @@ func (b *s3Bucket) deleteObject(ctx context.Context, object storedObject) error 
 	}
 	version := aws.ToString(current.VersionId)
 	if version == "" || version == "null" {
-		return fmt.Errorf("retire %s: S3 object has no immutable version ID", object.Name)
+		return errUnversionedS3Object
 	}
-	// An identical reupload may reuse the ETag. Delete the exact version read above.
 	_, err = b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: bucket, Key: key, VersionId: aws.String(version),
 	})

@@ -677,6 +677,40 @@ func TestLoadForValidationSettlesTheSessionStore(t *testing.T) {
 	}
 }
 
+func TestLoadForValidationChecksTheSessionStoreWithEmptyAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, refusal string
+		want                ompsessions.StoreKind
+	}{
+		{name: "postgres", body: kubernetesFile, want: ompsessions.StorePostgres},
+		{name: "cloudsql-iam without a DSN secret", body: withSessionStore(cloudSQLStore), want: ompsessions.StoreCloudSQLIAM},
+		{
+			name:    "rds-iam reaches the runtime refusal",
+			body:    withSessionStore(rdsIAMSessionStore + rdsIAMSessionDatabase),
+			refusal: "runtime.kubernetes.session_store: Agent Sandbox refuses rds-iam, which requires the Agent Substrate runtime with a peer-admitted session proxy",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, tc.body+"answers: {}\n"), noEnv)
+			if tc.refusal != "" {
+				if err == nil || err.Error() != tc.refusal {
+					t.Fatalf("LoadForValidation error = %v, want %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if got := cfg.Runtime.Kubernetes.SessionStore.Kind; got != tc.want {
+				t.Errorf("SessionStore.Kind = %q, want %q", got, tc.want)
+			}
+			if cfg.Answers != nil {
+				t.Errorf("Answers = %+v, want nil", cfg.Answers)
+			}
+		})
+	}
+}
+
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 
 const tokenRunWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/writer-0a1b2c3d4e5f/providers/example-cluster"
@@ -1211,10 +1245,9 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: sessionStoreRefusal,
 		},
 		{
-			name:     "unknown session_store",
-			body:     kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want:     "runtime.kubernetes.session_store",
-			contains: true,
+			name: "unknown session_store",
+			body: kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
+			want: `runtime.kubernetes.session_store "s3" must name a recognized database store: 'postgres', 'cloudsql-iam' or 'rds-iam'`,
 		},
 		{
 			name: "session_store postgres without its key",

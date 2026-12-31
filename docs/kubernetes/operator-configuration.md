@@ -133,8 +133,10 @@ each issue's pod (every role of it alike) and the image probe's.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name or `LEGION_ALERT_SNS_TOPIC_ARN` to the ARN of a standard Amazon Simple Notification Service topic.
-  Grant the daemon's identity `roles/pubsub.publisher` on the Google topic or `sns:Publish` on the Amazon topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name, `projects/<project>/topics/<topic>`, or `LEGION_ALERT_SNS_TOPIC_ARN` to the Amazon Resource Name (ARN) of a standard Amazon Simple Notification Service topic.
+  On Google Kubernetes Engine, the daemon publishes through Application Default Credentials as the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+  Grant that principal `roles/pubsub.publisher` on the Google topic.
+  For Amazon Simple Notification Service, grant the daemon's AWS identity `sns:Publish` on the named topic.
   [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
   With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
