@@ -9,9 +9,10 @@ import {
   reconnect,
   STORED,
   serve,
+  textOf,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
-import { heartbeatFence, textOf } from "../native/session";
+import { heartbeatFence } from "../native/session";
 
 const base = { at: { logId: "l1", listSeq: 90211n }, topics: ["T", "U"] };
 const lower = { ...list, list_seq: 90180n, topics: ["U"] };
@@ -29,7 +30,7 @@ for (const newest of [90180n, 90300n]) {
         .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
         .answer("mail", page());
       host.saveAll(rig);
-      const fence = heartbeatFence(rig.state);
+      const fence = heartbeatFence(rig.state, rig.now);
       for (let n = 0; n < 3; n++)
         rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: newest } }).run();
       expect(rig.calls("list")).toHaveLength(2);
@@ -68,7 +69,7 @@ for (const newest of [90180n, 90300n]) {
           rig
             .event({
               kind: "heartbeat",
-              fence: heartbeatFence(rig.state),
+              fence: heartbeatFence(rig.state, rig.now),
               mail: { ...known(), list_seq: null },
             })
             .run();
@@ -209,7 +210,9 @@ test("LO11, last run: a topic whose save is slow outlives a restart after any st
       left -= 1;
       step();
     };
-    goOn(() => rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run());
+    goOn(() =>
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run()
+    );
     goOn(() => rig.answer("list", { status: "changed", context_id: "c", list: lower }));
     while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
     goOn(() => host.whole(rig, topics()));
@@ -237,7 +240,7 @@ test("LO3 and rule 13: a live copy of another log restarts no whole list that is
     .answer("mail", page());
   host.saveAll(rig);
   const mail = { ...known(), list_seq: null };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("list", { status: "no_list" });
   host.saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T", "U"] } });
@@ -266,7 +269,7 @@ test.each([
     .answer("mail", page());
   host.saveAll(rig);
   const mail = { ...known(), list_seq: null };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("list", { status: "no_list" });
   host.saveAll(rig);
   const own = { ...STORED, list: { ...lower, topics: ["T", "U"] } };

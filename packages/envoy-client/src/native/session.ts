@@ -1,18 +1,21 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import {
   change,
+  type Follows,
   heartbeat as followsBeat,
   isHostAsked,
   isMailHeld,
   newFollows,
   reconnect as reconnectFollows,
   type SessionMailOptions,
+  signedInAgain,
   signIn,
+  standUnder,
 } from "./follows";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { cut, hearReach, isNext, newMailbox } from "./mailbox";
+import { cut, hearReach, newMailbox } from "./mailbox";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import {
@@ -23,19 +26,20 @@ import {
   callRefusals,
   restLanes,
 } from "./session-calls";
+import { chain, type PendingChange } from "./session-changes";
 import { confirm } from "./session-confirmation";
 import {
   forgetMail,
   give,
   live,
-  movedStore,
+  liveUnreadable,
   restore,
   takeCapabilities,
   word,
 } from "./session-delivery";
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
+import { isAnswerBeingSaved } from "./session-news";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
-import { type SessionUnder, signedIn } from "./session-rights";
 import {
   type HeartbeatFence,
   later,
@@ -45,7 +49,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { reconnect, regular } from "./session-waits";
+import { notBefore, reconnect, regular } from "./session-waits";
 import { observe } from "./session-watch";
 import { pause } from "./wait";
 
@@ -77,7 +81,7 @@ export function newSession(inputs: {
     follows: newFollows(inputs.session, inputs.options),
     mailbox: newMailbox(inputs.session),
     row: { ...EMPTY_ROW, pause: "from-first-held" },
-    refusals: { pending: new Map(), reasons: new Map() },
+    refusals: { pending: new Map(), reasons: new Map(), closed: new Map() },
     calls: 0,
     attempts: [],
     past: new Map(),
@@ -94,19 +98,20 @@ export function newSession(inputs: {
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
     changedTries: 0,
+    lost: { tries: 0 },
     ready: false,
   };
 }
 
-/** What a heartbeat knows as it goes out at `sentAt`. Without that time its answer confirms nothing. */
-export function heartbeatFence(state: Session, sentAt?: number): HeartbeatFence {
+/** What a heartbeat knows as it goes out at `sentAt`. */
+export function heartbeatFence(state: Session, sentAt: number): HeartbeatFence {
   const { answeredCall, savedNews } = state.follows;
   return {
     connection: state.version,
     list: { answeredCall, savedNews },
     receipts: state.receipts,
     pages: state.mailbox.pages,
-    ...(sentAt === undefined ? {} : { sentAt }),
+    sentAt,
   };
 }
 
@@ -147,18 +152,6 @@ export function status(state: Session): MailStatus {
   };
 }
 
-export function textOf(state: Session): string {
-  return JSON.stringify(state, (_key, value: unknown) =>
-    typeof value === "bigint"
-      ? { bigint: `${value}` }
-      : value instanceof Map
-        ? { map: [...value] }
-        : value instanceof Set
-          ? { set: [...value].sort() }
-          : value
-  );
-}
-
 /** @internal The connection has sent presence and subscribed before `up`; calls and gives wait for `time` so synchronous host words take effect first. */
 export function step(
   state: Session,
@@ -168,7 +161,7 @@ export function step(
 ): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
-  stampChanges(turn);
+  stamp(turn);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     save(turn);
     callEnds(turn);
@@ -257,17 +250,12 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   confirm(turn, event.fence, mail);
 }
 
-function standUnder(turn: Turn, own: SessionUnder): void {
-  const { follows } = turn.state;
-  update(turn, { follows: { ...follows, under: { ...follows.under, own } } });
-}
-
 function take(turn: Turn, event: SessionEvent): void {
   switch (event.kind) {
     case "up":
       reset(turn, false);
       update(turn, { up: true, barred: false, offSince: undefined });
-      standUnder(turn, event.under);
+      update(turn, { follows: standUnder(turn.state.follows, event.under) });
       return;
     case "down":
       reset(turn, false);
@@ -281,12 +269,11 @@ function take(turn: Turn, event: SessionEvent): void {
     case "rights":
       reset(turn, true);
       update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
-      if (event.kind === "rights") standUnder(turn, event.under);
+      if (event.kind === "rights")
+        update(turn, { follows: standUnder(turn.state.follows, event.under) });
       return;
     case "signed-in-again":
-      update(turn, {
-        follows: { ...turn.state.follows, under: signedIn(turn.state.follows.under) },
-      });
+      update(turn, { follows: signedInAgain(turn.state.follows) });
       return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
@@ -297,29 +284,9 @@ function take(turn: Turn, event: SessionEvent): void {
     case "live":
       live(turn, event.live, event.own, event.connection);
       return;
-    case "live-unreadable": {
-      if (!turn.state.up || turn.state.end !== undefined) return;
-      update(turn, {
-        counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
-      });
-      if (!event.own || event.mailbox === undefined) return;
-      const before = turn.state.mailbox.store;
-      const next = isNext(
-        turn.state.mailbox,
-        { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq } },
-        {
-          firstList: turn.state.follows.firstList,
-          now: turn.now,
-          isOwn: true,
-          isFree: false,
-          isKnown: false,
-          hasWaiting: true,
-        }
-      );
-      update(turn, { mailbox: next.state });
-      if (before !== next.state.store) movedStore(turn);
+    case "live-unreadable":
+      liveUnreadable(turn, event);
       return;
-    }
     case "answer":
       answer(turn, event.call, event.answer);
       return;
@@ -365,6 +332,7 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
     case "close":
     case "end": {
+      if (hasEnded(turn.state, turn.now)) return;
       const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
       const sendAt = Math.max(turn.now, last - TIME_FOR_ENDS_MS);
       const end = turn.state.end;
@@ -395,23 +363,22 @@ function take(turn: Turn, event: SessionEvent): void {
   }
 }
 
-function stampChanges(turn: Turn): void {
-  const times = new Map<string, number>();
-  for (const word of turn.state.follows.changes.values()) {
-    const pending = [word.id, ...word.before.map(({ id }) => id)].filter(
-      (id) => !turn.state.follows.news.some(({ news }) => news.answered.includes(id))
-    );
-    const since = Math.min(
-      turn.now,
-      ...pending.flatMap((id) => {
-        const at = turn.state.changeSince.get(id);
-        return at === undefined ? [] : [at];
-      })
-    );
-    for (const id of pending) times.set(id, since);
-  }
-  update(turn, { changeSince: times });
+function stamp(turn: Turn): void {
+  const { changeSince, follows, mailHeldSince = turn.now } = turn.state;
+  const times = [...follows.changes.values()].flatMap((word) =>
+    unanswered(follows, word).map((id) => [id, changeSince.get(id) ?? turn.now] as const)
+  );
+  update(turn, {
+    changeSince: new Map(times),
+    mailHeldSince: isMailHeld(follows) ? mailHeldSince : undefined,
+  });
 }
+
+/** The host's words on the topic that no news answers yet. */
+const unanswered = (follows: Follows, word: PendingChange): readonly string[] =>
+  chain(word)
+    .map(({ id }) => id)
+    .filter((id) => !isAnswerBeingSaved(follows, id));
 
 function save(turn: Turn): void {
   if (!turn.state.row.entries.some(({ item }) => "gap" in item))
@@ -437,10 +404,11 @@ function save(turn: Turn): void {
 
 function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
+  const { mailHeldSince = Infinity } = turn.state;
+  const { list, ...lanes } = turn.state.lanes;
   const waits = [
-    ...Object.entries(turn.state.lanes)
-      .filter(([kind]) => kind !== "list" || isMailHeld(turn.state.follows))
-      .map(([, pace]) => pace),
+    notBefore(list, mailHeldSince),
+    ...Object.values(lanes),
     ...turn.state.refusals.pending.values(),
   ];
   let missing = Infinity;
@@ -454,7 +422,7 @@ function watch(turn: Turn): void {
   const candidates = [
     {
       what: "sign-in",
-      since: isMailHeld(turn.state.follows) ? (signingIn?.since ?? Infinity) : Infinity,
+      since: Math.max(signingIn?.since ?? Infinity, mailHeldSince),
     },
     { what: "answer", since: missing },
     { what: turn.state.watched.mail?.what === "answer" ? "answer" : "pause", since: paused },
@@ -462,10 +430,11 @@ function watch(turn: Turn): void {
     { what: "connection", since: turn.state.offSince ?? Infinity },
     { what: "host", since: host ?? Infinity },
   ].filter(({ since }) => Number.isFinite(since));
-  const topics = [...turn.state.follows.changes.values()].flatMap(({ topic, id }) => {
-    const since = turn.state.changeSince.get(id);
-    return since === undefined ? [] : [{ topic, since }];
-  });
+  const { changeSince, follows } = turn.state;
+  const topics = [...follows.changes.values()].map((word) => ({
+    topic: word.topic,
+    since: Math.min(...unanswered(follows, word).map((id) => changeSince.get(id) ?? turn.now)),
+  }));
   const result = observe(turn.state.watched, candidates, topics, turn.now);
   update(turn, { watched: result.state });
   for (const notice of result.notices) turn.acts.push({ kind: "tell", notice });

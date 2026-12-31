@@ -57,6 +57,33 @@ test("rule 7: a change that is too long only beside a saved notice is not droppe
   }
 });
 
+test("rule 7: a topic that no list can hold is refused at once, and holds back nothing behind it", () => {
+  const [fits, none] = ["x".repeat(63_996), "é".repeat(31_999)];
+  const words = [follow("h", none), follow("a", "A"), unfollow("e", none), follow("f", fits)];
+  const state = change(signed(), words);
+  expect(state.news.map(({ news }) => news)).toMatchObject([
+    { answered: ["h", "e"], refused: [{ topic: none, reason: "list_too_large" }] },
+  ]);
+  expect(nextList(state, 0)?.add).toEqual(["A", fits]);
+  const start = newFollows({ changes: words, isNew: false });
+  expect(start.news.map(({ news }) => news)).toEqual(state.news.map(({ news }) => news));
+});
+
+test("rule 7: saved notices that are too long together go out in several calls", () => {
+  const taken_off = new Map([["private_project", ["T", "U", "V"]]]);
+  const word = knownMail({ log_id: "l1", list_seq: 10n, taken_off });
+  const told = saved(heartbeat(signed(), signed(), word));
+  for (const start of [false, true]) {
+    let state = answer(start ? signIn(told, "start") : told, "list_too_large");
+    expect(nextList(state, 0)).toMatchObject({ start, saved: ["T", "U"], changes: [] });
+    const left = new Map([["private_project", ["V"]]]);
+    state = saved(answer(state, stored({ ...list(11), taken_off: left })));
+    expect(nextList(state, 0)).toMatchObject({ start: false, saved: ["V"], changes: [] });
+    state = saved(answer(state, stored(list(12))));
+    expect(nextList(state, 0)).toBeUndefined();
+  }
+});
+
 test("rule 7: beside a saved notice the ends of a list that is too long go out in one call after it", () => {
   let state = answer(withNotice(...ends), "list_too_large");
   expect(nextList(state, 0)).toMatchObject({ changes: [], saved: ["T"] });
