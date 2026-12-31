@@ -386,6 +386,7 @@ The triggers that fill the keys are off from the start of the scrub until the mu
 With `empty` they are off again while `copy-fills` writes `search_items`.
 With `empty`, or a schema without `key_fills`, a row of the copy has no stored key until a server writes it.
 The one exception is a migration that writes rows at a start after the scrub has ended: the copy keeps the keys that it stores, which can name only the replacements that the scrub made.
+The three triggers that a running server installs to count the writes of `embeddings` are off during that fill alone, which refuses to add rows to another table.
 Each trigger ends in the normal mode, so the copy refuses a source that has one off or in another mode, and `-check-complete` refuses a copy that does.
 In a table without such a trigger no server fills these columns, so the copy refuses a source with a value in one there.
 It also refuses a source with a comment that has a `direct_session_id` or a `broadcast_id`: the schema admits such a comment one release before a server writes one, and the scrub's rules would take a private conversation's text for public.

@@ -266,7 +266,8 @@ func TestTheMultiplyKnowsEachStoredKey(t *testing.T) {
 
 // TestTheCopyRecordsWhatItDoesWithStoredKeys copies a source with each value of -stored-keys, after a run
 // with the other value that ended after the scrub, which uses none. The copy that carries them stops at the
-// end of the fill and again among the replicas. The record names the value, and a copy that goes on with the
+// end of the fill, goes on from there as after a refused try of it, with a step open and the reason in
+// key_fill_control, and stops again among the replicas. The record names the value, and a copy that goes on with the
 // other among the replicas is refused. A server takes the keys for whole only in the copy that carries
 // them. -check-complete accepts each copy, and refuses it once the server's fill stands as the other needs it.
 func TestTheCopyRecordsWhatItDoesWithStoredKeys(t *testing.T) {
@@ -308,7 +309,9 @@ func TestTheCopyRecordsWhatItDoesWithStoredKeys(t *testing.T) {
 				if err := run(opts); err == nil || !strings.Contains(err.Error(), "loadtest_stop") {
 					t.Fatalf("the copy to stop at the end of the fill ended with %v", err)
 				}
-				keysExec(t, database, `alter table public.loadtest_copy_progress drop constraint loadtest_stop`)
+				keysExec(t, database, `alter table public.loadtest_copy_progress drop constraint loadtest_stop`,
+					`update key_fill_control set stopped_because = 'the key fill would change more than keys'`,
+					`update key_fills set done_at = null where table_name = 'comments'`)
 			}
 			stopped := opts
 			stopped.StopAfterSteps = 1
@@ -341,6 +344,9 @@ func TestTheCopyRecordsWhatItDoesWithStoredKeys(t *testing.T) {
 			if done, err := database.KeyFillsDone(ctx); err != nil || done != carries {
 				t.Errorf("a server on the copy takes its keys for whole: %t (%v), want %t", done, err, carries)
 			}
+			if fill := keysText(t, database, `select concat_ws(' ', paused, stopped_because) from key_fill_control`); (fill == "f") != carries || (fill == "t") == carries {
+				t.Errorf("the server's fill is left as %q (paused, stopped_because), want no stop and a pause: %t", fill, !carries)
+			}
 			if keys := keysText(t, database, `select string_agg(distinct coalesce(project_key, 'none'), ',') from comments`); (keys == "OPEN") != carries || (keys == "none") == carries {
 				t.Errorf("the copy's comments hold the project keys %s, want them carried: %t", keys, carries)
 			}
@@ -363,17 +369,96 @@ func TestTheCopyRecordsWhatItDoesWithStoredKeys(t *testing.T) {
 	}
 }
 
-// TestAFillThatHasNotEndedStaysPaused asks for the end of the scrub's pause while a step of the fill is left.
+// TestTheKeyFillCountsNoWriteOfEmbeddings scrubs a source with the triggers that count the writes of
+// embeddings, which a server installs and no migration does, and then has the second part, at multiple 1,
+// fill the stored keys. That part stops before the end of the fill is marked, with the triggers still off,
+// and goes on. The counts stay as the scrub left them. A trigger that is off is refused in the source before
+// anything changes, and in the finished copy.
+func TestTheKeyFillCountsNoWriteOfEmbeddings(t *testing.T) {
+	t.Parallel()
+	database, ctx := storetest.Open(t), t.Context()
+	writeSmallCopySource(t, database, "OPEN", 1)
+	if _, _, err := store.InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	keysExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) select 'issue', key, title, 'h' from issues on conflict (kind, id) do nothing`,
+		`insert into embeddings_write_counts (class, n) values ('insert', 41)`)
+	opts := copyOptions{
+		CopyID: "write-counts", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		OutDir: t.TempDir(), StoredKeys: copyStoredKeysCarry,
+	}
+	run := func(opts copyOptions) error {
+		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+		return err
+	}
+	const (
+		modes    = `select string_agg(tgenabled::text, '' order by tgname) from pg_trigger where tgname like 'embeddings\_write\_counts\_%'`
+		counts   = `select string_agg(class || ' ' || n, ', ' order by class, n) from embeddings_write_counts`
+		keyless  = `select count(*)::text from embeddings where kind = 'issue' and subject_project is distinct from 'OPEN'`
+		off      = `alter table embeddings disable trigger embeddings_write_counts_update`
+		on       = `alter table embeddings enable trigger embeddings_write_counts_update`
+		offNamed = "embeddings.embeddings_write_counts_update"
+	)
+
+	scrub := opts
+	scrub.ScrubOnly, scrub.Multiple, scrub.Probe = true, 0, ownServerProbe{pgCopyProbe: pgCopyProbe{pool: database.Pool}}
+	keysExec(t, database, off)
+	if err := run(scrub); err == nil || !strings.Contains(err.Error(), offNamed) {
+		t.Errorf("the scrub of a source with a trigger off: %v, want a refusal that names %s", err, offNamed)
+	}
+	if steps := keysText(t, database, `select count(*)::text from public.loadtest_copy_progress`); steps != "0" {
+		t.Errorf("the refused scrub recorded %s steps, want none", steps)
+	}
+	keysExec(t, database, on)
+	if err := run(scrub); err != nil {
+		t.Fatalf("the scrub alone: %v", err)
+	}
+	if keysText(t, database, keyless) == "0" {
+		t.Fatal("no row of embeddings lacks its key after the scrub, so the fill has none to write there")
+	}
+	held := keysText(t, database, counts)
+
+	keysExec(t, database, `alter table public.loadtest_copy_progress add constraint loadtest_stop check (step <> '`+copyStepFillKeys+`')`)
+	if err := run(opts); err == nil || !strings.Contains(err.Error(), "loadtest_stop") {
+		t.Fatalf("the second part to stop at the end of the fill ended with %v", err)
+	}
+	if now := keysText(t, database, modes); now != "DDD" {
+		t.Errorf("the triggers are in the modes %s before the end of the fill is marked, want DDD", now)
+	}
+	keysExec(t, database, `alter table public.loadtest_copy_progress drop constraint loadtest_stop`)
+	if err := run(opts); err != nil {
+		t.Fatalf("the second part that goes on: %v", err)
+	}
+	if now := keysText(t, database, modes); now != "OOO" {
+		t.Errorf("the finished copy has the triggers in the modes %s, want OOO", now)
+	}
+	if left := keysText(t, database, keyless); left != "0" {
+		t.Errorf("%s rows of embeddings do not name their issue's project after the fill", left)
+	}
+	if now := keysText(t, database, counts); now != held {
+		t.Errorf("the second part leaves the counts of the writes of embeddings as %s, want %s", now, held)
+	}
+	if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err != nil {
+		t.Errorf("the finished copy: %v", err)
+	}
+	keysExec(t, database, off)
+	if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err == nil || !strings.Contains(err.Error(), offNamed) {
+		t.Errorf("the finished copy with a trigger off: %v, want a refusal that names %s", err, offNamed)
+	}
+}
+
+// TestAFillThatHasNotEndedStaysPaused asks for the end of the scrub's pause while a step of the fill is left,
+// after a try of it that was refused.
 func TestAFillThatHasNotEndedStaysPaused(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keysExec(t, database, `update key_fill_control set paused = true`,
+	keysExec(t, database, `update key_fill_control set paused = true, stopped_because = 'refused'`,
 		`insert into key_fills (table_name) values ('comments') on conflict (table_name) do update set done_at = null`)
 	if err := openServerKeyFill(t.Context(), database.Pool); err == nil || !strings.Contains(err.Error(), "comments") {
 		t.Errorf("the pause ended with %v, want an error that names comments", err)
 	}
-	if paused := keysText(t, database, `select paused::text from key_fill_control`); paused != "true" {
-		t.Error("the server's fill is not paused, although a step has not ended")
+	if fill := keysText(t, database, `select concat_ws(' ', paused, stopped_because) from key_fill_control`); fill != "t refused" {
+		t.Errorf("the server's fill is left as %q (paused, stopped_because), want its pause and its stop while a step has not ended", fill)
 	}
 }
 
