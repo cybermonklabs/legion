@@ -119,7 +119,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
-	list, checks := "/api/v1/issues/"+results.parent+"/results", "/api/v2/issues/"+results.parent+"/checks"
+	list := "/api/v1/issues/" + results.parent + "/results"
 	for _, read := range []struct {
 		path                 string
 		standingOnly, atPast bool
@@ -129,9 +129,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 		{path: list + "?" + past, atPast: true},
 		{path: list + "?results=standing&" + past, standingOnly: true, atPast: true},
 		{path: list + "?check=both&at=" + apitest.FormerA},
-		{path: checks},
-		{path: checks + "?" + past, atPast: true},
-		{path: checks + "?results=standing&" + past, standingOnly: true, atPast: true},
+		{path: "/api/v2/issues/" + results.parent + "/checks"},
 	} {
 		path := read.path
 		every, _ := results.checks(t, path, apitest.SightControl)
@@ -176,6 +174,34 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 				if check.ResultCount != nil && *check.ResultCount != len(check.Results) {
 					t.Errorf("GET %s counts %d results of %s to %s and shows %d", path, *check.ResultCount, block, reader, len(check.Results))
 				}
+			}
+		}
+	}
+}
+
+func TestTheChecksOfAHiddenIssueAtAPastTimeAreReadByItsReadersAlone(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	shown := results.record(t, results.parent, "both", shownResultRun)
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	alone := results.record(t, results.child, "hidden", hiddenResultRun)
+	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, query := range []string{past, "results=standing&" + past} {
+		path := "/api/v2/issues/" + results.parent + "/checks?" + query
+		every, _ := results.checks(t, path, apitest.SightControl)
+		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) {
+			t.Fatalf("GET %s answers a member of HIDDEN the results %v, want %s among them", path, both, hidden.ID)
+		}
+		for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
+			seen, body := results.checks(t, path, reader)
+			for _, kept := range []string{results.child, hidden.ID, alone.ID, hiddenResultRun} {
+				if strings.Contains(body, kept) {
+					t.Errorf("GET %s names %s of HIDDEN to %s: %.1500s", path, kept, reader, body)
+				}
+			}
+			if ids := resultIDs(seen["both"]); !slices.Equal(ids, []string{shown.ID}) {
+				t.Errorf("GET %s answers %s the results %v, want %s alone", path, reader, ids, shown.ID)
 			}
 		}
 	}
