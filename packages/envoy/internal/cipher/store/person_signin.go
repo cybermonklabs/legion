@@ -131,10 +131,12 @@ func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignI
 	return out, rows.Err()
 }
 
+// SubjectSignInsTx locks the live sign-ins of person that account made and answers their ids, in the
+// order of the ids.
 func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account IssuerSubject) ([]string, error) {
 	rows, err := tx.Query(ctx, `select id::text from person_signins
 		where person = $1 and revoked_at is null and (subject is null or (issuer, subject) = ($2, $3))
-		order by id`, person, account.Issuer, account.Subject)
+		order by id for no key update`, person, account.Issuer, account.Subject)
 	if err != nil {
 		return nil, err
 	}
