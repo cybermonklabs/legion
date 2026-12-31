@@ -640,6 +640,13 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, cacheHeldReason(err), clock)
 		return
 	}
+	if err := s.endOutsideTaskScopesBeforeReplacement(ctx, pod, live); err != nil {
+		if ctx.Err() == nil {
+			s.log.Info("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
+				"issue", issue, "round", round, "pod", pod, "error", err)
+		}
+		return
+	}
 	replace.openedAt, replace.repository = roundOpenedAt(told, round), origin
 	recorded, ok := s.recordRoundReplacement(ctx, replace)
 	if !ok {
@@ -695,6 +702,36 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
+}
+
+func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context, pod string, live []supervise.Claim) error {
+	stopper, canStop := s.runtime.(runtime.TaskScopeStopper)
+	for _, c := range live {
+		if c.Generation == 0 {
+			continue
+		}
+		launches, err := s.supervisor.store.TaskProcessLaunches(ctx, c.Token, c.Generation)
+		if err != nil {
+			return err
+		}
+		for _, launch := range launches {
+			loc := launch.ProcessLocator
+			if !isOutsideTaskLaunch(launch) || launch.ScopeEnd != nil || loc == nil || loc.Sandbox == nil || loc.Sandbox.PodUID != pod {
+				continue
+			}
+			if !canStop {
+				return fmt.Errorf("the runtime cannot end the scope of %s task %s in pod %s before the round replaces it", launch.Issue, launch.Task, pod)
+			}
+			if err := stopper.StopTaskScope(ctx, *loc, launch.ProcessGeneration); err != nil {
+				return fmt.Errorf("end the scope of %s task %s in pod %s before the round replaces it: %w", launch.Issue, launch.Task, pod, err)
+			}
+			err := s.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now()})
+			if err != nil && !errors.Is(err, store.ErrTaskCustodyChanged) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func cacheHeldReason(err error) stallReason {

@@ -866,6 +866,55 @@ func TestOutsideLaunchesCannotBothBindTheSameRoleGeneration(t *testing.T) {
 	}
 }
 
+func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThePod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	ctx := rig.ctx
+	implementer := rig.claimOf(claim.RoleImplementer)
+	if _, err := rig.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now()) on conflict do nothing`, podUpdateIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := rig.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda", Launch: 1},
+		team.TeamRun, implementer.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+		t.Fatal(err)
+	}
+	var proved []string
+	rig.s.runtime = &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(_ context.Context, l runtime.Locator, generation uint64) error {
+		proved = append(proved, fmt.Sprintf("%s generation %d after %d replacements", l.Incarnation, generation, len(rig.replacements())))
+		return nil
+	}}
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.awaitReplacement(1, "once the implementer answered")
+	if want := []string{fmt.Sprintf("%s generation 1 after 0 replacements", implementer.Locator.Incarnation)}; !reflect.DeepEqual(proved, want) {
+		t.Fatalf("the round proved the outside task's scope ended %q, want %q: against the recorded pod, before its replacement", proved, want)
+	}
+	ended, err := rig.st.ReadTaskLaunch(ctx, outside.TaskLaunch, team.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended.ScopeEnd == nil || ended.EndedAt == nil {
+		t.Fatalf("after the round the outside launch is %+v, want its scope end recorded against the recorded pod", ended)
+	}
+	replaced := &outsideScopeFixture{prove: func(context.Context, runtime.Locator, uint64) error {
+		return fmt.Errorf("task: pod replaced-pod is not the recorded pod %s", podUpdatePod)
+	}}
+	w := &workflowRuntime{bootStore: rig.st, outbox: &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: replaced}}}, now: time.Now}
+	if err := w.endOutsideTaskScope(ctx, ended, nil); err != nil {
+		t.Fatalf("the relaunch after the replacement still needs the replaced pod: %v", err)
+	}
+}
+
 func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
