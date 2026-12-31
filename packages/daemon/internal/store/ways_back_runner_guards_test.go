@@ -604,6 +604,85 @@ func TestTheRunnerTakesBackWhatItsStatementsDidToASequenceWhereItRefuses(t *test
 	}
 }
 
+// TestTheRunnerRefusesASequenceItCannotHold refuses, by name, a sequence whose changes the run cannot
+// make changes of its transaction: one another session holds, and one of a role that the run's role
+// is no member of.
+func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
+	t.Parallel()
+	t.Run("a sequence another session draws from", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		execAll(t, st, `create sequence runner_drawn`)
+		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "drawn", "runner_drawn_rows", 1))
+		drawer, err := sideSession(t, st, "a session that draws from runner_drawn").Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = drawer.Rollback(context.Background()) })
+		// nextval holds the sequence until the drawer's transaction ends.
+		if _, err := drawer.Exec(ctx, `select nextval('runner_drawn')`); err != nil {
+			t.Fatal(err)
+		}
+		before := databaseState(t, st)
+		result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "another session holds sequence runner_drawn") {
+			t.Fatalf("while another session draws from runner_drawn the runner exited %d, want 3 and a refusal that names runner_drawn", result.Code)
+		}
+		if strings.Contains(out, "ran the way back of") {
+			t.Fatal("a way back ran before the runner refused the sequence it could not hold")
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
+	t.Run("a sequence of a role the run's role is no member of", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "stranger", "runner_stranger_rows", 1))
+		names := make([]string, 3)
+		for i, prefix := range []string{"ways_back_runner", "ways_back_stranger", "login"} {
+			name, err := testdb.RandomName(prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names[i] = name
+		}
+		login, stranger, password := names[0], names[1], names[2]
+		// The cleanup runs before migratedStore's drops the database, which holds the roles' grants
+		// and the stranger's sequence.
+		t.Cleanup(func() {
+			for _, sql := range []string{`drop owned by ` + login + `, ` + stranger, `drop role ` + login, `drop role ` + stranger} {
+				if _, err := st.Pool().Exec(context.Background(), sql); err != nil {
+					t.Errorf("%s: %v", sql, err)
+				}
+			}
+		})
+		// The run's role reads and locks the tables, as a run that refuses before its first write
+		// does; it can draw from one sequence, which another role owns.
+		execAll(t, st, `create role `+login+` login nosuperuser nobypassrls password '`+password+`'`,
+			`create role `+stranger+` nologin`,
+			`grant usage on schema public to `+login,
+			`grant select, update, delete on all tables in schema public to `+login,
+			`create sequence runner_stranger_seq`,
+			`alter sequence runner_stranger_seq owner to `+stranger,
+			`grant usage on sequence runner_stranger_seq to `+login)
+		config := st.Pool().Config().ConnConfig
+		dsn := fmt.Sprintf("host=%s port=%d dbname=%s user=%s password=%s sslmode=disable", config.Host, config.Port, config.Database, login, password)
+		before := databaseState(t, st)
+		result, out := runTheRunner(t, st, waysback.Options{DSN: dsn, Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+		if want := "sequence runner_stranger_seq belongs to role " + stranger; result.Code != waysback.ExitRefused || !strings.Contains(out, want) {
+			t.Fatalf("the runner exited %d, want 3 and the refusal %q", result.Code, want)
+		}
+		if strings.Contains(out, "ran the way back of") {
+			t.Fatal("a way back ran before the runner refused the sequence it cannot alter")
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
+}
+
 // admissionBlockersVersion carries no way back, and NoWayBack keeps it.
 const admissionBlockersVersion = 20261229081038
 
