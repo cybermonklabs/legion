@@ -1,5 +1,5 @@
-// Package metrics computes work time to merge, phase time by worker type, rework,
-// splitting, slot wait and idle time from each issue's facts and their day parts.
+// Package metrics computes each issue's facts for work time to merge, phase time by worker type,
+// rework, splitting, slot wait and idle time.
 //
 // It is split the way api/delivery_pipeline.go is split: ReadProject and ReadIssues make every
 // database read a computation needs, and ProjectFactsClosed and ProjectFilings turn that

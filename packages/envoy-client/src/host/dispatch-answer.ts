@@ -1,13 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
+  answeredByOlderBuild,
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
-  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
-  isNoRoute,
   refusedForGood,
   signInNotAccepted,
   writeOutcomeUnknown,
@@ -42,6 +41,8 @@ interface DispatchAnswerSend {
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
   readonly mayBeStored?: boolean | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly pause?: ((ms: number, signal: AbortSignal) => Promise<unknown>) | undefined;
 }
 
 export type DispatchAnswerEnd =
@@ -49,7 +50,7 @@ export type DispatchAnswerEnd =
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
 function waitCause(error: unknown): AnswerWaitCause | undefined {
-  if (isNoRoute(error) || error instanceof DispatchNoRouteError) return { kind: "older-build" };
+  if (answeredByOlderBuild(error)) return { kind: "older-build" };
   return signInNotAccepted(error) ? { kind: "sign-in", error: messageFor(error) } : undefined;
 }
 
@@ -61,6 +62,8 @@ export async function sendDispatchAnswer({
   tell,
   log,
   mayBeStored,
+  now = Date.now,
+  pause = (ms, signal) => delay(ms, undefined, { signal }),
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let waitingSince: number | undefined;
@@ -102,14 +105,14 @@ export async function sendDispatchAnswer({
       );
       const cause = waitCause(error);
       if (cause !== undefined) {
-        waitingSince ??= Date.now();
-        if (!waitTold && Date.now() - waitingSince >= WAIT_NOTICE_MS) {
+        waitingSince ??= now();
+        if (!waitTold && now() - waitingSince >= WAIT_NOTICE_MS) {
           waitTold = true;
           void tellWaiting(cause);
         }
       }
     }
-    await delay(wait, undefined, { signal });
+    await pause(wait, signal);
     wait = Math.min(wait * 2, LONGEST_WAIT_MS);
   }
 }

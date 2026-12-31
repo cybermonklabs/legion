@@ -1,4 +1,4 @@
-{"Time":"2026-11-28T02:33:42.991948563Z","Action":"start","Package":"example.com/acme/probe/slow"}
-{"Time":"2026-11-28T02:33:43.010467301Z","Action":"run","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds"}
-{"Time":"2026-11-28T02:33:43.010548472Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds","Output":"=== RUN   TestTheSlowReadEnds\n","OutputType":"frame"}
-{"Time":"2026-11-28T02:33:43.010577406Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds","Output":"    slow_test.go:13: the read starts\n"}
+{"Time":"2026-12-31T03:17:15.238010894Z","Action":"start","Package":"example.com/acme/probe/slow"}
+{"Time":"2026-12-31T03:17:15.243037234Z","Action":"run","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds"}
+{"Time":"2026-12-31T03:17:15.243082514Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds","Output":"=== RUN   TestTheSlowReadEnds\n","OutputType":"frame"}
+{"Time":"2026-12-31T03:17:15.243213284Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheSlowReadEnds","Output":"    slow_test.go:13: the read starts\n"}

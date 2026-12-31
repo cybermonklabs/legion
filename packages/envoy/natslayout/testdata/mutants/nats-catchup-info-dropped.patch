@@ -6,12 +6,12 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -228,7 +228,7 @@
+@@ -244,7 +244,7 @@
  	}
  
  	info := jsAPI + "INFO"
--	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
-+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, ServingAccount, IntakeAccount} {
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  

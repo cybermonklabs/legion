@@ -292,7 +292,7 @@ func requireExternalCloseMerge(t *testing.T, f testserver.TaskSettlementFixture,
 		t.Fatalf("work receipt %s binds pull %d/%d at %s, want %d/%d at %s: %v",
 			receipt, repositoryID, pullID, commit, head.RepositoryID, head.PullRequestID, apitest.TaskWorkflowHead, err)
 	}
-	snapshot := f.Workflow(t)
+	snapshot := f.HeldWorkflow(t, testserver.NewTourContract(t))
 	work := apitest.TaskAttemptIn(t, snapshot, attempt)
 	merged := snapshot.ReportedPull(&work)
 	if !work.Delivered || work.Report == nil || work.Report.ID != receipt || merged == nil ||

@@ -1,0 +1,10 @@
+# nats-mailrules-sixty-four-fetches-exclude-own: 64 pending replaced mailboxes consume the own mailbox's page place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestSixtyFourInheritedFetchesLeaveOwnMailItsPlace/64_replaced
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -109,3 +109,3 @@
+-		if i == replacedPlacesMax && stretch.session != f.Own {
++		if i == replacedPlacesMax {
+ 			return stop()
+ 		}

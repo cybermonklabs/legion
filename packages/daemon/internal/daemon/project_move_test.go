@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -222,15 +222,28 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 		})
 	}
 	letWakesRun()
+	var missing []claim.Token
+	defer func() {
+		if t.Failed() && len(missing) != 0 {
+			now := m.claimsNow()
+			for _, token := range missing {
+				c := now[token]
+				t.Logf("the claim %s did not run again in the cluster %s: state=%s pod=%s registered=%d (was %d), holding %s",
+					token, cluster.prefix, c.state, c.pod, c.registered, rd.before[token].registered, m.taskLaunchRows(t, token))
+			}
+		}
+	}()
 	moveEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
 		now := m.claimsNow()
+		behind := []claim.Token{}
 		for _, token := range rd.stopped {
 			c := now[token]
 			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
-				return false
+				behind = append(behind, token)
 			}
 		}
-		return true
+		missing = behind
+		return len(behind) == 0
 	})
 	t.Logf("moved claims registered and ready after %s", time.Since(rd.restarted))
 	return wakesHeld
@@ -240,16 +253,12 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	t.Helper()
 	r := m.rig
 	now := m.claimsNow()
-	readyFacts := make([]string, 0, len(rd.stopped))
 	for _, token := range rd.stopped {
 		switch was := rd.before[token].session; {
 		case was == "" && now[token].session == "":
 			t.Errorf("the claim %s, which the release stopped before it had a session, runs on none after the restart", token)
 		case was != "" && now[token].session != was:
 			t.Errorf("the claim %s runs on session %q after the restart, want the %q it had", token, now[token].session, was)
-		}
-		if token != m.controllerToken() {
-			readyFacts = append(readyFacts, terminalEventID(supervise.Claim{Token: token, Generation: now[token].generation}, supervise.StateReady))
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
@@ -260,22 +269,41 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		t.Errorf("the daemon logged %d wakes of a released pod, want none: the boot starts each claim the release stopped", woke)
 	}
 
-	moveEventually(t, "the moved claims' ready facts applied and their launches settled", func() bool {
-		applied, err := intake.Applied(t.Context(), r.pool, terminalSource, readyFacts)
-		if err != nil {
-			t.Fatal(err)
+	var unsettled string
+	defer func() {
+		if t.Failed() && unsettled != "" {
+			t.Logf("what the moved claims left unsettled: %s", unsettled)
 		}
-		if len(applied) != len(readyFacts) || !m.startsSettled(t) {
+	}()
+	moveEventually(t, "the moved claims' processes held by their task launches and their starts settled", func() bool {
+		if unheld := m.unheldProcesses(t, rd.stopped); unheld != "" {
+			unsettled = "the restarted processes no open task launch holds: " + unheld
+			return false
+		}
+		if waiting := m.unsettledStarts(t); waiting != "" {
+			unsettled = waiting
 			return false
 		}
 		claims := m.claimsNow()
-		return !slices.ContainsFunc(rd.stopped, func(token claim.Token) bool {
-			return moveStarting(claims[token].state)
-		})
+		starting := []string{}
+		for _, token := range rd.stopped {
+			if moveStarting(claims[token].state) {
+				starting = append(starting, fmt.Sprintf("%s state=%s pod=%s", token, claims[token].state, claims[token].pod))
+			}
+		}
+		unsettled = strings.Join(starting, "; ")
+		if len(starting) != 0 {
+			unsettled = "the claims still starting: " + unsettled
+		}
+		return len(starting) == 0
 	})
 	starts, err := rd.starts.seen()
 	if err != nil {
 		t.Fatalf("read the outbox's start rows: %v", err)
+	}
+	launches, err := rd.starts.launched()
+	if err != nil {
+		t.Fatalf("read the task launches: %v", err)
 	}
 	for _, token := range rd.stopped {
 		c := rd.before[token]
@@ -292,9 +320,10 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		_, agent, _ := token.Cut()
 		role := claim.Role(agent)
 		key := idleRigKey(c.issue, string(role))
-		given := moveStarts{key: key, role: role, starting: moveStarting(c.state), after: starts[key], heldThrough: rd.heldThrough,
-			behind: key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != "", entryTask: rd.entryTask}
-		if held, retried := rd.retried[token]; retried {
+		given := moveStarts{key: key, role: role, starting: moveStarting(c.state), after: starts[key], launches: launches[key],
+			heldThrough: rd.heldThrough, taken: r.tasks.currentAttempt(c.issue, role), earlier: r.tasks.earlierAttempts(c.issue, role),
+			behind: key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.arrived != "", arrived: rd.arrived}
+		if held, retried := rd.retried[token]; retried && held.launch == nil {
 			given.held = &held
 		} else {
 			given.resume = m.resumeTask(t, c.issue)
@@ -312,21 +341,48 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			})
 		}
 	}
-	if rd.entryTask != "" {
+	if rd.arrivedText != "" {
 		token := r.token(m.silent)
-		moveEventually(t, "the claim behind its entry given that entry's work", func() bool {
-			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.entryTask) > 0
+		moveEventually(t, "the claim whose task Dispatch gave work under the release given that work", func() bool {
+			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.arrivedText) > 0
 		})
-		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.entryTask); given != 1 {
-			t.Errorf("the claim behind its entry was given the entry's work %d times, want once", given)
+		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.arrivedText); given != 1 {
+			t.Errorf("the claim whose task Dispatch gave work under the release was given that work %d times, want once", given)
 		}
 	}
-	turn := rd.before[r.token(m.turn)]
-	if turn.pending == "" {
+	turnToken := r.token(m.turn)
+	turn := rd.before[turnToken]
+	switch {
+	case turn.pending == "":
 		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
-	} else {
-		moveEventually(t, "the claim whose turn the release cut given that turn's task again", func() bool {
-			return idleRigCount(r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:], turn.pendingTask) > 0
+	case !strings.Contains(turn.pendingTask, m.turnWork):
+		t.Errorf("the claim in a turn held the task %q when the %s release cut its turn, want one carrying its task's work %q",
+			turn.pendingTask, rd.name, m.turnWork)
+	case rd.turnAttempt == "":
+		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
+	default:
+		var holds string
+		defer func() {
+			if t.Failed() && holds != "" {
+				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
+			}
+		}()
+		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt, prompted with the work the release cut", func() bool {
+			taken := m.rig.tasks.currentAttempt(m.turn.key, m.turn.role)
+			delivery := ""
+			if taken != "" && taken != rd.turnAttempt {
+				delivery = m.turnDeliveryOn(t, turnToken, taken)
+			}
+			since := r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:]
+			prompted := make([]string, 0, len(since))
+			for _, p := range since {
+				prompted = append(prompted, p.Delivery)
+			}
+			holds = fmt.Sprintf("%s, prompted on the deliveries %v since the release; its task holds the attempt %q after the release's open cleared %q, read %d times, and its process confirmed the delivery %q of that attempt",
+				m.taskLaunchRows(t, turnToken), prompted, taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken), delivery)
+			return delivery != "" && slices.ContainsFunc(since, func(p idleRigMessage) bool {
+				return p.Delivery == delivery && strings.Contains(p.Text, m.turnWork)
+			})
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
@@ -369,12 +425,18 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 // moveStarts is what a release and the boot after it gave one stopped claim: the start a retry held, the start row
 // that stood in the outbox as the daemon stopped, and the starts read from the release to the boot.
 type moveStarts struct {
-	key, resume, entryTask string
-	role                   claim.Role
-	starting, behind       bool
-	held, waited           *idleRigStart
-	after                  []idleRigStart
-	heldThrough            int64
+	key, resume, arrived, taken string
+	earlier                     []string
+	role                        claim.Role
+	starting, behind            bool
+	held, waited                *idleRigStart
+	after, launches             []idleRigStart
+	heldThrough                 int64
+}
+
+func (s moveStarts) launchedAnew(start idleRigStart) bool {
+	return start.launch != nil && start.launch.number == 1 && s.taken != "" && start.launch.attempt == s.taken &&
+		!slices.Contains(s.earlier, s.taken)
 }
 
 // judge says what is wrong with the starts, and whether the boot relaunches the claim. A claim whose launch the
@@ -382,9 +444,14 @@ type moveStarts struct {
 // the one restart of its step. Any other claim has exactly one start, counting the held or waiting one.
 func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 	if s.held == nil && s.waited == nil && s.starting {
-		if len(s.after) > 1 || (len(s.after) == 1 && (s.after[0].request.Task != s.resume || !s.after[0].request.ResumeTask)) {
-			wrong = append(wrong, fmt.Sprintf("%s, whose launch the %s release cut short, was given the starts %+v from the release to the boot's, want at most the one restart of its step on its phase's resume task %q: the boot relaunches it",
-				s.key, release, s.after, s.resume))
+		if len(s.launches)+len(s.after) > 1 ||
+			len(s.after) == 1 && (s.after[0].request.Task != s.resume || !s.after[0].request.ResumeTask) {
+			wrong = append(wrong, fmt.Sprintf("%s, whose launch the %s release cut short, was given the starts %+v and the task launches %+v from the release to the boot's, want at most the one restart of its step on its phase's resume task %q, or the one launch of its task: the boot relaunches it",
+				s.key, release, s.after, s.launches, s.resume))
+		}
+		if len(s.launches) == 1 && !s.launchedAnew(s.launches[0]) {
+			wrong = append(wrong, fmt.Sprintf("%s, whose launch the %s release cut short, was launched again as %+v, want launch 1 of the attempt %q its task took after the release's open cleared %v",
+				s.key, release, s.launches[0].launch, s.taken, s.earlier))
 		}
 		return wrong, true
 	}
@@ -394,6 +461,29 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 		rows = append([]idleRigStart{*s.held}, rows...)
 	case s.waited != nil:
 		rows = append([]idleRigStart{*s.waited}, rows...)
+	}
+	if len(s.launches) != 0 {
+		if len(s.launches) > 1 {
+			wrong = append(wrong, fmt.Sprintf("%s was given the task launches %+v from the %s release to the boot's, want the one the boot made",
+				s.key, s.launches, release))
+		}
+		if !s.launchedAnew(s.launches[0]) {
+			wrong = append(wrong, fmt.Sprintf("%s was launched as %+v after the %s release, want launch 1 of the attempt %q its task took after the release's open cleared %v",
+				s.key, s.launches[0].launch, release, s.taken, s.earlier))
+		}
+		if s.held != nil || s.waited != nil {
+			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, also had the start %+v a retry held or the stop left waiting, want the one start",
+				s.key, cmp.Or(s.held, s.waited)))
+		}
+		if len(s.after) != 0 {
+			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, was also given the starts %+v from the %s release to the boot's, want none",
+				s.key, s.after, release))
+		}
+		if s.behind && (len(s.launches) != 1 || !slices.Contains(s.earlier, s.arrived)) {
+			wrong = append(wrong, fmt.Sprintf("the claim whose task Dispatch gave work under the release was launched as %+v, want the boot's one launch, on the attempt its task took after the release's open cleared the attempt %q that work came on",
+				s.launches, s.arrived))
+		}
+		return wrong, true
 	}
 	if len(rows) != 1 {
 		return []string{fmt.Sprintf("%s was given %d starts from the %s release to the boot's, want one: %+v", s.key, len(rows), release, rows)}, false
@@ -405,8 +495,9 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 	if (s.waited != nil || start.id > s.heldThrough) && !start.request.RuleResume {
 		wrong = append(wrong, fmt.Sprintf("the boot's start of %s is %+v, which carries no ruleResume mark", s.key, start.request))
 	}
-	if s.behind && start.request.Task != s.entryTask {
-		wrong = append(wrong, fmt.Sprintf("the one start of the claim behind its entry carries the task %q, want the entry's work %q", start.request.Task, s.entryTask))
+	if s.behind {
+		wrong = append(wrong, fmt.Sprintf("the claim whose task Dispatch gave work under the release was given the start %+v and no task launch, want the boot's launch of the attempt its task took after the release's open cleared the attempt %q that work came on",
+			start.request, s.arrived))
 	}
 	switch {
 	case s.behind:
@@ -449,6 +540,76 @@ func TestAStartWaitingAtTheStopIsTheMovedClaimsOneStart(t *testing.T) {
 	}
 }
 
+func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
+	t.Parallel()
+	entry := "Implement T-8 again: the reviewer asked for a change after the release began."
+	const before, arrived, taken = "attempt-1", "attempt-2", "attempt-3"
+	launchOf := func(id, number int64, attempt string) idleRigStart {
+		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Role: claim.RoleImplementer},
+			launch: &idleRigTaskLaunch{task: "implementer", attempt: attempt, number: number}}
+	}
+	launch := func(id, number int64) idleRigStart { return launchOf(id, number, taken) }
+	entered := func(id int64) idleRigStart {
+		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: entry}}
+	}
+	resumed := func(id int64) idleRigStart {
+		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer,
+			Task: "Resume your implementing phase.", ResumeTask: true}}
+	}
+	heldEntry := func(id int64) *idleRigStart {
+		start := entered(id)
+		return &start
+	}
+	for _, tc := range []struct {
+		name       string
+		starting   bool
+		behind     bool
+		held       *idleRigStart
+		after      []idleRigStart
+		launches   []idleRigStart
+		wrong      int
+		relaunched bool
+	}{
+		{name: "the boot's task launch is the claim's one start", launches: []idleRigStart{launch(9, 1)}, relaunched: true},
+		{name: "two task launches are two starts", launches: []idleRigStart{launch(9, 1), launch(11, 2)}, wrong: 1, relaunched: true},
+		{name: "a task launch beside an outbox start of other work is two starts",
+			launches: []idleRigStart{launch(9, 1)}, after: []idleRigStart{entered(4)}, wrong: 1, relaunched: true},
+		{name: "a task launch beside the start a retry held is two starts",
+			held: heldEntry(2), launches: []idleRigStart{launch(9, 1)}, wrong: 1, relaunched: true},
+		{name: "a launch of an attempt the release's open cleared is refused",
+			launches: []idleRigStart{launchOf(9, 2, before)}, wrong: 1, relaunched: true},
+		{name: "a launch past the first of the attempt taken after the release is refused",
+			launches: []idleRigStart{launch(9, 2)}, wrong: 1, relaunched: true},
+		{name: "the claim whose task Dispatch gave work under the release has launch 1 of the attempt taken after the open",
+			behind: true, launches: []idleRigStart{launch(9, 1)}, relaunched: true},
+		{name: "a launch of the attempt that work came on is refused",
+			behind: true, launches: []idleRigStart{launchOf(9, 1, arrived)}, wrong: 1, relaunched: true},
+		{name: "that claim's launch beside an outbox start of other work is two starts",
+			behind: true, launches: []idleRigStart{launch(9, 1)}, after: []idleRigStart{entered(4)}, wrong: 1, relaunched: true},
+		{name: "that claim left with a start row and no launch at all is refused",
+			behind: true, after: []idleRigStart{entered(4)}, wrong: 1},
+		{name: "a cut-short claim the boot launches again by task has its one launch",
+			starting: true, launches: []idleRigStart{launch(9, 1)}, relaunched: true},
+		{name: "a cut-short claim with two task launches is refused",
+			starting: true, launches: []idleRigStart{launch(9, 1), launch(11, 2)}, wrong: 1, relaunched: true},
+		{name: "a cut-short claim launched again on the attempt the release's open cleared is refused",
+			starting: true, launches: []idleRigStart{launchOf(9, 2, before)}, wrong: 1, relaunched: true},
+		{name: "a cut-short claim with its step's restart beside a task launch is two starts",
+			starting: true, launches: []idleRigStart{launch(9, 1)}, after: []idleRigStart{resumed(4)}, wrong: 1, relaunched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			given := moveStarts{key: "T-8/implementer", resume: "Resume your implementing phase.", role: claim.RoleImplementer,
+				starting: tc.starting, behind: tc.behind, arrived: arrived, taken: taken, earlier: []string{before, arrived},
+				held: tc.held, after: tc.after, launches: tc.launches, heldThrough: 5}
+			wrong, relaunched := given.judge("first")
+			if len(wrong) != tc.wrong || relaunched != tc.relaunched {
+				t.Errorf("the starts were judged wrong for %q and relaunched %v, want %d faults and relaunched %v", wrong, relaunched, tc.wrong, tc.relaunched)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // it sets environment variables of the whole process (newProjectMove).
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	began := time.Now()
@@ -465,19 +626,21 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
-				rd.entryTask = m.raiseEntry(t, m.silent)
+				m.raiseEntry(t, m.silent)
+				rd.arrived, rd.arrivedText = m.giveTaskWork(t, m.silent)
 			})
 			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
-			m.awaitHeldStart(t, rd)
+			m.awaitHeldTaskWork(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
+			m.checkHeldTaskWork(t, rd)
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}
-			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
-				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 0 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want none: the task path, not a start row, gives a task worker its work", due, m.silent.key)
 			}
 			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
 				token := r.token(cut)
@@ -486,6 +649,9 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				switch {
 				case len(rows) == 0 && !retried:
 					t.Logf("the outbox holds no start row of %s, whose launch the first release cut short, as the daemon stopped: the boot relaunches it", cut.key)
+					continue
+				case len(rows) == 0 && byRetry.launch != nil:
+					t.Logf("the outbox holds no start row of %s as the daemon stopped: its retry gave it the task launch %+v, which the first release cut short before any process started, and the boot launches its task again", cut.key, *byRetry.launch)
 					continue
 				case len(rows) != 1 || rows[0].request.Op != "start" || rows[0].request.Role != cut.role || retried && rows[0].id != byRetry.id:
 					t.Fatalf("the outbox holds the rows %+v for %s as the daemon stopped, want the one start of its %s whose launch the release cut short", rows, cut.key, cut.role)
@@ -806,15 +972,24 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	rig.stopDaemon()
 	rig.aimAt(rig.kube)
 	rig.restart()
+	var missing string
+	defer func() {
+		if t.Failed() && missing != "" {
+			t.Logf("the claims that did not run again in the first cluster: %s", missing)
+		}
+	}()
 	moveEventually(t, "each claim the release printed running again in the first cluster", func() bool {
 		now := m.claimsNow()
+		behind := []string{}
 		for _, line := range printed {
 			c := now[line.Token]
 			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
-				return false
+				behind = append(behind, fmt.Sprintf("%s state=%s pod=%s registered=%d (was %d)",
+					line.Token, c.state, c.pod, c.registered, before[line.Token].registered))
 			}
 		}
-		return true
+		missing = strings.Join(behind, "; ")
+		return len(behind) == 0
 	})
 	now := m.claimsNow()
 	for _, line := range printed {

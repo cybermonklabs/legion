@@ -2,9 +2,15 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import {
+  connectedDot,
+  type DocumentTransport,
+  documentEditor,
+  documentTransport,
+  typeAtEnd,
+} from "./editor";
 import { pendingEditRows } from "./kept-edits";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
@@ -12,14 +18,17 @@ const NOT_CONFIRMED = /edit(?:s)? saved in this browser, not confirmed by Dispat
 
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Promise<void> {
+async function reconnectNow(page: Page, transport: DocumentTransport, previousSocket: number) {
+  const connected = connectedDot(page);
   await expect
-    .poll(async () => {
-      await page.clock.fastForward(RECONNECT_SPREAD_MS);
-      return connectedDot(page).count();
-    }, PROBE)
-    .toBe(1);
-  await expect(connectedDot(page)).toHaveText("connected");
+    .poll(async () => lastSocket(transport) > previousSocket || (await connected.count()) === 0, {
+      ...PROBE,
+      message: "the previous document connection closes",
+    })
+    .toBe(true);
+  await page.clock.fastForward(RECONNECT_SPREAD_MS);
+  await expect(connected).toHaveCount(1);
+  await expect(connected).toHaveText("connected");
 }
 
 async function pendingEditCount(page: Parameters<typeof documentTransport>[0], artifactId: string) {
@@ -115,6 +124,7 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
     await expect(documentEditor(page)).toBeVisible();
+    const previousSocket = lastSocket(transport);
 
     transport.hold();
     await transport.sever();
@@ -125,7 +135,7 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
       .toBeGreaterThan(0);
 
     await transport.release();
-    await reconnectNow(page);
+    await reconnectNow(page, transport, previousSocket);
     await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
     await page.reload();
     await expect(connectedDot(page)).toHaveText("connected");
@@ -238,10 +248,11 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     await expect(editor).toHaveAttribute("contenteditable", "false");
     await expect(page.getByRole("status", { name: unsentNotice })).toHaveCount(0);
     expect(await pendingEditCount(page, issue.primary_artifact_id)).toBe(0);
+    const previousSocket = lastSocket(transport);
 
     await patchIssue(issue.key, { status: "backlog" });
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeHidden();
-    await reconnectNow(page);
+    await reconnectNow(page, transport, previousSocket);
     await expect(editor).toHaveAttribute("contenteditable", "true");
     await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
 

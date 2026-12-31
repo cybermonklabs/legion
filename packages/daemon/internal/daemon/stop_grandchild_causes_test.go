@@ -152,10 +152,11 @@ var (
 )
 
 // gcLocalCause is a stop of this project's gcStopped by its own Dispatch move. A person's move marks
-// gcStopped itself (F1/F3: a person's own backlog still marks the child); the managing parent's park
-// does not (R35: that parent may resume the child it parked, which a mark refuses with
-// CHILD_STOPPED). A reasoned cancellation is a close, not a lifecycle move, so it does not arrive on
-// this route.
+// gcStopped itself (F1/F3: a person's own backlog still marks the child), and so does a session's
+// backlog that Dispatch does not attribute to the managing parent: Dispatch decides who may park an
+// issue, so each park it accepted stops work, a session's too (R36). The managing parent's park does
+// not (R35: that parent may resume the child it parked, which a mark refuses with CHILD_STOPPED). A
+// reasoned cancellation is a close, not a lifecycle move, so it does not arrive on this route.
 type gcLocalCause struct {
 	name       string
 	status     string
@@ -171,12 +172,13 @@ var (
 		{name: "person's icebox", status: "icebox", actor: gcPerson, marksSelf: true},
 		gcLocalBacklog,
 		{name: "person's triage", status: "triage", actor: gcPerson, marksSelf: true},
+		{name: "session's backlog without status_role", status: "backlog", actor: gcManager, marksSelf: true},
 		gcLocalPark,
 	}
 )
 
-// requireSourceMark holds gcStopped stopped by itself after a person's move and unmarked after the
-// managing parent's park.
+// requireSourceMark holds gcStopped stopped by itself after a person's move or a session's backlog,
+// and unmarked after the managing parent's park.
 func (c gcLocalCause) requireSourceMark(r *gcRig) func(stage string) {
 	return func(stage string) {
 		r.t.Helper()
@@ -243,8 +245,9 @@ func TestAStopNoticeOnTheIntermediateAloneDoesNotReachItsGrandchild(t *testing.T
 // TestEachLocalStopCauseStopsTheRunningGrandchildPastEachIntermediate is the local route with
 // gcStopped's own move alone, before any notice: the move's own walk must reach the grandchild. The
 // grandchild must end stopped by gcStopped, out of the workflow, with one release; the intermediate
-// keeps its state and any earlier stop; a person's move marks gcStopped itself and the managing
-// parent's park leaves it unmarked.
+// keeps its state and any earlier stop; a person's move and a session's backlog that Dispatch does
+// not attribute to the managing parent mark gcStopped itself, and the managing parent's park leaves
+// it unmarked.
 func TestEachLocalStopCauseStopsTheRunningGrandchildPastEachIntermediate(t *testing.T) {
 	t.Parallel()
 	for _, cause := range gcLocalCauses {
@@ -314,22 +317,6 @@ func TestAGrandchildStopNeedsAStop(t *testing.T) {
 				}
 			})
 		}
-	}
-	// A session's backlog that Dispatch does not attribute to the managing parent (no status_role)
-	// carries no person's and no managing parent's authority, so it marks nothing at any depth.
-	for _, shape := range gcShapes {
-		t.Run("session backlog without status_role/"+shape.name, func(t *testing.T) {
-			t.Parallel()
-			r := newGCRig(t, gcLocal, shape, gcStopped, "")
-			r.read(r.localMove("backlog", gcManager, ""))
-			const stage = "after a session's backlog with no status_role"
-			if got := readIssue(t, r.pool, gcStopped); got == nil || got.StoppedBy != "" {
-				t.Errorf("%s: %s is %+v, want no stop mark", stage, gcStopped, got)
-			}
-			r.requireIntermediateUnchanged(stage)
-			r.requireUntouched(stage, gcGrandchild, "")
-			r.requireBystandersUntouched(stage)
-		})
 	}
 }
 
@@ -405,8 +392,9 @@ type gcRig struct {
 	halt    context.CancelFunc // ends the running daemon's issue worker
 	// admitted are the running daemon's lifecycle handlers as production composes them
 	// (admit.Handlers: the blockers mirror, the workflow engine, admission and the wait and goal
-	// reconcilers). The rig reads with its workflow engine alone; readWithAdmission reads with these.
+	// reconcilers), which the rig reads with. engine is the workflow engine among them.
 	admitted []intake.Handler
+	engine   *workflow.Engine
 	// readmitted is the grandchild as admission re-admitted it on its own todo (resumeOnItsOwnTodo).
 	readmitted *record.Issue
 }
@@ -429,21 +417,22 @@ func (r *gcRig) start() {
 		quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.pool, dispatch: r.board, dispatchProject: "LEGION", projectID: "legion", records: r.records,
 		engine: engine, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, r.board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, r.board, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
+	r.engine = engine
+	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+	queue.life, queue.lifecycleHandlers = life, r.admitted
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
 }
 
-// readWithAdmission reads hint as read does, but with every lifecycle handler production's issue
-// worker runs (r.admitted) instead of the workflow engine alone, and then goes back to the engine
-// alone. The queue is settled on both sides of the swap: read waits for every read it woke.
+// readWithAdmission reads hint with every lifecycle handler production's issue worker runs
+// (r.admitted). start gives the worker the same handlers, so it reads as read does unless a test
+// replaced them. The queue is settled on both sides of the swap: read waits for every read it woke.
 func (r *gcRig) readWithAdmission(hint intake.IssueHint) {
 	r.t.Helper()
 	engineAlone := r.queue.lifecycleHandlers
@@ -554,7 +543,7 @@ func (r *gcRig) openBelow() []string {
 // Dispatch names the permission used, and answers its notification.
 func (r *gcRig) localMove(status string, actor dispatch.Actor, statusRole string) intake.IssueHint {
 	r.board.setStatus(gcStopped, status)
-	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": []string{},
+	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": r.board.labelsOf(gcStopped),
 		"resolved_repo": gcRepo, "changed": []string{"status"}, "parent": gcParent}
 	if statusRole != "" {
 		payload["status_role"] = statusRole
@@ -748,6 +737,11 @@ type gcBoard struct {
 	issues map[string]*gcBoardIssue
 	events map[gcEventKey]json.RawMessage
 	nextID int64
+	people map[string]*dispatch.WorkflowPeople
+
+	unnamed    bool
+	onEvents   func()
+	onEventsOf string
 }
 
 type gcBoardIssue struct {
@@ -755,6 +749,7 @@ type gcBoardIssue struct {
 	labeled        bool
 	taskParent     bool // the snapshot names the parent's task that binds this child
 	seq            int64
+	statusEvidence *dispatch.WorkflowStatus
 }
 
 type gcEventKey struct {
@@ -800,15 +795,26 @@ func (b *gcBoard) store(key, eventType string, actor dispatch.Actor, payload map
 	issue := b.issues[key]
 	issue.seq++
 	b.nextID++
+	createdAt := time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC)
 	raw, err := json.Marshal(map[string]any{
 		"id": b.nextID, "issue_key": key, "seq": issue.seq, "type": eventType, "notify": true,
-		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC),
+		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": createdAt,
 		"payload": payload,
 	})
 	if err != nil {
 		panic(err)
 	}
 	b.events[gcEventKey{issue: key, id: b.nextID}] = raw
+	if changed, _ := payload["changed"].([]string); slices.Contains(changed, "status") {
+		status, _ := payload["status"].(string)
+		evidence := dispatch.WorkflowStatus{Value: status, Changed: &dispatch.WorkflowPeopleSource{
+			EventID: b.nextID, Sequence: issue.seq, At: createdAt, Actor: actor,
+		}}
+		if role, ok := payload["status_role"].(string); ok {
+			evidence.WriterRole = &role
+		}
+		issue.statusEvidence = &evidence
+	}
 	return intake.IssueHint{Issue: key, Kind: eventType, Event: b.nextID, Revision: issue.seq, Lifecycle: eventType == "issue.updated"}
 }
 
@@ -840,6 +846,15 @@ func (b *gcBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawM
 // EventsPage serves the events stored on key after `after` in sequence order, as Dispatch does, so
 // the issue worker's read of a history it missed runs here as in production.
 func (b *gcBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	b.mu.Lock()
+	var during func()
+	if key == b.onEventsOf {
+		during, b.onEvents = b.onEvents, nil
+	}
+	b.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var stored []json.RawMessage
@@ -893,7 +908,12 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 	}
 	project, _, _ := strings.Cut(key, "-")
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: issue.seq, Open: issue.status != record.DoneStatus,
-		Status: issue.status, Labeled: issue.labeled}
+		Status: issue.status, Labeled: issue.labeled, People: b.people[key]}
+	if evidence := issue.statusEvidence; snapshot.People == nil && !b.unnamed && evidence != nil && evidence.Value == snapshot.Status {
+		status := *evidence
+		status.IssueRevision = snapshot.Revision
+		snapshot.People = &dispatch.WorkflowPeople{Status: status}
+	}
 	if issue.taskParent {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
