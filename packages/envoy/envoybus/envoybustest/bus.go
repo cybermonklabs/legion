@@ -37,6 +37,7 @@ type (
 	StoreNotMadeError       = bus.StoreNotMadeError
 	StartTries              = bus.StartTries
 	UnreadKeysError         = bus.UnreadKeysError
+	BatchItem               = bus.BatchItem
 	BatchOutcome            = bus.BatchOutcome
 	BatchSends              = bus.BatchSends
 	BatchStopError          = bus.BatchStopError
@@ -245,6 +246,10 @@ func ForwardMsgID(key string, subject string) string {
 
 func StoredMsgID(item contracts.Envelope) string {
 	return bus.StoredMsgID(item)
+}
+
+func KeyedMessageID(msgID string) bool {
+	return bus.KeyedMessageID(msgID)
 }
 
 func KeptRoleSubject(role string) string {
