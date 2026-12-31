@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -99,28 +98,6 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	}
 	return tokens
 }
-
-func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
-	if core.ApiRouteColumnsForTest(&route) {
-		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
-	}
-	name := route.Method + " " + route.Pattern
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+core.TestHookV2PatternForTest(declaration.Pattern) == name) {
-			return declaration.Read
-		}
-	}
-	return core.ReadEntryForTest{}
-}
-
-var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
-	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		reads[row.Method+" "+row.Pattern] = row.Read
-	}
-	return reads
-})
 
 func RegisterRefusalOf(t *testing.T, registries core.RouteRegistriesForTest) (refusal string) {
 	t.Helper()

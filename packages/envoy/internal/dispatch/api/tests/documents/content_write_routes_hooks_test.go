@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +30,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
@@ -53,15 +53,16 @@ func undeclaredDocumentRoutes() map[string]bool {
 // reach none for the document it acts on. A route of either kind with no request here fails, and
 // so does a request to a route the table does not hold. Every other route is held to the same
 // rule by the package's whole run, whose requests TestMain reads through the same recorder
-// (undeclaredContentWrites), and TestMain names each undeclared mutating route no request of the
-// run reached (unreachedUndeclaredWrites). So a content write added later without the declaration
-// fails, and the declaration's field is held by TestEveryContentWriteRouteTakesTheDeleteCount.
+// (undeclaredContentWrites), and TestMain names each undeclared mutating route that a server of the
+// run mounted and no request of it reached (unreachedUndeclaredWrites). So a content write added
+// later without the declaration fails, and the declaration's field is held by
+// TestEveryContentWriteRouteTakesTheDeleteCount.
 //
-// The server is the route tour's (newRouteTour): a comment's delivery and reply, a subscriber's
-// removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
+// The server is the route tour's (testserver.NewRouteTourServing): a comment's delivery and reply, a
+// subscriber's removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
 func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	handler := tour.Handler
 	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Routes that write a document's text", "a1", askBlock, "Which one?")
@@ -350,14 +351,20 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 	}
 
-	table := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
-		table[route.Method+" "+route.Pattern] = true
+	table, declared := map[string]bool{}, map[string]bool{}
+	for _, route := range apptest.Table(true) {
+		table[apptest.RouteName(route)] = true
+		if route.WritesContent {
+			declared[apptest.RouteName(route)] = true
+		}
 	}
-	declared, undeclared := testserver.DeclaredContentWriteRoutes(), undeclaredDocumentRoutes()
+	undeclared := undeclaredDocumentRoutes()
 	if len(undeclared) == 0 {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
+	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+		return declared[apptest.RouteName(route)] || undeclared[apptest.RouteName(route)]
+	})
 	probed := map[string]bool{}
 	reached := 0
 	for _, probe := range probes {
@@ -374,6 +381,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}
 		if tour.RouteRequests.RequestsTo(probe.route) == requests {
 			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
+		}
+		if declared[probe.route] || undeclared[probe.route] {
+			visits.AddNamed(probe.route)
 		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {
