@@ -293,6 +293,8 @@ type harness struct {
 	origin          string
 	first, commit   string
 	firstTree, tree string
+	latest          string
+	latestTree      string
 	bundle          []byte
 	rec, bstdout    string
 	bstderr         string
@@ -402,7 +404,10 @@ func (h *harness) makeSource() error {
 	if _, err := gitRun(h.origin, "branch", "requested", h.commit); err != nil {
 		return err
 	}
-	if _, err := commit("latest\n"); err != nil {
+	if h.latest, err = commit("latest\n"); err != nil {
+		return err
+	}
+	if h.latestTree, err = gitRun(h.origin, "rev-parse", h.latest+"^{tree}"); err != nil {
 		return err
 	}
 	if h.firstTree, err = gitRun(h.origin, "rev-parse", h.first+"^{tree}"); err != nil {
@@ -793,8 +798,11 @@ func sealedDir(root, generation, commit, tree string, parent *string, database s
 func (h *harness) seedParents() error {
 	ctx := context.Background()
 	root := filepath.Join(h.work, "parents")
+	// The store skips a publication whose commit an earlier entry already has, so each parent
+	// names its own commit.
+	commits := map[string][2]string{olderGen: {h.first, h.firstTree}, withdrawnGen: {h.latest, h.latestTree}}
 	for i, gen := range []string{olderGen, withdrawnGen} {
-		dir, err := sealedDir(root, gen, h.first, h.firstTree, nil, "parent database "+gen)
+		dir, err := sealedDir(root, gen, commits[gen][0], commits[gen][1], nil, "parent database "+gen)
 		if err != nil {
 			return err
 		}
@@ -802,7 +810,7 @@ func (h *harness) seedParents() error {
 		if err != nil {
 			return err
 		}
-		entry := codegraphbases.Entry{RepositoryID: repoID, Generation: gen, Commit: h.first, Tree: h.firstTree,
+		entry := codegraphbases.Entry{RepositoryID: repoID, Generation: gen, Commit: commits[gen][0], Tree: commits[gen][1],
 			Created: time.Now().UTC(), Run: fmt.Sprintf("cgb-full-%d", i+2), RunSequence: int64(i + 2), Kind: "full"}
 		for _, bucket := range []string{west, central} {
 			status, _, err := h.store.PublishPreparedGeneration(ctx, bucket, repo, h.engine, entry, prepared, nil)

@@ -36,6 +36,9 @@ head)
     s6-render s6-init s6-seeded s6-badsetting s6-ctl-withdraw s6-ctl-update \
     s8-other-tree s8-planted-tree s8-own-tree s9-fresh s9-mixed
   ;;
+head2)
+  run s1-stderr-update s4a-control s4a-withdrawn s4b-partial s4b-partial-other s4-outright
+  ;;
 ctl-s1) run s1-stderr s1-stderr-update ;;
 ctl-s2) run s2a-writebytes s2b-invariant-planted s2b-invariant-code ;;
 ctl-s8s9) run s8-other-tree s8-planted-tree s8-own-tree s9-fresh s9-mixed ;;
@@ -43,23 +46,29 @@ s3)
   echo "S4T CGROUP-MEMBERSHIP BEGIN"
   cat /proc/self/cgroup
   echo "S4T CGROUP-MEMBERSHIP END"
-  grp=$(awk -F: '{n=split($2,c,","); for(i=1;i<=n;i++) if (c[i]=="memory") print $3}' /proc/self/cgroup)
-  for f in "/sys/fs/cgroup/memory$grp/memory.limit_in_bytes" /sys/fs/cgroup/memory/memory.limit_in_bytes \
-    "/sys/fs/cgroup$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup)/memory.max" /sys/fs/cgroup/memory.max; do
+  v1grp=$(awk -F: '{n=split($2,c,","); for(i=1;i<=n;i++) if (c[i]=="memory") print $3}' /proc/self/cgroup)
+  v2grp=$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup)
+  for f in "/sys/fs/cgroup/memory$v1grp/memory.limit_in_bytes" /sys/fs/cgroup/memory/memory.limit_in_bytes \
+    "/sys/fs/cgroup$v2grp/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max "/sys/fs/cgroup$v2grp/memory.peak"; do
     if [ -r "$f" ]; then echo "S4T CGROUP-FILE $f $(cat "$f")"; else echo "S4T CGROUP-FILE $f unreadable"; fi
   done
+  # The file the builder reads (measure.go cgroupMemoryFile): v1 memory controller line, else the v2 line.
+  if [ -n "$v1grp" ]; then limitfile="/sys/fs/cgroup/memory$v1grp/memory.limit_in_bytes"; else limitfile="/sys/fs/cgroup$v2grp/memory.max"; fi
+  limit=$(cat "$limitfile" 2>/dev/null || echo unreadable)
+  echo "S4T LIMIT-FILE $limitfile value=$limit"
   echo "S4T NPROC $(nproc)"
   echo "S4T NODE $(command -v node) $(node --version)"
   echo "S4T NODE-DEFAULT heap_size_limit=$(node -e 'console.log(require("v8").getHeapStatistics().heap_size_limit)')"
-  run s3-bound-ok s3-bound-134
-  limit=$(cat "/sys/fs/cgroup/memory$grp/memory.limit_in_bytes" 2>/dev/null || echo 0)
-  x=$(python3 -c "L=$limit; B=3*(L//4)+3*(L%4)//4; print(B//(3*2**20))")
-  echo "S4T POD-COMPUTED limit=$limit share_mib=$x"
-  echo "S4T NODE-AT-SHARE max-old-space-size=$x heap_size_limit=$(NODE_OPTIONS=--max-old-space-size=$x node -e 'console.log(require("v8").getHeapStatistics().heap_size_limit)')"
-  ;;
-*)
-  echo "S4T unknown group $group"
-  exit 64
+  "$out/harness" -bin "$bin" -scenario s3-bound-ok | tee "$out/s3.out"
+  echo "S4T HARNESS-EXIT s3-bound-ok ${PIPESTATUS[0]}"
+  run s3-bound-134
+  if [[ $limit =~ ^[0-9]+$ ]]; then
+    x=$(python3 -c "L=$limit; B=3*(L//4)+3*(L%4)//4; print(B//(3*2**20))")
+    echo "S4T POD-COMPUTED limit=$limit share_mib=$x"
+    echo "S4T NODE-AT-COMPUTED max-old-space-size=$x heap_size_limit=$(node --max-old-space-size="$x" -e 'console.log(require("v8").getHeapStatistics().heap_size_limit)')"
+  fi
+  seen=$(sed -n 's/^S4T REC NODE_OPTIONS=--max-old-space-size=\([0-9]*\)$/\1/p' "$out/s3.out" | head -1)
+  echo "S4T NODE-AT-ENGINE-SHARE max-old-space-size=$seen heap_size_limit=$(NODE_OPTIONS=--max-old-space-size=$seen node -e 'console.log(require("v8").getHeapStatistics().heap_size_limit)')"
   ;;
 esac
 echo "S4T GROUP-END $group at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
