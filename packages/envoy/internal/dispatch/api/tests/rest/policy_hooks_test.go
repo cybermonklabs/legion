@@ -61,6 +61,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"RefuseNewKeyedWrite":    "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {

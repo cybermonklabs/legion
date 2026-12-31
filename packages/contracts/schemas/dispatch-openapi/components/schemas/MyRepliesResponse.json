@@ -7,6 +7,9 @@
     "limit": {
       "type": "integer"
     },
+    "mute_held": {
+      "type": "boolean"
+    },
     "next_cursor": {
       "type": "string"
     },

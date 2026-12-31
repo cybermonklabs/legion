@@ -543,8 +543,6 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
-const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
-
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots

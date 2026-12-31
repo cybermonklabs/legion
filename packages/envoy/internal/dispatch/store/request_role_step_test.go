@@ -31,6 +31,11 @@ func asLimitedLogin(t *testing.T, system *Store, request *Pool) *Pool {
 	execFixture(t, ctx, system, "make a login", `create role `+login+` nologin nosuperuser`)
 	t.Cleanup(func() { execFixture(t, ctx, system, "drop the login", `drop role `+login) })
 	execFixture(t, ctx, system, "let the login take the request role", `grant dispatch_app to `+login+` with set true, inherit false`)
+	return poolAsLogin(t, request, login)
+}
+
+func poolAsLogin(t *testing.T, request *Pool, login string) *Pool {
+	t.Helper()
 	config := request.pool.Config()
 	connected := config.AfterConnect
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
@@ -40,7 +45,7 @@ func asLimitedLogin(t *testing.T, system *Store, request *Pool) *Pool {
 		_, err := conn.Exec(ctx, `set session authorization `+login+`; set role `+RequestRole)
 		return err
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}

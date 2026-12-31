@@ -13,6 +13,9 @@
         "null"
       ]
     },
+    "mute_held": {
+      "type": "boolean"
+    },
     "total": {
       "type": "integer"
     }
