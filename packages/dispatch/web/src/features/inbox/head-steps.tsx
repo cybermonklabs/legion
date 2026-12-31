@@ -51,7 +51,7 @@ function ListToggle({ list }: { list: HeadSteps["list"] }): ReactNode {
 export function HeadStepControls({ steps }: { steps: HeadSteps }): ReactNode {
   return (
     <span
-      className="flex shrink-0 items-center gap-1 any-pointer-coarse:gap-3.5"
+      className="flex shrink-0 items-center gap-1 any-pointer-coarse:gap-4"
       data-pane-head-steps={steps.list.hidden ? "steps" : "list"}
     >
       {steps.list.hidden ? (
