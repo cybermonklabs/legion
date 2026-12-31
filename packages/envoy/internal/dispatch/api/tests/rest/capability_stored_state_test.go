@@ -182,7 +182,11 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 
 func askStateJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.CredentialClass) func(ask, body string) core.CapabilityStepAnswerForTest {
 	t.Helper()
-	const name = "PUT /api/v2/asks/{id}/state"
+	return itemRouteJudge(t, rig, class, "PUT /api/v2/asks/{id}/state")
+}
+
+func itemRouteJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.CredentialClass, name string) func(id, body string) core.CapabilityStepAnswerForTest {
+	t.Helper()
 	var route *core.ApiRouteForTest
 	for _, mounted := range api.ServerRoutesForTest(rig.Check.Served) {
 		if mounted.Method+" "+mounted.Pattern == name {
@@ -207,13 +211,13 @@ func askStateJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.Cre
 	if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
 		t.Fatalf("read the projects its person reads: %v", err)
 	}
-	return func(ask, body string) core.CapabilityStepAnswerForTest {
+	return func(id, body string) core.CapabilityStepAnswerForTest {
 		t.Helper()
 		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: route, Path: strings.Replace(route.Pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: []byte(body),
+			Route: route, Path: strings.Replace(route.Pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: []byte(body),
 		}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name]))
 		if err != nil {
-			t.Fatalf("judge %s of ask %s: %v", body, ask, err)
+			t.Fatalf("judge %s of %s %s: %v", body, name, id, err)
 		}
 		return step
 	}
@@ -257,6 +261,43 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 		}
 		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != api.VerdictDeniedForTest || step.Code != row.code {
 			t.Errorf("%s: the check is %+v, and the call answered %d %s, want %s from both", row.name, step, response.Code, response.Body, row.code)
+		}
+	}
+}
+
+func TestAnEditOverWordsThatChangedIsJudgedAsItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	matrix := newCapabilityMatrixRig(t, registeredCapabilityMatrixFamily(t, "asks"), "browser")
+	rig, class := matrix.CapabilityRig, matrix.class
+	const comment = "ca5e0000-0000-4000-8000-000000000005"
+	ask := rig.RowID(t, matrixAskBy(matrixAskReword)["ask"])
+	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+		apitest.SeedExec(t, twin.Database, "the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'The words.')`,
+			comment, apitest.CapabilityTitled, `{"kind":"user","id":"`+apitest.BrokerTestPerson+`"}`)
+		apitest.SeedExec(t, twin.Database, "the comment's counter", `update comment_block_state set revision = 4 where comment_id = $1::uuid`, comment)
+		apitest.SeedExec(t, twin.Database, "the ask's counter", `update ask_block_state set revision = 4 where ask_id = $1::uuid`, ask)
+	}
+	for _, row := range []struct{ route, path, id, field string }{
+		{"PATCH /api/v2/comments/{id}", "/api/v2/comments/", comment, "body"},
+		{"PATCH /api/v2/asks/{id}", "/api/v2/asks/", ask, "question"},
+	} {
+		judge := itemRouteJudge(t, rig, class, row.route)
+		for _, sent := range []struct {
+			revision string
+			status   int
+		}{{"3", http.StatusConflict}, {"4", http.StatusOK}} {
+			body := fmt.Sprintf(`{%q:"Other words.","words_revision":%q}`, row.field, sent.revision)
+			step := judge(row.id, body)
+			response := rig.Call.Serve(class.Request(t, http.MethodPatch, row.path+row.id, json.RawMessage(body)))
+			if response.Code != sent.status {
+				t.Errorf("%s over revision %s answered %d %s, want %d", row.route, sent.revision, response.Code, response.Body, sent.status)
+			}
+			taken := sent.status == http.StatusOK && step.Verdict == api.VerdictAllowedForTest
+			refused := sent.status == http.StatusConflict && step.Verdict == api.VerdictDeniedForTest && step.Code == "NODE_CHANGED"
+			if !taken && !refused {
+				t.Errorf("%s over revision %s: the check is %+v, and the call answered %d %s", row.route, sent.revision, step, response.Code, response.Body)
+			}
 		}
 	}
 }
