@@ -112,7 +112,8 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"}
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
@@ -144,9 +145,13 @@ func repeatHiddenPart(t *testing.T, part int) {
 		if !core.KeyedMethodForTest(route) {
 			continue
 		}
-		names[step.NameMethod()], patterns[route.Pattern] = true, true
+		names[step.NameMethod()] = true
+		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
+			patterns[route.Pattern] = true
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%4 == part
+		}
 		if index%4 == part {
-			ownNames[step.NameMethod()], ownPatterns[route.Pattern] = true, true
+			ownNames[step.NameMethod()] = true
 			walked = append(walked, step)
 		}
 	}
