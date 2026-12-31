@@ -29,13 +29,15 @@
 --     select string_agg(distinct w.project, ', ' order by w.project) into held from (
 --       select i.project from task_workflow_imports i
 --         where i.payload ? 'plan' or i.payload ? 'person_wait'
+--       union select i.project from task_workflow_imports i
+--         join task_workflow_import_reports r on r.issue = i.issue
 --       union select s.project from issues s where not issues_left_workflow(s.status)
 --         and not exists (select from task_workflow_imports i where i.issue = s.key and i.imported_at is null)
 --       union select split_part(r.issue, '-', 1) from task_take_requests r
 --       union select split_part(l.issue, '-', 1) from task_agent_launches l) w;
 --   end if;
 --   if held is not null then
---     raise exception using errcode = 'LGW05', message = format('this store holds task workflow work of %s that Dispatch has or may have (task_workflow_imports, task_take_requests, task_agent_launches), and no release before 20261228153458_task_workflow_imports can take it back. Keep this store, with every project in it, on this release: docs/rollbacks/20261228153458_task_workflow_imports.md', held);
+--     raise exception using errcode = 'LGW05', message = format('this store holds task workflow work of %s that Dispatch has or may have (task_workflow_imports, task_workflow_import_reports, task_take_requests, task_agent_launches), and no release before 20261228153458_task_workflow_imports can take it back. Keep this store, with every project in it, on this release: docs/rollbacks/20261228153458_task_workflow_imports.md', held);
 --   end if;
 -- end $way_back$;
 -- do $discard_empty_imports$

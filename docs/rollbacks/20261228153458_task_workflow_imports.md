@@ -16,6 +16,10 @@ The block names each project that holds any of the following.
 - An import request with a plan or a wait for a person.
   Dispatch may have taken the request before the daemon received its answer.
 
+- A worker's report that the daemon holds for an import.
+  A worker that the upgrade found running can report before the daemon saves its issue's import request.
+  The daemon accepts that report and sends it to Dispatch only after the import, so the earlier release never learns of it.
+
 - An issue still in the workflow with no pending import.
   Its architect can put a plan in Dispatch before the daemon takes a task.
   This includes issues recorded after the upgrade and imports that sent nothing.
