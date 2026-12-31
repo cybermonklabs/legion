@@ -637,6 +637,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	}
 	const needsExclusive = `WARN tree lock: retrying transaction operation=test reason="needs exclusive"`
 	const serialization = `WARN tree lock: retrying transaction operation=claims reason=40001`
+	const exclusiveCause = needsExclusive + ` cause="tree lock: the transaction needs the exclusive barrier"`
+	const changedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-1 changed after this transaction read its copy"`
+	const otherChangedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-2 changed after this transaction read its copy"`
 	const notice1 = "INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"
 	const notice2 = "INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801"
 	passed := func(name string, lines ...string) string {
@@ -806,6 +809,29 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+needsExclusive, "2026/12/31 01:14:18 WARN tree lock: retrying transaction")),
 			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:14:18 WARN tree lock: retrying transaction"}),
 			wantCounts: counted(0, 1, 1, 1) + retried(needsExclusive, 1, 1),
+		},
+		{
+			name:       "tree lock retry records with a cause whose number differs",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+exclusiveCause), passed("TestOutboxQueues")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+exclusiveCause), passed("TestOutboxQueues", "2026/12/31 01:14:18 "+exclusiveCause, "2026/12/31 01:14:19 "+exclusiveCause)),
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(0, 0, 1, 3) + retried(exclusiveCause, 1, 3),
+		},
+		{
+			name:       "tree lock retry records whose causes differ",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+changedCause)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+otherChangedCause)),
+			wantError:  recordsDiffer([]string{"2026/12/31 01:00:44 " + changedCause}, []string{"2026/12/31 01:14:17 " + otherChangedCause}),
+			wantCounts: counted(0, 0, 1, 1) + retried(changedCause, 1, 0) + retried(otherChangedCause, 0, 1),
+		},
+		{
+			name:       "a record with the tree lock's retry message, a cause and another field",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+exclusiveCause)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+exclusiveCause, "2026/12/31 01:14:18 "+exclusiveCause+" attempt=2")),
+			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:14:18 " + exclusiveCause + " attempt=2"}),
+			wantCounts: counted(0, 1, 1, 1) + retried(exclusiveCause, 1, 1),
 		},
 		{
 			name:     "commit outcome records whose transactions, status errors and hooks differ",
