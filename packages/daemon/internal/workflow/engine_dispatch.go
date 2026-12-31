@@ -67,7 +67,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
+	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume && fact.Type != "issue.closed" {
 		return intake.Result{}, nil
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
