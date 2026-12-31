@@ -49,6 +49,8 @@ func projectionSeries(t *testing.T, registry *metrics.Registry) (counts, sums ma
 					sample.event = unquoted
 				case "projection":
 					sample.projection = unquoted
+				default:
+					t.Fatalf("the sample %q carries the label %q, want event and projection alone", line, name)
 				}
 			}
 			parsed, err := strconv.ParseFloat(value, 64)
@@ -129,12 +131,14 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
 	}
-	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: noHeadRecord{}, atFirst: func() {}}
+	held := windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
+	refused := errors.New("the test refuses the first read")
+	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{refused}, then: held, atFirst: func() {}}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
 	before, _ := projectionSeries(t, registry)
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(err, errMergedHeadCINotKept) {
-		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, errMergedHeadCINotKept)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(joined(err), refused) {
+		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, refused)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
@@ -157,6 +161,7 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
+	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 	fake := newFakeGitHub(t)
 	beforeCommit := make(chan time.Time, 1)
 	var noteRead sync.Once
@@ -234,15 +239,18 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	envelope := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 803, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-803")
 	seq := r.publish(envelope)
+	stored := time.Now()
 	testwait.Until(t, "the CI transaction waiting at its commit", func() (int64, bool) {
 		return reached(), reached() > 0
 	})
 	if counts, _ := projectionSeries(t, registry); len(counts) != 0 {
 		t.Fatalf("the uncommitted CI transaction added samples %v, want none", counts)
 	}
+	held := time.Since(stored)
 	release()
 	r.awaitAckFloor(seq)
-	want := map[projectionSample]float64{{ciProjectionEvent, projectionCheckStatesOwed}: 1}
+	timed := projectionSample{ciProjectionEvent, projectionCheckStatesOwed}
+	want := map[projectionSample]float64{timed: 1}
 	requireSamples := func(after string) {
 		t.Helper()
 		if counts, _ := projectionSeries(t, registry); !maps.Equal(counts, want) {
@@ -250,6 +258,9 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 		}
 	}
 	requireSamples("the CI webhook's commit")
+	if _, sums := projectionSeries(t, registry); sums[timed] < held.Seconds() {
+		t.Errorf("the CI webhook is timed at %v s, want at least the %v s that its transaction waited", sums[timed], held.Seconds())
+	}
 
 	duplicate := ciMessage(t, envelope)
 	duplicate.Header.Set("Nats-Msg-Id", "redelivery-803")

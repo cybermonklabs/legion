@@ -2,6 +2,7 @@ package natscallout
 
 import (
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -10,6 +11,42 @@ import (
 )
 
 const logInterval = time.Minute
+
+const maxRefusedSessions = 1 << 15
+
+type refusedSessions struct {
+	mu     sync.Mutex
+	clock  clock.Clock
+	logged map[string]time.Time
+	due    []refusedSession
+}
+
+type refusedSession struct{ id, label string }
+
+func (r *refusedSessions) add(id, label string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock.Now()
+	last, known := r.logged[id]
+	if known && now.Sub(last) < logInterval || !known && len(r.logged) == maxRefusedSessions || len(r.due) == maxRefusedSessions {
+		return
+	}
+	if r.logged == nil {
+		r.logged = make(map[string]time.Time)
+	}
+	r.logged[id] = now
+	r.due = append(r.due, refusedSession{id, label})
+}
+
+func (r *refusedSessions) take() []refusedSession {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock.Now()
+	maps.DeleteFunc(r.logged, func(_ string, at time.Time) bool { return now.Sub(at) >= logInterval })
+	due := r.due
+	r.due = nil
+	return due
+}
 
 type tally struct {
 	mu     sync.Mutex
@@ -80,6 +117,7 @@ func (s *Service) reportWhileRunning() {
 }
 
 func (s *Service) report(final bool) {
+	s.reportLogin()
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
 			append(countFields(counts, first), "waiting_bound", s.settings.maxWaiting, "refusing_bound", s.settings.maxRefusing)...)
@@ -93,8 +131,18 @@ func (s *Service) report(final bool) {
 		}
 		s.answer.logAt(level, message, countFields(counts, first)...)
 	}
+	for _, refused := range s.answer.sessions.take() {
+		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)
+	}
+	if counts, first, ok := s.answer.shortTokens.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it",
+			"short_service_tokens", counts["short_service_tokens"], "first", first["short_service_tokens"])
+	}
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
+	}
+	if counts, first, ok := s.answer.unread.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
 	}
 }
 

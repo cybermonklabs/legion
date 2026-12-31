@@ -26,7 +26,6 @@ import (
 
 const (
 	headVariable     = "HEAD_SHA"
-	rollbackVariable = "ROLLBACK_SHA"
 	evidenceVariable = "EVIDENCE_DIR"
 	shownDifferences = 20
 )
@@ -39,7 +38,6 @@ type buildRole struct {
 var (
 	headBuild     = buildRole{name: "head", variable: headVariable}
 	baselineBuild = buildRole{name: "baseline", variable: testbaseline.Variable, release: "base-dispatch", what: "base release"}
-	rollbackBuild = buildRole{name: "rollback", variable: rollbackVariable, release: "rollback-dispatch", what: "rollback release"}
 
 	restoreProducerBuild = buildRole{
 		name:         "restore-producer",
@@ -112,38 +110,6 @@ type namedBuildRun struct {
 	answers    []namedAnswer
 	evidence   string
 	testedHead *testedHead
-}
-
-func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
-	t.Helper()
-	roles := append([]buildRole{headBuild, baselineBuild}, also...)
-	commits, binaries, missing := readNamedBuildInputs(roles)
-	for index, role := range roles {
-		commit := commits[role.name]
-		for _, other := range roles[:index] {
-			if commit != "" && commits[other.name] == commit {
-				missing = append(missing, fmt.Sprintf("%s and %s both name %s: each build of the run is of a commit of its own, and a build compared with itself compares nothing",
-					other.variable, role.variable, commit))
-			}
-		}
-	}
-	couldNotRun(t, missing...)
-
-	checkout := openCheckout(t)
-	couldNotRun(t, append(checkout.namedBuildProblems(roles, commits), checkout.directoryPlacementProblems()...)...)
-	run := &namedBuildRun{evidence: evidenceDirectory(t)}
-	t.Cleanup(func() { run.keep(t) })
-
-	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name], serverTag)
-	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
-	for _, role := range roles {
-		run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
-	}
-	if rollback := os.Getenv(rollbackVariable); rollback != "" && !slices.Contains(roles, rollbackBuild) {
-		t.Logf("%s=%s names a rollback build this test compares with nothing: it reads the head and the baseline alone", rollbackVariable, rollback)
-	}
-	return run
 }
 
 func readNamedBuildInputs(roles []buildRole) (map[string]string, map[string]string, []string) {
@@ -449,29 +415,25 @@ func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 			return build
 		}
 	}
-	t.Fatalf("the run readied no %s build: name it to prepareNamedBuilds", role.name)
+	t.Fatalf("the run readied no %s build", role.name)
 	return nil
 }
 
 func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	build := run.build(t, role)
-	if run.testedHead != nil {
-		build.requireRecordedBinary(t)
-	}
+	build.requireRecordedBinary(t)
 	if options.Binary != "" {
 		t.Fatalf("the run starts the %s build's own binary, %s, and options name %s", role.name, build.Binary, options.Binary)
 	}
-	options.Binary = build.Binary
+	options.Binary, options.EarlierBuild = build.Binary, role != headBuild
 	if options.SigningKey == "" {
 		options.SigningKey = previousBuildSigningKey
 	}
 	build.process = startDispatchProcessWith(t, databaseURL, options)
 	build.process.waitHealthy(t)
 	health := run.get(t, role, "/healthz")
-	if run.testedHead != nil {
-		build.HealthRead = string(rawAnswer(health))
-	}
+	build.HealthRead = string(rawAnswer(health))
 	var served struct {
 		Commit *string `json:"commit"`
 	}
@@ -536,13 +498,11 @@ func (run *namedBuildRun) keep(t *testing.T) {
 		return
 	}
 	t.Logf("the named builds' manifest:\n%s", builds)
-	if run.testedHead != nil {
-		head, err := json.MarshalIndent(run.testedHead, "", "  ")
-		if err != nil {
-			t.Errorf("encode the tested head's provenance: %v", err)
-		} else {
-			t.Logf("the tested head's provenance:\n%s", head)
-		}
+	head, err := json.MarshalIndent(run.testedHead, "", "  ")
+	if err != nil {
+		t.Errorf("encode the tested head's provenance: %v", err)
+	} else {
+		t.Logf("the tested head's provenance:\n%s", head)
 	}
 	if run.evidence == "" {
 		return
@@ -701,3 +661,32 @@ func (c sourceCheckout) archiveSHA256(commit string) (string, error) {
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
+
+func baseRelease(t *testing.T) string {
+	t.Helper()
+	binary, err := releaseBinary("base release", "base-dispatch", testbaseline.Variable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+func releaseBinary(what, file, variable string) (string, error) {
+	dir := os.Getenv("TMPDIR")
+	if dir == "" {
+		return "", fmt.Errorf("TMPDIR is unset, so the %s at $TMPDIR/%s cannot be found; build it as the Verification document's preamble does", what, file)
+	}
+	binary := filepath.Join(dir, file)
+	info, err := os.Stat(binary)
+	if err != nil {
+		return "", fmt.Errorf("the %s %s cannot be read: %v; build it from %s as the Verification document's preamble does", what, binary, err, variable)
+	}
+	if info.IsDir() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("the %s %s is no executable file", what, binary)
+	}
+	return binary, nil
+}
+
+const previousBuildSigningKey = "previous-build-answer-signing-key"
+
+const headBuildStamp = "1150115011501150115011501150115011501150"

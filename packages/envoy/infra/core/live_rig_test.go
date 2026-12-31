@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -167,6 +168,7 @@ func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 
 type rigServer struct {
 	srv        *natsserver.Server
+	stop       func()
 	url        string
 	path, head string
 }
@@ -198,15 +200,8 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	opts, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err, "nats-server refuses the render:\n%s", text)
 	opts.NoSigs = true
-	srv, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start")
-	return &rigServer{srv: srv, url: srv.ClientURL(), path: path, head: head}
+	srv, stop := testnats.StartOptions(t, opts)
+	return &rigServer{srv: srv, stop: stop, url: srv.ClientURL(), path: path, head: head}
 }
 
 func (s *rigServer) reload(t *testing.T, text string) {
@@ -237,6 +232,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
+	{natsgrant.KindBrokerWake, "broker-wake/-/*", natscred.ServiceUser, bus.BrokerWakeInbox},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
@@ -253,10 +249,15 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
+	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
+	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 }
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+// Every kind the auth service admits at the hub has an entry in rigServices: each kind config
+// declares (config.NATSServiceKinds) but session-move, whose entry has no grant.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -265,7 +266,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
+	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
@@ -293,12 +294,17 @@ type rigCallout struct {
 	sessions   *rigSessionsRoute
 }
 
-func (h *rigHub) startCallout(t *testing.T, urls []string, phase string) *rigCallout {
+func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, services ...rigServiceEntry) *rigCallout {
 	t.Helper()
+	if len(services) == 0 {
+		services = rigServices
+	}
 	tokens := t.TempDir()
 	var entries []string
-	for _, s := range rigServices {
-		entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+	for _, s := range services {
+		if s.entry != "" {
+			entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+		}
 		require.NoError(t, os.WriteFile(filepath.Join(tokens, rigAccountOf(s.kind)), []byte(rigTokenOf(s.kind)+"\n"), 0o600))
 	}
 	clickHouse, err := nkeys.CreateAccount()
@@ -397,6 +403,8 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
+var sessionAuthority = native.TokenAnswer{Scope: oauthwire.ProjectScopePerson, OnBehalfOf: "person:person@example.com"}
+
 type rigSessionsRoute struct {
 	url      string
 	mu       sync.Mutex
@@ -411,6 +419,8 @@ type rigSession struct {
 
 func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 	t.Helper()
+	authority, err := json.Marshal(sessionAuthority)
+	require.NoError(t, err)
 	r := &rigSessionsRoute{sessions: map[string]rigSession{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if err := req.ParseForm(); err != nil {
@@ -430,6 +440,7 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 			answer = oauthwire.Introspection{
 				Active: true, Session: s.id, Person: "person@example.com",
 				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
+				Authority:  authority,
 				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 			}
 		}

@@ -48,7 +48,7 @@ import {
   tester,
 } from "./ask-card";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -64,11 +64,15 @@ function popover(page: Page): Locator {
   return page.locator("[data-define-popover]");
 }
 
+function stillDefining(page: Page): Locator {
+  return popover(page).getByRole("status", { exact: true, name: `Defining “${WORDS}”…` });
+}
+
 async function define(page: Page, surface: Surface, hand: Hand): Promise<string> {
   const defined = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/definitions"
+      new URL(response.url()).pathname === "/api/v2/definitions"
   );
   if (surface === "decision block") {
     await selectTextIn(page, hand.question, WORDS);
@@ -116,7 +120,7 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   const reread = await page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v1/definitions/${id}`
+      new URL(response.url()).pathname === `/api/v2/definitions/${id}`
   );
   expect(
     await reread.json(),
@@ -230,7 +234,7 @@ test("Define answers beside words of a rewritten question's original wording, wh
     const defined = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/v1/definitions"
+        new URL(response.url()).pathname === "/api/v2/definitions"
     );
     await hand.grab();
     await selectWords(hand.question, ORIGINAL_WORDS);
@@ -251,7 +255,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
   const seeded: Seeded = await seedSurface("reading pane");
   await setLiveSessions([TESTER]);
   const { link } = await definingBlockLink(seeded);
-  await setModelRules([defineRule(WORDS, MEANING, [link])]);
+  const rule = defineRule(WORDS, MEANING, [link]);
+  const meaningFirst = { ...rule.reply, pauseAfter: rule.reply.text?.indexOf(',"words"') };
+  await setModelRules([{ ...rule, once: true, reply: meaningFirst }, rule]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -260,6 +266,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
     await setSessionState(TESTER.session_id, "unresponsive");
     await define(page, "reading pane", hand);
     await expect(popover(page)).toContainText(MEANING);
+    await expect(stillDefining(page)).toHaveCount(1);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(stillDefining(page)).toHaveCount(0);
     await expect(popover(page).locator("[data-define-agent]")).toHaveCount(0);
     expect(await sideQuestions()).toHaveLength(0);
     await page.keyboard.press("Escape");
@@ -380,7 +389,7 @@ test("a definition is its reader's alone, and its words are her words", async ({
     const defined = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/v1/definitions"
+        new URL(response.url()).pathname === "/api/v2/definitions"
     );
     await selectWords(view.locator('[role="textbox"]'), "cold start");
     await page.keyboard.press("d");
@@ -414,7 +423,7 @@ function nextDefinition(page: Page) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/definitions"
+      new URL(response.url()).pathname === "/api/v2/definitions"
   );
 }
 
@@ -453,7 +462,7 @@ test.describe("blank Define replies", () => {
       let saved: Definition | undefined;
       await expect
         .poll(async () => {
-          const read = await alice.request.get(`/api/v1/definitions/${posted.id}`);
+          const read = await alice.request.get(`/api/v2/definitions/${posted.id}`);
           if (!read.ok()) return read.status();
           saved = (await read.json()) as Definition;
           return saved.state;
@@ -535,7 +544,7 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        new URL(request.url()).pathname === "/api/v1/definitions"
+        new URL(request.url()).pathname === "/api/v2/definitions"
       ) {
         posted.push(request.postDataJSON());
       }

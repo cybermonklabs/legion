@@ -13,6 +13,7 @@ exports_files(
 go_library(
     name = "config",
     srcs = [
+        "acproles.go",
         "answers.go",
         "backends.go",
         "capabilities.go",
@@ -35,8 +36,6 @@ go_library(
         "roleconfig.go",
         "roles.go",
         "stage3.go",
-        "stallbackstop.go",
-        "stalldefaults.go",
         "tmux.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/config",
@@ -75,6 +74,7 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
+        "acproles_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
@@ -82,7 +82,6 @@ go_test(
         "answers_test.go",
         "answers_websearch_test.go",
         "backends_test.go",
-        "blocker_merge_test.go",
         "childenv_test.go",
         "claimbound_test.go",
         "config_test.go",
@@ -99,7 +98,6 @@ go_test(
         "files_test.go",
         "git_origin_relative_test.go",
         "git_origin_test.go",
-        "github_graphql_share_test.go",
         "goal_check_interval_test.go",
         "hooks_test.go",
         "kubernetes_test.go",
@@ -122,6 +120,7 @@ go_test(
         "providerkeys_test.go",
         "repository_renames_test.go",
         "retired_pod_release_test.go",
+        "retired_timer_keys_test.go",
         "review_on_github_test.go",
         "role_keys_test.go",
         "roleconfig_test.go",
@@ -132,16 +131,12 @@ go_test(
         "session_evidence_test.go",
         "spendattrs_test.go",
         "staged_join_test.go",
-        "stallbackstop_test.go",
-        "stalldefaults_test.go",
-        "stalled_tree_notice_hours_test.go",
         "state_dir_line_break_test.go",
         "test_postgres_disk_test.go",
         "tmux_test.go",
         "token_refusals_test.go",
         "virtual_test.go",
         "volume_trim_test.go",
-        "worker_silence_test.go",
     ],
     args = [
         "-test.skip",
@@ -154,6 +149,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
+    shared_inner = True,
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/capabilities",
@@ -200,5 +196,6 @@ go_test_part(
         anchored(TLS_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
 )

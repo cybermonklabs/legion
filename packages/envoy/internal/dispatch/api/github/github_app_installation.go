@@ -1,0 +1,37 @@
+package github
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
+)
+
+type appInstallationResponse struct {
+	Installed bool `json:"installed"`
+}
+
+func (s *Server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
+	if err != nil {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
+		return
+	}
+	installed, err := s.Deps.GitHub.Installed(r.Context(), owner, name)
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		core.WriteError(w, r, apicode.GitHubAppUnconfigured, err.Error())
+	case errors.Is(err, githubapp.ErrInstallationSuspended):
+		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
+	case err != nil:
+		s.Log().WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, core.RefusalConversionFields(r, err, apicode.GitHubUnreadable.Name(), apicode.GitHubUnreadable.Status())...)...)
+		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
+	default:
+		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
+	}
+}

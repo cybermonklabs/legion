@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Each table of Dispatch's content that lacked them gets empty columns for the project and the owner of its rows and for
+  the other people and projects that a row names, and `agent_sessions` is a new, empty table. Nothing writes or reads them
+  yet. The read role may read each of them.
+time: 2026-12-28T19:00:00Z

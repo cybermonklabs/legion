@@ -10,6 +10,7 @@ const (
 	DriftVolumes                DriftKind = "volumes"
 	DriftMounts                 DriftKind = "mounts"
 	DriftDisk                   DriftKind = "disk"
+	DriftSupersededDisk         DriftKind = "superseded_disk"
 	DriftSandbox                DriftKind = "sandbox"
 	DriftUnreadableShape        DriftKind = "unreadable_shape"
 	DriftRoles                  DriftKind = "roles"
@@ -51,6 +52,7 @@ var driftDeclarations = []DriftDeclaration{
 		"pod keeps the ones it was made with, as it keeps its volumes."},
 	{Kind: DriftDisk, Drains: true, Reason: "The disk's size bounds how much the workspace holds and nothing a role reads: " +
 		"the old disk holds what it held, and the volume trimmer and its notices guard its fill."},
+	{Kind: DriftSupersededDisk, Drains: true, StartWaits: true, Reason: "A launch that cannot use the issue Sandbox's disk template waits for its Pod's update round."},
 	{Kind: DriftSandbox, Drains: true, Reason: "The sandbox class is where the pod runs, fixed when it was made: the old pod " +
 		"keeps the sandbox, the disk class and the metadata endpoint it was made with, and its roles " +
 		"keep working in it."},
@@ -60,8 +62,8 @@ var driftDeclarations = []DriftDeclaration{
 		"built with, and every one of them keeps working in it. An agent the issue's plan named since under a " +
 		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
 		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
-		"nothing (AwaitsPodUpdate); neither writes anything. The round that opens while such an agent waits reads " +
-		"the workspace and keeps a pod that holds work, and it asks each role to push first."},
+		"nothing (AwaitsPodUpdate); neither writes anything. The round that opens while such an agent waits asks " +
+		"each role to push first, and then replaces the pod without a read of its workspace."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
@@ -75,8 +77,7 @@ var driftDeclarations = []DriftDeclaration{
 		"launched into it would hold no required credential without one. That identity is required " +
 		"for Dispatch without a transition token and for the Envoy listener without a bearer. " +
 		"The affected launch is refused until a round replaces the pod " +
-		"(ErrAwaitingPodRound), and a pod kept for work would leave a claim that waits on it with no " +
-		"way to run again."},
+		"(ErrAwaitingPodRound)."},
 	{Kind: DriftExchangeIdentityServed, Drains: true, Reason: "Every other drift of the exchange identity leaves each role " +
 		"its Dispatch and its listener credential: a token of another lifetime still trades, and where " +
 		"the identity is missing and no launch is refused, a role keeps the credential it had, carries " +
@@ -105,8 +106,8 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
 		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
 		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
-		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
-		"pod made on the current image reads the heads."},
+		"does not hold, a commit no role's push can land. Only a pod made on the current image reads " +
+		"the heads."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

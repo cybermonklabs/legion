@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -15,171 +16,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, now time.Time) (map[string]record.TreeQuiet, []record.TreeClaim, error) {
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return nil, nil, err
-	}
-	members := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		if record.TreeMember(issue) {
-			members = append(members, issue.Key)
-		}
-	}
-	claims, err := a.store.ProjectClaims(ctx, tx, project, members)
-	if err != nil {
-		return nil, nil, err
-	}
-	return record.QuietTrees(issues, claims, now), claims, nil
-}
-
-func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue,
-	facts record.LineFacts, slots []record.Slot, line []record.LineEntry, dropped []record.HeldIssue,
-	rows map[string]blockers.Row, floor stallFloor, gate passGate,
-) error {
+func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *passJudgement, gate passGate) error {
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
+	facts := judged.judgedFacts
+	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(judged.line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
 		}
 	}
 	now := a.now()
-	recorded := record.QuietTrees(issues, nil, now)
-	running := record.RunningRoots(issues, facts)
-	candidates := make([]record.Issue, 0, len(running))
-	for _, issue := range issues {
-		if _, runs := running[issue.Key]; !runs {
-			continue
-		}
-		if recorded[issue.Key].Quiet > a.stalledTreeNotice {
+	running := record.RunningRoots(judged.issues, facts)
+	recorded := record.QuietTrees(judged.issues, nil, now)
+	var candidates []record.Issue
+	for _, issue := range judged.issues {
+		measure := recorded[issue.Key]
+		if _, runs := running[issue.Key]; runs && !measure.MovedAt.IsZero() && measure.Quiet > a.stalledTreeNotice {
 			candidates = append(candidates, issue)
 		}
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	quiet, claims, err := a.quietTrees(ctx, tx, issues, now)
+	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, a.project)
 	if err != nil {
 		return err
 	}
-	stalled := make([]record.Issue, 0, len(candidates))
-	claimed := false
+	if found && (!pause.Ended() || now.Sub(pause.EndedAt) <= a.stalledTreeNotice) {
+		return nil
+	}
+	if session, err := a.store.ControllerSession(ctx, tx, a.project); err != nil || session == "" {
+		return err
+	}
+
+	members := make(map[string][]record.Issue)
+	memberOf := make(map[string]string)
+	var keys []string
+	for _, issue := range judged.issues {
+		if record.TreeMember(issue) {
+			members[issue.Tree] = append(members[issue.Tree], issue)
+			memberOf[issue.Key] = issue.Tree
+			keys = append(keys, issue.Key)
+		}
+	}
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return err
+	}
+	claims, working, err := stalledTreeClaims(ctx, tx, project, keys, memberOf)
+	if err != nil {
+		return err
+	}
+	quiet := record.QuietTrees(judged.issues, claims, now)
+	holds := stalledLineOf(judged)
+	canMove := a.stalledLineCanMove(judged, holds, working, gate)
 	for _, root := range candidates {
 		measure := quiet[root.Key]
-		if now.Sub(floor.count(measure.MovedAt)) <= a.stalledTreeNotice {
+		if measure.Quiet <= a.stalledTreeNotice || working[root.Key] || holds.allWait(members[root.Key], canMove) {
 			continue
 		}
-		if told := root.TreeStalledToldAt; told != nil && !measure.MovedAt.After(*told) {
-			continue
-		}
-		claimed = claimed || measure.AtWork
-		stalled = append(stalled, root)
-	}
-	var working map[string]struct{}
-	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
-			return err
-		}
-		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
-			_, atWork := working[root.Key]
-			return atWork
-		})
-	}
-	if len(stalled) == 0 {
-		return nil
-	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return err
-	}
-	telling := make(map[string]struct{}, len(stalled))
-	for _, root := range stalled {
-		telling[root.Key] = struct{}{}
-	}
-	members := make(map[string][]record.Issue, len(stalled))
-	for _, issue := range issues {
-		if _, tells := telling[issue.Tree]; !tells || !record.TreeMember(issue) {
-			continue
-		}
-		members[issue.Tree] = append(members[issue.Tree], issue)
-	}
-	holds := lineHoldsOf(issues, facts, slots, line, dropped)
-	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
-			return err
-		}
-	}
-	canMove := a.lineCanMove(issues, facts, holds, working, rows, gate.asEvent())
-	var stopped []record.Issue
-	named := 0
-	for _, root := range stalled {
-		if a.everyIssueWaitsByDesign(members[root.Key], holds, canMove) {
-			continue
-		}
-		stopped = append(stopped, root)
-		named += len(members[root.Key])
-	}
-	if len(stopped) == 0 {
-		return nil
-	}
-	roots := make([]string, 0, len(stopped))
-	for _, root := range stopped {
-		roots = append(roots, root.Key)
-	}
-	pending, err := a.store.ControllerNoticesPending(ctx, tx, a.project, record.TreeStalledNotice, roots, "")
-	if err != nil {
-		return err
-	}
-	unsent := make([]record.Issue, 0, len(stopped))
-	keys := make([]string, 0, named)
-	for _, root := range stopped {
-		if _, waits := pending[root.Key]; waits {
-			continue
-		}
-		unsent = append(unsent, root)
-		for _, member := range members[root.Key] {
-			keys = append(keys, member.Key)
-		}
-	}
-	if len(unsent) == 0 {
-		return nil
-	}
-	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
-	if err != nil {
-		return err
-	}
-	stoppedSteps := map[string]claim.Role{}
-	for _, root := range unsent {
-		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
-			if err != nil {
-				return err
-			}
-			if ok {
-				stoppedSteps[member.Key] = step.Role
-			}
-		}
-	}
-	for _, root := range unsent {
-		measure := quiet[root.Key]
-		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
-			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
-		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
+		stands, err := a.lockOrOwePass(ctx, tx, root)
 		if err != nil {
-			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
+			return err
 		}
-		if !told {
+		if !stands {
 			continue
 		}
-		if err := a.store.MarkTreeStalledTold(ctx, tx, root.Key, measure.MovedAt); err != nil {
+		marked, err := markTreeStallNotice(ctx, tx, a.project, root.Key, measure.MovedAt)
+		if err != nil {
+			return err
+		}
+		if !marked {
+			continue
+		}
+		notice, err := a.stalledTreeNoticeFor(ctx, tx, root.Key, measure, members[root.Key])
+		if err != nil {
+			return err
+		}
+		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() {
@@ -190,246 +110,232 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	return nil
 }
 
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
-	claims []record.TreeClaim, now time.Time,
-) (map[string]struct{}, error) {
-	byKey := make(map[string]record.Issue, len(issues))
-	memberOf := make(map[string]string, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-		if record.TreeMember(issue) {
-			memberOf[issue.Key] = issue.Tree
-		}
-	}
-	working := make(map[string]struct{})
-	var ready []record.TreeClaim
-	for _, held := range claims {
-		tree, member := memberOf[held.Issue]
-		if !member || !held.AtWork() {
-			continue
-		}
-		if a.workerSilence > 0 && held.State == supervise.StateReady {
-			ready = append(ready, held)
-			continue
-		}
-		working[tree] = struct{}{}
-	}
-	var judged []record.Issue
-	asked := make(map[string]struct{}, len(ready))
-	for _, held := range ready {
-		if _, atWork := working[memberOf[held.Issue]]; atWork {
-			continue
-		}
-		if _, seen := asked[held.Issue]; seen {
-			continue
-		}
-		asked[held.Issue] = struct{}{}
-		judged = append(judged, byKey[held.Issue])
-	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+func stalledTreeClaims(ctx context.Context, tx pgx.Tx, project string, keys []string, memberOf map[string]string) ([]record.TreeClaim, map[string]bool, error) {
+	rows, err := tx.Query(ctx, `select token, issue, state, step_at, turn_started_at, last_turn_start, last_turn_end
+		from claims where issue = any($1) and project = $2`, keys, project)
 	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("read claims for the quiet trees of %s: %w", project, err)
 	}
-	silent := make(map[claim.Token]struct{}, len(workers))
-	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
-			silent[worker.token] = struct{}{}
+	defer rows.Close()
+	working := make(map[string]bool)
+	var claims []record.TreeClaim
+	for rows.Next() {
+		var held record.TreeClaim
+		var state supervise.ClaimState
+		var stepAt, turnAt *time.Time
+		var lastTurnStart, lastTurnEnd sql.NullTime
+		if err := rows.Scan(&held.Token, &held.Issue, &state, &stepAt, &turnAt, &lastTurnStart, &lastTurnEnd); err != nil {
+			return nil, nil, err
+		}
+		if stepAt != nil {
+			held.StepAt = *stepAt
+		}
+		if turnAt != nil {
+			held.TurnStartedAt = *turnAt
+		}
+		claims = append(claims, held)
+		switch state {
+		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed:
+		case supervise.StateReady:
+			if _, open := supervise.OpenTurnOf(lastTurnStart.Time, lastTurnEnd.Time); open {
+				working[memberOf[held.Issue]] = true
+			}
+		default:
+			working[memberOf[held.Issue]] = true
 		}
 	}
-	for _, held := range ready {
-		if _, named := silent[held.Token]; !named {
-			working[memberOf[held.Issue]] = struct{}{}
+	return claims, working, rows.Err()
+}
+
+func markTreeStallNotice(ctx context.Context, tx pgx.Tx, project, root string, movedAt time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update issues set tree_stalled_told_at = $3
+		where project = $1 and key = $2 and tree = $2 and moved_at <= $3
+		and (tree_stalled_told_at is null or tree_stalled_told_at < $3)
+		and not exists (select 1 from outbox where project = $1 and issue = $2
+			and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled')`, project, root, movedAt)
+	if err != nil {
+		return false, fmt.Errorf("record the quiet-tree notice for %s: %w", root, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+type stalledLine struct {
+	entries map[string]record.LineEntry
+	words   map[string]record.HeldReason
+	live    map[string]bool
+	facts   record.LineFacts
+}
+
+func stalledLineOf(judged *passJudgement) stalledLine {
+	line := stalledLine{entries: make(map[string]record.LineEntry, len(judged.line)), words: make(map[string]record.HeldReason),
+		live: make(map[string]bool, len(judged.issues)), facts: judged.judgedFacts}
+	for _, entry := range judged.line {
+		line.entries[entry.Issue.Key] = entry
+	}
+	for _, row := range judged.dropped {
+		if _, seen := line.words[row.Issue]; !seen {
+			line.words[row.Issue] = row.Reason
 		}
 	}
-	return working, nil
+	for _, issue := range judged.issues {
+		line.live[issue.Key] = record.InWorkflow(issue)
+	}
+	return line
 }
 
-var silencedTree = map[record.HeldReason]bool{
-	record.HeldRootMergeRead:      true,
-	record.HeldTreeClosed:         false,
-	record.HeldTreeParked:         false,
-	record.HeldLabelOff:           false,
-	record.HeldAncestry:           false,
-	record.HeldRootAwaitingPerson: true,
-	record.HeldDesignGate:         true,
-	record.HeldDispatchBlocker:    true,
-	record.HeldChildrenFirst:      true,
-	record.HeldAwaitingChildren:   true,
-	record.HeldTaskStopped:        false,
-	record.HeldCloseWaits:         true,
-	record.HeldAtWork:             false,
-	record.HeldUnclassified:       false,
-}
-
-func silences(word record.HeldReason) bool { return silencedTree[word] }
-
-type lineHolds struct {
-	line         map[string]record.LineEntry
-	holders      map[string]struct{}
-	words        map[string]record.HeldReason
-	gates        map[string]record.TreeGate
-	lifecycles   map[string]treelifecycle.Lifecycle
-	childWaits   map[string]record.ChildWait
-	startedWaits map[string]record.ChildWait
-	inWorkflow   map[string]struct{}
-}
-
-func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.Slot, line []record.LineEntry,
-	dropped []record.HeldIssue,
-) lineHolds {
-	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
-		holders: make(map[string]struct{}, len(slots)),
-		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
-		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
-	for _, issue := range issues {
-		if record.InWorkflow(issue) {
-			holds.inWorkflow[issue.Key] = struct{}{}
-		}
-	}
-	for _, entry := range line {
-		holds.line[entry.Issue.Key] = entry
-	}
-	for _, slot := range slots {
-		holds.holders[slot.Issue] = struct{}{}
-	}
-	for _, row := range dropped {
-		if _, seen := holds.words[row.Issue]; !seen {
-			holds.words[row.Issue] = row.Reason
-		}
-	}
-	return holds
-}
-
-func (h lineHolds) waitsByDesign(issue record.Issue) bool {
+func (h stalledLine) waitsByDesign(issue record.Issue) bool {
 	if issue.AwaitingPerson() {
 		return true
 	}
-	if entry, waits := h.line[issue.Key]; waits {
+	if _, waits := h.facts.DeclaredWaits[issue.Key]; waits {
+		return true
+	}
+	if entry, waits := h.entries[issue.Key]; waits {
 		return !entry.Holds
 	}
-	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
-	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
+	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.facts.Lifecycles[issue.Key], h.facts.Gates[issue.Key])
+	if !h.live[issue.Key] || !firstPhase && issue.Phase != phase.AwaitingChildren {
 		return false
 	}
-	return silences(h.words[issue.Key])
+	switch h.words[issue.Key] {
+	case record.HeldRootAwaitingPerson, record.HeldDesignGate, record.HeldDispatchBlocker,
+		record.HeldChildrenFirst, record.HeldAwaitingChildren, record.HeldCloseWaits:
+		return true
+	default:
+		return false
+	}
 }
 
-func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
+func (h stalledLine) waitsForChecks(issue record.Issue) bool {
 	if issue.Phase != phase.Verifying {
 		return false
 	}
 	if len(issue.CloseWait) == 0 {
 		return true
 	}
-	var stored record.StoredWait
-	if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
+	var wait record.StoredWait
+	if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
 		return false
 	}
-	for _, child := range stored.OpenChildren {
-		if _, released := h.inWorkflow[child.Key]; !released {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(wait.OpenChildren, func(child record.WaitIssue) bool { return !h.live[child.Key] })
 }
 
-func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
+func (h stalledLine) waitsOutsideTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {
-		open = h.startedWaits[issue.Key].Open
+		open = h.facts.StartedParentWaits[issue.Key].Open
 		if len(open) == 0 {
 			return false
 		}
 	} else {
-		entry, stands := h.line[issue.Key]
+		entry, stands := h.entries[issue.Key]
 		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			return false
 		}
-		open = h.childWaits[issue.Key].Open
+		open = h.facts.ChildWaits[issue.Key].Open
 	}
 	project := claim.ProjectOfKey(issue.Key)
-	for _, child := range open {
-		if !child.Released && claim.KeyOfProject(project, child.Key) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(open, func(child record.OpenChild) bool {
+		return !child.Released && claim.KeyOfProject(project, child.Key)
+	})
 }
 
-func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, holds lineHolds,
-	working map[string]struct{}, rows map[string]blockers.Row, gate passGate,
-) bool {
+func (h stalledLine) allWait(members []record.Issue, canMove bool) bool {
+	return !slices.ContainsFunc(members, func(issue record.Issue) bool {
+		return !h.waitsForChecks(issue) && !h.waitsOutsideTree(issue) && !(canMove && h.waitsByDesign(issue))
+	})
+}
+
+func (a *Admission) stalledLineCanMove(judged *passJudgement, holds stalledLine, working map[string]bool, gate passGate) bool {
 	if len(working) > 0 {
 		return true
 	}
-	var held record.SlotHolders
-	for _, issue := range issues {
-		if _, holdsSlot := holds.holders[issue.Key]; !holdsSlot {
-			continue
-		}
-		held.Add(issue)
-		if holds.waitsByDesign(issue) {
-			continue
-		}
-		return true
+	holders := make(map[string]bool, len(judged.slots))
+	for _, slot := range judged.slots {
+		holders[slot.Issue] = true
 	}
-	for _, entry := range holds.line {
+	var held record.SlotHolders
+	for _, issue := range judged.issues {
+		if holders[issue.Key] {
+			held.Add(issue)
+			if !holds.waitsByDesign(issue) {
+				return true
+			}
+		}
+	}
+	for _, entry := range judged.line {
+		facts := judged.judgedFacts
 		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
 			continue
 		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
+		if len(blockers.LineWaitsOn(judged.rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			return true
 		}
 	}
 	return false
 }
 
-func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHolds, canMove bool) bool {
-	for _, issue := range members {
-		if holds.waitsForItsChecks(issue) || holds.waitsOnWorkOutsideItsTree(issue) || canMove && holds.waitsByDesign(issue) {
-			continue
-		}
-		return false
-	}
-	return true
-}
+const stalledTreeNoticeReasonBytes = 8 << 10
 
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
-	stopped map[string]claim.Role,
-) string {
+func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root string, measure record.TreeQuiet, members []record.Issue) (record.ControllerNotice, error) {
+	keys := make([]string, 0, len(members))
+	for _, issue := range members {
+		keys = append(keys, issue.Key)
+	}
+	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
+	if err != nil {
+		return record.ControllerNotice{}, err
+	}
+	const action = "\nRead the tree and decide what it needs. You can ask a role what it waits on. You can park the tree."
+	const omissionSpace = len("\n18446744073709551615 details omitted.")
 	var reason strings.Builder
-	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.",
-		root, measure.Quiet.Hours())
-	for _, member := range members {
-		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
+	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, measure.Quiet.Hours())
+	omitted := 0
+	appendDetail := func(detail string) bool {
+		if reason.Len()+len(detail)+omissionSpace+len(action) > stalledTreeNoticeReasonBytes {
+			omitted++
+			return false
+		}
+		reason.WriteString(detail)
+		return true
+	}
+	for _, issue := range members {
+		var description strings.Builder
+		fmt.Fprintf(&description, "\n%s is in %s. ", issue.Key, issue.Phase)
 		var roles []claim.Role
-		for _, step := range member.Running {
+		for _, step := range issue.Running {
 			if !slices.Contains(roles, step.Role) {
 				roles = append(roles, step.Role)
 			}
 		}
-		if role, ok := stopped[member.Key]; ok && !slices.Contains(roles, role) {
-			roles = append(roles, role)
+		stopped, found, err := a.store.StoppedStep(ctx, tx, issue, "")
+		if err != nil {
+			return record.ControllerNotice{}, err
+		}
+		if found && !slices.Contains(roles, stopped.Role) {
+			roles = append(roles, stopped.Role)
 		}
 		if len(roles) == 0 {
-			reason.WriteString("No role works this phase. ")
+			description.WriteString("No role works this phase. ")
 		}
 		for _, role := range roles {
-			fmt.Fprintf(&reason, "The %s has the turn. ", role)
+			fmt.Fprintf(&description, "The %s has the turn. ", role)
 		}
-		if set := requests[member.Key]; len(set) > 0 {
-			for at, pr := range set {
-				if at > 0 {
-					reason.WriteString(" ")
-				}
-				fmt.Fprintf(&reason, "Pull request %s#%d is %s.", pr.Repo, pr.Number, pr.State)
-			}
-		} else {
-			reason.WriteString("The record holds no pull request.")
+		pullRequests := requests[issue.Key]
+		if len(pullRequests) == 0 {
+			description.WriteString("The record holds no pull request.")
+		}
+		if !appendDetail(description.String()) {
+			omitted += len(pullRequests)
+			continue
+		}
+		for _, pr := range pullRequests {
+			appendDetail(fmt.Sprintf("Pull request %s#%d is %s. ", pr.Repo, pr.Number, pr.State))
 		}
 	}
-	reason.WriteString("\nRead the tree and decide what it needs. You can ask a role what it waits on." +
-		" You can park the tree.")
-	return reason.String()
+	if omitted > 0 {
+		fmt.Fprintf(&reason, "\n%d details omitted.", omitted)
+	}
+	reason.WriteString(action)
+	return record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: reason.String()}, nil
 }

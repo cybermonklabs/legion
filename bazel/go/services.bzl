@@ -51,6 +51,23 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_disk": struct(
+        label = "//bazel/postgres:server_dispatch_disk",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+        },
+        data = [],
+    ),
+    "postgres_dispatch_client": struct(
+        label = "//bazel/postgres:server_dispatch_client",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_client",
+        },
+        data = [],
+    ),
     # postgres_dispatch's server with the API tests' speed corpora already written: its archive
     # holds each Snapshot Filled's template, which storetest finds and clones, and fills none.
     "postgres_speed_corpus": struct(
@@ -173,6 +190,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_replicas_first_migrated": struct(
+        label = "//bazel/clickhouse:replicas_first_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+        },
+        data = [],
+    ),
     "clickhouse_volume": struct(
         label = "//bazel/clickhouse:server_volume",
         env = {
@@ -185,6 +213,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_claims",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
         },
         data = [],
@@ -219,11 +248,23 @@ SERVICES = {
     "clickhouse_volume_timeline": struct(
         label = "//bazel/clickhouse:server_volume_timeline",
         env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
         },
-        data = [],
+        data = ["//bazel/clickhouse:state_migrated"],
+    ),
+    "clickhouse_volume_timeline_held": struct(
+        label = "//bazel/clickhouse:server_volume_timeline_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.http}",
+        },
+        data = ["//bazel/clickhouse:state_migrated"],
     ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
@@ -267,6 +308,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_phase_session_end": struct(
+        label = "//bazel/clickhouse:server_before_phase_session_end",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063300",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.http}",
         },
         data = [],
     ),
@@ -384,10 +434,9 @@ def service_test_tags(tags):
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. On Linux, svcinit keeps its
     assigned ports reserved until it exits (bazel/patches/rules_itest-hold-service-ports.patch).
-    This tag is for a test that starts its own servers and builds or runs host programs from the
-    checkout. For example, it can build a binary with the host's Go or run Claude Code under the
-    runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
-    the sandbox."""
+    This tag is for a test that starts its own servers and needs access to the checkout or
+    another path outside its sandbox. The test declares the managed programs that it runs.
+    Once its files are declared inputs and its writes fit the sandbox, it drops no-sandbox."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

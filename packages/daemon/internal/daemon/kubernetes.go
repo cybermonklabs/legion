@@ -153,10 +153,16 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
+	p.setAgentRuns = func(runs *taskwayRuns) {
+		opts.AgentRuns = nil
+		if runs != nil {
+			opts.AgentRuns = runs
+		}
+	}
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
 	}
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
+	p.newRuntime = sandboxRuntime(reads.client, &opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
@@ -499,13 +505,14 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}, nil
 }
 
-func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
+func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
+		opts := *configured
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
@@ -522,6 +529,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 				return nil, err
 			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
+			opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(apps, serving)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

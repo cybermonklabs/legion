@@ -1,10 +1,90 @@
 package main
 
+import (
+	"context"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+type buildOptions struct {
+	marks                []eventline.Option
+	limits               delivery.IntakeLimits
+	grace                time.Duration
+	githubRateFirstAfter time.Duration
+	holds                testHolds
+}
+
+func mustBuildSettings() buildOptions {
+	build := buildOptions{grace: stopGrace}
+	if err := build.readTestSettings(); err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
+	return build
+}
+
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func main() {
-	runDispatch(prepareStartup())
+	setDefaultLogger(os.Stderr)
+	build := mustBuildSettings()
+	logOutsideTurns()
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
+	} else {
+		serveDispatch(build)
+	}
+}
+
+func serveDispatch(build buildOptions) {
+	startup := prepareStartup(build)
+	startup.holds.beforeLines()
+	startLines(startup.marks)
+	startup.holds.afterLines()
+	defer startup.lines.StopLog()
+	runDispatch(startup)
+}
+
+func subcommandMain(args []string, marks []eventline.Option) int {
+	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
+		startLines(marks)
+		defer eventline.Stop()
+	}
+	return runSubcommand(context.Background(), args, processSettings(), os.Stdout, os.Stderr)
+}
+
+func startLines(marks []eventline.Option) {
+	replica, err := os.Hostname()
+	if err != nil {
+		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
+	}
+	eventline.Start(eventline.Dispatch, replica, marks...)
+}
+
+func (state *startupState) exit(code int) {
+	state.lines.Begin()
+	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
+		receipts.Close()
+	}
+	state.closeLogLines()
+	state.lines.StopLog()
+	os.Exit(code)
+}
+
+func (state *startupState) killAfter(arrived time.Time) time.Time {
+	if context.Cause(state.signals) == context.Canceled {
+		return time.Time{}
+	}
+	return arrived.Add(state.grace)
 }
 
 func runDispatch(startup *startupState) {
+	defer startup.startLogLines()()
+	defer startup.holds.stopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.startAccessLines()()
@@ -29,7 +109,7 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

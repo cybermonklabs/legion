@@ -30,6 +30,7 @@ type unreadHead struct {
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
 	wholeAsked  bool
+	wholeAsks   int64
 	expired     bool
 	via         string
 }
@@ -41,7 +42,7 @@ const (
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null and lower(h.read_via) <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
+	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
 	  case when ` + wholeReadVia + ` then h.read_via else '' end
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
@@ -91,7 +92,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.wholeAsks, &head.expired, &head.via); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -274,9 +275,7 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 }
 
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
-	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
-		hooks.beforeClear(head)
-	}
+	r.hooks.runBeforeClear(head)
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then `+passedForGood+` end,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
@@ -384,9 +383,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil || !current {
 		return false, err
 	}
-	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-		hooks.headLocked(repo, number, sha)
-	}
+	r.hooks.runAfterHeadLocked(repo, number, sha)
 	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
 		write(ctx)
 		return ctx.Err()
@@ -433,13 +430,6 @@ func (r *Reconciler) recordExpiry(writer Writer, created time.Time) pgtype.Times
 	return pgtype.Timestamptz{Time: created.Add(age), Valid: true}
 }
 
-type passHooks struct {
-	expiryChecked func()
-	headsListed   func(heads []unreadHead)
-	headLocked    func(repo string, number int, sha string)
-	beforeClear   func(head unreadHead)
-}
-
 const leaveUnreadTimeout = 2 * time.Second
 
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
@@ -455,28 +445,18 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 }
 
 func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
-	return r.endWholeRead(ctx, head, func(tx pgx.Tx) error {
+	return duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks); err != nil {
+			return err
+		}
 		return r.markPullRequest(ctx, tx, head.repo, head.number, head.sha)
 	})
 }
 
-func (r *Reconciler) endWholeRead(ctx context.Context, head unreadHead, beside func(pgx.Tx) error) error {
-	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err != nil {
-		return err
-	}
-	if err := beside(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := r.endWholeRead(ctx, head, func(pgx.Tx) error { return nil }); err != nil {
+	if err := duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
+	}); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -518,9 +498,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	now := r.clock()
 	c.marks = r.besideMarks(now)
 	expired := r.checkExpired(ctx, writer, &c, true)
-	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
-		hooks.expiryChecked()
-	}
+	r.hooks.runAfterExpiryCheck()
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	var where string
 	at, where = r.takeUp(ctx, writer, heads, &c, expired)
@@ -547,9 +525,7 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
-	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
-		hooks.headsListed(heads)
-	}
+	r.hooks.runAfterHeadsListed(heads)
 	return heads
 }
 
@@ -1063,13 +1039,16 @@ func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head con
 func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bucketMarks {
 	now := r.clock()
 	marks, err := writer.ReadMarks(ctx, now, now.Add(-MarkWindow), r.markCursor)
+	c.marksRead = err == nil
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return bucketMarks{}
+		if !unreadable(err) {
+			return bucketMarks{}
+		}
+		r.marksUnreadAt = now
 	}
-	c.marksRead = true
 	r.markCursor = marks.Cursor
 	at := marks.Newest
 	if at.After(now) {

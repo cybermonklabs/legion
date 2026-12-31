@@ -43,11 +43,29 @@ function withoutAttributes(schema: BlockSchema, type: string, names: string[]): 
   };
 }
 
+function withImageAttributes(
+  schema: BlockSchema,
+  attributes: Record<string, BlockElementVersions> | undefined
+): BlockSchema {
+  return {
+    ...schema,
+    nodes: (schema.nodes ?? []).map((node) => {
+      if (node.name !== "image") return node;
+      const { attribute_versions: _held, ...plain } = node;
+      return attributes === undefined ? plain : { ...plain, attribute_versions: attributes };
+    }),
+  };
+}
+
+function imageAttributes(schema: BlockSchema): Record<string, BlockElementVersions> | undefined {
+  return schema.nodes?.find(({ name }) => name === "image")?.attribute_versions;
+}
+
 function versionsOf(element: BlockElementVersions): { creatable: number; since: number } {
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+test("the compiled manifest reads the image's link and link title from 26 and creates them from 27, and creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -62,7 +80,18 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(23);
+  expect(version).toBe(26);
+  const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
+  if (image === undefined) {
+    throw new Error("the compiled manifest declares the image node");
+  }
+  expect(versionsOf(image)).toEqual({ creatable: 1, since: 1 });
+  expect(image.attribute_versions).toEqual({
+    link: { creatable_since: 27, since: 26 },
+    linkTitle: { creatable_since: 27, since: 26 },
+  });
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -111,7 +140,10 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
   const creatableVersions = [
-    ...(compiledBlockSchema.nodes ?? []),
+    ...(compiledBlockSchema.nodes ?? []).flatMap((node) => [
+      node,
+      ...Object.values(node.attribute_versions ?? {}),
+    ]),
     ...(compiledBlockSchema.marks ?? []),
     ...compiledBlockSchema.types.flatMap((type) => [
       type,
@@ -122,8 +154,9 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 28 }, () => 24)
+    Array.from({ length: 34 }, () => 27)
   );
+  const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -167,7 +200,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
   const withoutBranchesAndTaskFields = withoutAttributes(
-    withoutBranches(compiledBlockSchema),
+    withoutBranches(beforeDefectWriting),
     "plan_task",
     ["skills", "docs", "issue"]
   );
@@ -215,53 +248,74 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
-  expect(schemaCreatable(withoutBranches(compiledBlockSchema))).toBe(17);
-  expect(schemaCreatable(withoutTaskIssue(withoutBranches(compiledBlockSchema)))).toBe(16);
+  expect(schemaCreatable(beforeDefectWriting)).toBe(versionsOf(branches).since);
+  expect(schemaCreatable(beforeDefectWriting)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(beforeDefectWriting))).toBe(18);
+  expect(schemaCreatable(withoutBranches(beforeDefectWriting))).toBe(17);
+  expect(schemaCreatable(withoutTaskIssue(withoutBranches(beforeDefectWriting)))).toBe(16);
   expect(
-    schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
+    schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(beforeDefectWriting))))
   ).toBe(14);
   expect(
     schemaCreatable(
-      withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
+      withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(beforeDefectWriting))))
     )
   ).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(compiledBlockSchema)))).toBe(12);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(
-    schemaCreatable(compiledBlockSchema)
-  );
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
+  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(beforeDefectWriting)))).toBe(12);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(18);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(26);
 });
 
-test("the reader release keeps earlier task fields staged for version 24", () => {
+test("the creatable version of each manifest pmdoc holds SchemaCreatable to is Go's", () => {
+  const version = compiledBlockSchema.version;
+  const held = imageAttributes(compiledBlockSchema);
+  if (held === undefined) {
+    throw new Error("the compiled manifest declares the image's attributes");
+  }
+  const created = Object.fromEntries(
+    Object.keys(held).map((name) => [name, { creatable_since: version, since: version }])
+  );
+  expect(Object.keys(created).sort()).toEqual(["link", "linkTitle"]);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, created))).toBe(version);
+});
+
+test("the writer release keeps the task's attestations, defect reference and form staged", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
     since: 20,
-    creatable_since: 24,
+    creatable_since: 27,
   });
   expect(task?.attributes.attests).toMatchObject({
     kind: "block[]",
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 24,
+    creatable_since: 27,
   });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
     choices: ["issue", "worktree", "pod"],
     since: 22,
-    creatable_since: 24,
+    creatable_since: 27,
   });
+  expect(task?.attributes.fixes_defect).toEqual({
+    kind: "string",
+    since: 24,
+    creatable_since: 27,
+  });
+  for (const field of ["role", "agent", "model"]) {
+    expect(task?.attributes[field]).toEqual({ kind: "string", since: 25, creatable_since: 27 });
+  }
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 24 })).toBe(23);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
 });
 
-test("the reader release stages the change request types and attributes", () => {
+test("the writer release keeps the change request types and attributes staged", () => {
   const changeRequest = {
     check: ["statement", "procedure", "runner", "selector", "job", "time_limit", "base", "removes"],
     component: ["name", "kind", "under", "joins", "base", "removes"],
@@ -271,10 +325,10 @@ test("the reader release stages the change request types and attributes", () => 
   for (const [name, attributes] of Object.entries(changeRequest)) {
     const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
     if (name === "component" || name === "conclusion") {
-      expect(type).toMatchObject({ since: 23, creatable_since: 24 });
+      expect(type).toMatchObject({ since: 23, creatable_since: 27 });
     }
     for (const attribute of attributes) {
-      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 24 });
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 27 });
     }
   }
 });
@@ -285,7 +339,7 @@ test("an element the page creates counts toward its creatable version, one it on
   );
 });
 
-test("nodes, marks, attributes and enum choices each count toward the creatable version", () => {
+test("nodes, node attributes, marks, attributes and enum choices each count toward the creatable version", () => {
   const version = compiledBlockSchema.version + 1;
   const raised = schemaCreatable(raisedByOne(compiledBlockSchema));
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
@@ -311,6 +365,27 @@ test("nodes, marks, attributes and enum choices each count toward the creatable 
       version,
     })
   ).toBe(version);
+  const held = imageAttributes(compiledBlockSchema) ?? {};
+  expect(
+    schemaCreatable(
+      raisedByOne(
+        withImageAttributes(compiledBlockSchema, {
+          ...held,
+          width: { creatable_since: version, since: version },
+        })
+      )
+    )
+  ).toBe(version);
+  expect(
+    schemaCreatable(
+      raisedByOne(
+        withImageAttributes(compiledBlockSchema, {
+          ...held,
+          width: { creatable_since: version + 1, since: version },
+        })
+      )
+    )
+  ).toBe(raised);
   expect(
     schemaCreatable({
       ...compiledBlockSchema,

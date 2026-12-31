@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -127,6 +128,41 @@ func TestCallerKeyRefusesTheTakeoverForm(t *testing.T) {
 		}
 		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject("takeover"), 0)
 	})
+}
+
+// The secrets broker holds each session name it records to contracts.ServiceSendTarget, the rule
+// for which targets this route takes for a message no agent sends, such as the broker's receipt
+// for a request (source envoy). The route refuses each name that rule refuses, for its target, and
+// takes each name the rule takes, so here, with no session live, answers 404. So the rule and the
+// route cannot drift apart. The route trims the target before it checks it, and the rule reads the
+// name as it is, so no name here opens or ends with a space. The names are those of the rule's own
+// tests, in the broker's enrollment and request tests, and a few shapes the broker stores.
+func TestTheSendRouteRefusesTheTargetsServiceSendTargetRefuses(t *testing.T) {
+	t.Parallel()
+	rig := callerKeyRig(t)
+	for _, target := range []string{
+		"a.b", "ada.devbox", "ada-devbox.", "legacy.dotted", "request.dotted", "planner.session-2",
+		"takeover", "subagent~YQ~worker", "ada devbox", "ada-*", "ada->",
+		"ada-devbox", "legion-daemon:ada", "pod/pod-uid-one", "ses-wake-target", "takeover-not", "session\u202eb",
+	} {
+		if strings.TrimSpace(target) != target {
+			t.Fatalf("the target %q opens or ends with a space, which the route trims and the rule does not", target)
+		}
+		response := callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, uuid.NewString(), "envoy"), callerKeyCredential{})
+		body := strings.TrimSpace(response.Body.String())
+		t.Logf("a send from source envoy to %q answered %d %s", target, response.Code, body)
+		refusedForItsTarget := (response.Code == http.StatusBadRequest && strings.Contains(body, "target_session")) ||
+			(response.Code == http.StatusForbidden && strings.Contains(body, "task subagent addresses"))
+		takenWithNoSessionLive := response.Code == http.StatusNotFound && strings.Contains(body, "no live session")
+		switch takes := contracts.ServiceSendTarget(target); {
+		case takes && !takenWithNoSessionLive:
+			t.Errorf("a send from source envoy to %q answered %d %s; contracts.ServiceSendTarget takes it, so want 404, no live session",
+				target, response.Code, body)
+		case !takes && !refusedForItsTarget:
+			t.Errorf("a send from source envoy to %q answered %d %s; contracts.ServiceSendTarget refuses it, so want the route to refuse its target",
+				target, response.Code, body)
+		}
+	}
 }
 
 func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerKeyCredential) {
@@ -246,7 +282,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
 				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
-			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, keptRoleDrop{reason: deadLetterExpired})
+			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
 			if letter.SourceDedupeKey != sendersKey {
 				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
 			}

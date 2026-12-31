@@ -11,7 +11,7 @@ func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) er
 	tag, err := tx.Exec(ctx, `update issues i set declared_seq = null, declared_at = null, caught_up_seq = coalesce(i.caught_up_seq, 0),
 		handout_seq = greatest(i.handout_seq, i.last_dispatch_seq,
 		coalesce(i.awaiting_since_seq, 0),
-		coalesce((select c.claim_seq from dispatch_claims c where c.key = i.key), 0),
+		coalesce((select c.claim_seq from dispatch_mirror_rows(array[i.key]) c), 0),
 		coalesce((select max(greatest(a.seq, a.waiting_on_seq, a.closed_seq, a.person_seq, a.person_answer_seq)) from root_asks a where a.issue = i.key), 0),
 		-- max over the issue's gate rows, one for each step it gates: the handout takes in the
 		-- newest review the record holds of any of them, and a scalar subquery of several rows
@@ -96,44 +96,5 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 		return fmt.Errorf("set the catch-up cursor of %s at %d: %w", issue, seq, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-func (s *Postgres) CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error) {
-	cursors := make(map[string]int64, len(issues))
-	if len(issues) == 0 {
-		return cursors, nil
-	}
-	rows, err := tx.Query(ctx, `select key, coalesce(check_states_seq, 0) from issues where key = any($1)`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
-	}
-	var key string
-	var seq int64
-	if _, err := pgx.ForEachRow(rows, []any{&key, &seq}, func() error {
-		cursors[key] = seq
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
-	}
-	return cursors, nil
-}
-
-func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error {
-	if seq < 0 {
-		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
-	}
-	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2),
-		check_states_serial = greatest(coalesce(check_states_serial, 0), $3) where key = $1`, issue, seq, serial); err != nil {
-		return fmt.Errorf("set the check states cursor of %s at %d, serial %d: %w", issue, seq, serial, err)
-	}
-	return nil
-}
-
-func (s *Postgres) RaiseCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error {
-	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2),
-		check_states_serial = $3 where key = $1 and coalesce(check_states_serial, 0) = $3::bigint - 1`, issue, seq, serial); err != nil {
-		return fmt.Errorf("raise the check states cursor of %s to %d, serial %d: %w", issue, seq, serial, err)
-	}
 	return nil
 }

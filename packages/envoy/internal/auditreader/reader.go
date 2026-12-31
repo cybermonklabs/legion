@@ -1,6 +1,6 @@
 // Package auditreader reads the Envoy hub's JetStream audit events and writes a line for each write
-// of a stream, with whether a maker made it, a heartbeat for each minute, and a line for each gap
-// that it finds.
+// of a stream, with whether a maker made it, a line for each request for a stream that the hub lacks,
+// a heartbeat for each minute, and a line for each gap that it finds.
 // cmd/audit-reader/README.md holds the lines' form.
 package auditreader
 
@@ -23,10 +23,11 @@ import (
 type Timing struct {
 	// Minute is the span of a heartbeat.
 	Minute time.Duration
-	// UserLife is how long the hub keeps the user it admits at a connection.
+	// UserLife is the longest that the hub keeps the user it admits at a connection. The hub's auth
+	// callout can draw a shorter life (natsgrant.ShortestCalloutLife), and does not tell the reader.
 	UserLife time.Duration
-	// RenewBefore is how long before its user ends the reader starts to replace a connection, so it
-	// is also the longest the hub's auth callout may be away without a gap.
+	// RenewBefore is how long before the earliest end of its user the reader starts to replace a
+	// connection, so it is also the longest the hub's auth callout may be away without a gap.
 	RenewBefore time.Duration
 	// Retry is the wait from one attempt at a replacement to the next.
 	Retry time.Duration
@@ -288,11 +289,12 @@ func (r *Reader) wantsConnection(now time.Time) (wants, later bool) {
 	if l == nil || l.lameDuck {
 		return true, false
 	}
-	due := userEnd(l.started, timing)
-	if !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(due) {
-		due = l.tokenExpiry
+	left := timing.UserLife
+	if !l.tokenExpiry.IsZero() {
+		left = min(left, l.tokenExpiry.Sub(l.started))
 	}
-	if now.Before(due.Add(-timing.RenewBefore)) {
+	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
+	if now.Before(earliest.Add(-timing.RenewBefore)) {
 		return false, false
 	}
 	return true, !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(userEnd(l.connected, timing))
@@ -424,7 +426,7 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 	if !ok {
 		return
 	}
-	write, is, err := event.StreamWrite()
+	found, err := event.Finding()
 	l.read(now, event.Time)
 	if l == r.pending && l.confirmed.IsZero() && live && err == nil {
 		l.eligible = now
@@ -451,7 +453,7 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 		}
 		r.compare(event.ID, now)
 	}
-	r.ledger.event(now, event, write, is, err)
+	r.ledger.event(now, event, found, err)
 }
 
 func (r *Reader) compare(id string, at time.Time) {

@@ -192,10 +192,9 @@ func (v validator) legs(m object, facts modelFacts) error {
 				}
 				continue
 			}
-			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
-			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
-				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
-					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
+			if p.stage == "inductive" && in["test"] != in["inductive"] {
+				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put test in the leg that decides the property",
+					j, f.name, field, in["test"], field, in["inductive"], p.name))
 			}
 		}
 		for _, stage := range []string{"simulate", "exhaustive"} {
@@ -242,7 +241,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
 		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
 	}
-	want := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
+	want := map[Part]set{PartScripted: {}, PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	needed := map[Part]bool{PartScripted: true}
 	for _, p := range facts.props {
 		if !p.routing().ChecksAt("ci") {
@@ -265,7 +264,11 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	for _, f := range facts.faults {
 		i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates && p.routing().ChecksAt("ci") })
-		if len(f.tests) != 0 || i < 0 {
+		if i < 0 {
+			continue
+		}
+		if len(f.tests) != 0 {
+			want[PartScripted][f.name] = true
 			continue
 		}
 		if facts.props[i].stage != "inductive" {
@@ -274,8 +277,9 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		needed[PartFaults] = true
 		want[PartFaults][f.name] = true
 	}
-	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
+	assigned := map[Part]set{PartScripted: {}, PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
+	isScriptedWhole := false
 	needed[PartHold] = needed[PartHold] && !needed[PartWitness]
 	proofs := make(map[Obligation]int)
 	steps := make(set)
@@ -320,14 +324,17 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		} else if leg.has("obligation") || leg.has("step") {
 			return v.error(where, "only an inductive part can name a proof obligation")
 		}
-		if part == PartScripted && count[part] != 1 {
-			return v.error(where+".part", string(part)+" must run exactly once")
+		if part == PartScripted {
+			isScriptedWhole = isScriptedWhole || !leg.has("members")
+			if isScriptedWhole && count[part] > 1 {
+				return v.error(where+".part", "scripted parts divide the faults: each must name its members")
+			}
 		}
 		if !leg.has("members") && part != PartInductive && part != PartFaults {
 			continue
 		}
 		if want[part] == nil {
-			return v.error(where+".members", "only inductive, witness and faults parts name members")
+			return v.error(where+".members", "a hold part names no members")
 		}
 		members, err := v.array(leg, "members", where+".members")
 		if err != nil {
@@ -365,6 +372,9 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	for _, f := range facts.faults {
 		if want[PartFaults][f.name] && !assigned[PartFaults][f.name] {
 			return v.error(field, "no fault part checks "+f.name)
+		}
+		if !isScriptedWhole && want[PartScripted][f.name] && !assigned[PartScripted][f.name] {
+			return v.error(field, "no scripted part checks "+f.name)
 		}
 	}
 	sim := d.obj("simulate")

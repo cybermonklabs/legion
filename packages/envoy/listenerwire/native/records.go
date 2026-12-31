@@ -52,6 +52,10 @@ func (r *recordReader) object(what string, value json.RawMessage) *recordReader 
 	return sub
 }
 
+func (r *recordReader) apart() *recordReader {
+	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
+}
+
 func (r *recordReader) failed() error {
 	return *r.err
 }
@@ -87,6 +91,24 @@ func (r *recordReader) required(keys ...string) {
 func (r *recordReader) has(key string) bool {
 	_, ok := r.fields[key]
 	return ok
+}
+
+func (r *recordReader) form(what string, forms ...string) string {
+	var present []string
+	for _, form := range forms {
+		if r.has(form) {
+			present = append(present, form)
+		}
+	}
+	switch len(present) {
+	case 1:
+		return present[0]
+	case 0:
+		r.fail("%s of no form", what)
+	default:
+		r.fail("%s of more than one form", what)
+	}
+	return ""
 }
 
 func (r *recordReader) decode(key string, v any, what string) bool {

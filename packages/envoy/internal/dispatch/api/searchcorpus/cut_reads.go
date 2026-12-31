@@ -143,6 +143,12 @@ func BuildCutReadsCorpus(ctx context.Context, database *store.Store, counts Synt
 	if err := SetEmbeddingsTriggers(ctx, database, "enable", cutReadsMirrorTriggers...); err != nil {
 		return err
 	}
+	if err := FillMeaningVectors(ctx, database); err != nil {
+		return err
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		return fmt.Errorf("make the corpus's meaning_vectors partitions: %w", err)
+	}
 	if !options.Compact {
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		if err := FillOfflineTextVersionsPast(ctx, database, cut, clock); err != nil {

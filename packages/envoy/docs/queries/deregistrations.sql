@@ -1,12 +1,17 @@
 -- Deregistrations by result and caller: the answers of the session delete route.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each result and caller of the `envoy.deregistration` lines whose own
 -- timestamps lie in the window: their number.
 -- A line whose caller had gone before the answer (`caller_gone`) counts with the others under its
 -- result and caller, since that result is still the route's: the listener carries out such a stop.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- An answer given before the route's handler runs has no line: a refused credential, a refused
+-- proxy, a 421 or a 415. The route's 405 to another method has none either.
+-- `deleted` counts answers, not ends: a stop of a session that had ended already is answered
+-- `deleted` too. The `clean_stop` rows of session_starts_ends.sql count the stops that ended a
+-- registration.
 
 SET TimeZone = 'UTC';
 

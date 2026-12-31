@@ -2,8 +2,10 @@ package model
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -52,27 +54,27 @@ type HandoffRecordedEventPayload struct {
 
 // HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
 // body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
-// empty list or anything but a list of texts. The member's name is matched exactly, as the
-// handoff's readers read it. The body is stored as text, which
-// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
-// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
-// still waits, and its write never fails on the event.
+// empty list or anything but a list of texts. The member's name is case-sensitive. The body is
+// stored as text and keeps an escaped U+0000 (`\u0000`) as written. The event is jsonb, which
+// cannot hold U+0000, so the event replaces each decoded U+0000 with U+FFFD
+// (text.StorableReplacement). The handoff still waits, and the null character does not fail the write.
 func HandoffWaitsFor(body string) []string {
 	var object map[string]json.RawMessage
 	if json.Unmarshal([]byte(body), &object) != nil {
 		return nil
 	}
-	var members []any
-	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+	// The read ends at the first member that is no text. A null member is no error and leaves nil.
+	var members []*string
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	if jsonv2.Unmarshal(object["waits_for"], &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))
 	for _, member := range members {
-		wait, ok := member.(string)
-		if !ok {
+		if member == nil {
 			return nil
 		}
-		waits = append(waits, text.StorableReplacement(wait))
+		waits = append(waits, text.StorableReplacement(*member))
 	}
 	return waits
 }
@@ -112,51 +114,14 @@ func HandoffWaitsFor(body string) []string {
 // start; null when its generation has no plan version made at or before its start, or that
 // version has no document. A run with no start takes the newest plan of its generation. A write
 // answers null because it does not read the plan.
-type StepRecord struct {
-	PlanDocument *StepPlanDocument `json:"plan_document"`
-	ID           string            `json:"id"`
-	Issue        string            `json:"issue"`
-	Task         string            `json:"task"`
-	Step         int               `json:"step"`
-	Kind         string            `json:"kind" enum:"step,retro,merge"`
-	Role         string            `json:"role"`
-	Type         string            `json:"type"`
-	Agent        string            `json:"agent"`
-	Session      string            `json:"session"`
-	Model        string            `json:"model"`
-	SetModel     string            `json:"set_model"`
-	Answers      []StepAnswer      `json:"answers"`
-	Profile      *string           `json:"profile"`
-	Generation   int64             `json:"generation"`
-	Attempt      int               `json:"attempt"`
-	StartedAt    *time.Time        `json:"started_at"`
-	EndedAt      *time.Time        `json:"ended_at"`
-	Result       string            `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int              `json:"returned_to"`
-	Report       *string           `json:"report"`
-	Rating       *int              `json:"rating"`
-	RatingReason *string           `json:"rating_reason"`
-	Experiment   *string           `json:"experiment"`
-	Variant      *string           `json:"variant"`
-	StartCommit  *string           `json:"start_commit"`
-	EndCommit    *string           `json:"end_commit"`
-	FixCheck     *string           `json:"fix_check"`
-	Repo         *string           `json:"repo"`
-	PullRequest  *int              `json:"pull_request"`
-}
+type StepRecord = report.StepRecord
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
 // its count of calls during the step, 1 or more.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+type StepAnswer = report.StepAnswer
 
 // StepPlanDocument identifies the document and version a workflow plan was made from.
-type StepPlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-}
+type StepPlanDocument = report.StepPlanDocument
 
 // AttestationRecord keeps the task block identities and source pull request, even when another
 // source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
@@ -192,10 +157,11 @@ type IssueAttestations struct {
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
 // steps, in the order they ran. Needs are the tasks of that plan this task needs, each by its id,
-// as the plan node records them, [] for a task that needs none; null where the node did not record
-// them (a daemon of the release before wrote the plan, or a Dispatch of the release before took the
-// write and dropped its needs) and for a task the plan does not hold. It is a pointer, as
-// PlanTask.Needs is, so null and [] are two values of the type and not a nil and an empty slice.
+// as the plan node records them, less each need of an issue the caller cannot see, [] for a task
+// with no other; null where the node did not record them (a daemon of the release before wrote the
+// plan, or a Dispatch of the release before took the write and dropped its needs) and for a task the
+// plan does not hold. It is a pointer, as PlanTask.Needs is, so null and [] are two values of the
+// type and not a nil and an empty slice.
 // Planned are the steps that plan gives the task, in order, each with where it stands; absent for
 // a task the plan does not hold, which only its runs show. Steps are [] for a task of the plan
 // none of whose steps ran.
@@ -235,30 +201,23 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
-// an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
-// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs.
-// Attesters are the steps of the plan that attest this task's work, each its task and its place in
-// that task: [] where the plan requires no attestation of it, and null where the write that recorded
-// the plan carried none, which no check reads as none required. It has the fields of
-// workflowstore.PlanTask, which the route converts it from.
-type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
-}
+// PlanTask describes either a role and its attested tasks or a list of positional
+// steps. Omitted needs or attesters from an earlier daemon do not mean none.
+type PlanTask = report.PlanTask
+
+// PlanTaskGuidance is the skills and docs text a plan gives one task.
+type PlanTaskGuidance = report.PlanTaskGuidance
+
+// TaskNeed names the original task occurrence, or the issue's delivery when TaskKey is empty.
+type TaskNeed = report.TaskNeed
+
+// TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
+type TaskDependencyResult = report.TaskDependencyResult
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
 // and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
 // store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
-type PlanAttester struct {
-	Task  string `json:"task"`
-	Place int    `json:"place"`
-}
+type PlanAttester = report.PlanAttester
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that
 // run's work started and replaced it at each later version of the owner's plan that Legion took
@@ -266,15 +225,10 @@ type PlanAttester struct {
 // (Generation), its source, the owner's document and the version of it the plan was read from
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
-type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
-}
+type PlanRecord = report.PlanRecord
+
+// PlanAttemptSummary names the attempt of one plan task and whether it is running or waiting.
+type PlanAttemptSummary = report.PlanAttemptSummary
 
 // PlanRating is the rating of one retro of a finished issue: the rating, 1 to 5, the agent that did
 // the retro gave the plan, its reason, the retro's step record and the moment it ended, null where

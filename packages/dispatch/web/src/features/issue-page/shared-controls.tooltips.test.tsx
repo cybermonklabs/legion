@@ -268,6 +268,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -632,7 +633,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {
@@ -1956,8 +1959,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     const [removable, wider] = scope.getAllByRole("listitem");
-    expect(removable?.textContent).not.toContain(STATE_LINES.subscription_wider);
-    expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
+    const widerLine = /cannot be unsubscribed from this one alone\./u;
+    expect(removable?.textContent).not.toMatch(widerLine);
+    expect(wider?.textContent).toMatch(widerLine);
+    expect(scope.getByRole("button", { description: widerLine, name: "Unsubscribe" })).toBeTruthy();
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
 

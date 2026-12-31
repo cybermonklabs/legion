@@ -1,5 +1,5 @@
 diff --git a/lib/esm/protocol.js b/lib/esm/protocol.js
-index beca4d7..b74d39f 100644
+index beca4d7..4d6f84c 100644
 --- a/lib/esm/protocol.js
 +++ b/lib/esm/protocol.js
 @@ -354,15 +354,8 @@ export function parseInfo(m, ignoreClusterUpdates) {
@@ -28,8 +28,8 @@ index beca4d7..b74d39f 100644
 -        lastErr;
 -    return Object.assign(reason, {
 -        errors: failed.filter((f) => f.error !== reason),
-+    // The last address's failure is the dial's, whichever address was reached: the callers in
-+    // packages/envoy-client dial again, or count a refused token, by that one error.
++    // The last address's failure is the dial's, whichever address was reached: packages/envoy-client
++    // is handed each failure through `dialFailed`.
 +    return Object.assign(lastErr, {
 +        errors: failed.filter((f) => f.error !== lastErr),
      });
@@ -86,7 +86,18 @@ index beca4d7..b74d39f 100644
          // a lookup that never settles would stall the dial loop, so it gets
          // the same timeout as a dial
          const dnsTimer = timeout(this.options.timeout);
-@@ -672,6 +681,15 @@ export class ProtocolHandler {
+@@ -661,6 +670,10 @@ export class ProtocolHandler {
+                 dnsTimer,
+             ]);
+         }
++        catch (err) {
++            this.options.dialFailed?.(err);
++            throw err;
++        }
+         finally {
+             dnsTimer.cancel();
+         }
+@@ -672,6 +685,15 @@ export class ProtocolHandler {
          // the error of each address tried, for the error reported
          const failed = [];
          for (const a of alts) {
@@ -102,7 +113,17 @@ index beca4d7..b74d39f 100644
              try {
                  lastErr = null;
                  this.dispatchStatus({ type: "reconnecting" });
-@@ -921,8 +939,21 @@ export class ProtocolHandler {
+@@ -682,6 +704,9 @@ export class ProtocolHandler {
+             catch (err) {
+                 lastErr = err;
+                 failed.push({ server: a.toString(), error: lastErr });
++                // packages/envoy-client/src/nats-connection.ts counts each address's refusal of the
++                // session's token: the loop reports the last server's failure alone.
++                this.options.dialFailed?.(lastErr);
+                 // closing - stop dialing
+                 if (this._closing) {
+                     break;
+@@ -921,8 +946,21 @@ export class ProtocolHandler {
          }
      }
      handleAuthError(err) {
@@ -126,7 +147,7 @@ index beca4d7..b74d39f 100644
              this.options.ignoreAuthErrorAbort === false) {
              this.abortReconnect = true;
          }
-@@ -995,6 +1026,16 @@ export class ProtocolHandler {
+@@ -995,6 +1033,16 @@ export class ProtocolHandler {
                  }
              }
              catch (err) {
@@ -254,7 +275,7 @@ index 796c4ed..6f29e46 100644
      }
  }
 diff --git a/lib/protocol.js b/lib/protocol.js
-index 347278e..3e82de8 100644
+index 347278e..db6bb18 100644
 --- a/lib/protocol.js
 +++ b/lib/protocol.js
 @@ -362,15 +362,8 @@ function parseInfo(m, ignoreClusterUpdates) {
@@ -283,8 +304,8 @@ index 347278e..3e82de8 100644
 -        lastErr;
 -    return Object.assign(reason, {
 -        errors: failed.filter((f) => f.error !== reason),
-+    // The last address's failure is the dial's, whichever address was reached: the callers in
-+    // packages/envoy-client dial again, or count a refused token, by that one error.
++    // The last address's failure is the dial's, whichever address was reached: packages/envoy-client
++    // is handed each failure through `dialFailed`.
 +    return Object.assign(lastErr, {
 +        errors: failed.filter((f) => f.error !== lastErr),
      });
@@ -341,7 +362,18 @@ index 347278e..3e82de8 100644
          // a lookup that never settles would stall the dial loop, so it gets
          // the same timeout as a dial
          const dnsTimer = (0, util_ts_1.timeout)(this.options.timeout);
-@@ -680,6 +689,15 @@ class ProtocolHandler {
+@@ -669,6 +678,10 @@ class ProtocolHandler {
+                 dnsTimer,
+             ]);
+         }
++        catch (err) {
++            this.options.dialFailed?.(err);
++            throw err;
++        }
+         finally {
+             dnsTimer.cancel();
+         }
+@@ -680,6 +693,15 @@ class ProtocolHandler {
          // the error of each address tried, for the error reported
          const failed = [];
          for (const a of alts) {
@@ -357,7 +389,17 @@ index 347278e..3e82de8 100644
              try {
                  lastErr = null;
                  this.dispatchStatus({ type: "reconnecting" });
-@@ -929,8 +947,21 @@ class ProtocolHandler {
+@@ -690,6 +712,9 @@ class ProtocolHandler {
+             catch (err) {
+                 lastErr = err;
+                 failed.push({ server: a.toString(), error: lastErr });
++                // packages/envoy-client/src/nats-connection.ts counts each address's refusal of the
++                // session's token: the loop reports the last server's failure alone.
++                this.options.dialFailed?.(lastErr);
+                 // closing - stop dialing
+                 if (this._closing) {
+                     break;
+@@ -929,8 +954,21 @@ class ProtocolHandler {
          }
      }
      handleAuthError(err) {
@@ -381,7 +423,7 @@ index 347278e..3e82de8 100644
              this.options.ignoreAuthErrorAbort === false) {
              this.abortReconnect = true;
          }
-@@ -1003,6 +1034,16 @@ class ProtocolHandler {
+@@ -1003,6 +1041,16 @@ class ProtocolHandler {
                  }
              }
              catch (err) {

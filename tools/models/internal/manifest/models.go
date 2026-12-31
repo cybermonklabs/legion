@@ -156,7 +156,7 @@ type Fault struct {
 func (f Fault) InTest() bool { return len(f.Tests) != 0 }
 
 // TestStageFaults are the faults with tests that m's test stage runs at depth: those whose
-// property m selects and checks there. In a CI leg, m selects only the properties the leg decides.
+// property m selects and checks there.
 func (m Model) TestStageFaults(depth string) []Fault {
 	var faults []Fault
 	for _, f := range m.Faults {
@@ -243,12 +243,19 @@ func (l Leg) Select(m Model) Model {
 	var keepFault func(Fault) bool
 	switch l.Part {
 	case "":
-		if l.Stages != nil {
-			m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool {
-				return (l.Properties != nil && !slices.Contains(l.Properties, p.Name)) ||
-					!slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
-			})
+		if l.Stages == nil {
+			return m
 		}
+		listed := func(name string) bool { return l.Properties == nil || slices.Contains(l.Properties, name) }
+		m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f Fault) bool {
+			if f.InTest() {
+				return !slices.Contains(l.Stages, "test") || !listed(f.Violates)
+			}
+			return !listed(f.Violates) || !slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates && l.Decides(p) })
+		})
+		m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool {
+			return !listed(p.Name) || !l.Decides(p) && !slices.ContainsFunc(m.Faults, func(f Fault) bool { return f.Violates == p.Name })
+		})
 		return m
 	case PartInductive:
 		keepProperty = func(p Property) bool {
@@ -259,7 +266,9 @@ func (l Leg) Select(m Model) Model {
 	case PartWitness:
 		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.Kind == "hold" }
 	case PartScripted:
-		keepFault = Fault.InTest
+		keepFault = func(f Fault) bool {
+			return f.InTest() && (len(l.Members) == 0 || slices.Contains(l.Members, f.Name))
+		}
 	case PartFaults:
 		keepFault = func(f Fault) bool { return slices.Contains(l.Members, f.Name) }
 	default:
@@ -295,6 +304,8 @@ func (l Leg) Decides(p Property) bool {
 		return false
 	case PartWitness:
 		return slices.Contains(l.Members, p.Name)
+	case "":
+		return l.Stages == nil || slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
 	default:
 		return true
 	}

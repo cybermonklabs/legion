@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -290,7 +290,7 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 const fillAttempts = 200
 
 // fillPast moves clock past the cut by the store's reach margin, then fills the keyword table
-// (textversions.FillToHorizon) until the reach it stores is at or past the cut, as a test's
+// (filltest.ToHorizon) until the reach it stores is at or past the cut, as a test's
 // fillTextVersionsPast does.
 func fillPast(ctx context.Context, database *store.Store, clock Clock, cut asof.Cut) error {
 	if err := clock.Past(ctx, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second))); err != nil {
@@ -298,7 +298,7 @@ func fillPast(ctx context.Context, database *store.Store, clock Clock, cut asof.
 	}
 	var stored *time.Time
 	for range fillAttempts {
-		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			return fmt.Errorf("fill the keyword table: %w", err)
 		}
 		if err := database.Pool.QueryRow(ctx, `

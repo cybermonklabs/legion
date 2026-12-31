@@ -15,16 +15,31 @@ type StatusListAnswer struct {
 	Statuses []StatusObservation
 }
 
-type statusListBody struct {
-	Statuses []map[string]any `json:"statuses"`
+// StatusListEntry holds the fields the status readers publish. A nil field is absent; a non-nil
+// Description or TargetURL that points to nil is JSON null, as the GraphQL reader answers it.
+// Fields follow JSON member-name order so the answer's bytes are stable.
+type StatusListEntry struct {
+	AvatarURL   *string  `json:"avatar_url,omitempty"`
+	Context     *string  `json:"context,omitempty"`
+	CreatedAt   *string  `json:"created_at,omitempty"`
+	Description **string `json:"description,omitempty"`
+	ID          *int64   `json:"id,omitempty"`
+	NodeID      *string  `json:"node_id,omitempty"`
+	Required    *bool    `json:"required,omitempty"`
+	State       *string  `json:"state,omitempty"`
+	TargetURL   **string `json:"target_url,omitempty"`
+	UpdatedAt   *string  `json:"updated_at,omitempty"`
+	URL         *string  `json:"url,omitempty"`
 }
 
-// StatusListAnswerBody is the JSON body of a status answer: statuses, GitHub's REST status objects
-// as GitHub gives them (id, state, context, created_at, target_url, description; a creator they name
-// is not read).
-func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
+type statusListBody struct {
+	Statuses []StatusListEntry `json:"statuses"`
+}
+
+// StatusListAnswerBody is the JSON body of a status answer. A nil list is an empty statuses array.
+func StatusListAnswerBody(statuses []StatusListEntry) json.RawMessage {
 	if statuses == nil {
-		statuses = []map[string]any{}
+		statuses = []StatusListEntry{}
 	}
 	body, _ := json.Marshal(statusListBody{Statuses: statuses})
 	return body
@@ -39,7 +54,7 @@ func DecodeStatusListAnswer(body json.RawMessage) (StatusListAnswer, error) {
 		Statuses *[]map[string]any `json:"statuses"`
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return StatusListAnswer{}, fmt.Errorf("decode a status list answer: %w", err)
+		return StatusListAnswer{}, fmt.Errorf("decode a status list answer: %w", DecodeFault(err))
 	}
 	if decoded.Statuses == nil {
 		return StatusListAnswer{}, errors.New("decode a status list answer: it holds no statuses member")

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
@@ -73,14 +74,14 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	encoded, userPublic := clickHouseJWT(t, issuer, now, expires)
 
 	t.Run("the decision", func(t *testing.T) {
-		req := Request{UserNkey: "UNKEY", ServerID: "server", User: natscred.ClickHouseUser, Password: encoded, Host: "127.0.0.1"}
+		req := Request{UserNkey: "UNKEY", ServerID: "server", IssuedAt: now, Received: now, User: natscred.ClickHouseUser, Password: encoded, Host: "127.0.0.1"}
 		require.Equal(t, credentialClickHouse, credentialKind(req))
 		decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: issuerPublic, Now: func() time.Time { return now }}, nil, req)
 		require.NoError(t, err)
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))
@@ -158,7 +159,7 @@ func TestClickHouseCredentialRefusals(t *testing.T) {
 		{"no issuer configured", "", jwtOf(issuer, now, now.Add(time.Hour)), labelNoCredential, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			req := Request{UserNkey: "UNKEY", ServerID: "server", User: natscred.ClickHouseUser, Password: row.password, Host: "127.0.0.1"}
+			req := Request{UserNkey: "UNKEY", ServerID: "server", Received: now, User: natscred.ClickHouseUser, Password: row.password, Host: "127.0.0.1"}
 			decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: row.issuer, Now: func() time.Time { return now }}, nil, req)
 			if row.label == "" {
 				require.NoError(t, err)

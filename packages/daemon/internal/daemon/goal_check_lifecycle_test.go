@@ -133,12 +133,12 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 			r.drain()
 			r.rejectPrematureWake(goalRootA)
 		})
-		t.Run("next change resets the cadence", func(t *testing.T) {
+		t.Run("the merge resets the cadence", func(t *testing.T) {
 			r := newGoalTimerRig(t, "", false)
 			r.seedStarted(goalRootA)
-			r.merge(goalRootA, 42)
 			due := r.clock.Now().Add(goalHour)
-			r.startNextChange()
+			r.advance(goalHour / 2)
+			r.merge(goalRootA, 42)
 			reset := r.clock.Now().Add(goalHour)
 			r.tx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.records.EndGoalCheck(ctx, tx, goalRootA)
@@ -158,7 +158,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		})
 	})
 
-	t.Run("design opening, through checks close", func(t *testing.T) {
+	t.Run("design opening, through verified close", func(t *testing.T) {
 		r := newGoalTimerRig(t, "", false)
 		r.seed(goalRootA, phase.Admitted, "todo")
 		r.register(goalRootA)
@@ -217,7 +217,9 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 			t.Fatalf("the project resume did not open a new goal: %+v", reopened)
 		}
 
+		r.advance(goalHour / 2)
 		r.merge(goalRootA, 42)
+		r.apply(intake.ControllerTick{})
 		r.tx(func(ctx context.Context, tx pgx.Tx) error {
 			slots, err := r.records.Slots(ctx, tx)
 			if err == nil && len(slots) != 0 {
@@ -225,36 +227,23 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 			}
 			return err
 		})
-		r.advance(goalHour)
+		r.advance(goalHour / 2)
 		r.drain()
 		r.wantPublications("verifying with no admission slot", goalRootA, due)
 
-		r.startNextChange()
-		r.advance(goalHour / 2)
+		r.advance(goalHour)
 		r.drain()
-		r.wantPublications("a next change keeps the old cadence", goalRootA, due.Add(goalHour))
+		r.wantPublications("verification keeps the old cadence", goalRootA, due.Add(goalHour))
 		if g := r.goal(goalRootA); g == nil || g.Opening != reopened.Opening {
-			t.Fatalf("the next change rewrote the open goal: %+v, want opening %s", g, reopened.Opening)
+			t.Fatalf("the merge rewrote the open goal: %+v, want opening %s", g, reopened.Opening)
 		}
 
-		r.merge(goalRootA, 43)
 		r.advance(time.Second)
-		const verification = "verification-941"
-		i := r.issue(goalRootA)
-		r.apply(intake.CloseChecksRead{Issue: goalRootA, Generation: i.Generation, ReadAt: r.clock.Now(),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{
-				Issue: goalRootA, VerificationArtifactID: verification,
-				Checks: []dispatch.CheckBlock{{BlockID: "c-after", ArtifactID: verification, When: dispatch.CheckAfterMerge,
-					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: i.Merge.SHA}},
-					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsYes}}},
-			}}})
-		if i := r.issue(goalRootA); i.Phase != phase.Done || i.ClosedOnChecksAt == nil {
-			t.Fatalf("the passing checks left %s in %s with closed-on-checks %v; close wait: %s", i.Key, i.Phase, i.ClosedOnChecksAt, i.CloseWait)
-		}
+		r.closeVerified(goalRootA)
 		r.requireEnded(goalRootA)
 		r.advance(goalHour)
 		r.drain()
-		r.wantPublications("after the close on checks", goalRootA)
+		r.wantPublications("after Dispatch verifies the close", goalRootA)
 	})
 
 	t.Run("a person closes the root", func(t *testing.T) {
@@ -710,13 +699,20 @@ func (r *goalTimerRig) designOpened(key string) bool {
 func (r *goalTimerRig) move(key, kind, status string) {
 	r.t.Helper()
 	i := r.issue(key)
-	r.apply(intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status, StatusChanged: true,
-		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"})
+	r.apply(asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"}))
 }
 
 func (r *goalTimerRig) readmit(key string) {
 	r.t.Helper()
 	old := r.issue(key)
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		if todo := r.seq + 1; !old.TodoClearsHold(todo) {
+			return fmt.Errorf("the todo of %s at %d clears no stop: held by %q at %d", key, todo, old.StoppedBy, old.StopSeq)
+		}
+		_, err := r.records.ResumeStopped(ctx, tx, key)
+		return err
+	})
 	r.move(key, "issue.updated", "todo")
 	i := r.issue(key)
 	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.designOpened(key) {
@@ -736,22 +732,48 @@ func (r *goalTimerRig) merge(key string, number int) {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: liveRepo, Number: number,
 			Branch: claim.IssueBranch(key), Base: "main", HeadSHA: head, State: record.PullRequestOpen})
 	})
-	r.apply(intake.PullRequestMerged{Repo: liveRepo, Number: number, HeadSHA: head, Base: "main",
-		MergeSHA: fmt.Sprintf("merge-%d", number), MergedAt: r.clock.Now()})
+	takeObservedMerge(r.t, r.pool, r.records, r.engine, key, liveRepo, number, fmt.Sprintf("merge-%d", number), r.clock.Now())
 	if i := r.issue(key); i.Phase != phase.Verifying || i.Merge.Number != number {
 		r.t.Fatalf("merge #%d left %s in %s at merge %+v, want verifying at that merge", number, key, i.Phase, i.Merge)
 	}
 }
 
-func (r *goalTimerRig) startNextChange() {
+func (r *goalTimerRig) closeVerified(key string) {
 	r.t.Helper()
-	r.advance(goalHour / 2)
-	before := r.issue(goalRootA)
-	r.move(goalRootA, "issue.updated", "todo")
-	after := r.issue(goalRootA)
-	if before.Phase != phase.Verifying || after.Generation <= before.Generation || !record.OnNextChange(after) || !r.designOpened(goalRootA) {
-		r.t.Fatalf("next change did not take %s from verifying into a new generation with its design still opened: before %s, gen %d; after %+v",
-			goalRootA, before.Phase, before.Generation, after)
+	i := r.issue(key)
+	remote := dispatch.Issue{Key: key, Title: i.Title, Rank: i.Rank, Status: i.DispatchStatus,
+		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
+	r.runner.dispatch = &outboxDispatch{issue: remote}
+	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
+	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
+			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)
+		}
+		receipt = dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, Outcome: closedOutcome, Revision: remote.LastSeq + 1}
+		return receipt, nil
+	}
+	snapshot := deliveredSnapshot(key, func(snapshot *dispatch.WorkflowSnapshot) {
+		snapshot.Status, snapshot.Revision = remote.Status, remote.LastSeq
+		pull := &snapshot.PullRequests[0]
+		pull.Repository, pull.Number, pull.Base, pull.Head, pull.Merge = i.Merge.Repo, i.Merge.Number, i.Merge.Base, i.Merge.Head, i.Merge.SHA
+		checks := &snapshot.Checks[0]
+		checks.Repository, checks.Head, checks.Checks[0].ID = pull.Repository, pull.Merge, "c-after"
+	})
+	w := workflowRuntime{pool: r.pool, engine: r.engine}
+	if err := w.closeDelivered(r.ctx, snapshot); err != nil {
+		r.t.Fatalf("request the verified close of %s: %v", key, err)
+	}
+	if drained, _ := r.runner.drain(r.ctx, key, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained || receipt.Outcome != closedOutcome {
+		r.t.Fatalf("the verified close of %s was not delivered: drained %t, receipt %+v", key, drained, receipt)
+	}
+	if before := r.issue(key); before.Phase != phase.Verifying {
+		r.t.Fatalf("%s left verification before the event of its verified close: %s", key, before.Phase)
+	}
+	r.apply(intake.DispatchIssue{Key: key, Type: "issue.closed", Seq: receipt.Revision, Status: record.DoneStatus,
+		StatusChanged: true, DaemonActor: true, Title: remote.Title, Rank: remote.Rank, ResolvedRepo: remote.ResolvedRepo, HandedOver: remote.HandedOver})
+	if closed := r.issue(key); closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq != receipt.Revision {
+		r.t.Fatalf("Dispatch's verified close of %s left %+v, want done at revision %d", key, closed, receipt.Revision)
 	}
 }
 

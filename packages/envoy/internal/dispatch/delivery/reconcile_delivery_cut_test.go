@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -152,7 +154,10 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	const merged = "2024-01-01T02:00:00Z"
+	// A merged envelope and GitHub's merged answer each name the merge commit, as GitHub's do;
+	// without it a merged head row keeps no GitHub ids and stays due for a refresh that reads the
+	// pull request again (upsertHeadNewIdentity).
+	const merged, mergeCommit = "2024-01-01T02:00:00Z", "4242424242424242424242424242424242424242"
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, map[string]http.HandlerFunc{
 		"POST /graphql":      refuseDeliveryRead(t, "merged pull request search"),
@@ -165,6 +170,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
 				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 				"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
+				"merge_commit_sha": mergeCommit,
 			})
 		}
 	})
@@ -185,7 +191,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 				"state": "closed", "merged": "true", "merged_at": merged, "updated_at": merged,
-				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
 			})
 			awaitAcknowledged(t, natsClient)
 		}, func() bool {
@@ -527,7 +533,9 @@ func TestAnExpiredOwedDeliveryLogsItsLastError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs logtest.Buffer
-	if err := expireOwedDeliveries(ctx, pool, time.Now().Add(-BackfillWindow), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := reconcile.expireOwedDeliveries(ctx, time.Now().Add(-BackfillWindow)); err != nil {
 		t.Fatal(err)
 	}
 	line := logs.Lines("owed envelope expired")
@@ -849,7 +857,7 @@ func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
 	observedHandBacks := countHandBacks(t, ctx, pool, intake, nil)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
 	awaitAcknowledged(t, natsClient)
-	handBacks := len(messagesOf(logs(), mergedHeadHandBackLine))
+	handBacks := len(messagesOf(logs(), eventHandedBackLine))
 	if reads, saved := reads.Load(), owedCount(t, ctx, pool); handBacks != 1 || observedHandBacks.Load() != 1 || reads != 2 || saved != 1 {
 		t.Errorf("an unlabeled merge whose first CI read failed: handed back %d times (%d observed) over %d CI reads, %d saved envelopes; want handed back once over two reads, then saved", handBacks, observedHandBacks.Load(), reads, saved)
 	}
@@ -880,7 +888,7 @@ func TestAnUnlabeledMergeWhoseHeadRowWriteFailedIsHandedBackFirst(t *testing.T) 
 	if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&heads); err != nil {
 		t.Fatal(err)
 	}
-	handBacks := len(messagesOf(logs(), headRowHandBackLine))
+	handBacks := len(messagesOf(logs(), eventHandedBackLine))
 	if saved := owedCount(t, ctx, pool); handBacks != 1 || observedHandBacks.Load() != 1 || heads != 1 || saved != 1 {
 		t.Errorf("an unlabeled merge whose first head-row write failed: handed back %d times (%d observed), %d head rows, %d saved envelopes; want handed back once, its head row stored, then saved", handBacks, observedHandBacks.Load(), heads, saved)
 	}
@@ -975,20 +983,20 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	tuning.headWriteMaxDeliveries = 1
 	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.windowRepos = []string{"acme/widgets"}
+	intake.windowRepos, intake.mergedHeadRecords = []string{"acme/widgets"}, recordsOfOneSuccess()
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
 	awaitAcknowledged(t, natsClient)
-	parks := messagesOf(logs(), "dispatch delivery: parked a merge window event; the repair pass reads what it names")
+	parks := messagesOf(logs(), windowParkedLine)
 	if len(parks) != 1 || !strings.Contains(fmt.Sprint(parks[0]["error"]), "first pull_request_window_facts insert refused") {
 		t.Fatalf("the window write refused at the cap was parked %d times: %v; want once, for the refused write", len(parks), parks)
 	}
 	if saved := owedCount(t, ctx, pool); !mergeOf42Stored(t, ctx, pool) || saved != 0 {
 		t.Errorf("after the park: the merge's timeline row stored %t, %d saved envelopes; want stored and none saved", mergeOf42Stored(t, ctx, pool), saved)
 	}
-	if processed := messagesOf(logs(), "dispatch delivery: process event"); len(processed) != 0 {
-		t.Errorf("after the park of a window write that alone failed, the intake logged %v; want nothing more", processed)
+	if more := append(messagesOf(logs(), eventHandedBackLine), messagesOf(logs(), eventGivenUpLine)...); len(more) != 0 {
+		t.Errorf("beside the park of a window write that alone failed, the intake logged %v; want nothing more", more)
 	}
 }
 
@@ -1015,7 +1023,8 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedWindowRepository(t, ctx, pool)
-	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: deployMergePayload(42), guid: testID(t)}
+	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: withTestIDs(deployMergePayload(42), deliveryRepo, 42), guid: testID(t)}
+	m.payload["merge_commit_sha"] = sha("e")
 	m.head = m.payload["head_sha"]
 	answerGitHub(t, m.fake, nil)
 	var pulls atomic.Int32
@@ -1087,6 +1096,81 @@ func (m *windowCapMerge) replay(t *testing.T) {
 		t.Errorf("after replay: %d saved envelopes; want none and the merge's timeline row stored", saved)
 	}
 	wantKept(t, "after replay", keptRuns(t, m.ctx, m.pool, m.head), m.record, 42, mergedHeadSourceMerge)
+}
+
+// The intake and the replay of an owed delivery can handle one merge at the same time, and a
+// delivery stores its row once. A handler that finds the row stored during its read, or settings
+// saved since its own, cannot tell whose facts are newer. It leaves the row and fails, so that the
+// delivery is judged again: otherwise a merge would be missing for good, or one that does not count
+// would stay.
+func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		storedDuringRead bool
+		savedDeployRepo  string
+		labelAgain       string
+		left, want       bool
+	}{
+		{name: "a row stored during the read", storedDuringRead: true, labelAgain: "non-task", left: true, want: true},
+		{name: "a row stored during the read from older facts", storedDuringRead: true, labelAgain: "task", left: true},
+		{name: "a row stored under settings saved since", savedDeployRepo: "acme/gadgets", labelAgain: "task", left: true, want: true},
+		{name: "settings saved since under which the merge does not count", savedDeployRepo: "acme/widgets", labelAgain: "task", left: true},
+		{name: "a row stored before the read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			ctx = withDeliveryID(ctx, "delivery-42")
+			handle := func(settings DeliverySettings, label string, duringRead func()) (bool, error) {
+				fake := newFakeGitHub(t)
+				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+					duringRead()
+					mustEncode(t, w, map[string]any{
+						"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+						"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
+						"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
+					})
+				})
+				fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+					}}})
+				})
+				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+			}
+			saved := settings
+			if row.savedDeployRepo != "" {
+				saved.DeployRepo = row.savedDeployRepo
+				var err error
+				if saved, err = PutSettings(ctx, pool, saved, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nothing := func() {}
+			storeRow := sync.OnceFunc(func() {
+				if stored, err := handle(saved, "non-task", nothing); err != nil || !stored {
+					t.Errorf("control: the other handler stored the row = %t, %v", stored, err)
+				}
+			})
+			if !row.storedDuringRead {
+				storeRow()
+			}
+			_, err := handle(settings, "task", storeRow)
+			if stored := mergeOf42Stored(t, ctx, pool); stored != row.left || (err != nil) != row.left {
+				t.Errorf("a handler that read #42 as a task answered %v with the row stored = %t, want the row left and an error = %t", err, stored, row.left)
+			}
+			if err != nil {
+				if _, err := handle(saved, row.labelAgain, nothing); err != nil {
+					t.Errorf("handle the delivery again: %v", err)
+				}
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != row.want {
+				t.Errorf("once the delivery is settled, the row of #42 is stored = %t, want %t", got, row.want)
+			}
+		})
+	}
 }
 
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
@@ -1178,9 +1262,8 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, natsClient)
-	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
-	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
-		t.Errorf("no %q line in %v", lost, logs())
+	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partDeployRun) {
+		t.Errorf("the lines of what was given up are %v, want one ERROR of the deploy run", lost)
 	}
 }
 
@@ -1231,6 +1314,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 		t.Fatalf("while the permission check fails: head %q, merge stored %t, %d saved envelopes; want merged, false and 1", state, mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
 	fake.permissions["actions"] = "read"
+	replayAtOnce(t, pool)
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("once the check passes: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
@@ -1465,7 +1549,7 @@ func refuseFirstInsert(t *testing.T, ctx context.Context, pool *store.Pool, tabl
 	}
 	return func() (int, error) {
 		var count int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`select last_value from %s_test_inserts`, table)).Scan(&count)
+		err := pool.QueryRow(ctx, fmt.Sprintf(`select case when is_called then last_value else 0 end from %s_test_inserts`, table)).Scan(&count)
 		return count, err
 	}
 }

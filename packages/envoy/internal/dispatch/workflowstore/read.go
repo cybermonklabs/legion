@@ -37,22 +37,127 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		reads[issue] = withAttempts(runs[issue].Steps)
+	}
+	return reads, nil
+}
+
+func withAttempts(steps []Step) []StepRead {
 	type place struct {
 		task, kind string
 		step       int
 	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		steps := make([]StepRead, 0, len(runs[issue].Steps))
-		attempts := map[place]int{}
-		for _, step := range runs[issue].Steps {
-			key := place{step.Task, step.Kind, step.Place}
-			attempts[key]++
-			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
-		}
-		reads[issue] = steps
+	reads := make([]StepRead, 0, len(steps))
+	attempts := map[place]int{}
+	for _, step := range steps {
+		key := place{step.Task, step.Kind, step.Place}
+		attempts[key]++
+		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
 	}
-	return reads, nil
+	return reads
+}
+
+// IssueFirstRuns is what IssuesFirstStepReads answers of one issue: the runs it read, in the order
+// they happened (compareRuns), each with its attempt, and Runs, how many runs the issue holds.
+type IssueFirstRuns struct {
+	Steps []StepRead
+	Runs  int
+}
+
+// IssuesFirstStepReads answers the historical runs that fit in each issue's first limit steps,
+// and the exact historical total. Planned gives each issue's newest task order. Native counts
+// the visible, nonduplicate native attempts by issue and task. History precedes native attempts
+// within each task. Unplanned tasks with history follow in the order of their first historical
+// run, then unplanned native-only tasks, which do not reduce the historical budget.
+//
+// The order indexes bound each task's run read before it fetches the node payloads. Group counts,
+// the issue's exact total and the retained nodes come from one statement snapshot. Each task's
+// historical prefix preserves the attempt numbers of IssuesStepReads.
+func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int, native map[string]map[string]int) (map[string]IssueFirstRuns, error) {
+	rows, err := q.Query(ctx, `
+		with selected as materialized (
+			select c.issue, c.runs, chosen.id
+			from workflow_step_counts c
+			left join lateral (
+				with planned as materialized (
+					select task, max(place) as place
+					from jsonb_array_elements_text($2::jsonb->c.issue) with ordinality as p(task, place)
+					group by task
+				), planned_groups as materialized (
+					select p.task, g.generation, g.started, g.id, p.place,
+						coalesce(g.runs, 0) + coalesce(($4::jsonb->c.issue->>p.task)::bigint, 0) as runs
+					from planned p left join lateral (
+						select * from workflow_step_groups where issue = c.issue and task = p.task limit 1
+					) g on true
+				), unplanned_groups as (
+					select g.task, g.generation, g.started, g.id, null::bigint as place,
+						g.runs + coalesce(($4::jsonb->c.issue->>g.task)::bigint, 0) as runs
+					from workflow_step_groups g
+					where g.issue = c.issue and g.task <> all(array(select task from planned))
+					order by g.generation, g.started, g.id
+					limit greatest(0, $3::bigint - (select coalesce(sum(runs), 0) from planned_groups))
+				), ranked_groups as (
+					select task, $3::bigint - coalesce(sum(runs) over (
+						order by place nulls last, generation, started, id
+						rows between unbounded preceding and 1 preceding
+					), 0) as remaining
+					from (select * from planned_groups union all select * from unplanned_groups) groups
+				)
+				select r.id
+				from ranked_groups g
+				cross join lateral (
+					select o.id from workflow_step_order o where o.issue = c.issue and o.task = g.task
+					order by o.generation, o.started, o.id
+					limit greatest(0, g.remaining)
+				) r
+				where g.remaining > 0
+			) chosen on true
+			where c.issue = any($1)
+		)
+		select r.issue, n.id, n.attributes, n.made_by, n.made_at, r.runs
+		from selected r
+		left join lateral (
+			select id, attributes, made_by, made_at from workflow_nodes
+			where r.id is not null and kind = '`+KindStep+`' and id = r.id collate "default"
+			limit 1
+		) n on true
+	`, keys, planned, limit, native)
+	if err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	steps, runs := map[string][]Step{}, map[string]int{}
+	for rows.Next() {
+		var issue string
+		var id pgtype.Text
+		var attributes, madeBy pgtype.DriverBytes
+		var madeAt pgtype.Timestamptz
+		var count int
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt, &count); err != nil {
+			return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+		}
+		runs[issue] = count
+		if !id.Valid {
+			continue
+		}
+		step, err := stepFrom(id.String, attributes, madeBy, madeAt.Time)
+		if err != nil {
+			return nil, err
+		}
+		steps[issue] = append(steps[issue], step)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	first := make(map[string]IssueFirstRuns, len(runs))
+	for issue, count := range runs {
+		held := steps[issue]
+		slices.SortFunc(held, compareRuns)
+		first[issue] = IssueFirstRuns{Steps: withAttempts(held), Runs: count}
+	}
+	return first, nil
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
@@ -190,44 +295,56 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	return runs, nil
 }
 
-// NewestPlan answers the plan of one issue's newest run: the plan node of the issue of the highest
-// generation, as ProjectPlans picks it (MadePlan.newerThan), nil where the issue has none. It reads
-// the `part_of` tuples into the issue as IssuesSteps does, so it costs the issue's own plans alone.
+// NewestPlan answers the plan of one issue's newest run, nil where the issue has none, as
+// NewestPlans picks it.
 func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, error) {
+	plans, err := NewestPlans(ctx, q, []string{issue})
+	if err != nil {
+		return nil, err
+	}
+	return plans[issue], nil
+}
+
+// NewestPlans answers, by issue, the plan of the newest run of each named issue that has one: the
+// plan node of the issue of the highest generation, as ProjectPlans picks it (MadePlan.newerThan).
+// It reads the `part_of` tuples into the issues as IssuesSteps does, in one statement, so it costs
+// those issues' own plans alone.
+func NewestPlans(ctx context.Context, q store.Queryer, issues []string) (map[string]*Plan, error) {
 	rows, err := q.Query(ctx, `
-		select n.id, n.attributes, n.made_at
+		select t.to_id, n.id, n.attributes, n.made_at
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
-	`, issue)
+	`, issues)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the newest plans of %d issues: %w", len(issues), err)
 	}
 	defer rows.Close()
-	var newest *MadePlan
+	newest := make(map[string]*MadePlan)
 	for rows.Next() {
-		var id string
+		var issue, id string
 		var attributes []byte
 		var made time.Time
-		if err := rows.Scan(&id, &attributes, &made); err != nil {
-			return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+		if err := rows.Scan(&issue, &id, &attributes, &made); err != nil {
+			return nil, fmt.Errorf("read the newest plans of %d issues: %w", len(issues), err)
 		}
 		plan, err := planFrom(id, attributes)
 		if err != nil {
 			return nil, err
 		}
-		if candidate := (MadePlan{Plan: plan, Made: made}); candidate.newerThan(newest) {
-			newest = &candidate
+		if candidate := (MadePlan{Plan: plan, Made: made}); candidate.newerThan(newest[issue]) {
+			newest[issue] = &candidate
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the newest plans of %d issues: %w", len(issues), err)
 	}
-	if newest == nil {
-		return nil, nil
+	plans := make(map[string]*Plan, len(newest))
+	for issue, made := range newest {
+		plans[issue] = &made.Plan
 	}
-	return &newest.Plan, nil
+	return plans, nil
 }
 
 // compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
@@ -307,8 +424,8 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // each nil for no bound, each rounded up to the microsecond). Each issue carries its plan (the node
 // of its newest generation, nil where it has none), the rating of each retro in the order the
 // retros ran, the earliest start and the latest end its runs hold (nil where none holds one), its
-// count of runs of kind step that failed, its count of fixes, the runs that name a fix_check, which
-// only a run of kind step does, and the experiment and the variant the runs of its newest
+// count of failed legacy steps, its count of distinct runs or task attempts that name a
+// fix_check, and the experiment and variant the legacy runs of its newest
 // generation name (nil where none of them names one). It also carries the counts of its runs that
 // name an agent against their set model (SetModelSteps). A finished issue Legion never ran is
 // listed with none of these. Beside the issues it counts every one the window and PlannedOrRated
@@ -350,11 +467,23 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			from kept k
 			order by k.closed_at desc, k.key
 			limit $5::int
+		), native_fixes as (
+			select a.issue_key, count(*) as fixes
+			from listed l join workflow_task_attempts a on a.issue_key = l.key
+			where a.fix_check <> '' and not exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where `+partOf+` and t.to_id = a.issue_key
+					and t.from_kind = '`+KindStep+`' and n.id = a.id::text
+					and n.attributes->>'`+AttributeFixCheck+`' <> ''
+			)
+			group by a.issue_key
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at
+			l.key, l.title, l.closed_at, coalesce(f.fixes, 0), n.kind, n.id, n.attributes, n.made_by, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
+			left join native_fixes f on f.issue_key = l.key
 			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
 				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
 			on true
@@ -379,14 +508,15 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		var key, title, kind, id *string
 		var closed, made *time.Time
 		var attributes, madeBy []byte
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made); err != nil {
+		var fixes int
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &fixes, &kind, &id, &attributes, &madeBy, &made); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
 			continue
 		}
 		if len(issues) == 0 || issues[len(issues)-1].issue.Issue != *key {
-			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC()}})
+			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC(), Fixes: fixes}})
 		}
 		last := &issues[len(issues)-1]
 		switch {
@@ -483,9 +613,11 @@ func (candidate MadePlan) compare(other MadePlan) int {
 // IssuePlans is what IssuesPlans answers of one issue: each version of the plan of each of its
 // runs, oldest first, and Tuples, how many tuples its plan nodes hold (PlanTuplesOf), counted in
 // the statement that read the versions, so the count is of exactly the plans read.
+// The newest plan node can differ from the newest version because they use different write times.
 type IssuePlans struct {
 	Versions []MadePlan
 	Tuples   int64
+	newest   *MadePlan
 }
 
 // IssuesPlans answers, by issue, each version of the plan of each run of each issue of keys, with
@@ -552,12 +684,6 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 			if err != nil {
 				return nil, err
 			}
-			// The row's own tasks and document version are its newest write's; a version takes
-			// them from its tuples alone (pairedVersions).
-			plan.Tasks = nil
-			if plan.Document != nil {
-				plan.Document.Version = 0
-			}
 			node = &planNode{issue: issue, plan: plan, made: made.Time}
 			nodes[part.Int64] = node
 		}
@@ -579,6 +705,9 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	for _, node := range nodes {
 		held := plans[node.issue]
 		held.Versions = node.pairedVersions(held.Versions)
+		if candidate := (MadePlan{Plan: node.plan, Made: node.made}); candidate.newerThan(held.newest) {
+			held.newest = &candidate
+		}
 		plans[node.issue] = held
 	}
 	for issue, held := range plans {
@@ -589,9 +718,6 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	return plans, nil
 }
 
-// planNode is one plan node of an issue as IssuesPlans' rows build it, under one `part_of` tuple
-// into the issue: its plan as its row holds it, less its tasks and its document version, the
-// moment its row was made, and its asserted `tasks` and `version` tuples.
 type planNode struct {
 	issue    string
 	plan     Plan
@@ -622,13 +748,18 @@ type versionTuple struct {
 // has no such tuple: the row's own are its newest write's, and would give an older version the
 // newest's. A plan with no document holds no document version (planFrom).
 func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
+	base := node.plan
+	base.Tasks = nil
+	if base.Document != nil {
+		base.Document = &PlanDocument{ArtifactID: base.Document.ArtifactID}
+	}
 	if len(node.tasks) == 0 {
-		return append(versions, MadePlan{Plan: node.plan, Made: node.made.UTC()})
+		return append(versions, MadePlan{Plan: base, Made: node.made.UTC()})
 	}
 	byMoment := func(tuple versionTuple, at time.Time) int { return tuple.at.Compare(at) }
 	slices.SortFunc(node.versions, func(left, right versionTuple) int { return left.at.Compare(right.at) })
 	for _, tasks := range node.tasks {
-		plan := node.plan
+		plan := base
 		plan.Tasks = tasks.tasks
 		first, paired := slices.BinarySearchFunc(node.versions, tasks.at, byMoment)
 		if !paired {

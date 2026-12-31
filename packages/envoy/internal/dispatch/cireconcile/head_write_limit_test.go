@@ -19,12 +19,20 @@ type slowSuiteWriter struct {
 	writes int
 }
 
-func (w *slowSuiteWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+func (w *slowSuiteWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	w.writes++
 	if err := w.wait(ctx, w.writes); err != nil {
 		return false, err
 	}
-	return w.Writer.RecordSuite(ctx, observation)
+	return w.Writer.RecordHeadRuns(ctx, head, runs)
+}
+
+func (w *slowSuiteWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+	w.writes++
+	if err := w.wait(ctx, w.writes); err != nil {
+		return false, err
+	}
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
 }
 
 func (h *harness) slowSuites(wait func(ctx context.Context, write int) error) *slowSuiteWriter {
@@ -60,9 +68,9 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	h.listHead()
 	var pushed <-chan error
 	early := false
-	h.reconciler.hooks = &passHooks{headLocked: func(string, int, string) {
+	setAfterHeadLocked(t, h.reconciler, func(string, int, string) {
 		early, pushed = h.pushWhileLocked(gitHubRepository, 7, headSHA, "00000000000000000000000000000000000000fe")
-	}}
+	})
 	h.slowSuites(func(context.Context, int) error {
 		testwait.Quiet(t, "the push that waits on the head's lock", pushed, time.Second, "the wait is the record that the lock's transaction sits idle for")
 		return nil
@@ -93,7 +101,7 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	h.pass()
 
 	if slow.writes != 1 {
-		t.Errorf("the pass wrote %d suites, want none after the one its limit ended", slow.writes)
+		t.Errorf("the pass made %d writes of the head's records, want none after the one its limit ended", slow.writes)
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
 		t.Errorf("a head whose records stopped at their limit is stamped read at %s", read)

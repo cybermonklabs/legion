@@ -256,9 +256,9 @@ if [ -n "$binaries" ]; then
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
   # The server is built from this checkout, or from the commit --build-from names and from nothing
   # else: a run that measures another build's numbers never compiles this checkout's server.
@@ -374,6 +374,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }

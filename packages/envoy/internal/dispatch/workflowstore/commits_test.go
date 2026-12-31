@@ -184,3 +184,54 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 		})
 	}
 }
+
+func TestTheProjectReadCountsNativeAndImportedFixesOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	closed := t0.Add(2 * time.Hour)
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", &closed},
+		seededIssue{"LEG-2", "done", &closed}, seededIssue{"LEG-3", "todo", nil})
+	legacy := func() string {
+		t.Helper()
+		id := stepRun(t, pool, "LEG-1", StepKindStep, "implementer", 2, 1, new(minute(0)), new(minute(10)), ResultPassed)
+		write := commitsOf(implementer(id), commitX, commitY, "required-unit")
+		write.Type, write.Agent = nil, nil
+		put(t, pool, write, minute(10))
+		return id
+	}
+	imported := legacy()
+	legacy() // An earlier legacy fix with no native row.
+	for _, row := range []struct {
+		issue, task, run, check string
+	}{
+		{"LEG-1", "imported", imported, "required-unit"},
+		{"LEG-1", "native", uuid.NewString(), "required-unit"},
+		{"LEG-1", "ordinary", uuid.NewString(), ""},
+		{"LEG-2", "other", uuid.NewString(), ""},
+		{"LEG-3", "unfinished", uuid.NewString(), "required-unit"},
+	} {
+		if _, err := pool.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`,
+			row.issue, row.task); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			insert into workflow_task_attempts (issue_key,id,task_key,task_id,team_run,team_project,plan_id,plan_version,task,fix_check)
+			values ($1,$2::uuid,$3,$3,gen_random_uuid(),'LEG','native-plan',1,'{}'::jsonb,nullif($4,''))`,
+			row.issue, row.run, row.task, row.check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read, err := ProjectPlans(ctx, pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]int, len(read.Issues))
+	for _, issue := range read.Issues {
+		got[issue.Issue] = issue.Fixes
+	}
+	want := map[string]int{"LEG-1": 3, "LEG-2": 0}
+	if read.Total != 2 || len(read.Issues) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the finished project read counts native, imported and legacy fixes as %v across %d rows; want %v", got, read.Total, want)
+	}
+}

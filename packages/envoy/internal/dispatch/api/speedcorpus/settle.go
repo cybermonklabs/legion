@@ -17,8 +17,11 @@ import (
 // CountedTables are the tables whose counts the speed tests read by index-only scans.
 var CountedTables = []string{
 	"access_group_members", "artifacts", "asks", "components", "delivery_rank_issue_revisions", "events",
-	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues", "people",
-	"priority_members", "priority_nodes", "priority_tuples", "project_access", "projects",
+	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
+	"merge_window_repositories", "people", "priority_members", "priority_nodes", "priority_tuples",
+	"project_access", "projects", "pull_request_heads", "workflow_merge_inclusions",
+	"workflow_run_launches", "workflow_run_reports", "workflow_task_carried_heads",
+	"workflow_task_pull_requests", "workflow_task_slots",
 }
 
 // HoldStill turns autovacuum off for each counted table and its TOAST table, so no vacuum or
@@ -50,8 +53,10 @@ const settleWhat = "an index-only scan of each table the counts read to read no 
 // Settle holds the counted tables still (HoldStill), vacuums and analyzes the whole database, then
 // vacuums again each counted table an index-only count still reads from its heap, or that holds a
 // dead row, until none does. It waits as testwait waits in a helper (testwait.InHelper): until the
-// test binary's deadline less testwait's margin, and with no bound in a program that is no test.
-// It answers how many vacuums it ran; where the wait ends first, its error holds the last reading.
+// test binary's deadline less testwait's margin. It also stops when ctx ends, which bounds it in a
+// program that is no test (storetest.BuildSnapshotFilled's snapshotFillBound on a Fill); ctx also
+// cancels each statement it sends. It answers how many vacuums it ran; where the wait or ctx ends
+// first, its error holds the last reading.
 func Settle(ctx context.Context, database *store.Store) (int, error) {
 	if err := HoldStill(ctx, database); err != nil {
 		return 0, err
@@ -61,10 +66,22 @@ func Settle(ctx context.Context, database *store.Store) (int, error) {
 	}
 	vacuums, reading := 1, ""
 	var failed error
+	// ended is failed once ctx has ended: the corpus did not settle within ctx's bound.
+	ended := func() error {
+		return fmt.Errorf("speedcorpus.Settle: ctx ended (%w) before %s; after %d vacuums the last reading was: %s",
+			context.Cause(ctx), settleWhat, vacuums, reading)
+	}
 	waited := testwait.InHelper("speedcorpus.Settle", settleWhat, func() bool {
+		if ctx.Err() != nil {
+			failed = ended()
+			return true
+		}
 		unsettled, read, err := Unsettled(ctx, database)
 		if err != nil {
 			failed = err
+			if ctx.Err() != nil {
+				failed = ended()
+			}
 			return true
 		}
 		reading = read
@@ -73,6 +90,9 @@ func Settle(ctx context.Context, database *store.Store) (int, error) {
 		}
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum (index_cleanup on, disable_page_skipping on) "+strings.Join(unsettled, ", ")); err != nil {
 			failed = fmt.Errorf("vacuum %s again: %w", strings.Join(unsettled, ", "), err)
+			if ctx.Err() != nil {
+				failed = ended()
+			}
 			return true
 		}
 		vacuums++

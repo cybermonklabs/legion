@@ -185,66 +185,14 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
-	if !filepath.IsAbs(command.Dir) {
-		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
-	}
 	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
 	defer cancelDeadline()
-
-	executable, ok := r.tools[command.Argv[0]]
-	if !ok {
-		return Result{}, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
-	}
-	args := command.Argv[1:]
-	if command.Argv[0] == "jj" {
-		root := jjWorkspaceRoot(command)
-		if root == "" {
-			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
-				return Result{}, err
-			}
-		}
-		guarded, err := guardWorkspace(root, command.Clone, true)
-		if err != nil {
-			return Result{}, err
-		}
-		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
-			return Result{}, err
-		}
-		git, ok := r.tools["git"]
-		if !ok {
-			return Result{}, errors.New("workspace command jj needs the git the daemon resolved at boot")
-		}
-		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
-	}
-	child := exec.CommandContext(bounded, executable, args...)
-	child.Dir = command.Dir
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
-	if !r.podGitConfig {
-		base = slices.DeleteFunc(base, isGitConfigPair)
-	}
-	env, err := mergeGitConfigEnvironment(base, command.Env)
+	child, killed, err := r.child(bounded, command)
 	if err != nil {
 		return Result{}, err
 	}
-	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
-	if err != nil {
-		return Result{}, err
-	}
-	child.Env = env
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
-	}
-	graceNow := r.graceNow
-	if graceNow == nil {
-		graceNow = time.Now
-	}
-	killed := procgroup.ConfigureOn(child, graceNow)
-	if r.enter != nil {
-		r.enter(child.SysProcAttr)
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
@@ -276,10 +224,73 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	return result, nil
 }
 
+func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func() bool, error) {
+	if !filepath.IsAbs(command.Dir) {
+		return nil, nil, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
+	}
+	executable, ok := r.tools[command.Argv[0]]
+	if !ok {
+		return nil, nil, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
+	}
+	args := command.Argv[1:]
+	if command.Argv[0] == "jj" {
+		root := jjWorkspaceRoot(command)
+		if root == "" {
+			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
+				return nil, nil, err
+			}
+		}
+		guarded, err := guardWorkspace(root, command.Clone, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
+			return nil, nil, err
+		}
+		git, ok := r.tools["git"]
+		if !ok {
+			return nil, nil, errors.New("workspace command jj needs the git the daemon resolved at boot")
+		}
+		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
+	}
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Dir = command.Dir
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+	if err != nil {
+		return nil, nil, err
+	}
+	child.Env = env
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
+	return child, killed, nil
+}
+
 type guardedWorkspace struct {
 	jjDir string
 	repo  string
 }
+
+type workspaceLayoutError struct{ error }
+
+func (e workspaceLayoutError) Unwrap() error { return e.error }
 
 func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error) {
 	if root == "" {
@@ -287,7 +298,7 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	for _, dir := range []string{root, clone} {
 		if err := refuseSymlinkedLayout(root, dir); err != nil {
-			return guardedWorkspace{}, err
+			return guardedWorkspace{}, workspaceLayoutError{err}
 		}
 	}
 	if !requireJJ {
@@ -300,13 +311,13 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)}
 	case err != nil || !info.IsDir():
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))}
 	}
 	repo, err := sharedRepository(jjDir, clone)
 	if err != nil {
-		return guardedWorkspace{}, err
+		return guardedWorkspace{}, workspaceLayoutError{err}
 	}
 	return guardedWorkspace{jjDir: jjDir, repo: repo}, nil
 }
@@ -738,12 +749,16 @@ func runFailure(argv []string, result Result, err error) error {
 	return fmt.Errorf("run %s: %w", strings.Join(argv, " "), procgroup.Said(err, result.Stderr))
 }
 
+type workspaceCommandExit struct{ error }
+
+func (e workspaceCommandExit) Unwrap() error { return e.error }
+
 func commandFailure(argv []string, result Result) error {
 	command := strings.Join(argv, " ")
 	if result.TimedOut {
 		return fmt.Errorf("command timed out: %s\n%s", command, strings.TrimSpace(result.Stderr))
 	}
-	return fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))
+	return workspaceCommandExit{fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))}
 }
 
 func onClone(cloneDir string, args ...string) ([]string, error) {
@@ -953,9 +968,10 @@ func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspac
 			return err
 		}
 		refspecs := strings.Join(issuePodRefspecs(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		beforeKept := strings.Join(issuePodRefspecsBeforeKept(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
 		configuredByLegion := defaultBranch != "" && !strings.Contains(defaultBranch, "*") &&
 			tagOpt == "--no-tags\x00" && configured == "false\x00"
-		legacy = configuredByLegion && fetch == refspecs
+		legacy = configuredByLegion && (fetch == refspecs || fetch == beforeKept)
 		partial := configuredByLegion && !legacy && strings.HasPrefix(refspecs, fetch)
 		if partial && issueRefs == "" {
 			imports, err := runCheckedOnClone(ctx, run, cloneDir, "op", "log", "--no-graph", "-T", initialGitImportTemplate)

@@ -1,14 +1,25 @@
 package auditreader
 
 import (
+	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http/httptest"
+	"net/http/httputil"
+	neturl "net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type driven struct {
@@ -567,6 +579,196 @@ func TestAServerThatNeverAnswersAConnectEndsTheAttempt(t *testing.T) {
 	require.Error(t, testwait.Receive(t, "the end of the attempt", ended))
 }
 
+type unanswered struct {
+	net.Conn
+	began time.Time
+}
+
+type muteOnce struct {
+	net.Listener
+	nth   int64
+	taken atomic.Int64
+	mute  chan unanswered
+}
+
+func (l *muteOnce) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil || l.taken.Add(1) != l.nth {
+			return conn, err
+		}
+		l.mute <- unanswered{conn, time.Now()}
+	}
+}
+
+func startMuteOnce(t *testing.T, hub *natsserver.Server, nth int64) (url string, listener *muteOnce) {
+	t.Helper()
+	target, err := neturl.Parse(strings.Replace(hub.WebsocketURL(), "ws://", "http://", 1))
+	require.NoError(t, err)
+	front := httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(target))
+	listener = &muteOnce{Listener: front.Listener, nth: nth, mute: make(chan unanswered, 1)}
+	front.Listener = listener
+	front.StartTLS()
+	t.Cleanup(front.Close)
+	return strings.Replace(front.URL, "https://", "wss://", 1), listener
+}
+
+func TestAReaderGoesOnFromAServerThatNeverAnswersItsTLSHandshake(t *testing.T) {
+	const child = "AUDIT_READER_TRUSTS_THE_TEST_SERVER"
+	if os.Getenv(child) != "1" {
+		t.Parallel()
+		trusted := httptest.NewTLSServer(nil)
+		defer trusted.Close()
+		roots := filepath.Join(t.TempDir(), "roots.pem")
+		require.NoError(t, os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.Certificate().Raw}), 0o600))
+		binary, err := os.Executable()
+		require.NoError(t, err)
+		const casesAtOnce = "GOMAXPROCS=3"
+		stdout, stderr, err := testwait.RunChild(t, binary, 40*time.Second,
+			"^TestAReaderGoesOnFromAServerThatNeverAnswersItsTLSHandshake$", child+"=1", "SSL_CERT_FILE="+roots, casesAtOnce)
+		require.NoError(t, err, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		return
+	}
+	for _, row := range []struct {
+		name           string
+		mute           int64
+		second, renews bool
+		first, others  int64
+	}{
+		{"alone, the reader's next attempt reaches it", 1, false, false, 2, 0},
+		{"before a second server, the same attempt reaches that one", 1, true, false, 1, 1},
+		{"at a renewal, the reader reads on and takes the second server", 2, true, true, 2, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub, err := natsserver.NewServer(&natsserver.Options{
+				Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
+				Websocket: natsserver.WebsocketOpts{Host: "127.0.0.1", Port: -1, NoTLS: true},
+			})
+			require.NoError(t, err)
+			hub.Start()
+			t.Cleanup(hub.Shutdown)
+			require.True(t, hub.ReadyForConnections(testwait.UntilGiveUp(t)))
+			url, first := startMuteOnce(t, hub, row.mute)
+			servers, others := []string{url}, &muteOnce{}
+			if row.second {
+				url, others = startMuteOnce(t, hub, 0)
+				servers = append(servers, url)
+			}
+
+			publisher, err := nats.Connect(hub.ClientURL(), nats.NoReconnect())
+			require.NoError(t, err)
+			t.Cleanup(publisher.Close)
+			var sent atomic.Int64
+			flowing, flowed := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(flowed)
+				ticker := time.NewTicker(50 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-flowing:
+						return
+					case <-ticker.C:
+						event := audited(fmt.Sprintf("e-%d", sent.Load()), "$JS.API.STREAM.DELETE.ONE")
+						event.Subject = natsgrant.AuditSubject
+						if publisher.PublishMsg(event) == nil {
+							sent.Add(1)
+						}
+					}
+				}
+			}()
+			stop := sync.OnceFunc(func() {
+				close(flowing)
+				<-flowed
+			})
+			t.Cleanup(stop)
+
+			makers, err := NewMakers([]string{"dispatch/example"})
+			require.NoError(t, err)
+			out, log := &output{}, &output{}
+			timing, token, connected := quick, natscred.TokenReader(tokenText(fenceCredential)), 1
+			if row.renews {
+				timing.RenewBefore, connected = 2*connectTimeout, 2
+				soon, later := string(expiringToken(time.Now().Add(timing.RenewBefore+4*time.Second))), string(expiringToken(time.Now().Add(time.Hour)))
+				token = &sequenceToken{values: []string{soon, later, later, later}}
+			}
+			r := New(Config{
+				Servers: servers, Token: token, Replica: "reader-0", Makers: makers,
+				Out: out, Log: slog.New(slog.NewJSONHandler(log, nil)), Timing: timing,
+			})
+			connections := func() (ids []uint64) {
+				connz, err := hub.Connz(nil)
+				require.NoError(t, err)
+				for _, connection := range connz.Conns {
+					if connection.Name == "envoy-audit-reader reader-0" {
+						ids = append(ids, connection.Cid)
+					}
+				}
+				return ids
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			ended := make(chan error, 1)
+			go func() { ended <- r.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				testwait.ReceiveInCleanup(t, "the reader to stop", ended)
+			})
+
+			silent := testwait.Receive(t, "the attempt that the server never answers", first.mute)
+			t.Cleanup(func() { _ = silent.Close() })
+			before := connections()
+			testwait.WithinPolling(t, 2*connectTimeout, 10*time.Millisecond, "the reader to go on from the silent server", func() bool {
+				return strings.Count(log.String(), "connected to the hub") == connected
+			})
+			require.Equal(t, []int64{row.first, row.others}, []int64{first.taken.Load(), others.taken.Load()}, "the connections that each server took")
+			if row.renews {
+				require.Len(t, before, 1)
+				testwait.Until(t, "the reader to read on the replacement alone", func() ([]uint64, bool) {
+					now := connections()
+					return now, len(now) == 1 && now[0] != before[0]
+				})
+			}
+			took := time.Now()
+
+			testwait.Until(t, "two heartbeats that count after that", func() (string, bool) {
+				counting := 0
+				for _, beat := range out.lines(t, "heartbeat") {
+					if beat.Start.After(took) && beat.EventsRead > 0 && beat.EventsDropped == 0 {
+						counting++
+					}
+				}
+				return out.String() + log.String(), counting >= 2
+			})
+			stop()
+			require.NoError(t, publisher.Flush())
+			last := fmt.Sprintf("e-%d", sent.Load()-1)
+			testwait.Until(t, "the line of the last event", func() (string, bool) {
+				return out.String() + log.String(), strings.Contains(out.String(), `"event_id":"`+last+`"`)
+			})
+			require.Empty(t, out.lines(t, "gap"), "%s", log)
+			writes := out.lines(t, "write")
+			for i, write := range writes {
+				require.Equal(t, fmt.Sprintf("e-%d", sent.Load()-int64(len(writes)-i)), write.EventID, "the reader missed an event or wrote one twice")
+			}
+			if !row.renews {
+				return
+			}
+			meanwhile, beats := 0, out.lines(t, "heartbeat")
+			for i, beat := range beats {
+				if i > 0 {
+					require.Equal(t, beats[i-1].End, beat.Start, "a minute without a heartbeat")
+				}
+				if beat.End.After(silent.began) && beat.Start.Before(took) {
+					meanwhile++
+					require.True(t, beat.EventsRead > 0 && beat.EventsDropped == 0, "the minute from %s does not count while the renewal waits", beat.Start)
+				}
+			}
+			require.GreaterOrEqual(t, meanwhile, int(connectTimeout/timing.Minute))
+		})
+	}
+}
+
 type closedOutput struct{}
 
 func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -603,9 +805,9 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 		name, current, before, due string
 		held                       map[string]bool
 	}{
-		{"early limiting token", "420s", "119s", "121s", map[string]bool{"420s": false, "400s": false, "421s": true}},
-		{"token renewal boundary", "840s", "539s", "540s", map[string]bool{"840s": false, "620s": false, "841s": true}},
-		{"nominal renewal boundary", "840s", "539s", "600s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+		{"early limiting token", "600s", "119s", "120s", map[string]bool{"600s": false, "580s": false, "601s": true}},
+		{"token renewal boundary", "840s", "287s", "288s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+		{"nominal renewal boundary", "840s", "287s", "330s", map[string]bool{"840s": false, "620s": false, "841s": true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for held, want := range row.held {
@@ -620,8 +822,8 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	}
 	t.Run("user life does not require a later token", func(t *testing.T) {
 		d := renewing(t, "0s", "0s", "960s", token("960s"))
-		require.False(t, d.renewsAt(t, "599s"))
-		require.True(t, d.renewsAt(t, "600s"))
+		require.False(t, d.renewsAt(t, "329s"))
+		require.True(t, d.renewsAt(t, "330s"), "the shortest draw ends at 630s, leaving the whole 300s handover margin")
 		d.presents(t, "960s")
 	})
 	t.Run("lame duck does not require a later token", func(t *testing.T) {
@@ -633,16 +835,16 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	})
 	t.Run("admission interval keeps an ambiguous token limiting", func(t *testing.T) {
 		d := renewing(t, "0s", "4s", "902s", token("902s"))
-		require.False(t, d.renewsAt(t, "598s"))
-		require.False(t, d.renewsAt(t, "600s"), "902 can limit a user admitted within 0..4")
+		require.False(t, d.renewsAt(t, "328s"))
+		require.False(t, d.renewsAt(t, "330s"), "902 can limit a user admitted within 0..4")
 		d.config.Token = token("903s")
-		require.True(t, d.renewsAt(t, "600s"))
+		require.True(t, d.renewsAt(t, "330s"))
 		d.presents(t, "903s")
 	})
 	t.Run("whole-second expiry schedules no later than the earliest feasible end", func(t *testing.T) {
 		d := renewing(t, "0.9s", "4s", "960s", token("960s"))
-		require.False(t, d.renewsAt(t, "599.9s"))
-		require.True(t, d.renewsAt(t, "600s"))
+		require.False(t, d.renewsAt(t, "329.9s"))
+		require.True(t, d.renewsAt(t, "330s"))
 		d.presents(t, "960s")
 	})
 	t.Run("the presented credential satisfies the limiting-token condition", func(t *testing.T) {

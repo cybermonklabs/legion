@@ -27,6 +27,7 @@ const (
 	authEdgeListener
 	authSignIn
 	authOperator
+	authSessionMove
 	authHoldRead
 )
 
@@ -65,6 +66,9 @@ type caller struct {
 	// BROKER_NATS_SERVICES whose platform token authenticated the request.
 	operator   string
 	holdReader string
+	// path is the operator or the move tool, whose platform token authenticated a request for a
+	// session's mail path.
+	path pathCaller
 	// edge is the edge-listener entry of BROKER_NATS_SERVICES whose account the identity token
 	// that authenticated the request names: the projects it may ask about.
 	edge EdgeListener
@@ -104,6 +108,10 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
+	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
+	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
+	servesSessions
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -139,20 +147,22 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
 // person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
-// the Envoy listener, which reads a token back and relays no decision; access-review is the
-// identity a quarterly access review calls as, which reads the grant log and nothing else;
-// legion-daemond is the Legion daemons' service, which makes the App operations that read the App
-// and its installations and nothing else. The review is a name of its own rather than another of
-// Dispatch's powers because Dispatch's server already holds approval authority over every person's
-// secrets: giving the whole audit trail to that same name would widen what one stolen token reads,
-// while the review identity decides nothing and so is safe to hand to whoever runs the review. A
-// new caller is a deliberate row here, since a name is an authority and not a label: a name this
-// table does not know refuses the broker's boot.
+// the Envoy listener, which reads a token back, says which session it is about to serve and relays
+// no decision; token-reader is any other service that reads a token back, and does nothing else;
+// access-review is the identity a quarterly access review calls as, which reads the grant log and
+// nothing else; legion-daemond is the Legion daemons' service, which makes the App operations that
+// read the App and its installations and nothing else. The review is a name of its own rather than
+// another of Dispatch's powers because Dispatch's server already holds approval authority over
+// every person's secrets: giving the whole audit trail to that same name would widen what one
+// stolen token reads, while the review identity decides nothing and so is safe to hand to whoever
+// runs the review. A new caller is a deliberate row here, since a name is an authority and not a
+// label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
 	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
 	"legion-daemond": githubAppOperations,
-	"listener":       readsTokensBack,
+	"listener":       readsTokensBack | servesSessions,
+	"token-reader":   readsTokensBack,
 }
 
 // appOperations is, for each caller name holding githubAppOperations, the App operations it may
@@ -300,11 +310,11 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 // introspectorAuth is accountAuth for the routes whose answer depends on which listed account
 // calls: scalar and batch introspection, which answer a token BROKER_EXCHANGE_INTROSPECTORS binds
 // to other accounts not live (oauth.Provider.IntrospectAs, oauth.Provider.IntrospectBatch). Its
-// handler is given the account the caller's token proved, as BROKER_API_ACCOUNTS lists it, in
-// place of the caller's name.
-func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, identity.Account)) routeHandler {
+// handler is given the caller's entry, as BROKER_API_ACCOUNTS lists it, and the account that the
+// caller's token proved.
+func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, Account, identity.Account)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.proved)
+		h(s, w, r, who.account, who.proved)
 	}}
 }
 
@@ -404,6 +414,21 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 	}}
 }
 
+// sessionMoveAuth is a route of a session's mail path, for its two callers: the operator entry of
+// BROKER_NATS_SERVICES and each session-move entry, the move tool's, presenting its own platform
+// token (Authorization: Bearer) for the NATS audience, checked as operatorAuth's is, with no
+// signature of the request. Any other token, a session's own among them, is 403 not_operator, before
+// the address, the query or the body of the request is judged, so its caller learns nothing of them.
+// A token whose check reached no verdict because its issuer could not be read is no refusal: 503
+// issuer_unavailable with Retry-After. Every route of the class spends its source address's
+// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
+// the change it makes is recorded under, and whether it is the operator.
+func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
+	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.path)
+	}}
+}
+
 func holdReadAuth(h func(*server, http.ResponseWriter, *http.Request, bool)) routeHandler {
 	return routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.holdReader != "")
@@ -477,7 +502,10 @@ func routes() []apiRoute {
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to. A
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
-		// alone. Mounted only when the broker runs its OAuth provider. Its declared
+		// alone. With envoy_path=stored in the form, the answer also names the mail path of the
+		// token's session as it is stored now. With envoy_serves=legacy beside it, which listener
+		// alone may send, a session without a path first gets legacy where the hub would store that
+		// for the token. Mounted only when the broker runs its OAuth provider. Its declared
 		// readsTokensBack power selects the separate introspection bucket, once per request before
 		// verification.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
@@ -902,8 +930,11 @@ func routes() []apiRoute {
 		{http.MethodGet, "/approve/assets/approve.css", public((*server).approvalStylesheet)},
 		// Report whether the broker can reach its database, and, where it runs the proxy, whether
 		// the proxy holds an intermediate to sign with: 503 NO_INTERMEDIATE while it does not
-		// (Deps.ProxyReady); and 503 POLICY_STALE once the committed policy head is one this process
-		// cannot reach, whose every decision it would refuse (Deps.PolicyReady). From SIGTERM
+		// (Deps.ProxyReady); 503 POLICY_STALE once the committed policy head is one this process
+		// cannot reach, whose every decision it would refuse (Deps.PolicyReady); and, on a pod that
+		// was not ready before and runs the NATS auth service, 503 LOGIN_LEVEL_PENDING until the hub
+		// answers, for 10 seconds at most, and 503 LOGIN_LEVEL_REFUSED while the hub refuses each login
+		// level this release offers, or the auth service's key (Deps.LoginReady). From SIGTERM
 		// onward it answers 503 SHUTTING_DOWN instead
 		// (Deps.Draining) while the process goes on serving every other route, which is what takes
 		// a stopping pod out of its Service's endpoints before it stops accepting connections. So
@@ -985,5 +1016,45 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
+		// Read one session's mail path: the path the broker stores for it, legacy or native, none
+		// without one, or unknown for a word that this release does not know, the path's random id
+		// (link), what the session's program last said that it can run, both paths for an actor, and
+		// each change of the path, with its own from_path_ends and from_path_ended. {session} is the
+		// session's id, percent-encoded, and its capitals count. The read waits for a login or a change
+		// that holds the path; a wait that lasts as long as the request may, and a store that cannot be
+		// read, are 503 try_again with Retry-After.
+		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
+		// Change one session's mail path for the move that the body's transfer names, from the path it
+		// expects to the one it wants. after is the link of the stored path as the move read it at its
+		// start: where the path has another link by now, the request is late, and it is 409 other_path,
+		// whose message says whether the path differs or its link. The same request again changes
+		// nothing and answers the first change with its own link and times, and the path as it is now,
+		// before any refusal is considered; so a caller without an answer sends it again until it has
+		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
+		// these that fits is the answer:
+		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
+		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
+		// not_offered, each with the session's path and its newest change. not_offered refuses no
+		// change to native under the transfer that made the session's change to legacy. from none with
+		// to legacy and no transfer stores a path only where the session has none and its newest change
+		// is not to native, records no change, and answers the path the session then has. from any is
+		// the operator's alone. With an after and the present path as to it gives the path a new link,
+		// which the answer brings, and changes nothing else, so that each request that is under way for
+		// the session is late; it is 409 other_path, which is not kept, where the path or its link is
+		// another one by now. Without an after it is for the time after a restore of the database that
+		// holds the paths, and is taken only while the broker's setting says that the restore is not
+		// finished: it stores the path whatever was stored, and a transfer with a place above the
+		// session's newest one records it as that move's change. Over a stored word that this release
+		// does not know, from any and from none first store the path of the session's newest change.
+		// While that setting stands, from any with an after is 400 invalid, and every other request that
+		// is not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
+		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
+		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
+		// database's clock), one page by session id, each with its path now and its newest change; one
+		// that went there and back is in it, and one that began on native is not. ?after= is the next
+		// of the page before, and the last page has none. A change that is being made is waited for, at
+		// most 2 seconds, so none is missed; a wait that runs out and a store that cannot be read are
+		// 503 try_again with Retry-After, never an empty list.
+		{http.MethodGet, "/v1/nats/sessions", sessionMoveAuth((*server).readChangedSessions)},
 	}
 }

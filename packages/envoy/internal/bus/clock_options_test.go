@@ -125,6 +125,24 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 				return struct{}{}, err
 			})
 		}},
+		{name: "CreateMissingCopiedBucket with no guard set", guard: 36 * time.Second, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client, err := Connect([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithLogger(captureLogs().logger))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with a guard set", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(stepGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
 		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			logs := captureLogs()
 			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))...)
@@ -223,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -339,28 +357,6 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	fake.Set(end)
 	testwait.Receive(t, "the recovery's second run of the hooks, once its back-off ended", runs)
 	testwait.Receive(t, "the recovery to end once its second attempt succeeded", recovered)
-}
-
-func TestASendsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	passes := make(chan struct{}, 8)
-	client, server := ownServerClient(t, WithClock(fake), WithReconnectWaitTick(func() { passes <- struct{}{} }))
-	cutUntilDisconnected(t, client, server)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	waited := runCall(func() (struct{}, error) { return struct{}{}, client.ensureConnWithContext(ctx) })
-	testwait.Receive(t, "the send's first pass of its wait for the reconnect", passes)
-	end := start.Add(reconnectRecheck)
-	standJustBefore(t, fake, end, "the wait's recheck")
-	requireNothingYet(t, passes, "a second pass of the wait")
-	fake.Set(end)
-	testwait.Receive(t, "the wait's second pass, once its recheck ended", passes)
-	cancel()
-	if _, err := waited.await(t, "the wait to end once the row cancelled it"); !errors.Is(err, ErrReconnecting) {
-		t.Fatalf("the wait ended with %v, want ErrReconnecting", err)
-	}
 }
 
 func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
@@ -599,7 +595,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

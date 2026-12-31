@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -405,6 +406,40 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantCalls("Stop", 0)
 }
 
+func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.token = c.Token
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	limit := h.deps.Limits.LaunchFailures
+	for n := 1; n <= limit; n++ {
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+			t.Fatalf("start task for checkout failure %d: %v", n, err)
+		}
+		loc := h.locator()
+		h.must(RuntimeObservation{Observation: runtime.Observation{
+			Locator: loc, Kind: runtime.Gone, At: h.clock.Now(),
+			Cause: runtime.DeathCause{Kind: runtime.DeathMissingCheckout},
+		}})
+		h.wantBudgets(Budgets{LaunchFailures: n})
+		if n < limit {
+			h.wantState(StateQueued)
+		}
+	}
+	h.wantState(StateFailed)
+	h.wantCalls("Spawn", limit)
+	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
+		t.Fatal("task start was accepted after the checkout failure budget was exhausted")
+	}
+	h.wantCalls("Spawn", limit)
+}
+
 const testLaunchBackoff = 2 * time.Second
 
 func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
@@ -580,8 +615,8 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptFailures: 2})
 	h.wantState(StateReady)
-	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
-		t.Errorf("logged %v, want the failed suspension named", lines)
+	if lines := h.logs.lines("stop"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
+		t.Errorf("logged %v, want the failed stop named", lines)
 	}
 	h.observe(runtime.Alive)
 	h.wantPrompts(4)

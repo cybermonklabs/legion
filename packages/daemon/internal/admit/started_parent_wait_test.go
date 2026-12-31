@@ -498,21 +498,41 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		got[0].task != heldTask || !got[0].needsSlot {
 		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
 	}
+	parentStarts := startsOf(t, pool, spParent)
+	assertNoStartWhileStopped := func() {
+		t.Helper()
+		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("the parent without an authorized child reopen = phase %s, held start %+v; want implementing with no held start",
+				got.Phase, got.ChildrenWait)
+		}
+		if got := startsOf(t, pool, spParent); !reflect.DeepEqual(got, parentStarts) {
+			t.Fatalf("the parent's starts changed without an authorized child reopen: got %+v, want %+v", got, parentStarts)
+		}
+		if got := startsOf(t, pool, spChild); len(got) != 0 {
+			t.Fatalf("the stopped child's starts without its authorized todo = %+v, want none", got)
+		}
+	}
 
 	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person",
+		StatusChanged: true}, admission.engine)
 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
 
-	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
-		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
-		t.Fatalf("the parent after the mirror showed its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
-			got.Phase, got.ChildrenWait, spChild)
-	}
+	assertNoStartWhileStopped()
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
+	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.Phase != phase.Done || got.Generation != closed.Generation {
+		t.Fatalf("the child after an unattributed todo = phase %s at generation %d, stopped by %q; want the stopped generation kept",
+			got.Phase, got.Generation, got.StoppedBy)
+	}
+	assertNoStartWhileStopped()
+	applyMirrored(t, pool, admission, "child-backlog-again", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 5, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
+	applyMirrored(t, pool, admission, "child-person-todo", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
 
 	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
 		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
@@ -539,7 +559,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 		spPass(t, pool, admission)
 
 		got := issue(t, pool, spParent)
-		if got.Phase != phase.Testing || got.ChildrenWait != nil || got.Status != "testing" {
+		if got.Phase != phase.Testing || got.ChildrenWait != nil || got.Status != "in_progress" {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want testing as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		starts := startsOf(t, pool, spParent)
@@ -563,7 +583,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 		spPass(t, pool, admission)
 
 		got := issue(t, pool, spParent)
-		if got.Phase != phase.Accepting || got.ChildrenWait != nil || got.Status != "needs_review" {
+		if got.Phase != phase.Accepting || got.ChildrenWait != nil || got.Status != "in_progress" {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want accepting as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {

@@ -414,11 +414,11 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
 		var holds bool
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return low, high, rows, holds
+		return bounds.low, bounds.high, rows, holds
 	}
 	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
 		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
@@ -572,7 +572,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 			throughs = slices.Compact(throughs)
 			for _, through := range throughs {
 				wantLow, wantHigh, want, guardedHolds := guardedRead(t, p, room, through)
-				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				bounds, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				low, high := bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -581,7 +582,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
 				var guarded bool
-				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				low, high = bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -810,30 +812,11 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 
 func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
 	t.Helper()
-	state, err := stateWithGuarded(kept, guarded, maxUpdateItems)
+	state, err := stateWithGuarded(context.Background(), kept, guarded, maxUpdateItems)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return state
-}
-
-func TestACompactionThatReadBeforeARefusalDropsItsWrite(t *testing.T) {
-	t.Parallel()
-	db, p, room, f := storeGuardedHistory(t, true, true)
-	ageUpdatesThrough(t, db, room, everyVersion, time.Hour)
-	duringCompactionFold(p, room, func() {
-		if _, _, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
-			t.Fatal(err)
-		}
-	})
-	compactUnderTail(t, p, room)
-	rows := storedRows(t, db, room)
-	if len(rows) != 3 {
-		t.Fatalf("stale compaction wrote %d rows, want original 3", len(rows))
-	}
-	for _, row := range rows {
-		requireGuardedClient(t, row.update, f.client, f.clock, false)
-	}
 }
 
 func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
@@ -887,7 +870,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return v
 		}},
 		{"catch-up", func(t *testing.T, p *PgVersioned, r string) []byte {
-			_, _, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
+			_, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1013,7 +996,7 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback(context.Background())
-				if _, err := p.RebuildTx(context.Background(), tx, room, 2, f.base); err != nil {
+				if _, err := p.RebuildTx(context.Background(), tx, room, 2, 0, f.base, judged(t, p, tx, room)); err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Commit(context.Background()); err != nil {

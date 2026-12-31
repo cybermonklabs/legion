@@ -53,6 +53,17 @@ var shadows = [...]shadow{
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	{Table: "check_result_supersessions", Definition: createdByTheCut("check_result_supersessions")},
+	// Delivery evidence outside the retained event history has no row at a historical cut.
+	// The blocker query still reads the issue and its recorded close at that cut.
+	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
+	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
+	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
+	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
+	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
+	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
+	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
+	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
@@ -125,6 +136,10 @@ func templateOf(s shadow) shadowTemplate {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
+//     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
+//     no version's text, which the accessor reads the same from either form, so the row as it
+//     stands reads right at the cut too.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before
@@ -232,14 +247,14 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 //     of the log, where few events are before the cut, a test of the events at the cut, and near
 //     its end, where few are after it, a test of the events after it.
 //
-// Each of these indexes but events_comment_receipts holds created_at, and a scan of the item's own
-// reads each event's row for its type or its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
-// order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
-// subquery it cannot flatten. So a read of the newest event at the cut or the first after it
-// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
-// CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
-// and sorts them, where with the tests inside, a scan of the index in id order could stop at the
-// first event that passes the test of the cut.
+// A scan of the item's own index reads each event's row for its type or its payload anyway, so the
+// tests outside the subquery read the rows a test inside it would. An order and a limit outside it
+// do not stop that scan early: PostgreSQL pushes neither into a subquery it cannot flatten. So a
+// read of the newest event at the cut or the first after it (commentsShadow, messagesShadow,
+// asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement, CommentBodiesNotGivenStatement)
+// fetches each of the item's state events, a few for each item, and sorts them, where with the
+// tests inside, a scan of the index in id order could stop at the first event that passes the test
+// of the cut.
 func ownEvents(key, id, types string, dated bool) string {
 	proof := ""
 	if dated {
@@ -298,14 +313,14 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 // Shadows is the body of a WITH list that holds one member for each shadowed table that tables
 // names, `<table> as not materialized (<definition>)`, in the order of shadows, the cut written in
 // each as a timestamptz literal. A name that is not a shadowed table adds no member, so with no
-// shadowed table named the body is empty. Bind puts the shadows of the tables a statement names
-// in front of it. NOT MATERIALIZED lets PostgreSQL push the statement's own filters into each
+// shadowed table named the body is empty. Bind puts the shadows of the tables a statement names in
+// front of it. NOT MATERIALIZED lets PostgreSQL push the statement's own filters into each
 // definition, as it does for the table, and drop each column of a definition that the statement
-// does not read. It stays so where a statement names a table many times (the issue listing names
-// issues in eleven places): a materialized shadow is read once, but for every row of the table
-// and with every column, a search vector and a claim included. On a copy of production's event
-// log the issues shadow materialized made each statement measured slower: the issue listing 6.7 s
-// against 8.5 s, the issue read's row 0.15 s against 7.5 s, an issue's asks 0.4 s against 11 s.
+// does not read. It stays so where a statement names a table many times: a materialized shadow is
+// read once, but for every row of the table and with every column, a search vector and a claim
+// included. On a copy of production's event log the issues shadow materialized made each statement
+// measured slower: the issue listing 6.7 s against 8.5 s, the issue read's row 0.15 s against 7.5
+// s, an issue's asks 0.4 s against 11 s.
 func Shadows(cut Cut, tables ...string) string {
 	var named [len(shadows)]bool
 	for _, table := range tables {
@@ -399,7 +414,7 @@ var MachineryTables = map[string]string{
 		"It holds no Dispatch content.",
 	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
 		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
-		"binds that rule, at the present and at a cut (api/search.go, searchOwnedReadable), and reads who may see what as " +
+		"binds that rule, at the present and at a cut (api/core/search.go, searchOwnedReadable), and reads who may see what as " +
 		"it stands now. It holds no Dispatch content.",
 }
 
@@ -413,7 +428,7 @@ var CutReadTables = map[string]string{
 		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
-		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, api's leaveOutAskParts), " +
+		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, asks.LeaveOutParts), " +
 		"and an answer leaves out the text of each part that a reply names, and whether it is removed.",
 	"comment_block_texts": "Only the texts of the blocks that a meaning hit covers, of a comment whose text did not change after the cut.",
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
@@ -454,7 +469,7 @@ var CutReadTables = map[string]string{
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
-		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"at the display-tree version this build reads (texttrees.Reader, through texttrees.Table.ReadKeys): " +
 		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
 		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
 		"api's replyBlocksAtTheCut).",

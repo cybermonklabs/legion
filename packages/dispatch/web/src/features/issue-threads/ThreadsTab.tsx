@@ -1,0 +1,993 @@
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+
+import { api } from "../../api/client";
+import { userStateQuery, whoAmIQuery } from "../../api/queries";
+import type { MyReplyRow } from "../../api/types";
+import {
+  compactInboxRowAge,
+  HostedRowContext,
+  InboxRowShell,
+} from "../../components/list/InboxRowFrame";
+import { PaintMark } from "../../components/list/paint-mark";
+import { QueryError } from "../../components/QueryError";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { footPassNow, useFootInset } from "../../hooks/useFootInset";
+import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
+import { compareTimestamps } from "../../lib/timestamps";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
+import { AskShortRow } from "../inbox/AskShortRow";
+import { outsideAskCard } from "../inbox/ask-card";
+import { InAskRowContext } from "../inbox/ask-writes";
+import { HeadActsContext } from "../inbox/head-acts";
+import { InboxAskWrites } from "../inbox/Inbox";
+import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
+import { PaneDivider } from "../inbox/PaneDivider";
+import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
+import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
+import { type InboxSection, sectionOf } from "../inbox/sections";
+import { ThreadPane } from "../inbox/ThreadPane";
+import { ThreadShortRow } from "../inbox/ThreadShortRow";
+import {
+  columnTemplate,
+  LIST_MIN_WIDTH,
+  PANE_MIN_WIDTH,
+  useListWidth,
+} from "../inbox/useInboxLayout";
+import { stateForIssue } from "../issue/pins";
+import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
+import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
+import { isEditableTarget } from "../shell/keymap";
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import type { DwellRef } from "../shell/useDwell";
+import { HandoffPane } from "./HandoffPane";
+import { HandoffShortRow } from "./HandoffShortRow";
+import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
+import { useHeldThread } from "./held-thread";
+import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
+import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
+import { ThreadsControls } from "./ThreadsControls";
+import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
+import {
+  entryRecord,
+  type IssueThreadOpening,
+  isHandoffEntry,
+  useIssueThread,
+  useIssueThreads,
+} from "./useIssueThreads";
+
+const DIVIDER_ROOM = 32;
+
+export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
+
+function useBox(): [
+  HTMLDivElement | null,
+  (box: HTMLDivElement | null) => void,
+  number | undefined,
+] {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null) return;
+    const measure = () => setWidth(box.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return [box, setBox, width];
+}
+
+const LIST_SCROLLER = "[data-issue-threads-scroller]";
+
+const LIST = "[data-issue-threads-list]";
+
+const AWAY_PX = 48;
+
+function useAwayFromTop(box: HTMLElement | null): readonly [boolean, (away: boolean) => void] {
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    if (box === null) return;
+    const scrolled = (event: Event) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.matches(LIST_SCROLLER)) return;
+      setAway(event.target.scrollTop > AWAY_PX);
+    };
+    box.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    return () => box.removeEventListener("scroll", scrolled, { capture: true });
+  }, [box]);
+  return [away, setAway];
+}
+
+function useUnreadFrom(issueKey: string): string | undefined {
+  const lastReadSeq = stateForIssue(useQuery(userStateQuery()).data, issueKey).last_read_seq;
+  return useQuery({
+    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
+  }).data?.[0]?.created_at;
+}
+
+function listOf(box: HTMLElement): HTMLElement | null {
+  return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
+}
+
+function focusFell(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || !active.isConnected;
+}
+
+function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): string | undefined {
+  const [inFocus, setInFocus] = useState<string | undefined>(undefined);
+  const focused = useRef<string | undefined>(undefined);
+  const drawn = useRef(ids);
+  useEffect(() => {
+    if (box === null) return;
+    const note = (event: FocusEvent) => {
+      const target =
+        event.target instanceof Element && box.contains(event.target) ? event.target : null;
+      const id = target?.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
+      if (target !== null) focused.current = id;
+      setInFocus(id);
+    };
+    document.addEventListener("focusin", note);
+    return () => document.removeEventListener("focusin", note);
+  }, [box]);
+  useLayoutEffect(() => {
+    const was = drawn.current;
+    drawn.current = ids;
+    const id = focused.current;
+    if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
+    focused.current = undefined;
+    const place = was.indexOf(id);
+    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
+      (each) => ids.includes(each)
+    );
+    const row =
+      next === undefined
+        ? null
+        : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(next)}"]`);
+    (row ?? listOf(box))?.focus({ preventScroll: true });
+  });
+  return inFocus;
+}
+
+function controlName(element: Element): string {
+  return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "";
+}
+
+function drawnControl(
+  box: HTMLElement,
+  { control, name }: { readonly control: string | null; readonly name: string }
+): HTMLElement | undefined {
+  const drawn = box.querySelectorAll<HTMLElement>(
+    control === null ? "button" : `[data-control="${CSS.escape(control)}"]`
+  );
+  return [...drawn].find((each) => controlName(each) === name);
+}
+
+function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
+  return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+}
+
+function useSingleView(
+  box: HTMLDivElement | null,
+  phone: boolean,
+  single: boolean,
+  record: string | undefined,
+  shown: boolean,
+  rowOf: (threadId: string) => string | undefined
+): {
+  readonly land: (threadId: string) => void;
+  readonly openedBy: (opener: HTMLElement | undefined) => void;
+  readonly remember: (threadId?: string) => void;
+} {
+  const rowOfNow = useRef(rowOf);
+  const opener = useRef<{ readonly control: string | null; readonly name: string } | undefined>(
+    undefined
+  );
+  useLayoutEffect(() => {
+    rowOfNow.current = rowOf;
+  });
+  const listPlace = useRef<
+    { readonly offset: number; readonly row: string | undefined; readonly top: number } | undefined
+  >(undefined);
+  const placed = useRef<string | undefined>(undefined);
+  const left = useRef<string | undefined>(undefined);
+  const landing = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null) return;
+    const was = left.current;
+    left.current = record;
+    if (record === undefined) {
+      placed.current = undefined;
+      const back = listPlace.current;
+      listPlace.current = undefined;
+      const from = was === NEW_THREAD ? opener.current : undefined;
+      opener.current = undefined;
+      const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
+      if (scroller !== null && back !== undefined) {
+        scroller.scrollTop = back.top;
+        const row =
+          back.row === undefined
+            ? null
+            : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(back.row)}"]`);
+        const moved = row === null ? 0 : offsetIn(scroller, row) - back.offset;
+        if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+      }
+      if (was === undefined || !focusFell()) return;
+      const control = from === undefined ? undefined : drawnControl(box, from);
+      if (control !== undefined) {
+        control.focus({ preventScroll: true });
+        return;
+      }
+      if (!single) return;
+      const id = rowOfNow.current(was);
+      const row =
+        (id === undefined
+          ? null
+          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ?? listOf(box);
+      row?.focus({ preventScroll: true });
+      return;
+    }
+    if (phone && placed.current !== record) {
+      placed.current = record;
+      box.scrollIntoView({ block: "start" });
+    }
+  }, [box, phone, record, single]);
+  useLayoutEffect(() => {
+    if (box === null || landing.current === undefined) return;
+    if (!single || landing.current !== record || !shown) return;
+    const land = (): boolean => {
+      const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+      if (scroller === null) return false;
+      landing.current = undefined;
+      if (focusFell()) scroller.focus({ preventScroll: true });
+      return true;
+    };
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(box, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [box, record, shown, single]);
+  return {
+    land: (threadId) => {
+      landing.current = single ? threadId : undefined;
+    },
+    openedBy: (element) => {
+      opener.current =
+        element === undefined
+          ? undefined
+          : { control: element.getAttribute("data-control"), name: controlName(element) };
+    },
+    remember: (threadId) => {
+      if (!single || box === null) return;
+      const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
+      const id = threadId === undefined ? undefined : rowOfNow.current(threadId);
+      const row =
+        scroller === null || id === undefined
+          ? null
+          : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+      listPlace.current = {
+        offset: scroller === null || row === null ? 0 : offsetIn(scroller, row),
+        row: row === null ? undefined : id,
+        top: scroller?.scrollTop ?? 0,
+      };
+    },
+  };
+}
+
+function paneNote(opened: IssueThreadOpening | undefined, looped: boolean): ReactNode {
+  const note = (body: ReactNode, failed = false) => (
+    <p
+      className={`text-sm ${failed ? dangerText : textMutedOnCanvas}`}
+      data-issue-threads-pane-note=""
+    >
+      {body}
+    </p>
+  );
+  if (looped || opened?.kind === "failed") return note("Could not load this thread.", true);
+  if (opened?.kind === "missing") return note("That thread is not on this issue.");
+  if (opened?.kind === "elsewhere") {
+    return note(
+      <>
+        That thread is not on this issue. It is on{" "}
+        <Link
+          className={`${linkText} ${linkHoverText}`}
+          to={`${buildIssuePath({ key: opened.issueKey, kind: "threads", record: opened.thread })}?${THREADS_TAB.name}=${THREADS_TAB.value}`}
+        >
+          {opened.issueKey}
+        </Link>
+        .
+      </>
+    );
+  }
+  return note("Opening the thread…");
+}
+
+const ROW_RELEASE = "400% 0px";
+
+const REVEAL_ABOVE = 2;
+
+const ROW_GUESS = 56;
+
+const HELD = "data-inbox-row-held";
+
+function onScreen(list: HTMLElement | null, box: DOMRect): boolean {
+  const scroller = list?.closest(LIST_SCROLLER)?.getBoundingClientRect();
+  return scroller !== undefined && box.bottom > scroller.top && box.top < scroller.bottom;
+}
+
+const HeldHeightOf = createContext<(id: string) => number>(() => ROW_GUESS);
+
+function heldHeight(heights: ReadonlyMap<string, number>, id: string): number {
+  const known = heights.get(id);
+  if (known !== undefined) return known;
+  if (heights.size === 0) return ROW_GUESS;
+  let sum = 0;
+  for (const height of heights.values()) sum += height;
+  return sum / heights.size;
+}
+
+function firstBelow(rows: HTMLCollection, top: number): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((rows[middle]?.getBoundingClientRect().bottom ?? 0) <= top) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function heldNear(list: HTMLElement, screen: DOMRect): string[] {
+  const rows = list.children;
+  const shown: string[] = [];
+  for (
+    let index = firstBelow(rows, screen.top - REVEAL_ABOVE * screen.height);
+    index < rows.length;
+    index += 1
+  ) {
+    const row = rows[index];
+    if (row === undefined || row.getBoundingClientRect().top >= screen.bottom) break;
+    const id = row.getAttribute("data-inbox-row");
+    if (id !== null && row.hasAttribute(HELD)) shown.push(id);
+  }
+  return shown;
+}
+
+function heldText(row: ThreadsRow): string {
+  if (row.kind === "handoff") return handoffTitle(row.handoff);
+  if (row.kind === "ask") return row.ask.question;
+  return row.kind === "thread" ? row.thread.subject : "";
+}
+
+function drawnRow(list: HTMLElement | null, id: string): Element | null | undefined {
+  return list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
+}
+
+const ThreadsListRow = memo(function ThreadsListRow({
+  age,
+  always,
+  cards,
+  first,
+  heights,
+  issueKey,
+  list,
+  onSelect,
+  phone,
+  row,
+  section,
+  selected,
+  unread,
+  viewer,
+  watch,
+}: {
+  readonly age: string | undefined;
+  readonly always: boolean;
+  readonly cards: NearCards;
+  readonly first: boolean;
+  readonly heights: Map<string, number>;
+  readonly issueKey: string;
+  readonly list: HTMLElement | null;
+  readonly onSelect: (selectId: string) => void;
+  readonly phone: boolean;
+  readonly row: ThreadsRow;
+  readonly section: InboxSection;
+  readonly selected: boolean;
+  readonly unread: boolean;
+  readonly viewer: string;
+  readonly watch: DwellRef | undefined;
+}): ReactNode {
+  const id = threadsRowId(row);
+  const near = useCardNear(cards, id, first, undefined, () => {
+    const drawn = drawnRow(list, id);
+    if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
+  });
+  const held = !near && !always;
+  const heightOf = held ? use(HeldHeightOf) : undefined;
+  useLayoutEffect(() => {
+    const drawn = drawnRow(list, id);
+    if (drawn == null) return;
+    const box = drawn.getBoundingClientRect();
+    if (!held) heights.set(id, box.height);
+    else if (onScreen(list, box)) cards.show(id);
+  }, [cards, heights, held, id, list]);
+  useLayoutEffect(() => {
+    const drawn = drawnRow(list, id);
+    return watch === undefined || drawn == null ? undefined : watch(drawn);
+  }, [id, list, watch]);
+  const content = held ? (
+    <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
+  ) : row.kind === "handoff" ? (
+    <HandoffShortRow handoff={row.handoff} onSelect={onSelect} phone={phone} selected={selected} />
+  ) : row.kind === "ask" ? (
+    <InAskRowContext value>
+      <AskShortRow
+        age={age}
+        ask={row.ask}
+        group="threads"
+        onSelect={onSelect}
+        ordinal={undefined}
+        phone={phone}
+        row={row}
+        section={section}
+        selected={selected}
+        unread={unread}
+        viewer={viewer}
+        withinIssue={issueKey}
+      />
+    </InAskRowContext>
+  ) : row.kind !== "thread" ? null : (
+    <ThreadShortRow
+      group="threads"
+      onSelect={onSelect}
+      ordinal={undefined}
+      phone={phone}
+      row={row}
+      section="human"
+      selected={selected}
+      thread={row.thread}
+      titleOpensRow
+      withinIssue={issueKey}
+    />
+  );
+  return (
+    <InboxRowShell
+      group="threads"
+      hold={heightOf?.(id)}
+      id={id}
+      onRelease={undefined}
+      onSelect={onSelect}
+      section={section}
+      selected={selected}
+    >
+      <HostedRowContext value>{content}</HostedRowContext>
+    </InboxRowShell>
+  );
+});
+
+function threadRow(thread: MyReplyRow): InboxListRow {
+  return { kind: "thread", thread };
+}
+
+const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
+  agents: "No thread between agents on this issue.",
+  all: "No threads on this issue yet.",
+  mine: "You have not written in a thread of this issue.",
+  waiting: "Nothing on this issue waits on you.",
+};
+
+function emptyWords(view: ThreadsView, more: boolean): string {
+  const narrowed = view.q.trim() !== "" || Object.keys(view.filters).length > 0;
+  if (more) return narrowed ? "Nothing matches in what is loaded" : "No threads in what is loaded";
+  if (view.q.trim() !== "") return "Nothing matches this text";
+  if (narrowed) return "Nothing matches this filter";
+  return SECTION_EMPTY[view.section];
+}
+
+const NEW_THREAD = "new-thread";
+
+export default function ThreadsTab({
+  issueKey,
+  priorities: { priority, priority_from, resolved_priority },
+  record,
+  title,
+}: {
+  issueKey: string;
+  priorities: IssuePriorities;
+  record: string | undefined;
+  title: string;
+}): ReactNode {
+  const issue = useMemo<IssueOfThreads>(
+    () => ({ key: issueKey, priority, priority_from, resolved_priority, title }),
+    [issueKey, priority, priority_from, resolved_priority, title]
+  );
+  const location = useLocation();
+  const view = threadsViewOf(location.search);
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const list = useIssueThreads(issue, view.section, viewer, record);
+  const listed =
+    record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
+  const opened = useIssueThread(issue, record, listed);
+  const openedRow = opened?.kind === "row" ? opened.row : undefined;
+  const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
+  const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
+  const headActs = useCallback(
+    (threadId: string, onMenuPress?: () => void) =>
+      threadId === openedAsk ? (
+        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
+      ) : null,
+    [issueKey, openedAsk]
+  );
+  const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
+  const openedShown = openedRow !== undefined || openedHandoff !== undefined;
+  const [composing, setComposing] = useState(false);
+  useLayoutEffect(() => {
+    if (record !== undefined) setComposing(false);
+  }, [record]);
+  const turnActions = useThreadActions(issueKey, openedRow);
+  const looped = useHeldThread(issueKey, record, opened);
+  const [box, boxRef, width] = useBox();
+  const [listElement, setListElement] = useState<HTMLUListElement | null>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [away, setAway] = useAwayFromTop(box);
+  const cards = useNearCards(listElement, {
+    attribute: "data-inbox-row",
+    release: ROW_RELEASE,
+    root: scroller,
+  });
+  useLayoutEffect(() => {
+    if (listElement === null || scroller === null) return;
+    const reveal = () => {
+      const shown = heldNear(listElement, scroller.getBoundingClientRect());
+      if (shown.length === 0) return;
+      const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+      flushSync(() => {
+        for (const id of shown) cards.show(id);
+      });
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+    };
+    const jump = (event: KeyboardEvent) => {
+      if (event.key !== "Home" && event.key !== "End") return;
+      if (event.altKey || event.metaKey || event.shiftKey || isEditableTarget(event.target)) return;
+      event.preventDefault();
+      if (event.key === "End" && scroller.scrollHeight - scroller.clientHeight > AWAY_PX) {
+        flushSync(() => setAway(true));
+        footPassNow();
+      }
+      scroller.scrollTop = event.key === "Home" ? 0 : scroller.scrollHeight;
+    };
+    scroller.addEventListener("scroll", reveal, { passive: true });
+    scroller.addEventListener("keydown", jump);
+    return () => {
+      scroller.removeEventListener("scroll", reveal);
+      scroller.removeEventListener("keydown", jump);
+    };
+  }, [cards, listElement, scroller, setAway]);
+  const [heights] = useState(() => new Map<string, number>());
+  const [heightOf, setHeightOf] = useState(() => (id: string) => heldHeight(heights, id));
+  useLayoutEffect(() => {
+    if (listElement === null || typeof ResizeObserver !== "function") return;
+    let width = listElement.clientWidth;
+    const resized = new ResizeObserver(() => {
+      if (listElement.clientWidth === width) return;
+      width = listElement.clientWidth;
+      heights.clear();
+      for (const row of listElement.children) {
+        const id = row.getAttribute("data-inbox-row");
+        if (id !== null && !row.hasAttribute(HELD)) {
+          heights.set(id, row.getBoundingClientRect().height);
+        }
+      }
+      setHeightOf(() => (id: string) => heldHeight(heights, id));
+    });
+    resized.observe(listElement);
+    return () => resized.disconnect();
+  }, [heights, listElement]);
+  const columns = width !== undefined && width >= SPLIT_WIDTH;
+  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
+  const recordOf = (id: string) => {
+    const entry = entryOf.get(id);
+    return entry === undefined ? undefined : entryRecord(entry);
+  };
+  const atOf = (row: InboxListRow) =>
+    entryOf.get(rowId(row))?.thread?.reply.created_at ?? rowLastActivityAt(row);
+  const factOf = new Map(
+    list.rows.flatMap((entry) =>
+      isHandoffEntry(entry) || entry.facts === undefined
+        ? []
+        : [[rowId(entry.row), entry.facts] as const]
+    )
+  );
+  const factsOf = (row: InboxListRow) => factOf.get(rowId(row)) ?? row;
+  const closedOf = (row: ThreadsRow) =>
+    row.kind === "handoff" ||
+    (row.kind === "ask"
+      ? row.ask.state !== "open"
+      : list.closed.has(entryOf.get(rowId(row))?.thread?.thread_id ?? ""));
+  const shown = shownThreads(
+    list.rows.map((entry) => entry.row),
+    view,
+    viewer ?? "",
+    closedOf,
+    atOf,
+    factsOf
+  );
+  const inFocus = useFocusKeptInList(box, shown.map(threadsRowId));
+  const rowAt = (row: ThreadsRow) => (row.kind === "handoff" ? row.handoff.created_at : atOf(row));
+  const newestOf = (rows: readonly ThreadsRow[]) =>
+    rows.reduce<{ readonly at: string; readonly id: string } | undefined>((newest, row) => {
+      const at = rowAt(row);
+      return newest === undefined || compareTimestamps(at, newest.at) > 0
+        ? { at, id: threadsRowId(row) }
+        : newest;
+    }, undefined)?.id;
+  const newestId = newestOf(list.rows.map((entry) => entry.row));
+  const newestShownId = newestOf(shown);
+  const newestShown = shown.some((row) => threadsRowId(row) === newestId);
+  const readsNewest =
+    view.section === "all" && !list.pending && list.settled && !list.detailFailed && newestShown;
+  const markRead = useIssueReadMark(issueKey, readsNewest);
+  const unreadFrom = useUnreadFrom(issueKey);
+  const fresh =
+    unreadFrom === undefined
+      ? 0
+      : shown.filter((row) => compareTimestamps(rowAt(row), unreadFrom) >= 0).length;
+  const jumpFits = (record === undefined || columns) && shown.length > 0;
+  const jumpShown = away && jumpFits;
+  const jumpRef = useRef<HTMLDivElement>(null);
+  useFootInset(jumpRef, jumpShown && phone, "top");
+  useFloatEdges(jumpRef, jumpShown && phone);
+  const shownRecords = shown.flatMap((row) => {
+    const shownRecord = recordOf(threadsRowId(row));
+    return shownRecord === undefined ? [] : [shownRecord];
+  });
+  const single = useSingleView(
+    box,
+    phone,
+    !columns,
+    composing ? NEW_THREAD : record,
+    openedShown,
+    (id) => {
+      const entry = list.rows.find((each) => entryRecord(each) === id);
+      return entry === undefined ? undefined : threadsRowId(entry.row);
+    }
+  );
+  const [listWidth, setListWidth] = useListWidth();
+  const navigate = useNavigate();
+  const fromList = useRef(false);
+  useLayoutEffect(() => {
+    if (record === undefined) fromList.current = false;
+  }, [record]);
+  const open = (threadId: string | undefined, replace = columns) => {
+    if (threadId !== undefined && record === undefined && !replace) {
+      single.remember(threadId);
+      single.land(threadId);
+      fromList.current = true;
+    }
+    navigate(
+      `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}${location.search}`,
+      { replace }
+    );
+  };
+  const changeView = (next: ThreadsView) => {
+    navigate(`${location.pathname}${threadsSearch(location.search, next)}`, { replace: true });
+  };
+  const back = () => {
+    if (fromList.current) {
+      fromList.current = false;
+      navigate(-1);
+    } else {
+      open(undefined, true);
+    }
+  };
+  const escaping = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  useLayoutEffect(() => {
+    escaping.current = (event) => {
+      if (box === null || record === undefined || composing) return;
+      if (!(event.target instanceof Element)) return;
+      if (columns) {
+        if (event.target.closest("[data-issue-threads-pane]") === null) return;
+        const entry = list.rows.find((each) => entryRecord(each) === record);
+        const id = entry === undefined ? undefined : threadsRowId(entry.row);
+        const row =
+          id === undefined
+            ? null
+            : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+        (row ?? listOf(box))?.focus({ preventScroll: true });
+      } else if (outsideAskCard()) {
+        back();
+      } else {
+        box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.focus({ preventScroll: true });
+      }
+      event.preventDefault();
+    };
+  });
+  useEffect(() => {
+    if (box === null) return;
+    const leave = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!isEditableTarget(event.target)) escaping.current(event);
+    };
+    box.addEventListener("keydown", leave);
+    return () => box.removeEventListener("keydown", leave);
+  }, [box]);
+  const place = record === undefined || !openedShown ? -1 : shownRecords.indexOf(record);
+  const step = (delta: 1 | -1) => {
+    const next = place < 0 ? undefined : shownRecords[place + delta];
+    return next === undefined ? undefined : () => open(next, true);
+  };
+  const clock = Date.now();
+  const selecting = useRef<(selectId: string) => void>(() => undefined);
+  useLayoutEffect(() => {
+    selecting.current = (selectId) => open(recordOf(selectId));
+  });
+  const select = useCallback((selectId: string) => selecting.current(selectId), []);
+  const showMore =
+    list.more === undefined && !list.loadingMore ? null : (
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          data-issue-threads-more=""
+          onClick={list.more}
+          pending={list.loadingMore}
+          variant="link"
+        >
+          {list.loadingMore
+            ? "Loading more threads…"
+            : list.left === undefined
+              ? "Show more"
+              : `Show more (${list.left} left)`}
+        </Button>
+        {list.moreFailed ? (
+          <span className={`text-sm ${dangerText}`} role="alert">
+            Could not load more threads.
+          </span>
+        ) : null}
+      </div>
+    );
+  const rows = (
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
+      <HeldHeightOf value={heightOf}>
+        {shown.map((row, index) => {
+          const id = threadsRowId(row);
+          const rowRecord = recordOf(id);
+          const selected = rowRecord !== undefined && rowRecord === record;
+          return (
+            <ThreadsListRow
+              age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+              always={index === 0 || selected || id === inFocus}
+              cards={cards}
+              first={index < FIRST_CARDS}
+              heights={heights}
+              issueKey={issueKey}
+              key={id}
+              list={listElement}
+              onSelect={select}
+              phone={!columns}
+              row={row}
+              section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
+              selected={selected}
+              unread={entryOf.get(id)?.unread === true}
+              viewer={viewer ?? ""}
+              watch={readsNewest && id === newestId ? markRead : undefined}
+            />
+          );
+        })}
+      </HeldHeightOf>
+      {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
+    </ul>
+  );
+  const listRows = (
+    <div data-issue-threads-list="" tabIndex={-1}>
+      {shown.length === 0 ? (
+        <div className="flex flex-col gap-3">
+          <p
+            className={`text-sm ${textMutedOnCanvas}`}
+            data-issue-threads-empty=""
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
+            {emptyWords(view, list.more !== undefined)}
+          </p>
+          {showMore}
+        </div>
+      ) : (
+        rows
+      )}
+    </div>
+  );
+  const listBody = list.pending ? (
+    <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
+  ) : list.error ? (
+    <QueryError
+      message="Couldn't load this issue's threads."
+      onRetry={list.retry}
+      retrying={list.retrying}
+    />
+  ) : (
+    <>
+      {list.partFailed || list.refreshFailed || list.detailFailed ? (
+        <div className="mb-3">
+          <QueryError
+            message={
+              list.partFailed
+                ? "Couldn't load some of this issue's threads."
+                : list.refreshFailed
+                  ? "Couldn't refresh this issue's threads."
+                  : "Couldn't load the state of some threads."
+            }
+            onRetry={list.retry}
+            retrying={list.retrying}
+          />
+        </div>
+      ) : null}
+      {listRows}
+      {jumpShown || (jumpFits && !phone) ? (
+        <div
+          className={
+            phone
+              ? "pointer-events-none fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-popup) flex justify-end [--foot-floor:5rem]"
+              : "pointer-events-none sticky bottom-3 flex justify-end"
+          }
+          ref={jumpRef}
+          style={jumpShown ? undefined : { visibility: "hidden" }}
+        >
+          <div className="pointer-events-auto rounded-md shadow-lg">
+            <Button
+              data-issue-threads-jump=""
+              onClick={() => {
+                const drawn = [
+                  ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
+                ];
+                const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
+                if (newest === undefined || newest === drawn[0]) {
+                  box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
+                  drawn[0]?.focus({ preventScroll: true });
+                  return;
+                }
+                newest.focus();
+              }}
+              variant="primary"
+            >
+              {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+  const controls = (
+    <ThreadsControls
+      closedOf={closedOf}
+      onNewThread={(element) => {
+        single.openedBy(element);
+        if (record === undefined) single.remember();
+        else open(undefined, true);
+        setComposing(true);
+      }}
+      onView={changeView}
+      rows={list.rows.map((entry) => entry.facts ?? entry.row)}
+      tight={phone}
+      view={view}
+      viewer={viewer ?? ""}
+      waiting={list.waiting}
+    />
+  );
+  const pane = composing ? (
+    <NewThreadPane
+      issueKey={issueKey}
+      onClose={() => setComposing(false)}
+      onSent={(threadId) => {
+        if (threadId !== undefined) open(threadId, true);
+      }}
+    />
+  ) : record === undefined ? null : openedHandoff !== undefined ? (
+    <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
+  ) : openedRow === undefined ? (
+    paneNote(opened, looped)
+  ) : (
+    <HeadActsContext value={headActs}>
+      <ThreadPane
+        key={openedRow.thread_id}
+        thread={openedRow}
+        turnActions={turnActions}
+        withinIssue={issueKey}
+      />
+    </HeadActsContext>
+  );
+  const readingRow: InboxListRow | ReadingItem | undefined = composing
+    ? { id: NEW_THREAD, kind: "item", owner: { issue: { key: issueKey, title } } }
+    : openedHandoff !== undefined
+      ? {
+          id: handoffRowId(openedHandoff),
+          kind: "item",
+          owner: { issue: { key: issueKey, title } },
+        }
+      : openedRow === undefined
+        ? undefined
+        : threadRow(openedRow);
+  return (
+    <InboxAskWrites>
+      <PaintMark value="issue-panel-content">
+        <div
+          className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && (record !== undefined || composing) ? "" : "pt-3"}`}
+          data-issue-threads={columns ? "columns" : "single"}
+          ref={boxRef}
+        >
+          {columns ? (
+            <div
+              className="grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+              style={{ gridTemplateColumns: columnTemplate(listWidth, pane !== null) }}
+            >
+              <div className="col-span-full row-start-1 mb-4 min-w-0" data-issue-threads-head="">
+                {controls}
+              </div>
+              <div
+                className="col-start-1 row-start-3 min-h-0 min-w-0 overflow-y-auto"
+                data-issue-threads-scroller=""
+                ref={setScroller}
+              >
+                {listBody}
+              </div>
+              {pane === null ? null : (
+                <>
+                  <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                  <div
+                    className="col-start-3 row-start-3 min-h-0 min-w-0"
+                    data-issue-threads-pane=""
+                  >
+                    {pane}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : pane === null || readingRow === undefined ? (
+            <>
+              {pane === null ? (
+                <div className="mb-4 min-w-0" data-issue-threads-head="">
+                  {controls}
+                </div>
+              ) : null}
+              <div
+                className="min-h-0 flex-1 overflow-y-auto"
+                data-issue-threads-scroller=""
+                ref={setScroller}
+              >
+                {pane ?? listBody}
+              </div>
+            </>
+          ) : (
+            <PhoneReadingView
+              backLabel="Back to the issue's threads"
+              itemControlsHost={null}
+              onBack={composing ? () => setComposing(false) : back}
+              row={readingRow}
+              selectionShown={false}
+              steps={{ next: step(1), previous: step(-1) }}
+            >
+              {pane}
+            </PhoneReadingView>
+          )}
+        </div>
+      </PaintMark>
+    </InboxAskWrites>
+  );
+}

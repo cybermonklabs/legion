@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ServerResponse } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -14,6 +15,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -29,6 +31,7 @@ interface ProxyRun {
 }
 
 const running = new Set<ProxyRun>();
+let spies: { mockRestore(): void }[] = [];
 
 afterEach(async () => {
   setSystemTime();
@@ -41,6 +44,8 @@ afterEach(async () => {
     "every proxy run this row started exited",
     Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
 });
 
 const makeDirectory = temporaryDirectories("dp");
@@ -55,6 +60,7 @@ const DEAD = {
   code: "BROKER_TOKEN_NOT_ACTIVE",
   error: "the secrets broker does not hold this access token as live",
 };
+const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
@@ -81,6 +87,25 @@ beforeEach(() => {
   stateDir = makeDirectory("state");
   toolRead.bytes = Buffer.alloc(0);
   toolRead.watchers.clear();
+  queued.headed.clear();
+  queued.destroyed.clear();
+  const { writeHead, destroy } = ServerResponse.prototype;
+  spies = [
+    spyOn(ServerResponse.prototype, "writeHead").mockImplementation(function (
+      this: ServerResponse,
+      ...args: unknown[]
+    ) {
+      noteQueued(this, queued.headed);
+      return Reflect.apply(writeHead, this, args);
+    }),
+    spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
+      this: ServerResponse,
+      error?: Error
+    ) {
+      noteQueued(this, queued.destroyed);
+      return destroy.call(this, error);
+    }),
+  ];
 });
 
 type Environment = Record<string, string | undefined>;
@@ -332,6 +357,14 @@ interface ToolSide {
 
 const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
 
+const queued = { headed: new Set<string>(), destroyed: new Set<string>() };
+
+function noteQueued(response: ServerResponse, into: Set<string>): void {
+  if (response.socket) return;
+  into.add(response.req?.url ?? "");
+  for (const watcher of [...toolRead.watchers]) watcher();
+}
+
 function untilClosed(
   socket: string,
   what: string,
@@ -536,6 +569,12 @@ function standInDispatch() {
       }
       return jsonAnswer({ served: true });
     }
+    if (path === "/api/v1/ambiguous-401") {
+      return new Response(AMBIGUOUS_401, {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (method === "POST" && path === COMMENTS) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
@@ -610,6 +649,8 @@ type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
   | { readonly ended: string }
+  | { readonly headedQueued: string }
+  | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
 
 type Step = Buffer | string | number | Gate;
@@ -630,7 +671,11 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "ended" in gate && closedTargets.has(gate.ended));
+            : "ended" in gate
+              ? closedTargets.has(gate.ended)
+              : "headedQueued" in gate
+                ? queued.headed.has(gate.headedQueued)
+                : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -1368,16 +1413,30 @@ const SLOW_STEPS: readonly Step[] = [
   "bbb",
   { toolRead: "aaabbb" },
   "ccc",
+  { destroyedQueued: FRAMED },
+  "ddd",
+  "eee",
+];
+
+const SLOW_STEPS_TO_CLOSE: readonly Step[] = [
+  onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
+  { asked: FRAMED },
+  "aaa",
+  { toolRead: "aaa" },
+  "bbb",
+  { toolRead: "aaabbb" },
+  "ccc",
   { ended: FRAMED },
   "ddd",
   "eee",
 ];
 
-function longSteps(fill: string): readonly Step[] {
+function longSteps(fill: string, hold?: Gate): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
     fill.repeat(100),
     { toolRead: fill.repeat(100) },
+    ...(hold === undefined ? [] : [hold]),
     fill.repeat(100),
     { hungUp: true },
   ];
@@ -1686,7 +1745,7 @@ function framingRows(): readonly FramingRow[] {
     },
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      dispatch: { [FRAMED]: longSteps("x"), [NEXT]: longSteps("y") },
+      dispatch: { [FRAMED]: longSteps("x", { headedQueued: NEXT }), [NEXT]: longSteps("y") },
       requests: [keptGet(FRAMED), keptGet(NEXT)],
       side: { pipelined: true, hangUpAfter: 150 },
       answers: [
@@ -1822,6 +1881,23 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
+}, 15_000);
+
+test("forwards an ambiguous 401 as received without trading a fresh token", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/ambiguous-401");
+
+  expect(answer.status).toBe(401);
+  expect(answer.body.toString("utf8")).toBe(
+    '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}'
+  );
+  expect(dispatch.received).toHaveLength(1);
+  expect(broker.tokens()).toHaveLength(1);
+  expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
@@ -1981,11 +2057,32 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
+test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kept connection to Dispatch breaks", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = await spendsEachProof(2, ISSUES);
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  expect((await viaSocket(run.socket, "/api/v1/issues")).status).toBe(200);
+  const broken = await viaSocket(run.socket, "/api/v1/issues?page=2");
+
+  expect({ status: broken.status, code: refusalOf(broken).code }).toEqual({
+    status: 502,
+    code: "PROXY_DISPATCH_UNREACHABLE",
+  });
+  expect(dispatch.taken).toMatchObject([
+    { request: "GET /api/v1/issues", outcome: "answered" },
+    { request: "GET /api/v1/issues?page=2", outcome: "cut" },
+  ]);
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
   readonly names?: string;
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2067,6 +2164,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "delete-message",
     },
     {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
+    },
+    {
       what: "OPTIONS /api/v1/issues",
       send: sent("OPTIONS", "/api/v1/issues"),
       names: "api",
@@ -2141,7 +2249,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2150,6 +2258,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2204,7 +2313,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2260,6 +2369,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
+  applyConversationNodes: "requirement",
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2273,14 +2383,16 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
-  acceptCommentDelivery: null,
+  acceptCommentDelivery: "api",
   nameArtifactVersion: "api",
+  reportWorkflowRun: "api",
+  writePersonWait: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2298,6 +2410,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
     const command = COMMAND_OF[call];
+    if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({
@@ -2306,7 +2419,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command ?? ""],
+      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
       methodNamed: true,
     });
   }
@@ -2515,7 +2628,7 @@ test("gives back at most a start of a 1 MiB answer cut after 128 KiB, queued beh
   const sent = Buffer.concat([FIRST_64_KIB, FIRST_64_KIB]);
   const dispatch = await rawDispatch({
     [SECOND]: SECOND_STEPS,
-    [SLOW]: SLOW_STEPS,
+    [SLOW]: SLOW_STEPS_TO_CLOSE,
     [FRAMED]: [
       onTheWire("HTTP/1.1 200 OK", [
         "Content-Type: application/octet-stream",

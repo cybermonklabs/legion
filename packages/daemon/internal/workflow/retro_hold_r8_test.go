@@ -49,29 +49,6 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if !ready {
 			t.Fatal("the reviewer could not attest the current PR head")
 		}
-		if s.plan.TaskAttestations {
-			task, _ := s.plan.TaskOf(s.walk.Task)
-			if task.JoinedInputs == nil {
-				task.JoinedInputs = map[string]string{}
-			}
-			evidence, err := engine.store.Attestations(ctx, tx, key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			inputs, ready := s.plan.ReadInputs(task.Task, evidence)
-			if !ready {
-				t.Fatal("the task's inputs are not ready for the read the test writes")
-			}
-			task.JoinedInputs[record.HeadReadKey(task.Task)] = pr.HeadSHA
-			task.JoinedInputs[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(inputs)
-			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
-				return err
-			}
-			s, err = firstScope(ctx, tx, engine, issue)
-			if err != nil {
-				return err
-			}
-		}
 		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	})
 }

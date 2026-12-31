@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "agentstream",
     srcs = [
@@ -26,11 +28,12 @@ go_test(
     deps = [
         ":agentstream",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/topicmatch",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

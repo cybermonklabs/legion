@@ -143,7 +143,7 @@ func stampActorClaims(claims *oauthwire.Claims, b oauthstore.ActorBinding) {
 	if b.ProjectScope == oauthwire.ProjectScopeNamed && len(b.Projects) == 1 {
 		claims.LegacyProject = b.Projects[0]
 	}
-	claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
+	claims.ActorUID, claims.Owner, claims.BindingGeneration, claims.BindingID = b.ActorUID, b.Owner, b.Generation, b.ID
 }
 
 func (p *Provider) trackActorResponse(ctx context.Context, b oauthstore.ActorBinding, response oauth2.AccessResponder) error {
@@ -205,6 +205,10 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	if err := p.tellPath(ctx, request, response, true); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 
@@ -248,6 +252,7 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
+	stateAuthority(response, request, claims)
 	if err := p.store.Commit(tx); err != nil {
 		return fail(err)
 	}

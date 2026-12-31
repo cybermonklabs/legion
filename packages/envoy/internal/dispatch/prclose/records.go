@@ -9,24 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const PullRequestClosedEventType = "issue.pull_request_closed"
-
-type IssuePullRequestClosedEventPayload struct {
-	Repo       string    `json:"repo"`
-	Number     int       `json:"number"`
-	URL        string    `json:"url"`
-	Rule       string    `json:"rule"`
-	Status     string    `json:"status"`
-	Since      time.Time `json:"since"`
-	CommentID  int64     `json:"comment_id"`
-	CommentURL string    `json:"comment_url"`
-}
 
 type attempt struct {
 	id          int64
@@ -69,14 +58,17 @@ type notSent struct{ error }
 
 func (e *notSent) Unwrap() error { return e.error }
 
-func (c *Closer) whileFenced(ctx context.Context) context.Context {
+func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, store.Queryer) error) context.Context {
 	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context) error {
 		tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 		if err != nil {
 			return &notSent{err}
 		}
-		_ = tx.Rollback(ctx)
-		return nil
+		defer tx.Rollback(ctx)
+		if allowed == nil {
+			return nil
+		}
+		return allowed(ctx, tx)
 	})
 }
 
@@ -238,19 +230,68 @@ func (row candidate) commentURL() string {
 	return fmt.Sprintf("%s#issuecomment-%d", row.url, *row.attempt.commentID)
 }
 
+var errProjectTurnedPrivate = errors.New("the issue's project turned private after its comment was written")
+
+func (c *Closer) postComment(ctx context.Context, token, owner, repo string, row candidate) (githubapp.IssueComment, error) {
+	public, err := issueIsPublic(ctx, c.pool, row.issue)
+	if err != nil {
+		return githubapp.IssueComment{}, err
+	}
+	if !public {
+		body, err := c.unnamedCommentBody(ctx, row)
+		if err != nil {
+			return githubapp.IssueComment{}, err
+		}
+		return c.github.CreateIssueComment(c.whileFenced(ctx, nil), token, owner, repo, row.number, body)
+	}
+	stillPublic := func(ctx context.Context, q store.Queryer) error {
+		public, err := issueIsPublic(ctx, q, row.issue)
+		if err == nil && !public {
+			return errProjectTurnedPrivate
+		}
+		return err
+	}
+	return c.github.CreateIssueComment(c.whileFenced(ctx, stillPublic), token, owner, repo, row.number, row.commentBody())
+}
+
+func issueIsPublic(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	projects, err := deliveryrank.IssueProjects(ctx, q, []string{issue})
+	if err != nil {
+		return false, &notSent{fmt.Errorf("read whether the issue's project is private: %w", err)}
+	}
+	project, held := projects[issue]
+	return held && !project.Private, nil
+}
+
+func (c *Closer) unnamedCommentBody(ctx context.Context, row candidate) (string, error) {
+	repository, err := delivery.ReadWindowRepository(ctx, c.pool, row.repo)
+	if err != nil {
+		return "", &notSent{fmt.Errorf("read whether the repository is private: %w", err)}
+	}
+	issue := "its Dispatch issue, which is not public"
+	if repository != nil && repository.Private {
+		issue = "its issue, an issue of a private project"
+	}
+	return fmt.Sprintf("Dispatch closed this pull request because nobody works on %s. To keep it: reopen it, or %s\n\n%s",
+		issue, row.keepByLink(), row.marker()), nil
+}
+
+func (row candidate) keepByLink() string {
+	return "link this pull request to the issue that carries its work (`dispatch issue-update --issue <that issue> --external-links " + row.url + "`), and then reopen it."
+}
+
 func (row candidate) commentBody() string {
 	since := row.enteredAt.UTC().Format(time.RFC3339)
-	keepByLink := "link this pull request to the issue that carries its work (`dispatch issue-update --issue <that issue> --external-links " + row.url + "`), and then reopen it."
 	if row.rule == ruleIdle {
 		return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s advances a priority, no Legion tree runs it, no running session claims it, and nobody changed this pull request for 7 days (last change %s). To keep it: reopen it, which counts as a change, so Dispatch waits 7 more days with no change before it closes it again; give %s to Legion or claim it from a running session; or %s\n\n%s",
-			row.issue, since, row.issue, keepByLink, row.marker())
+			row.issue, since, row.issue, row.keepByLink(), row.marker())
 	}
 	state := row.rule
 	if row.rule == ruleBacklog {
 		state = "in backlog"
 	}
 	return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s has been %s since %s, and nobody works a %s issue. To keep it: move %s out of %s, or %s Dispatch does not close it again until %s enters done or backlog again.\n\n%s",
-		row.issue, state, since, row.rule, row.issue, row.rule, keepByLink, row.issue, row.marker())
+		row.issue, state, since, row.rule, row.issue, row.rule, row.keepByLink(), row.issue, row.marker())
 }
 
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
@@ -269,14 +310,12 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	event, err := c.broker.Append(ctx, tx, model.Event{
-		IssueKey: &row.issue, Type: PullRequestClosedEventType,
-		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
-		Payload: IssuePullRequestClosedEventPayload{
+	event, err := c.broker.Append(ctx, tx, model.IssuePullRequestClosed.New(model.Event{IssueKey: &row.issue},
+		model.Actor{Kind: "system", ID: "pull-request-close"},
+		model.IssuePullRequestClosedEventPayload{
 			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
 			CommentID: *row.attempt.commentID, CommentURL: commentURL,
-		},
-	})
+		}))
 	if err != nil {
 		return false, err
 	}

@@ -9,11 +9,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -27,6 +30,7 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "model_test",
+    size = "small",
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
@@ -38,10 +42,17 @@ go_test(
         "credential_person_test.go",
         "delivery_intent_test.go",
         "event_body_test.go",
+        "event_payloads_test.go",
+        "event_post_test.go",
         "issue_relations_test.go",
+        "legion_model_test.go",
+        "node_changed_payload_test.go",
         "person_words_test.go",
         "reference_changes_test.go",
+        "second_issue_test.go",
+        "stand_in_test.go",
         "units16_cases_test.go",
+        "work_event_payloads_test.go",
     ],
     # It skips model_check_states_test's tests, which that target runs, so a run of the package
     # runs each once.
@@ -49,14 +60,15 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_test.tsv",
     data = [
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/node-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
+        "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
-    ],
+    ] + glob(["testdata/event_payloads/*.json"]),  # keep
     embed = [":model"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -72,10 +84,16 @@ exports_files(
     ["testdata/cases/ask-answer-lines.json"],
     visibility = [
         "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
     ],
+)
+
+filegroup(
+    name = "event_payload_recordings",
+    srcs = glob(["testdata/event_payloads/*.json"]),
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
@@ -89,6 +107,12 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_check_states_test.tsv",
     data = ["//packages/contracts:check_state_contract"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["model.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

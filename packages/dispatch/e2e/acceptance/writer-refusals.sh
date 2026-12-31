@@ -22,7 +22,8 @@ sections:
                 commands, then by a person's own token
   own-post      own edits and deletes of comments and issue messages under three credentials,
                 and NOT_AUTHOR naming both writers
-  reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
+  reads         people, known sessions and subscriber lists, the shared bearer's refused
+                unsubscribe, a private project
   kept          the OpenAPI scope comparison and its five controls, then each refusal that stays,
                 refused and then admitted
   text          command help and issue-update's close-with-children and cascade validation
@@ -1752,35 +1753,27 @@ reads_subscribers() {
   check_reads_alike "$1" "/api/$2${reads_path}/subscribers" "$4"
 }
 
-unsubscribe_own() {
-  local row="$1" version="$2" owner="$3"
+unsubscribe_refused() {
+  local row="$1" version="$2" owner="$3" target="$4" before want
+  want="Session ${session} is only named by this credential and not proven by it, so this removal is refused. End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page."
   reads_owner "$owner"
   seed_interests "$(interests_of "$reads_base")"
-  send DELETE "/api/${version}${reads_path}/subscribers/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
-  if [[ "$status" != "204" ]]; then
-    row_fail_http "$row"
-  elif ! unsubscribed "$session" "${reads_base}.>"; then
-    row_fail "$row" "204" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${session} from ${reads_base}.>"
-  elif [[ "$owner" == "document" ]] ||
-       check_event_actor "$row" "$plain_issue" "subscription.removed" "$session" "session/${session}"; then
-    row_pass "$row"
+  read_unsubscribe_calls
+  before="$(jq -er 'length' "$work/envoy")"
+  send DELETE "/api/${version}${reads_path}/subscribers/${target}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  if [[ "$(api_error)" != "$want" ]]; then
+    row_fail "$row" "$status" "ASSERT_WORDS" "the refusal says: $(api_error)"
+    return 0
   fi
-}
-
-unsubscribe_other() {
-  local row="$1" version="$2"
-  reads_owner issue
-  seed_interests "$(interests_of "$reads_base")"
-  send DELETE "/api/${version}${reads_path}/subscribers/${watcher_session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
-  if [[ "$status" != "403" || "$(api_code)" != "OAUTH_SCOPE_REQUIRED" ]]; then
-    row_fail_http "$row"
-  elif ! grep -qi '^www-authenticate:.*scope="person"' "$work/headers"; then
-    row_fail "$row" "$status" "OAUTH_SCOPE_REQUIRED" "its challenge names no person scope: $(api_error)"
-  elif unsubscribed "$watcher_session" "${reads_base}.>"; then
-    row_fail "$row" "$status" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${watcher_session} from ${reads_base}.>"
-  else
-    row_pass "$row"
+  read_unsubscribe_calls
+  if ! jq -e --argjson n "$before" 'length == $n' "$work/envoy" >/dev/null; then
+    row_fail "$row" "$status" "ASSERT_KEPT" "the refused removal of ${target} reached the fake Envoy's unsubscribe endpoint"
+    return 0
   fi
+  kept_holds "$row" "/api/v1${reads_path}/events?limit=200" \
+    'length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
+  row_pass "$row"
 }
 
 reads_private_project() {
@@ -1850,12 +1843,12 @@ run_reads() {
   reads_subscribers document-subscribers-v1 v1 document '[.[].session_id] | sort == ([$o, $w] | sort)'
   reads_subscribers document-subscribers-v2 v2 document '[.items[].session_id] | sort == ([$o, $w] | sort)'
 
-  unsubscribe_own unsubscribe-own-issue-v1 v1 issue
-  unsubscribe_own unsubscribe-own-issue-v2 v2 issue
-  unsubscribe_own unsubscribe-own-document-v1 v1 document
-  unsubscribe_own unsubscribe-own-document-v2 v2 document
-  unsubscribe_other unsubscribe-other-issue-v1 v1
-  unsubscribe_other unsubscribe-other-issue-v2 v2
+  unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
+  unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
+  unsubscribe_refused unsubscribe-own-document-v1 v1 document "$session"
+  unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
+  unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
+  unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
 
   reads_private_project
 }
@@ -2176,12 +2169,12 @@ kept_ask_answer() {
 kept_proven_sessions_off() {
   local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
   make_project A
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
-  send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
-  person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
@@ -2243,7 +2236,7 @@ kept_subscription_other() {
     return 0
   fi
   person_send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}"
-  kept_admitted "$row" 204 || return 0
+  kept_admitted "$row" 202 || return 0
   if ! unsubscribed "$watcher_session" "${reads_base}.>"; then
     row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${watcher_session} from ${reads_base}.>"
     return 0
@@ -2297,7 +2290,7 @@ kept_subscription_other() {
       else
         person_send DELETE "$path"
       fi
-      kept_admitted "$row" 204 || return 0
+      kept_admitted "$row" 202 || return 0
       read_unsubscribe_calls
       if ! jq -e --argjson n "$before" --arg s "$watcher_session" --arg t "$topic" \
         '.[$n:] == [{session_id: $s, topics: [$t]}]' "$work/envoy" >/dev/null; then
@@ -2407,7 +2400,7 @@ kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
   kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0

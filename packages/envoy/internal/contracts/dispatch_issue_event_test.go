@@ -19,6 +19,31 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
 		},
 		{
+			name: "issue with hidden blockers", kind: "issue.eligibility_changed",
+			hidden:    `{"key":"PUB-1","unmet_blockers":["PRIV-2","PUB-2"],"eligible":false}`,
+			untouched: `{"key":"PUB-1","unmet_blockers":["PUB-2"],"eligible":false}`,
+		},
+		{
+			name: "issue that a hidden one stopped", kind: "issue.stopped",
+			hidden:    `{"by":"PRIV-2","cause":"cancelled","by_seq":41}`,
+			untouched: `{"cause":"cancelled"}`,
+		},
+		{
+			name: "issue that a visible one stopped, with a cause that names a hidden one", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","by_seq":1,"cause":{"issue":"PRIV-1"},"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2","by_seq":1}`,
+		},
+		{
+			name: "issue that a visible one stopped, with a cause that is a list", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","cause":[{"issue":"PRIV-1"}],"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2"}`,
+		},
+		{
+			name: "issue folded into a hidden one", kind: "issue.closed",
+			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
+			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
+		},
+		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
@@ -34,9 +59,9 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
 		},
 		{
-			name: "result", kind: "result.recorded",
-			hidden:    `{"result":"passed","issue":"PRIV-1","check":"unit"}`,
-			untouched: `{"result":"passed","check":"unit"}`,
+			name: "plan", kind: "plan.recorded",
+			hidden:    `{"tasks":[{"title":"Build","child_issue":"PRIV-1","id":"a"},{"title":"Test","id":"b"}],"issue":"PUB-1"}`,
+			untouched: `{"tasks":[{"title":"Build","id":"a"},{"title":"Test","id":"b"}],"issue":"PUB-1"}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -47,7 +72,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true })
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, func() bool { return true }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -58,6 +83,34 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
+			}
+		})
+	}
+}
+
+// TestACutKindIsNamedOnlyToAReaderOfEveryProject: an event that touched more items of a kind than it lists names the
+// kind alone. An edge listener cannot tell what is private, so its frames never name one.
+func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
+	t.Parallel()
+	const cut = `{"id":"1","body":"Many names","references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
+	for name, reader := range map[string]struct {
+		seesEverything func() bool
+		want           string
+	}{
+		"a reader of every project":         {func() bool { return true }, ""},
+		"a reader who misses a project":     {func() bool { return false }, `{"id":"1","body":"Many names"}`},
+		"a session behind an edge listener": {nil, `{"id":"1","body":"Many names"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(cut), &payload); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload,
+				func(string) bool { return true }, func() bool { return true }, reader.seesEverything, nil)
+			if err != nil || string(projected) != reader.want {
+				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}
 		})
 	}

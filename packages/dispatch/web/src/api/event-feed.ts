@@ -13,9 +13,9 @@ import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
-import { inboxQuery } from "./queries";
+import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import {
   type RefreshTarget,
   refreshOnFocus,
@@ -23,8 +23,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
-
-const inboxQueryKey = inboxQuery().queryKey;
 
 export interface EventPages {
   pageParams: unknown[];
@@ -75,7 +73,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
   targets: readonly RefreshTarget[],
   issue: string | null
 ): void {
-  if (queryClient.getQueryState(inboxQueryKey)?.fetchStatus !== "fetching") {
+  if (queryClient.isFetching({ queryKey: inboxKey }) === 0) {
     return;
   }
   for (const { queryKey } of targets) {
@@ -119,10 +117,12 @@ export function useEventFeed({
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    const live = liveSocketFor(queryClient);
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
     let pendingAll = false;
+    let accessChanged = false;
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
@@ -143,6 +143,8 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
+        if (targets === undefined || accessChanged) live.resubscribeHidden();
+        accessChanged = false;
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
@@ -170,7 +172,7 @@ export function useEventFeed({
       scheduleFlush();
     };
 
-    const stop = liveSocketFor(queryClient).subscribeEvents({
+    const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
@@ -203,6 +205,9 @@ export function useEventFeed({
             event.payload.every_repository ? undefined : event.payload.repository_ids
           );
         }
+        if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+          accessChanged = true;
+        }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
         try {
@@ -216,6 +221,15 @@ export function useEventFeed({
         try {
           prependEventToLog(queryClient, event);
           hearLiveEvent(queryClient, event, viewer);
+          if (
+            event.type === "ask.answered" &&
+            event.issue_key !== null &&
+            event.payload.state === "answered" &&
+            event.payload.answer !== null &&
+            queryClient instanceof DispatchQueryClient
+          ) {
+            queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
+          }
           markCorrectedPost(queryClient, event, viewer);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
@@ -225,7 +239,12 @@ export function useEventFeed({
       },
     });
     const stopFocus = focusManager.subscribe((focused) => {
-      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
+      if (!focused) return;
+      for (const query of queryClient.getQueryCache().findAll({ type: "active" })) {
+        if (query.meta?.inboxListHalf === true) {
+          refreshOnFocus(queryClient, query.queryKey, INBOX_FOCUS_WAIT_MS);
+        }
+      }
     });
 
     return () => {

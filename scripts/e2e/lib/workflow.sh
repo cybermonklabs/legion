@@ -15,12 +15,13 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
+  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/v1/$path"
+      --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
@@ -205,23 +206,28 @@ close_run_pull_requests() {
 
 
 
+phase_relation() {
+  db_value "select case when to_regclass('retained_phases') is null then 'phases' else 'retained_phases' end"
+}
 role_handoff() {
-  local issue=$1 role=$2 phases='' p
+  local issue=$1 role=$2 phases='' p relation
+  relation=$(phase_relation) || return 1
   shift 2
   for p in "$@"; do phases="$phases${phases:+, }'$p'"; done
-  db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
+  db_value "select p.handoff_commit from $relation p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
     order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
 review_round() {
-  local planned
+  local planned relation
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
     where p.issue = '$1')")
   if [ "$planned" = t ]; then
     db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
       where t.issue = '$1' and t.state = 'running'), 0)"
   else
-    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+    relation=$(phase_relation) || return 1
+    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from $relation where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
   fi
 }
 handoff_word() {

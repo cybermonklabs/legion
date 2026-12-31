@@ -2,9 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:exclude settings_backend_count_test.go
 
-# keep
-filegroup(name = "test_files")
-
 go_library(
     name = "api",
     srcs = [
@@ -28,6 +25,7 @@ go_library(
         "handlers_requests.go",
         "handlers_revoke.go",
         "handlers_secrets.go",
+        "handlers_session_path.go",
         "handlers_ui_grants.go",
         "handlers_ui_machinelogin.go",
         "handlers_ui_pending.go",
@@ -70,6 +68,7 @@ go_library(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
@@ -125,6 +124,7 @@ go_test(
         "identity_policy_test.go",
         "introspect_batch_test.go",
         "introspect_limit_test.go",
+        "introspect_path_test.go",
         "introspect_test.go",
         "issuer_ring_test.go",
         "issuers_test.go",
@@ -137,6 +137,7 @@ go_test(
         "limits_test.go",
         "machine_logins_test.go",
         "machine_redecide_test.go",
+        "mail_projects_test.go",
         "marked_log_helpers_test.go",
         "member_kind_test.go",
         "metadata_test.go",
@@ -149,6 +150,7 @@ go_test(
         "nats_hold_test.go",
         "oauth_login_test.go",
         "oauth_routes_test.go",
+        "one_json_value_test.go",
         "other_issuer_test.go",
         "pane_sessions_test.go",
         "person_pod_machine_logins_test.go",
@@ -191,14 +193,17 @@ go_test(
         "session_held_test.go",
         "session_hidden_ids_test.go",
         "session_kind_test.go",
+        "session_path_test.go",
         "session_release_test.go",
         "settings_fixed_fields_test.go",
         "settings_kinds_test.go",
         "signin_credential_test.go",
         "store_settings_test.go",
+        "tailscale_federation_test.go",
         "target_test.go",
         "testmain_test.go",
         "token_answer_routes_test.go",
+        "token_facts_test.go",
         "token_login_roster_limiter_test.go",
         "token_login_test.go",
         "unchanged_paths_test.go",
@@ -252,12 +257,14 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secrets/secretstest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",

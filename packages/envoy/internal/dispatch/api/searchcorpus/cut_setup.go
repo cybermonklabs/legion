@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -65,7 +65,7 @@ func FillOfflineTextVersionsPast(ctx context.Context, database *store.Store, cut
 	}
 	for {
 		// Only the builder owns the database, so the pause between batches would protect no readers.
-		if err := textversions.FillToHorizonUnpaced(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizonUnpaced(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			return fmt.Errorf("fill the keyword table: %w", err)
 		}
 		var reach *time.Time

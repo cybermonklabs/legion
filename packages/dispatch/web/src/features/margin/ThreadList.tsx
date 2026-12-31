@@ -1,3 +1,4 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -15,7 +16,7 @@ import {
 } from "./useMarginItems";
 
 interface ThreadListProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   artifactSlug: string;
   expandedThreadKey: string | undefined;
   editingCommentId: string | undefined;
@@ -82,7 +83,7 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 const threadKey = (thread: Thread): string => thread.key;
 
 export function ThreadList({
-  actionFailure,
+  actionFailures,
   artifactSlug,
   expandedThreadKey,
   editingCommentId,
@@ -125,7 +126,7 @@ export function ThreadList({
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
+      actionFailure={actionFailures.get(thread.key)}
       artifactSlug={artifactSlug}
       composerClassName={composerClassName}
       expanded={expandedThreadKey === thread.key}
@@ -183,19 +184,18 @@ export function ThreadList({
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <button
-            aria-expanded={showResolved}
-            className="min-h-11 text-sm font-medium"
-            onClick={onToggleResolved}
-            type="button"
-          >
-            Resolved ({resolvedThreads.length + foldedAskCount})
-          </button>
+          <DisclosureButton onClick={onToggleResolved} open={showResolved}>
+            {`Resolved (${resolvedThreads.length + foldedAskCount})`}
+          </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}
             </section>
-          ) : null}
+          ) : (
+            resolvedThreads
+              .filter((thread) => actionFailures.has(thread.key))
+              .map((thread) => card(thread))
+          )}
         </>
       )}
     </div>

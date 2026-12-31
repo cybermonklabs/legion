@@ -12,23 +12,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// HeldLease is Leases that keeps in Conn the connection its last Acquire answered, for a pass that
+// writes on the connection which holds its lease, or asks it whether the lease still runs.
+type HeldLease struct {
+	Leases
+	Conn *pgxpool.Conn
+}
+
+// Acquire answers Leases' connection and keeps it.
+func (l *HeldLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	conn, err := l.Leases.Acquire(ctx)
+	l.Conn = conn
+	return conn, err
+}
+
 type trackedLeases interface {
 	StartLeasePass(context.Context, *pgxpool.Conn) bool
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
-
-const LeaseNamespace int32 = 0x4C4F4F50
-
-const (
-	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
-	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
-)
 
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -43,7 +51,7 @@ const leaseHeld = `
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -61,7 +69,9 @@ const (
 			where duty_passes.period_ns = excluded.period_ns`
 )
 
-func passKey(name string, period time.Duration) string {
+// PassKey is the duty_passes row that records name's passes at period: <name>/<period_ns>. No
+// lease name holds a slash, so a period's key is never another lease's name.
+func PassKey(name string, period time.Duration) string {
 	return name + "/" + strconv.FormatInt(period.Nanoseconds(), 10)
 }
 
@@ -101,7 +111,12 @@ func ExclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 // (WithFence), so each write the pass makes through BeginFenced, ExecFenced or CollectFenced
 // commits only while no later holder has advanced it. A pass that a fenced write ended leaves its period unserved.
 func ExclusiveFenced(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, true, pass)
+	return ExclusiveFencedOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
+}
+
+// ExclusiveFencedOn is ExclusiveFenced with the limits of its lease calls on c.
+func ExclusiveFencedOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, c, logger, leases, name, due, period, true, pass)
 }
 
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, fenced bool, pass func(context.Context)) bool {
@@ -110,9 +125,8 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
 		return false
 	}
-	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
+	held, err := advisorystore.LockDutyLease(name).Try(takeCtx, conn)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -135,6 +149,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		if err := detached.Close(closeCtx); err != nil {
 			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
 		}
+		advisorystore.ReportClosed(detached)
 	}()
 	if ctx.Err() != nil {
 		return false
@@ -216,7 +231,7 @@ func periodServed(ctx context.Context, conn *pgxpool.Conn, name string, due time
 		return time.Time{}, false, nil
 	}
 	boundary = periodBoundary(due, period)
-	err = conn.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
+	err = conn.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
 	return boundary, served, err
 }
 
@@ -227,7 +242,7 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
 	defer cancel()
 	var served bool
-	err := db.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
+	err := db.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
 	return served, err
 }
 
@@ -237,7 +252,7 @@ func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name s
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
-	if _, err := conn.Exec(ctx, recordPass, passKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
+	if _, err := conn.Exec(ctx, recordPass, PassKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
 		logTo(logger).Error("dispatch duty: record the pass", "lease", name, "error", err)
 	}
 }
@@ -250,7 +265,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
+	if err := FreeSessionUnlockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

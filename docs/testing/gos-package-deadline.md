@@ -1,39 +1,54 @@
 # Go's package deadline
 
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
-`packages/envoy/internal/dispatch/api` alone takes close to that, about 600 s on a workstation, so every command that runs that package, on its own or in a pattern that includes it (`./...`, `./internal/dispatch/...`), passes `-timeout 20m`:
+The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
+
+The tests of `packages/envoy/internal/dispatch/api` are in 17 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+`access`, `asks`, `checks`, `conversations`, `delivery`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
+Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/api
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/api/...
 ```
 
-Without `-tags testhooks`, `go test` leaves out the tests in the files that this tag constrains.
+Every test file of these packages has the `testhooks` build tag.
+Without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
+In any other package it leaves out the tests in the files that this tag constrains.
 
-A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
+A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs the package under `-race` as one binary in 46 shards in the `test-arm64` legs.
-`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_46` run the rest.
-Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
-its source-guard tests, two of the tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the cases of the list corpus, which clone it from a Bazel snapshot (`api_speed_corpus_test`), run by name as targets of their own in the same legs.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
-A command that runs one of its tests by name (`-run`) needs no deadline of its own.
-Run it alone rather than beside the module's other Postgres-backed packages:
-together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
+CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
+The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
+Each shard has a 300-second deadline set in the package's `BUILD.bazel`.
+The deadlines for targets that run a group of tests come from `packages/envoy/internal/dispatch/api/tests/parts.bzl`.
+The source-guard tests (`source_guards_test`), two tests that measure reads at a cut (`cut_bounds_test`), and two list corpus cases that clone a Bazel snapshot (`speed_corpus_test`) run by name in their own targets in `issues`.
+`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
+On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
+together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
 To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
 
 ```sh
 "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-  --bazel //packages/envoy/internal/dispatch/api:api_test \
+  --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
   --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
-On `api_test`, the name filter selects tests from the whole binary, not just the first shard.
+Name the package that holds the test's file.
+On `<subject>_test`, the name filter selects tests from the whole package, not just the first shard.
 The target still applies its configured exclusions and starts its own PostgreSQL.
-Bazel's `--test_filter` selects the same test when you run Bazel directly on `api_test`.
-A name filter that matches no test in `api_test` fails rather than returning a pass.
+It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
+send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
+Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
+A name filter that matches no test of the target fails rather than returning a pass.
+
+Most tests of the capability check in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
+A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+`capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
 
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
@@ -85,7 +100,7 @@ its own database (`storetest.Open`), its own NATS server (`testnats.URL`), its o
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
 The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
-`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
+`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 `paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
@@ -93,12 +108,12 @@ These tests assert a bound of a few seconds on wall time, and run beside the oth
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
 One that misses its bound under that load on a correct product runs alone, with a `//nolint:paralleltest // reason` directive above the function that names the bound.
 
-CI runs it as the target `legion_test`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
+CI runs it as the target `//packages/envoy/internal/dispatch/legion:legion_test`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
 and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
@@ -112,11 +127,12 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_1_test` to `store_down_files_6_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target starts its own PostgreSQL server.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; the other targets run under the race detector on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17, and `store_down_files_1_test` to `store_down_files_6_test` run the same build on PostgreSQL 18.
+The other targets run under the race detector on PostgreSQL 18.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
@@ -134,7 +150,7 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
+  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done
@@ -157,7 +173,7 @@ without them each of those tests fails naming the services and the variables:
 ```sh
 cd packages/daemon
 LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
-  go test -race -timeout 30m ./internal/daemon/
+  go test $(../envoy/scripts/nats-server-stamp.sh) -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

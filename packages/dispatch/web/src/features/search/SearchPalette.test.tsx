@@ -26,12 +26,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -793,7 +788,7 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
   }
 });
 
-test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight and open no row", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -812,26 +807,6 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     expect(screen.getByTestId("current-route").textContent).toBe("/");
     await user.keyboard("{ArrowDown}");
     expect(box).toHaveAttribute("aria-activedescendant", second.id);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("alice");
-    pressInputMethodKey(author, "Enter", COMPOSING);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter marked composing took the author"
-    ).toEqual([]);
-    pressInputMethodKey(author, "Enter", KEY_CODE_229);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter at keyCode 229 took the author"
-    ).toEqual([]);
-
-    await user.keyboard("{Enter}");
-    expect(
-      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
-    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2183,150 +2158,46 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
   }
 });
 
-test("an author typed in the panel is taken on Enter, narrows the search, and comes off again", async () => {
+test("the author is one of the people, or a typed text, and comes off again", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice@example.com" },
+    { login: "bob@example.com" },
+  ]);
   const view = renderPalette();
 
   try {
     await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    for (const [typed, row, author] of [
+      ["ali", "alice@example.com", "alice@example.com"],
+      ["Session-01A", "Use Session-01A", "Session-01A"],
+    ] as const) {
+      await openFilters(user);
+      expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Author" }));
+      await screen.findByRole("option", { name: "alice@example.com" });
+      await user.click(screen.getByRole("combobox", { name: "Search people" }));
+      await user.paste(typed);
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+      await user.click(screen.getByRole("option", { name: row }));
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith(
+          "astrolabe",
+          { author, keywords_only: true },
+          aborts
+        )
+      );
 
-    await user.paste("ce");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-
-    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
-    expect(chip.textContent).toContain("Author alice");
-
-    await user.click(chip);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
-    );
+      const chip = within(bar()).getByRole("button", { name: `Remove Author ${author} filter` });
+      expect(chip.textContent).toContain(`Author ${author}`);
+      await user.click(chip);
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+      );
+    }
   } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an author left in the box is taken when the panel shuts", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    const input = await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("alice");
-
-    await user.click(input);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("Escape in the Author box drops the typed author, and Enter takes one", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("ali");
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "Escape took the author"
-    ).toBeNull();
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    expect(author).toHaveValue("");
-
-    await user.click(author);
-    await user.paste("alice");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-
-    pressAsInputMethod(author, "Escape", {
-      beforePlain: () => {
-        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
-        expect(
-          screen.queryByRole("dialog", { name: "Filter" }),
-          "an input method's Escape shut the panel"
-        ).not.toBeNull();
-      },
-    });
-    expect(
-      screen.queryByRole("dialog", { name: "Filter" }),
-      "a plain Escape left the panel open"
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "a plain Escape took the author"
-    ).toBeNull();
-    await openFilters(user);
-    expect(
-      screen.getByRole("searchbox", { name: "Author" }),
-      "a plain Escape left the typed author in the box"
-    ).toHaveValue("");
-  } finally {
+    listUsers.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -2649,6 +2520,7 @@ async function askAfterAPause(answerCard: boolean) {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2687,6 +2559,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   try {
