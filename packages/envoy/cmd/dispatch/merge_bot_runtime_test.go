@@ -131,7 +131,7 @@ var runtimeControls = map[string]runtimeControl{
 		member := s.Members[0]
 		for _, pr := range seen.snapshot.PullRequests {
 			if pr.Number == member.Number && pr.Head == member.Head {
-				results, err := b.readIssue(ctx, s.Repo, seen.snapshot.EventCIEvidence, pr, member.Head, s.BaseSHA)
+				results, err := b.readIssue(ctx, s.Repo, seen.snapshot.EventCIEvidence, pr, member.Head, s.BaseSHA, nil)
 				if err != nil {
 					return false, err
 				}
