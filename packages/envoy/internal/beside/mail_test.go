@@ -1,9 +1,11 @@
 package beside
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -42,6 +44,7 @@ type inbox struct {
 	settle   map[string]func(string)
 	told     []string
 	pictures func(text string) []acp.ContentBlock
+	log      bytes.Buffer
 }
 
 func startMail(t *testing.T) *inbox {
@@ -72,6 +75,7 @@ func startMailWith(t *testing.T, names string) *inbox {
 			i.replies = append(i.replies, subject+" "+word)
 		},
 		Pictures: func(text string) []acp.ContentBlock { return i.pictures(text) },
+		Log:      slog.New(slog.NewTextHandler(&i.log, nil)),
 	})
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -457,6 +461,9 @@ func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
 		return slices.Contains(i.replies, "reply-1 done") && slices.Contains(i.replies, "reply-2 done") && slices.Contains(i.replies, "reply-3 done")
 	})
 	i.read(func() { require.Equal(t, []string{"session-2 plan_mode"}, i.told) })
+	given := i.log.String()
+	require.Contains(t, given, "message=m3 topic=notifications.agent."+ownSession+" reason=plan_mode", "nobody hears of this one, so the log names it")
+	require.Equal(t, 1, strings.Count(given, "\n"), "%s", given)
 }
 
 func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {

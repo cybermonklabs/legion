@@ -278,14 +278,15 @@ func refusedText(reason string) string {
 }
 
 // refused tells the agent that sent a message why it never goes in. It answers false when the program
-// ends before the listener took that; the next one tells it again, with the same key.
+// ends before the listener took that; the next one tells it again, with the same key. The key names this
+// session too, because each of several agents can give up the same message of a topic.
 func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
 	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
 		err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
 			TargetSession: e.SourceSession,
 			MessageBody: listenerwire.MessageBody{
-				Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + e.EventID,
+				Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
 			},
 		}, new(json.RawMessage))
 		var refused *refusal
