@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree } from "./assemble";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { KEY, treeNode } from "./tree-fixtures";
 import { type LinesPage, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import {
@@ -13,7 +13,6 @@ import {
   type LineKind,
   type LineWords,
   rowLine,
-  rowLineKey,
   type StoredNode,
   storedRowId,
   unsaved,
@@ -159,6 +158,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   const chosen = new Map<Field, string>();
   const due = new Set<Field>();
   let clashWhileOpen = false;
+  let openedOn: string | undefined;
+  let beforeTheirs: AssembledTree | undefined;
+  const othersWords = new Set<string>();
 
   const addRow = (text: string, negative: string): Row => {
     const row = {
@@ -212,6 +214,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   const rowOf = (stored: StoredNode | undefined) => rows.find((row) => row.id === stored?.id);
 
   const seenAs = (drawn: LineWords) => {
+    openedOn = drawn.text;
     for (const row of rows) {
       row.told.clear();
       row.typedBefore.clear();
@@ -296,8 +299,11 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       ["text", text],
     ] as const) {
       if (words === undefined) continue;
-      if (isUnread) row.unseen.delete(field);
-      if (isUnread) row.typedBefore.delete(field);
+      if (isUnread || (!isNode && row[field] === words)) {
+        row.unseen.delete(field);
+        row.told.delete(field);
+        row.typedBefore.delete(field);
+      }
       if (row.unseen.has(field) && !typed[field].has(row[field])) {
         faults.push("another person's words were replaced and no note said so");
       }
@@ -335,6 +341,10 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if (isAnswered) unanswered[field].delete(words);
       else unanswered[field].add(words);
     }
+    const isStored =
+      !("error" in outcome) ||
+      (outcome.error instanceof ApiError && outcome.error.code === "KEY_COMMITTED");
+    if (!isNode && isStored) beforeTheirs = undefined;
     if (!("error" in outcome)) refused = undefined;
     else if (outcome.error instanceof ApiError && outcome.error.code !== "KEY_COMMITTED") {
       const line = lineNow();
@@ -359,7 +369,6 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     flight.settle(outcome);
   };
 
-  let beforeTheirs: AssembledTree | undefined;
   const readTree = (current = tree()) => {
     readAt += 1;
     page.current = { ...page.current, readAt, treeNow: { current } };
@@ -395,7 +404,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       }),
     hide: () => {
       const row = rowOf(lineNow()?.stored);
-      if (isNode && row !== undefined) row.listed = !row.listed;
+      if (row !== undefined) row.listed = !row.listed;
     },
     leave: () => {
       if (page.current.live === null) return;
@@ -426,7 +435,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       beforeTheirs = tree();
       row.revision += 1;
       const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
+      if (!isNode && row.text === `Other ${row.revision}`) return;
       row[field] = `Other ${row.revision}`;
+      othersWords.add(row[field]);
       if (wanted.get(field) === row[field]) wanted.delete(field);
       landed[field].add(row[field]);
       row.unseen.add(field);
@@ -516,7 +527,11 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
           row === rowOf(line?.stored) && clashed.get(field) === words && row[field].trim() !== words
         );
       });
-    if (noted && !changedNoted && !rows.some((row) => row.unseen.size > 0 || standsRefused(row))) {
+    const drawn = line?.stored === undefined ? undefined : drawnRow(line.stored)?.text;
+    const showsOthers =
+      !isNode && drawn !== undefined && drawn !== openedOn && othersWords.has(drawn);
+    const isDue = showsOthers || rows.some((row) => row.unseen.size > 0 || standsRefused(row));
+    if (noted && !changedNoted && !isDue) {
       faults.push(
         "a note says that somebody changed the row, which holds no words the person has not seen"
       );

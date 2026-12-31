@@ -70,7 +70,10 @@ export function useTreeLines({
       .lines.filter((line) =>
         line.stored === undefined
           ? line.create === undefined || saysMore(line, line.create)
-          : line.edit === undefined && line.failed === undefined && unsaved(line)
+          : line.savedText !== undefined &&
+            line.edit === undefined &&
+            line.failed === undefined &&
+            unsaved(line)
       );
     const neverSent = waiting.filter(
       (line) => line.stored === undefined && line.create === undefined && line.failed === undefined

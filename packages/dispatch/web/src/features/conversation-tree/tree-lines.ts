@@ -1,7 +1,7 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -49,20 +49,12 @@ export interface Line {
   readonly respondsTo?: string;
 }
 
-const LINE_PREFIX = "line:";
-
 export function isLineKey(id: string): boolean {
   return id.startsWith(LINE_PREFIX);
 }
 
 export function newLineKey(): string {
   return `${LINE_PREFIX}${crypto.randomUUID()}`;
-}
-
-const ROW_LINE_PREFIX = `${LINE_PREFIX}row:`;
-
-export function rowLineKey(row: string): string {
-  return `${ROW_LINE_PREFIX}${row}`;
 }
 
 export function rowOfLineKey(key: string): string | undefined {
@@ -585,7 +577,10 @@ export function drawnItems(
   kept: readonly Line[],
   folded: ReadonlySet<string>
 ): readonly DrawnItem[] {
-  const lines = kept.filter((line) => editedRow(line) === undefined);
+  const lines = kept.filter((line) => {
+    const row = editedRow(line);
+    return row === undefined || (!tree.rows.has(row) && !isAtRest(line));
+  });
   const drawn: DrawnItem[] = [];
   const first = new Map<string | null, Line[]>();
   const after = new Map<string, Line[]>();

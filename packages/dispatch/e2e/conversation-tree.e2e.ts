@@ -11,6 +11,7 @@ import {
   createComment,
   createIssue,
   createProject,
+  deleteComment,
   e2eAgentToken,
   editAsk,
   editComment,
@@ -178,6 +179,22 @@ async function seedTree(): Promise<Seeded> {
     `the read holds one batch's checks in the order of its ops: ${stored.join(" ")}`
   ).toBeLessThan(stored.indexOf(rowIdOf(shared.address)));
   return { ask: ask.id, first, key: issue.key, only, second, shared, source };
+}
+
+async function ownRow(key: string, what: "post" | "question", words: string): Promise<string> {
+  const under = `dispatch://${key}`;
+  const [route, body] =
+    what === "post"
+      ? ["comments", { body: words, under }]
+      : ["asks", { options: [], question: words, under }];
+  const made = await fetch(new URL(`/api/v2/issues/${key}/${route}`, baseUrl), {
+    body: JSON.stringify(body),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(made.ok, `the person's own ${what}: ${await made.clone().text()}`).toBe(true);
+  const { id } = (await made.json()) as { readonly id: string };
+  return `${what === "post" ? "comment" : "ask"}/${id}`;
 }
 
 function treeOf(page: Page): Locator {
@@ -503,8 +520,10 @@ for (const what of ["proposal", "question"] as const) {
   }) => {
     await page.setViewportSize(DESK);
     const seeded = await seedTree();
-    const asked = await createAsk(seeded.key, { question: "Who reads the log first?" });
-    const id = what === "proposal" ? rowIdOf(seeded.second.address) : `ask/${asked.id}`;
+    const id =
+      what === "proposal"
+        ? rowIdOf(seeded.second.address)
+        : await ownRow(seeded.key, "question", "Who reads the log first?");
     const held = Promise.withResolvers<void>();
     let writes = 0;
     await page.route(/\/api\/v\d\/(asks|comments)\/|\/node-operations/u, async (route) => {
@@ -779,11 +798,8 @@ for (const what of ["post", "question"] as const) {
   }) => {
     await page.setViewportSize(DESK);
     const seeded = await seedTree();
-    const { id: made } =
-      what === "post"
-        ? await createComment(seeded.key, { body: "The mirror reads the log last." })
-        : await createAsk(seeded.key, { question: "Who reads the log first?" });
-    const id = what === "post" ? `comment/${made}` : `ask/${made}`;
+    const id = await ownRow(seeded.key, what, "Who reads the log last?");
+    const made = id.slice(id.indexOf("/") + 1);
     const newer = "These words were stored while the page was closed.";
     const draft = "These words were typed before the page was closed.";
     await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
@@ -817,6 +833,41 @@ for (const what of ["post", "question"] as const) {
   });
 }
 
+// SLOW(>=2s): a seeded issue, two pages, a kept draft, a delete through the API and its reads.
+test("tree-edit-closed-deleted: a draft in a saved post that is deleted while the page is closed stands in an open field when the tree opens again; once the field is left the row says why it is not saved, and j and k still move", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const id = await ownRow(seeded.key, "post", "Who reads the log last?");
+  const draft = "These words were typed before the page was closed.";
+  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+  await rowOf(page, id).locator("[data-tree-words]").click();
+  await page.keyboard.press("e");
+  await expect(page.locator(`[data-tree-editor="${id}"]`)).toBeFocused();
+  await page.locator(`[data-tree-editor="${id}"]`).fill(draft);
+  const context = page.context();
+  await page.close();
+  await deleteComment(id.slice(id.indexOf("/") + 1));
+
+  const again = await context.newPage();
+  await again.setViewportSize(DESK);
+  await again.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+  await expect(rowOf(again, seeded.first)).toBeVisible();
+  const field = treeOf(again).getByRole("textbox", { name: "Row words" });
+  await expect(field).toHaveValue(draft);
+  await expect(field).toBeFocused();
+  await again.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  const row = treeOf(again).locator("[data-tree-row]").filter({ hasText: draft });
+  await expect(row).toContainText("yours stay here, not saved");
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await again.keyboard.press("j");
+  await expect(row).toHaveAttribute("aria-selected", "false");
+  await again.keyboard.press("k");
+  await expect(row).toHaveAttribute("aria-selected", "true");
+});
+
 for (const what of ["post", "question", "requirement", "check"] as const) {
   // SLOW(>=2s): a seeded issue, two pages, two edits typed letter by letter and their reads.
   test(`tree-edit-two-tabs: every letter typed into a saved ${what} stays and is stored while a second tab shows the same tree`, async ({
@@ -827,10 +878,7 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
     const id = await (async () => {
       if (what === "requirement") return rowIdOf(seeded.second.address);
       if (what === "check") return rowIdOf(seeded.only.address);
-      if (what === "post") {
-        return `comment/${(await createComment(seeded.key, { body: "The mirror reads last." })).id}`;
-      }
-      return `ask/${(await createAsk(seeded.key, { question: "Who reads the log first?" })).id}`;
+      return ownRow(seeded.key, what, "Who reads the log last?");
     })();
     const path = `/issues/${seeded.key}/conversation?conversation=tree`;
     await page.goto(path);

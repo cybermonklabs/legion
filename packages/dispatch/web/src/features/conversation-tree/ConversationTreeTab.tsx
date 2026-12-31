@@ -43,6 +43,7 @@ import {
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
+import { rowLineKey } from "./kept-lines";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
@@ -81,7 +82,6 @@ import {
   placeOfKind,
   readKindTag,
   rowLine,
-  rowLineKey,
   rowOfLineKey,
   type StoredNode,
   siblingPlaces,

@@ -1,20 +1,65 @@
 import type { KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
+import { keepEarlierEdit, rowLineKey } from "./kept-lines";
+import type { Line } from "./tree-lines";
 
 const EARLIER_LABELS = new Set(["Save the words", "Undo"]);
-const POSTED_TEXT = /^\/api\/(?:v1\/comments|v2\/asks)\/[^/]+$/u;
+const POSTED = /^\/api\/(v1\/comments|v2\/asks)\/([^/]+)$/u;
+const NODE = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 const NAME = "tree-text-of-an-earlier-page";
 
-function isTreeText({ issue, kind, label, request }: KeptWrite): boolean {
-  if (kind !== "write" || issue == null || !EARLIER_LABELS.has(label)) return false;
-  if (request === null || "form" in request) return false;
-  if (request.method === "PATCH") return POSTED_TEXT.test(request.path);
-  const { ops } = (request.body ?? {}) as { readonly ops?: readonly { readonly op?: unknown }[] };
-  return ops !== undefined && ops.length > 0 && ops.every((op) => op.op === "text");
+interface EarlierBody {
+  readonly body?: string;
+  readonly question?: string;
+  readonly ops?: readonly {
+    readonly op?: string;
+    readonly node?: string;
+    readonly revision?: string;
+    readonly text?: string;
+  }[];
+}
+
+function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | undefined {
+  if (kind !== "write" || issue == null || !EARLIER_LABELS.has(label)) return undefined;
+  if (request === null || "form" in request) return undefined;
+  const { body, ops, question } = (request.body ?? {}) as EarlierBody;
+  const place = { after: null, parent: null };
+  if (request.method === "PATCH") {
+    const [, route, id = ""] = POSTED.exec(request.path) ?? [];
+    const text = body ?? question;
+    if (route === undefined || text === undefined) return undefined;
+    const stored = {
+      id: decodeURIComponent(id),
+      kind: route === "v1/comments" ? "comment" : "ask",
+    } as const;
+    return {
+      ...place,
+      key: rowLineKey(`${stored.kind}/${stored.id}`),
+      kind: stored.kind === "comment" ? "post" : "question",
+      stored,
+      text,
+    };
+  }
+  const [op, ...more] = ops ?? [];
+  if (op?.op !== "text" || op.text === undefined || more.length > 0) return undefined;
+  const [, node, id = ""] = NODE.exec(op.node ?? "") ?? [];
+  if ((node !== "requirement" && node !== "check") || op.revision === undefined) return undefined;
+  return {
+    ...place,
+    edit: { key, over: [], request, text: op.text },
+    key: rowLineKey(`${node}/${id}`),
+    kind: node,
+    stored: { id, kind: node, revision: op.revision },
+    text: op.text,
+  };
 }
 
 defineWriteKind<null>({
-  adopts: (kept) => (isTreeText(kept) ? { ...kept, kind: NAME } : undefined),
+  adopts: (kept) => {
+    const edit = earlierEdit(kept);
+    if (edit === undefined || kept.issue == null) return undefined;
+    return keepEarlierEdit(kept.login, kept.issue, edit) ? { ...kept, kind: NAME } : undefined;
+  },
   kept: (_: unknown): _ is null => false,
   name: NAME,
 });

@@ -1,4 +1,5 @@
 import { entryNames, removeEntry } from "../writes/tab-storage";
+import type { Line } from "./tree-lines";
 
 const KEPT_PREFIX = "dispatch.tree-lines.v2:";
 
@@ -8,6 +9,28 @@ function prefixOf(login: string): string {
 
 export function keptLinesEntry(login: string, issueKey: string): string {
   return `${prefixOf(login)}${issueKey}`;
+}
+
+export const LINE_PREFIX = "line:";
+
+export const ROW_LINE_PREFIX = `${LINE_PREFIX}row:`;
+
+export function rowLineKey(row: string): string {
+  return `${ROW_LINE_PREFIX}${row}`;
+}
+
+export function keepEarlierEdit(login: string, issueKey: string, line: Line): boolean {
+  try {
+    const storage = window.localStorage;
+    const entry = keptLinesEntry(login, issueKey);
+    const held = JSON.parse(storage.getItem(entry) ?? "[]") as readonly Line[];
+    const before = held.find((each) => each.key === line.key);
+    if (before?.savedText !== undefined) return false;
+    storage.setItem(entry, JSON.stringify([...held.filter((each) => each !== before), line]));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const signingOut = new Set<(login: string) => void>();

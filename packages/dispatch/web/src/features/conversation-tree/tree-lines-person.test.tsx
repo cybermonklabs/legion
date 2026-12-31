@@ -13,7 +13,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { conversationPage, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
@@ -1041,8 +1041,17 @@ test("the answer of an edit the person emptied changes nothing once a second tab
     forgetTreeLineStores();
     state.answer = () => Promise.resolve({ id: "c1" });
     const newTab = open("alice");
-    act(() => newTab.view.result.current.reopen(key));
-    rewrite(newTab.view, key, "The line, from the second tab.");
+    const row = {
+      after: null,
+      key: rowLineKey("comment/c1"),
+      kind: "post",
+      parent: null,
+      savedText: "The line.",
+      stored: { id: "c1", kind: "comment" },
+      text: "The line.",
+    } as const;
+    act(() => newTab.view.result.current.write(row, "The line, from the second tab."));
+    act(() => newTab.view.result.current.leave(row.key));
     await waitFor(() =>
       expect(newTab.view.result.current.lines[0]?.savedText).toBe("The line, from the second tab.")
     );
