@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -126,7 +127,8 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 // A broker-issued token's heartbeat on a document socket stands on the caller its upgrade decided
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
-// (callerStillResolves), which keeps the token.
+// (callerStillResolves), which keeps the token. That check compares the broker's answer with the one
+// the socket was opened with, so it refuses a request that kept none.
 func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -134,6 +136,13 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 	const token = "a-token-the-broker-issued"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	request := caller.Presenting(t, http.MethodGet, "/ws/doc/0193b4c2-7d1e-7a00-8000-000000000001", token, nil)
+	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); !errors.Is(err, core.ErrNoAdmittedCaller) {
+		t.Fatalf("the check of a token with no kept answer to compare answered %v, want ErrNoAdmittedCaller", err)
+	}
+	request = request.WithContext(context.WithValue(request.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
+	if _, _, err := api.ServerOptionalActorForTest(rig.Served, request); err != nil {
+		t.Fatalf("resolve the token: %v", err)
+	}
 	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
