@@ -93,8 +93,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		ref = pr.Stack.Trunk
 	}
 	rules := o.Rules
-	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) ||
-		slices.Contains(pr.Unread, UnreadReviewRules) {
+	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) {
 		return pr.unreadAs(UnreadReviewRules, fmt.Sprintf("the effective rules for #%d", pr.Number))
 	}
 	var basis string
