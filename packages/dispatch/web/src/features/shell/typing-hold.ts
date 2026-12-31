@@ -9,8 +9,6 @@ const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
-const TAB_IS_TYPING = "li, td, th";
-const LISTED_LINE = /^[ \t>]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 
 const MOVES_OR_DELETES = /^(?:Arrow\w+|Backspace|Delete|Enter| )$/;
 const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
@@ -27,7 +25,6 @@ interface Typing {
   readonly text: Element;
   readonly place: HTMLElement | undefined;
   phase: Phase;
-  tabIsTyping: boolean;
 }
 
 let typing: Typing | undefined;
@@ -46,25 +43,6 @@ function wentElsewhere(text: Element): boolean {
   return then !== undefined && now.address !== then.address && now.entry !== then.entry;
 }
 
-function tabIsTypingAt(field: Element): boolean {
-  if (field instanceof HTMLTextAreaElement) {
-    const { selectionStart: at, value } = field;
-    const [before = ""] = value.slice(0, at).split("\n").slice(-1);
-    const [after = ""] = value.slice(at).split("\n", 1);
-    return LISTED_LINE.test(before + after);
-  }
-  const selection = document.getSelection();
-  if (selection === null || !field.contains(selection.anchorNode)) return false;
-  for (const node of [selection.anchorNode, selection.focusNode]) {
-    const at = node instanceof Element ? node : node?.parentElement;
-    const item = at?.closest(TAB_IS_TYPING);
-    if (item != null && field.contains(item)) return true;
-  }
-  if (selection.isCollapsed) return false;
-  const range = selection.getRangeAt(0);
-  return Array.from(field.querySelectorAll("li")).some((item) => range.intersectsNode(item));
-}
-
 function typingAt(field: Element | null): Typing | undefined {
   if (field === null || !takesText(field)) return undefined;
   const box = field.closest(LINK_BOX);
@@ -79,7 +57,6 @@ function typingAt(field: Element | null): Typing | undefined {
     field,
     phase: "typing",
     place,
-    tabIsTyping: tabIsTypingAt(field),
     text,
   };
 }
@@ -165,11 +142,9 @@ function onKey(event: KeyboardEvent): void {
     if (down) readTheKey(event, modified);
     return;
   }
-  if (down && key === "Tab" && !modified) {
-    if (!typing.tabIsTyping || typing.phase === "lost, Tab leaves") {
-      typing = undefined;
-      return;
-    }
+  if (down && key === "Tab" && !modified && typing.phase === "lost, Tab leaves") {
+    typing = undefined;
+    return;
   }
   if (down) typing.phase = armsListTabExit(event) ? "lost, Tab leaves" : "lost";
   event.stopImmediatePropagation();
@@ -246,12 +221,6 @@ function onFocusLost({ relatedTarget }: FocusEvent): void {
   if (relatedTarget === null) queueMicrotask(held);
 }
 
-function onSelection(): void {
-  if (typing !== undefined && holdsCursor(typing)) {
-    typing.tabIsTyping = tabIsTypingAt(typing.field);
-  }
-}
-
 export function holdKeysOfALostText(): () => void {
   const listening = new AbortController();
   const capture = { capture: true, signal: listening.signal };
@@ -267,7 +236,6 @@ export function holdKeysOfALostText(): () => void {
   window.addEventListener("click", onPressEnd, capture);
   window.addEventListener("focusin", onFocus, capture);
   window.addEventListener("focusout", onFocusLost, capture);
-  window.addEventListener("selectionchange", onSelection, capture);
   return () => {
     listening.abort();
     typing = undefined;

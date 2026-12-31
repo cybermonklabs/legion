@@ -66,11 +66,16 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+In a document that takes text, `Tab` and `Shift+Tab` never leave the text.
+In a table they move to the next or the previous cell.
+Where they can move no item and no cell, nothing changes, and a line names the way out for a few seconds.
+This holds on a document's page, in an issue's Conversation row and in a priority description.
+
+To leave the text with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
-Outside a list, both keys move focus as before.
+In a document that you can only read, and outside a list in a writing box, `Tab` and `Shift+Tab` move the focus.
 The existing send and close keys do not change.
 
 ## Versions

@@ -47,6 +47,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
 
+- In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
+  Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
+  The plugin stands behind every other one that takes Tab, such as the reference picker's.
+
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
 

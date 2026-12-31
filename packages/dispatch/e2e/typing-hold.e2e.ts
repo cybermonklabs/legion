@@ -11,11 +11,13 @@ import {
   answerAsk,
   createIssue,
   createNamedVersion,
+  createPriority,
   createProject,
   editArtifact,
   getArtifact,
   getArtifactText,
   getIssue,
+  listPriorities,
   patchIssue,
   requestApproval,
 } from "./api";
@@ -39,17 +41,18 @@ import {
   installEditorHandles,
   openSpec,
   placeCaret,
+  placeCaretIn,
 } from "./editor";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
 import { gotoIssue, phase } from "./issue-page";
-import { blockNode, focusRow } from "./issue-page-g";
+import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
 import { sql } from "./psql";
-import { expect, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const TITLE = "Typing hold";
@@ -636,6 +639,12 @@ for (const { leave, name } of [
 
 for (const { line, lose, name, spec } of [
   {
+    line: "Last line.",
+    lose: loseTheEditor,
+    name: "a paragraph of a document that is gone",
+    spec: SPEC,
+  },
+  {
     line: "cell one",
     lose: loseTheEditor,
     name: "a table of a document that is gone",
@@ -687,11 +696,12 @@ test("a person who clicks into another field while the document is gone writes t
 });
 
 // SLOW(>=2s): the document's connection closes, and a new one opens after the person tabs on.
-test("a person who presses Tab while the document is gone keeps the focus where it went, and the page's keys act", async ({
+test("a person who presses Control+M and Tab while the document is gone keeps the focus where it went, and the page's keys act", async ({
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
   await loseTheEditor(page, transport);
+  await page.keyboard.press("Control+m");
   await page.keyboard.press("Tab");
   const focused = await page.evaluateHandle(() => document.activeElement);
   expect(await focused.evaluate((element) => element === document.body)).toBe(false);
@@ -915,4 +925,130 @@ test("a held key reaches the page's first listener alone, and the browser keeps 
     [...new Set(heard.map(({ hearer }) => hearer))].sort(),
     "the guard's keydown and keyup listeners, which the page registers first, hear a held key alone"
   ).toEqual([0, 1]);
+});
+
+const WORDS = " says 2 apple pies";
+
+function wayOutLine(page: Page): Locator {
+  return page.getByText("To leave the text, press Control+M, then Tab.", { exact: true });
+}
+
+// SLOW(>=2s): a table is filled in to its end and past it, and the page draws what each key did.
+test("numbers with Tab between them past a table's last cell, and a sentence, go into the table, and Control+M and then Tab leads out", async ({
+  page,
+}) => {
+  const { artifactId, key } = await openWithCaret(
+    page,
+    "| Count | Sum |\n| - | - |\n| old | 5 |\n",
+    "old"
+  );
+  await changesNothing(page, key, async () => {
+    await fillIn(page, "", "12");
+    await expect(wayOutLine(page)).toBeVisible();
+    await fillIn(page, "3 400", "2");
+    await page.keyboard.type(WORDS);
+  });
+  await expect
+    .poll(async () => (await getArtifactText(artifactId)).markdown)
+    .toMatch(/\| old Typed\. +\| 123 4002 says 2 apple pies +\|/u);
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("Tab");
+  await expect(documentEditor(page)).not.toBeFocused();
+  await expect(wayOutLine(page)).toHaveCount(0);
+});
+
+// SLOW(>=2s): seven places of one document take a Tab and words, and the server stores them.
+test("Tab or Shift+Tab that can move no item and no cell stays in the text, wherever the cursor is", async ({
+  page,
+}) => {
+  const places = [
+    ["Tab", "A heading", "# A heading"],
+    ["Shift+Tab", "A paragraph", "A paragraph"],
+    ["Tab", "A quote", "> A quote"],
+    ["Tab", "some code", "```\nsome code\n```"],
+    ["Tab", "First item", "- First item\n- Second item"],
+    ["Shift+Tab", "Top left", "| Top left | B |\n| - | - |\n| one | two |"],
+    ["Tab", "two", ""],
+  ] as const;
+  const spec = `${places.map(([, , block]) => block).join("\n\n")}\nLast line.\n`;
+  const { artifactId, key } = await openWithCaret(page, spec);
+  await changesNothing(page, key, async () => {
+    for (const [pressed, line] of places) {
+      await placeCaret(page, "after", line);
+      await page.keyboard.press(pressed);
+      await expect(wayOutLine(page)).toBeVisible();
+      await page.keyboard.type(WORDS);
+    }
+  });
+  await expect
+    .poll(async () => {
+      const { markdown } = await getArtifactText(artifactId);
+      return places.map(([, line]) => line).filter((line) => !markdown.includes(`${line}${WORDS}`));
+    }, "the places whose words are not stored")
+    .toEqual([]);
+});
+
+// SLOW(>=2s): the outline page opens with a request for approval, and a row's editor.
+test("Tab and Shift+Tab stay in a row of an issue's page, and Control+M and then Shift+Tab goes to the row", async ({
+  browser,
+}) => {
+  await phase(browser, openRowSpec, async (page, seeded) => {
+    await typeInTheRow(page, seeded);
+    await changesNothing(page, seeded.key, async () => {
+      for (const pressed of ["Tab", "Shift+Tab"]) {
+        await page.keyboard.press(pressed);
+        await expect(wayOutLine(page)).toBeVisible();
+        await page.keyboard.type(WORDS);
+      }
+    });
+    await expect
+      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
+      .toContain(`Last line. Typed.${WORDS}${WORDS}`);
+    await page.keyboard.press("Control+m");
+    await page.keyboard.press("Shift+Tab");
+    const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
+    await expect(row).toBeFocused();
+    await expect(row.locator('[contenteditable="true"]')).toHaveCount(0);
+  });
+});
+
+test("Tab stays in a priority's description, and Control+M and then Tab leads out", async ({
+  page,
+}) => {
+  const { id } = await createPriority({
+    description: "Some words.\n",
+    owner: "alice",
+    title: "Tab stays",
+  });
+  await page.goto(`/priorities/${id}`);
+  const description = page.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(description).toContainText("Some words.");
+  await placeCaretIn(description, "after", "Some words.");
+  await page.keyboard.press("Tab");
+  await expect(wayOutLine(page)).toBeVisible();
+  await page.keyboard.type(WORDS);
+  await expect(description).toBeFocused();
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("Tab");
+  await expect(description).not.toBeFocused();
+  await expect
+    .poll(
+      async () => (await listPriorities()).priorities?.find((row) => row.id === id)?.description
+    )
+    .toContain(`Some words.${WORDS}`);
+});
+
+test("Tab moves on from the text of a document that is only read, and shows no line", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec: SPEC, title: TITLE });
+  await patchIssue(key, { status: "done" });
+  await openSpec(page, key, "Last line.");
+  await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
+  await documentEditor(page).getByText("Last line.").click();
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  await expect(documentEditor(page)).not.toBeFocused();
+  await expect(wayOutLine(page)).toHaveCount(0);
 });

@@ -238,16 +238,28 @@ test("an editor outside a document holds nothing", () => {
   expect(press("a")).toEqual(free);
 });
 
-test("Tab ends the hold and goes its way, as Shift+Tab does", () => {
+for (const [where, markup, at] of [
+  ["a paragraph", "<p>Some text.</p>", "p"],
+  ["a list", "<ul><li><p>Item</p></li></ul>", "li p"],
+  ["a table", "<table><tbody><tr><td><p>Cell</p></td></tr></tbody></table>", "td p"],
+] as const) {
   for (const shiftKey of [false, true]) {
-    const root = editor();
-    root.focus();
-    lose(root);
-    expect(press("a")).toEqual(held);
-    expect(press("Tab", { shiftKey })).toEqual(free);
-    expect(press("a")).toEqual(free);
+    test(`in ${where} ${shiftKey ? "Shift+Tab" : "Tab"} is held and ends nothing, and after Control+M it ends the hold and goes its way`, () => {
+      const root = editor(markup);
+      root.focus();
+      placeCaret(root.querySelector(at)?.firstChild);
+      lose(root);
+      expect(press("Tab", { shiftKey })).toEqual(held);
+      expect(press("m", { ctrlKey: true })).toEqual(held);
+      expect(press("a")).toEqual(held);
+      expect(press("Tab", { shiftKey }), "a key after Control+M disarms it").toEqual(held);
+      press("m", { ctrlKey: true });
+      press("Control", {}, "keyup");
+      expect(press("Tab", { shiftKey })).toEqual(free);
+      expect(press("a")).toEqual(free);
+    });
   }
-});
+}
 
 test("the cursor back in a text that takes keys ends the hold, and in one that is read-only does not", () => {
   const root = editor();
@@ -360,97 +372,19 @@ test("a chord that was begun before the hold is dropped also where no key is hel
   }
 });
 
-for (const [where, markup, at] of [
-  ["a list", "<ul><li><p>Item</p></li></ul>", "li p"],
-  ["a table", "<table><tbody><tr><td><p>Cell</p></td></tr></tbody></table>", "td p"],
-] as const) {
-  test(`in ${where} Tab is held and ends nothing until Control+M`, () => {
-    const root = editor(markup);
-    root.focus();
-    placeCaret(root.querySelector(at)?.firstChild);
-    lose(root);
-    expect(press("Tab")).toEqual(held);
-    expect(press("Tab", { shiftKey: true })).toEqual(held);
-    expect(press("m", { ctrlKey: true })).toEqual(held);
-    expect(press("a")).toEqual(held);
-    expect(press("Tab"), "a key after Control+M disarms it").toEqual(held);
-    press("m", { ctrlKey: true });
-    press("Control", {}, "keyup");
-    expect(press("Tab")).toEqual(free);
-    expect(press("a")).toEqual(free);
-  });
-}
-
-test("a list around the document does not make Tab typing in it", () => {
-  const item = document.body
-    .appendChild(document.createElement("ul"))
-    .appendChild(document.createElement("li"));
-  const place = documentPlace();
-  item.append(place);
-  const root = editor("<p>Some text.</p>", place);
-  root.focus();
-  placeCaret(root.querySelector("p")?.firstChild);
-  lose(root);
-  expect(press("Tab")).toEqual(free);
-  expect(press("s")).toEqual(free);
-});
-
 test("an answer box in the document counts as its text", () => {
   const root = editor();
   turnReadOnly(root);
-  const box = field("textarea", root) as HTMLTextAreaElement;
+  const box = field("textarea", root);
   box.focus();
   expect(press("a")).toEqual(free);
   lose(root);
   expect(press("a")).toEqual(held);
+  expect(press("Tab")).toEqual(held);
+  press("m", { ctrlKey: true });
   expect(press("Tab")).toEqual(free);
-
-  const listed = editor();
-  const answer = field("textarea", listed) as HTMLTextAreaElement;
-  answer.value = "Two things:\n- one";
-  answer.focus();
-  answer.setSelectionRange(answer.value.length, answer.value.length);
-  document.dispatchEvent(new Event("selectionchange"));
-  lose(listed);
-  expect(press("Tab"), "in a list of the box").toEqual(held);
+  expect(press("a")).toEqual(free);
 });
-
-for (const [name, value, at, typing] of [
-  ["before the marker of its line", "- first\n- second", 8, true],
-  ["on a line with a marker alone", "- first\n-", 9, true],
-  ["in a numbered line of a quote", "> 1. first", 4, true],
-  ["on a line of prose under a list", "- first\n\nthen", 11, false],
-  ["behind a dash in prose", "one - two", 6, false],
-] as const) {
-  test(`in an answer box Tab is ${typing ? "typing" : "the way out"} with the caret ${name}`, () => {
-    const root = editor();
-    const box = field("textarea", root) as HTMLTextAreaElement;
-    box.value = value;
-    box.focus();
-    box.setSelectionRange(at, at);
-    document.dispatchEvent(new Event("selectionchange"));
-    lose(root);
-    expect(press("Tab")).toEqual(typing ? held : free);
-    expect(press("s")).toEqual(typing ? held : free);
-  });
-}
-
-for (const [name, from, to, typing] of [
-  ["from a paragraph into a list", "p", "li p", true],
-  ["over a list between two paragraphs", "p", "p:last-child", true],
-  ["in a paragraph beside a list", "p", "p", false],
-] as const) {
-  test(`with a selection ${name} Tab is ${typing ? "typing" : "the way out"}`, () => {
-    const root = editor("<p>Before</p><ul><li><p>Item</p></li></ul><p>After</p>");
-    root.focus();
-    const [start, end] = [from, to].map((selector) => root.querySelector(selector)?.firstChild);
-    if (start == null || end == null) throw new Error("the text has no such place");
-    document.getSelection()?.setBaseAndExtent(start, 1, end, 2);
-    document.dispatchEvent(new Event("selectionchange"));
-    lose(root);
-    expect(press("Tab")).toEqual(typing ? held : free);
-  });
-}
 
 for (const [where, readOnly] of [
   ["a document that takes text", false],
