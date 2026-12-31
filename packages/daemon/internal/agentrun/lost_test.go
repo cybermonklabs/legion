@@ -75,29 +75,6 @@ func TestTheJobsThatRanWhenTheProgramDiedAreToldOnce(t *testing.T) {
 	}
 }
 
-func TestOnlyTheLostJobsWithoutANoteOfTheProgramAreNamed(t *testing.T) {
-	t.Parallel()
-	const noted = "Your program stopped and started again. The notes above say which of your commands and subagents had not finished."
-	for message, notes := range map[string][]string{
-		noted + " Go on with your work.":                                      {"job:One", "job:Two"},
-		noted + " They do not name every one." + ran + "\n- job Two" + advice: {"job:One"},
-	} {
-		t.Run(strings.Join(notes, " and "), func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r, script := scripted(t)
-				script.noted = notes
-				r.launch()
-				r.starts("One", "Two")
-				r.dies()
-				pass(time.Hour)
-				wantTexts(t, r, "Start them.", message)
-				wantHeld(t, r)
-			})
-		})
-	}
-}
-
 func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

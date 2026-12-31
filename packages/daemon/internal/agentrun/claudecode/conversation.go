@@ -2,19 +2,15 @@ package claudecode
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
 type conversation struct {
@@ -88,29 +84,6 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 		return true
 	})
 	return place, err
-}
-
-// Unnoted looks for the notes that Claude Code writes right after it opened the conversation again, one for
-// each job that did not finish. For a subagent from before a compaction it writes none.
-func (c *Claude) Unnoted(ctx context.Context, conversation string, lost []journal.Held) []journal.Held {
-	for try := 0; ; try++ {
-		var notes strings.Builder
-		if path, err := c.path(conversation); err == nil && path != "" {
-			_, _ = rows.Read(path, 0, []string{"<status>stopped</status>"}, func(line row) bool {
-				if line.ID != "" {
-					notes.Write(line.Message.Content)
-					notes.Write(line.Attachment)
-				}
-				return true
-			})
-		}
-		left := slices.DeleteFunc(slices.Clone(lost), func(job journal.Held) bool {
-			return strings.Contains(notes.String(), "<task-id>"+strings.TrimPrefix(job.ID, "job:")+"</task-id>")
-		})
-		if len(left) == 0 || try == 10 || backoff.Sleep(ctx, 500*time.Millisecond) != nil {
-			return left
-		}
-	}
 }
 
 func (c *Claude) path(id string) (string, error) {

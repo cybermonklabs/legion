@@ -35,8 +35,6 @@ type item struct {
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
-	// lost is set until the runner knows which of the jobs that a death took it must name.
-	lost bool
 	// told is set when the model has the text of the item.
 	told bool
 	// asked is the last turn after which the runner asked untold again.
@@ -89,23 +87,8 @@ func lostItem(jobs []journal.Held) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, lost: true}}
-}
-
-func (r *runner) sayLost(it *item, conversation string) {
-	text := lostText(it.jobs, r.program.Unnoted(r.life, conversation, it.jobs))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	it.blocks, it.lost = []acp.ContentBlock{acp.TextBlock(text)}, false
-}
-
-func lostText(jobs, unnoted []journal.Held) string {
-	const noted = "Your program stopped and started again. The notes above say which of your commands and subagents had not finished."
-	if len(unnoted) == 0 {
-		return noted + " Go on with your work."
-	}
 	var ran, ended string
-	for _, job := range unnoted {
+	for _, job := range jobs {
 		if job.State == journal.HeldCut {
 			ran += "\n- " + job.Name
 		} else {
@@ -113,16 +96,14 @@ func lostText(jobs, unnoted []journal.Held) string {
 		}
 	}
 	text := "The program that runs you ended, and was started again."
-	if len(unnoted) < len(jobs) {
-		text = noted + " They do not name every one."
-	}
 	if ran != "" {
 		text += "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n" + ran
 	}
 	if ended != "" {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
-	return text + "\n\nLook at what each job did before you start it again."
+	text += "\n\nLook at what each job did before you start it again."
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
 
 func (r *runner) hold(jobs ...journal.Held) {
@@ -269,9 +250,6 @@ func (r *runner) nextItem() func() {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
-		case it.lost:
-			conversation := r.conversation
-			return func() { r.sayLost(it, conversation) }
 		case it.sought, t != nil && t.message == it.id:
 		case message.Window != it.absent:
 			r.seek(it, func() bool { return r.settled(it) })
