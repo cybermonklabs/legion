@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
+// TestAQuietTreeTellsItsRootsArchitectAndNotTheController holds the one notice of a stopped tree on its root's
+// architect: the registered controller gets no notice of it, since its only automatic messages are its feeds.
+func TestAQuietTreeTellsItsRootsArchitectAndNotTheController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -41,10 +43,23 @@ func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
 		var count int
 		var reason string
 		if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'reason'), '')
-			from outbox where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled' and issue = $1`, root).Scan(&count, &reason); err != nil {
-			t.Fatalf("read the controller notices: %v", err)
+			from outbox where kind = 'notice' and payload->>'kind' = 'tree-stalled'
+			and payload->>'role' = 'architect' and issue = $1`, root).Scan(&count, &reason); err != nil {
+			t.Fatalf("read the architect's notices: %v", err)
 		}
 		return count, reason
+	}
+	controllerNotices := func() []string {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), `select payload::text from outbox where kind = 'controller_notice' order by id`)
+		if err != nil {
+			t.Fatalf("read the controller notices: %v", err)
+		}
+		payloads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the controller notices: %v", err)
+		}
+		return payloads
 	}
 
 	admission.now = func() time.Time { return moved.Add(time.Hour) }
@@ -63,17 +78,20 @@ func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
 		t.Fatalf("record that the historical turn ended: %v", err)
 	}
 	tick(t, pool, admission, "quiet-tree-past-bound")
+	if told := controllerNotices(); len(told) != 0 {
+		t.Fatalf("the stopped tree queued the registered controller the notices %v, want none: a controller's only automatic messages are its feeds", told)
+	}
 	count, reason := notices()
 	if count != 1 || !strings.Contains(reason, root) {
-		t.Fatalf("quiet-tree notice count=%d reason=%q, want one notice naming %s", count, reason, root)
+		t.Fatalf("quiet-tree notice to %s's architect count=%d reason=%q, want one notice naming %s", root, count, reason, root)
 	}
-	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'controller_notice'
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'notice'
 		and payload->>'kind' = 'tree-stalled' and issue = $1`, root); err != nil {
 		t.Fatalf("settle the notice in the fixture: %v", err)
 	}
 	tick(t, pool, admission, "quiet-tree-same-stall")
 	if count, _ := notices(); count != 0 {
-		t.Fatalf("the same stall queued %d more controller notices, want zero", count)
+		t.Fatalf("the same stall queued %d more notices, want zero", count)
 	}
 
 	ctx := t.Context()
@@ -93,6 +111,9 @@ func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
 	if count, _ := notices(); count != 0 {
 		t.Fatalf("a direct upgrade queued %d more notices for the same stall, want zero", count)
 	}
+	if told := controllerNotices(); len(told) != 0 {
+		t.Fatalf("the controller has the notices %v after the upgrade, want none", told)
+	}
 }
 
 func TestQuietTreeNoticeReasonStaysWithinItsBudget(t *testing.T) {
@@ -105,7 +126,7 @@ func TestQuietTreeNoticeReasonStaysWithinItsBudget(t *testing.T) {
 	seedSlottedInPhase(t, pool, testProject, root, "A", phase.Implementing, nil)
 	member := issue(t, pool, root)
 	repo := "acme/" + strings.Repeat("w", 95)
-	var notice record.ControllerNotice
+	var notice record.Notice
 	inTx(t, pool, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `with seeded as (
 			insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
@@ -127,8 +148,11 @@ func TestQuietTreeNoticeReasonStaysWithinItsBudget(t *testing.T) {
 		t.Fatalf("quiet-tree reason is %d bytes, want at most %d", got, reasonBudget)
 	}
 	if !strings.HasPrefix(notice.Reason, root+" has stopped.") ||
-		!strings.HasSuffix(notice.Reason, "Read the tree and decide what it needs. You can ask a role what it waits on. You can park the tree.") {
-		t.Fatal("quiet-tree notice lost the root or the instructions for the controller")
+		!strings.HasSuffix(notice.Reason, "Read the tree and decide what it needs. You can ask a role what it waits on.") {
+		t.Fatal("quiet-tree notice lost the root or the instructions for the architect")
+	}
+	if notice.Kind != record.TreeStalledNotice || notice.Role != claim.RoleArchitect {
+		t.Fatalf("the quiet-tree notice is a %s notice for %q, want a %s notice for the architect", notice.Kind, notice.Role, record.TreeStalledNotice)
 	}
 	omission := regexp.MustCompile(`\b([1-9][0-9]*) details? omitted\b`).FindStringSubmatch(notice.Reason)
 	if omission == nil {
@@ -172,7 +196,7 @@ func TestQuietTreeNoticeRecoversAfterTheTimerMigration(t *testing.T) {
 		t.Helper()
 		var count int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where project = $1 and issue = $2 and
-			kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'`, testProject, issue).Scan(&count); err != nil {
+			kind in ('notice', 'controller_notice') and payload->>'kind' = 'tree-stalled'`, testProject, issue).Scan(&count); err != nil {
 			t.Fatalf("read the notices for %s: %v", issue, err)
 		}
 		return count
