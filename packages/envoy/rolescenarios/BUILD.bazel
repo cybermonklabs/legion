@@ -31,6 +31,7 @@ go_test(
         "rig_test.go",
         "send_test.go",
         "stopped_test.go",
+        "unseen_test.go",
     ],
     args = [
         "-test.skip",
