@@ -639,6 +639,22 @@ filegroup(
 )
 
 filegroup(
+    name = "session_mail_runs",
+    srcs = glob(
+        [
+            "test/native/session-mail-runs/*.ts",
+            "test/native/session-orders/*controls.ts",
+        ],
+        exclude = ["test/native/session-orders/run-controls.ts"],
+    ) + [
+        "test/native/random.ts",
+        ":native_srcs",
+        ":srcs",
+    ],
+    visibility = ["//packages/envoy/internal/sessionmailruns/typescript:__pkg__"],
+)
+
+filegroup(
     name = "docs_reference_inputs",
     srcs = [
         "src/dispatch-command.ts",

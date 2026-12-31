@@ -1440,6 +1440,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Nothing helps a library at the end of a run: the service answers what it is asked, and sends no message and no heartbeat of its own accord.
   Its own tests play every script and a share of the faults on a sample client, and give the sample one defect at a time, which the statement that is for it has to find.
   The test argument `-every` plays each fault at each call, save, item of the host and live copy.
+  The TypeScript library plays the same runs in `internal/sessionmailruns/typescript`, which starts a Bun program (`packages/envoy-client/test/native/session-mail-runs`) with the library's own `NativeMail` and `MailLink`.
+  The judge's clock is the only one there: the program answers each step with the calls, words and next timer that came of it, so a run of hours takes milliseconds.
+  Its test holds the judge to several builds of the library with one defect each, since a judge that sees nothing would pass the right one too.
+  It plays every script and a share of the faults, and with the test argument `-share 1` each fault at each call.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
