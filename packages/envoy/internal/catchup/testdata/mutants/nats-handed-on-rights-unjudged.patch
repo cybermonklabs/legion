@@ -1,0 +1,14 @@
+# nats-handed-on-rights-unjudged: a question for old mail is read although its rights do not give the context of its subject.
+# package: ./internal/catchup/
+# must fail: TestTheReaderOfOldMailGoesByTheRightsAndTheAddressOfTheSession
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -149,7 +149,7 @@
+ func handedOnIn(msg *nats.Msg) (caller calls.Caller, request native.SessionMailRequest, reply string, err error) {
+ 	asked := &nats.Msg{Subject: callPrefix(native.SessionCallVerbMail) + strings.TrimPrefix(msg.Subject, oldMailPrefix), Header: msg.Header}
+ 	caller, replies, err := callerOf(asked, native.SessionCallVerbMail)
+-	if err != nil {
++	if replies == "" {
+ 		return caller, request, "", err
+ 	}
+ 	var question handedOn

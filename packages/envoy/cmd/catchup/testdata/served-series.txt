@@ -26,6 +26,7 @@ envoy_catchup_calls_total{call="list",outcome="stored"}
 envoy_catchup_calls_total{call="list",outcome="unavailable"}
 envoy_catchup_calls_total{call="mail",outcome="bad_request"}
 envoy_catchup_calls_total{call="mail",outcome="gaps_full"}
+envoy_catchup_calls_total{call="mail",outcome="handed_on"}
 envoy_catchup_calls_total{call="mail",outcome="no_known_end"}
 envoy_catchup_calls_total{call="mail",outcome="no_list"}
 envoy_catchup_calls_total{call="mail",outcome="no_request_id"}

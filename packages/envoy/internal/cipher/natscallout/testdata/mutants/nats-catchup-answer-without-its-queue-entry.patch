@@ -5,11 +5,12 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -51,6 +51,6 @@
- // CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+@@ -59,7 +59,7 @@
+ // CatchupAnswer cannot publish into a store. It answers sessions on the dedicated prefix alone, and its own replicas ask
+ // each other for old mail.
  func CatchupAnswer() Permissions {
--	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
-+	subscribe := []string{CatchupHeartbeats}
+-	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail, CatchupAnswerInbox + ".>"}
++	subscribe := []string{CatchupHeartbeats, CatchupOldMail, CatchupAnswerInbox + ".>"}
  	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
  		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
  	}

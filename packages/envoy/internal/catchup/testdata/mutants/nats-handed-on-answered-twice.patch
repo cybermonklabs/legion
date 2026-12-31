@@ -1,0 +1,14 @@
+# nats-handed-on-answered-twice: the replica that was asked sends its own page beside the one of the replica that reads.
+# package: ./internal/catchup/
+# must fail: TestThePageOfAnotherReplicaIsTheOnlyAnswer
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -61,7 +61,7 @@
+ 	case err != nil:
+ 		s.oldMailSilent(fmt.Errorf("ask the replica that reads old mail: %w", err))
+ 	case again == 0:
+-		return page, errAnswered
++		return page, nil
+ 	case page.RetryAfterMs != 0:
+ 		page.RetryAfterMs = again
+ 	}

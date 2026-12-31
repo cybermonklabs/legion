@@ -187,7 +187,7 @@ func (h *hold) asksAll(ctx context.Context, mailbox string, numbers []uint64) ([
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-h.done:
-		return nil, ErrElsewhere
+		return nil, chains.ErrElsewhere
 	}
 	select {
 	case found := <-q.answer:
@@ -198,7 +198,7 @@ func (h *hold) asksAll(ctx context.Context, mailbox string, numbers []uint64) ([
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-h.done:
-		return nil, ErrElsewhere
+		return nil, chains.ErrElsewhere
 	}
 }
 

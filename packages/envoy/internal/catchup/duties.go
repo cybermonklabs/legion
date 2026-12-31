@@ -63,6 +63,11 @@ func (s *Service) keepDuties(ctx context.Context) {
 func (s *Service) readOldMail(ctx context.Context, _ *stores.Store, _ *duties.Held) error {
 	p, release := s.hold()
 	defer release()
+	stop, err := s.takesHandedOn(p)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	return s.old.Read(ctx, p.store.Conn)
 }
 

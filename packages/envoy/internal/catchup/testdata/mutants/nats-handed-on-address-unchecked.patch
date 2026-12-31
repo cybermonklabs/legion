@@ -1,0 +1,15 @@
+# nats-handed-on-address-unchecked: the page goes to whatever address a question names.
+# package: ./internal/catchup/
+# must fail: TestTheReaderOfOldMailGoesByTheRightsAndTheAddressOfTheSession
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -159,8 +159,6 @@
+ 	if request, err = native.DecodeSessionMailRequest(question.Request); err != nil {
+ 		return caller, request, "", err
+ 	}
+-	if question.Reply != replies+"."+request.RequestID {
+-		return caller, request, "", errors.New("its reply address is not the one of its session's request")
+-	}
++	_ = replies
+ 	return caller, request, question.Reply, nil
+ }

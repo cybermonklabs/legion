@@ -1,0 +1,14 @@
+# nats-old-mail-heard-by-the-storage-login: the storage login hears the questions for old mail.
+# package: ./natsgrant/
+# must fail: TestTheAnsweringLoginAloneReachesTheQuestionsForOldMailAndTheirWords
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -52,7 +52,7 @@
+ 	return built(Permissions{
+ 		Publish:     publish,
+ 		PublishDeny: []string{kvSubjects + native.PresenceBucket + ".hold.barrier", kvSubjects + topology.SessionRecordsBucket + ".hold.barrier"},
+-		Subscribe:   []string{CatchupStoreInbox + ".>"},
++		Subscribe:   []string{CatchupStoreInbox + ".>", CatchupOldMail},
+ 	})
+ }
+ 

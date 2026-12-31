@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const readerSilent = `envoy_catchup_cases_total{case="reader_silent"}`
-
 func (h *mailHub) declaresTheReader() {
 	h.t.Helper()
 	config := topology.CatchupOldMail().Config
@@ -89,14 +87,14 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 		require.True(t, answered)
 		require.Empty(t, page.Copies)
 		require.Empty(t, page.Gaps)
-		require.GreaterOrEqual(t, page.RetryAfterMs, uint64(5000), "another replica may read old mail")
+		require.GreaterOrEqual(t, page.RetryAfterMs, uint64(5000), "no replica reads old mail")
 	}
-	require.Zero(t, other.metric(t, readerSilent))
+	require.NotZero(t, other.metric(t, readerSilent))
 
 	reads := h.run(runsAs{duties: true})
 	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
-	require.NoError(t, other.stop(t))
-	p = h.session(session).program(reads)
+	require.NoError(t, reads.service.LeaveQueues())
+	p = h.session(session).program(other)
 	began := reads.clock.Now()
 	p.reads()
 	require.Less(t, reads.clock.Now().Sub(began), 10*time.Minute, "all three servers have shown what they lack")
@@ -105,6 +103,8 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 	for _, gap := range p.told {
 		require.Equal(t, old[4], gap.LastLost)
 	}
+	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	require.Zero(t, reads.metric(t, `envoy_catchup_calls_total{call="mail",outcome="page"}`), "no session asked it")
 	p.handles()
 	require.Empty(t, h.gaps(session))
 }

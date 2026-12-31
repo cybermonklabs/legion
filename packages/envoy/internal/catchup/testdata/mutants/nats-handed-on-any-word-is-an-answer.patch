@@ -1,0 +1,14 @@
+# nats-handed-on-any-word-is-an-answer: a word that is none leaves the session without a page.
+# package: ./internal/catchup/
+# must fail: TestAWordThatIsNoAnswerLeavesThePageAsItStands
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -82,7 +82,7 @@
+ 		return 0, nil
+ 	}
+ 	if again, err = strconv.ParseUint(string(word.Data), 10, 32); err != nil || again == 0 {
+-		return 0, errors.New("its answer is no word of it")
++		return 0, nil
+ 	}
+ 	return again, nil
+ }

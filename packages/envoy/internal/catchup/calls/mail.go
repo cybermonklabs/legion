@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -44,7 +45,11 @@ func (c *Calls) Mail(ctx context.Context, conn *nats.Conn, caller Caller, reques
 		return native.SessionMailPage{}, err
 	}
 	call := &mailCall{Calls: c, store: store, conn: conn, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
-	return readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	page, err := readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	if err == nil && call.needsAnother(page) {
+		err = ErrElsewhere
+	}
+	return page, err
 }
 
 type mailCall struct {
@@ -62,7 +67,8 @@ type mailCall struct {
 	copies int
 	bytes  int
 
-	asksLate bool
+	asksLate  bool
+	elsewhere atomic.Bool
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
@@ -281,6 +287,10 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
 	m.walker = *m.settings.Walker
 	m.walker.Took = m.counts
+	m.elsewhere.Store(false)
+	if m.walker.Old != nil {
+		m.walker.Old = watchedOld{m.walker.Old, &m.elsewhere}
+	}
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()

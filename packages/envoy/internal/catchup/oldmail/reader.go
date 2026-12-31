@@ -13,7 +13,6 @@ package oldmail
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 
@@ -31,9 +30,6 @@ import (
 
 // ReaderSilent is the case of a declared consumer that gives no answer or is not there.
 const ReaderSilent lists.Case = "reader_silent"
-
-// ErrElsewhere says that this replica does not read old mail now.
-var ErrElsewhere = errors.New("oldmail: this replica does not read old mail")
 
 // CopyBytes is what one held copy takes of the memory on average.
 const CopyBytes = 7567
@@ -94,7 +90,7 @@ func (r *Reader) standing() (*hold, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stand == nil {
-		return nil, ErrElsewhere
+		return nil, chains.ErrElsewhere
 	}
 	return r.stand, nil
 }

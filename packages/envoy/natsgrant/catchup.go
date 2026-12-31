@@ -8,6 +8,7 @@ import (
 
 const (
 	heartbeatVerb     = "heartbeat"
+	oldMailVerb       = "old_mail"
 	readServiceKey    = "_read_service"
 	catchupReplyToken = "catchup"
 )
@@ -15,11 +16,15 @@ const (
 const (
 	// CatchupHeartbeats permits duplicate receipt during a replica's initial unqueued interval.
 	CatchupHeartbeats = native.CatchupPrefix + heartbeatVerb + ".session.*.*"
+	// CatchupOldMail is where a replica hands a question for old mail to the one that reads it. Its last two tokens are
+	// those of the session's call.
+	CatchupOldMail = native.CatchupPrefix + oldMailVerb + ".service.*.*"
 	// CatchupQueue keeps each non-heartbeat request on one replica.
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
-	// CatchupAnswerInbox is where the answering login hears when its own connection ends.
+	// CatchupAnswerInbox is where the answering login hears when its own connection ends, and the one word that comes back
+	// for a question on CatchupOldMail.
 	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
@@ -51,14 +56,15 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+// CatchupAnswer cannot publish into a store. It answers sessions on the dedicated prefix alone, and its own replicas ask
+// each other for old mail.
 func CatchupAnswer() Permissions {
-	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
+	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail, CatchupAnswerInbox + ".>"}
 	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
 	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: subscribe,
 	})
 }

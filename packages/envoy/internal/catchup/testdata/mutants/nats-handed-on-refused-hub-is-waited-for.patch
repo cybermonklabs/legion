@@ -1,0 +1,13 @@
+# nats-handed-on-refused-hub-is-waited-for: each call waits for an answer to a question that the hub refuses.
+# package: ./internal/catchup/
+# must fail: TestAHubWithoutTheRightToAskKeepsAllOtherMail
+--- a/packages/envoy/internal/catchup/logins.go
++++ b/packages/envoy/internal/catchup/logins.go
+@@ -207,7 +207,6 @@
+ 			return
+ 		}
+ 		if refusesHandOn(err) {
+-			l.refusedHandOn.Store(l.connection())
+ 			s.sayAtTimes("hand_on", "the NATS server refuses catch-up the questions for old mail between its replicas", "error", natsconn.ConnectionError(err))
+ 			return
+ 		}

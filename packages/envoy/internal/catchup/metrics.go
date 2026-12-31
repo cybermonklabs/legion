@@ -21,6 +21,7 @@ const (
 	outcomePage            = "page"
 	outcomePageWaitsForRow = "page_waits_for_row"
 	outcomePageWaitsForOld = "page_waits_for_old"
+	outcomeHandedOn        = "handed_on"
 	outcomeGapsFull        = "gaps_full"
 	outcomeNoKnownEnd      = "no_known_end"
 	outcomeStored          = "stored"
@@ -33,7 +34,7 @@ var callOutcomes = map[string][]string{
 		native.SessionCallRefusalListTooLarge,
 	},
 	native.SessionCallVerbMail: {
-		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,
+		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeHandedOn, outcomeGapsFull, outcomeNoKnownEnd,
 		native.SessionCallRefusalOtherMailbox, native.SessionCallRefusalNoList,
 	},
 	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, native.SessionCallRefusalOtherMailbox},

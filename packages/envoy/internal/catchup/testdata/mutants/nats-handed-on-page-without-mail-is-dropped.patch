@@ -1,0 +1,14 @@
+# nats-handed-on-page-without-mail-is-dropped: a page that says that nothing is missing does not go out.
+# package: ./internal/catchup/
+# must fail: TestTheReaderOfOldMailAnswersTheSessionItself/a_page_without_any
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -133,7 +133,7 @@
+ 		}
+ 		return s.calls.Mail(ctx, p.store.Conn, caller, request)
+ 	}, nil)
+-	if err == nil && page.RetryAfterMs != 0 && !calls.Gives(page) {
++	if err == nil && !calls.Gives(page) {
+ 		return time.Duration(page.RetryAfterMs) * time.Millisecond
+ 	}
+ 	if err == nil {

@@ -103,7 +103,10 @@ The four share one module, which pins their dependency versions, and one image; 
   What a replica cannot read it never calls lost; only that reader's answer does.
 
 - The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
-  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and every other one says when to ask again.
+  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads.
+  Every other one hands a call that needs old mail on to it, by a subject that only the answering login may publish and hear and with the rights of the session's own call in it.
+  The replica that reads judges the call as if the session had asked it, and sends the page to the session itself.
+  Back comes one word, that it has answered or when to ask again, and never a text; without a word within 5 seconds the session hears when to ask again.
   It goes through the mailboxes once for all sessions that wait, from the lowest number that one of them lacks.
   It resets the consumer only while no pull of its own is open, and takes a copy only if its delivery number is one above the last, beginning with 1 after a reset.
   The first copy that does not fit ends the stretch: that one and all after it are dropped, and the next stretch begins with a reset.

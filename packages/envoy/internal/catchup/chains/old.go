@@ -2,6 +2,7 @@ package chains
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -10,6 +11,9 @@ import (
 )
 
 const oldWithin = 3 * time.Second
+
+// ErrElsewhere is what each function of Old returns where another replica reads the old copies now.
+var ErrElsewhere = errors.New("chains: another replica reads the old mail")
 
 // Old is the reader of old copies. Each function ends with its context, which leaves it three seconds: the reader holds a
 // question for up to two, and each way takes up to half a second. Entry and Entries say Nowhere only where all three

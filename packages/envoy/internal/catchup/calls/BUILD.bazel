@@ -9,6 +9,7 @@ go_library(
         "again.go",
         "answer.go",
         "calls.go",
+        "elsewhere.go",
         "end.go",
         "inherited.go",
         "late.go",
@@ -55,6 +56,7 @@ go_test(
     srcs = [
         "again_test.go",
         "answer_test.go",
+        "elsewhere_live_test.go",
         "end_live_test.go",
         "full_record_live_test.go",
         "late_live_test.go",

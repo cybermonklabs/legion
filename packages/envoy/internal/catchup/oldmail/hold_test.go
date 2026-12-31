@@ -200,11 +200,11 @@ func TestOnlyTheReplicaThatReadsAnswers(t *testing.T) {
 		elsewhere := func(r *Reader) {
 			t.Helper()
 			_, err := r.Run(t.Context(), chains.Question{Session: reader, Mailbox: mailNow, Listed: []uint64{5, 3}, Whole: true, Old: 50, Last: 100})
-			require.ErrorIs(t, err, ErrElsewhere)
+			require.ErrorIs(t, err, chains.ErrElsewhere)
 			_, err = r.Entries(t.Context(), f.at, []chains.Wanted{{Session: reader, Seq: 3}})
-			require.ErrorIs(t, err, ErrElsewhere)
+			require.ErrorIs(t, err, chains.ErrElsewhere)
 			_, found, err := r.Entry(t.Context(), f.at, reader, 3)
-			require.ErrorIs(t, err, ErrElsewhere)
+			require.ErrorIs(t, err, chains.ErrElsewhere)
 			require.Equal(t, chains.NoAnswer, found)
 		}
 		elsewhere(newReader(f))
@@ -223,7 +223,7 @@ func TestAQuestionEndsWithItsContextAndWithTheRightToRead(t *testing.T) {
 		want error
 	}{
 		{"its_context", func(_ *running, end context.CancelFunc) { end() }, context.Canceled},
-		{"the_right_to_read", func(r *running, _ context.CancelFunc) { r.stop() }, ErrElsewhere},
+		{"the_right_to_read", func(r *running, _ context.CancelFunc) { r.stop() }, chains.ErrElsewhere},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {

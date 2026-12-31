@@ -1,0 +1,17 @@
+# nats-handed-on-word-carries-the-page: the replica that reads sends the page to the replica that asked.
+# package: ./internal/catchup/
+# must fail: TestTheReaderOfOldMailAnswersTheSessionItself/a_page_with_mail
+# must fail: TestTheReaderOfOldMailAnswersTheSessionItself/a_page_without_any
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -94,7 +94,9 @@
+ 		p.underWay.Go(func() {
+ 			defer cancel()
+ 			defer func() { <-s.handedOn }()
+-			word := wordAnswered
++			page, _ := s.calls.Mail(ctx, p.store.Conn, calls.Caller{}, native.SessionMailRequest{})
++			text, _ := json.Marshal(page)
++			word := wordAnswered + string(text)
+ 			if again := s.answersFor(ctx, p, msg); again != 0 {
+ 				word = strconv.FormatInt(again.Milliseconds(), 10)
+ 			}

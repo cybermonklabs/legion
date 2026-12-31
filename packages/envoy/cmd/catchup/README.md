@@ -48,7 +48,7 @@ Both present the same token, and the user name says which grant each asks for (`
 
 | User | What it does | What it may do |
 | --- | --- | --- |
-| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail. Asks the server when its own connection ends | Nothing on any store |
+| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
 | `catchup-store` | Writes and removes presences, keeps the service's own record, and reads and writes the stores of the mail | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
@@ -199,7 +199,13 @@ The topology step makes it (`topology.CatchupOldMail`), and the service never do
 
 The consumer has one place in the stream, so one replica reads for all: the one that holds the duty `backlog`.
 It goes through the mailboxes once for all sessions that wait then, and keeps what they lack in its memory, within `ENVOY_CATCHUP_OLD_MAIL_GIB`.
-A `mail` that needs old mail waits for up to 3 seconds for it. Where the replica that takes the call is another one, or the copies come later, the page says when to ask again.
+A `mail` that needs old mail waits for up to 3 seconds for it. Where the copies come later, the page says when to ask again.
+
+A replica that does not read hands such a `mail` on to the one that does, on `envoy.catchup.v1.old_mail.service.<session>.<context>`, where only `catchup-answer` may publish and subscribe.
+That one judges the call by the rights in its subject, as if the session had asked it, and sends the page to the session itself.
+One word comes back: `answered`, or the milliseconds after which to ask again. No text goes from one replica to another.
+Without a word within 5 seconds the page says when to ask again, and so it does at once where no replica reads, and the case is `reader_silent`.
+A `mail` that has something else to give is not handed on.
 
 A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
@@ -312,7 +318,7 @@ The cases are:
 | `server_not_asked` | The leader has no readable copy, and a server that can have one gives no answer. The mail waits for at most 10 minutes |
 | `newest_not_there` | Fan-out names a newest copy that the mailboxes do not have |
 | `place_wrong` | The place in a record lies above each copy of its mailbox |
-| `reader_silent` | A question for [old mail](#old-mail) has had no answer, or the consumer `catchup-old-mail` is not there |
+| `reader_silent` | A question for [old mail](#old-mail) has had no answer, from the consumer `catchup-old-mail` or from the replica that reads, or that consumer is not there |
 
 ### Outcomes of the calls
 
@@ -325,6 +331,7 @@ The cases are:
 | `page` | `mail` | A page that is whole, or that says `more` |
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for [old mail](#old-mail), or for anything else that cannot be read or judged now |
+| `handed_on` | `mail` | The replica that reads [old mail](#old-mail) has answered the session instead of this one. It counts nothing here for that |
 | `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
 | `other_mailbox` | `mail`, `receipt`, `refuse` | The mailboxes have another identity than the call names |
 | `no_known_end` | `mail` | `unavailable`, since the replica does not know [when its connection ends](#the-two-logins) |
