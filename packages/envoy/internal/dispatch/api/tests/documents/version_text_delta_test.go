@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -676,23 +677,48 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
+	begun := time.Now()
+	last := begun
+	lap := func(what string) {
+		now := time.Now()
+		t.Logf("LAP %-28s %8.3fs at %8.3fs", what, now.Sub(last).Seconds(), now.Sub(begun).Seconds())
+		last = now
+	}
 	rig := newDeltaRig(t)
+	lap("rig")
 	world := seedDeltaWorld(t, rig)
+	lap("seed")
 	mux, ok := rig.handler.(*http.ServeMux)
 	if !ok {
 		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
 	}
 	reads := world.Reads(t, mux)
-
-	for _, read := range reads {
-		world.Read(t, rig, read)
+	lap("list the reads")
+	t.Logf("COUNT reads=%d artifacts=%d gomaxprocs=%d pool=%d", len(reads), len(world.artifacts), runtime.GOMAXPROCS(0), rig.database.Pool.Config().MaxConns)
+	versions := 0
+	for _, artifact := range world.artifacts {
+		versions += len(artifact.whole)
 	}
+	t.Logf("COUNT versions=%d", versions)
+
+	warmed, wholed := map[string]time.Duration{}, map[string]time.Duration{}
+	for _, read := range reads {
+		at := time.Now()
+		world.Read(t, rig, read)
+		warmed[deltaRouteOf(mux, read.target)] += time.Since(at)
+	}
+	lap("warm reads")
 	rig.Settle(t)
+	lap("settle 1")
 	whole := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
+		at := time.Now()
 		whole[index] = world.Read(t, rig, read)
+		wholed[deltaRouteOf(mux, read.target)] += time.Since(at)
 	}
+	lap("whole reads")
 	rig.Settle(t)
+	lap("settle 2")
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
 		ids = append(ids, artifact.id)
@@ -707,12 +733,14 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	}
 	goingWhole, _, goingWholeErr := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+	lap("search rows, going text")
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
 			turnIntoDeltas(t, rig.database, artifact.id, artifact.deltas...)
 		}
 	}
+	lap("turn into deltas")
 
 	for _, artifact := range world.artifacts {
 		for _, number := range artifact.deltas {
@@ -728,6 +756,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
+	lap("each delta row's text")
 
 	t.Run("the SQL accessor reads each delta row as its whole row", func(t *testing.T) {
 		var present bool
@@ -850,6 +879,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
+	lap("four subtests")
 	byRoute := map[string][]int{}
 	for index, read := range reads {
 		route := deltaRouteOf(mux, read.target)
@@ -858,6 +888,10 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	for _, route := range slices.Sorted(maps.Keys(byRoute)) {
 		t.Run(route, func(t *testing.T) {
 			indexes := byRoute[route]
+			at := time.Now()
+			defer func() {
+				t.Logf("ROUTE %4d reads, warm %7.3fs, whole %7.3fs, delta %7.3fs: %s", len(indexes), warmed[route].Seconds(), wholed[route].Seconds(), time.Since(at).Seconds(), route)
+			}()
 			for _, index := range indexes {
 				read := reads[index]
 				name := read.target
@@ -879,6 +913,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		})
 	}
 
+	lap("route subtests")
 	t.Run("the going items' text (goingItemText) reads each newest version as before the change", func(t *testing.T) {
 		if goingWholeErr != nil {
 			t.Fatalf("goingItemText while every row was whole: %v", goingWholeErr)
@@ -946,6 +981,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			}
 		}
 	})
+	lap("last two subtests")
 }
 
 func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) []string {
