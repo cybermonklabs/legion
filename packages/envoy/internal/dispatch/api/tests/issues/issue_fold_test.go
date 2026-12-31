@@ -378,8 +378,8 @@ func TestAnEndedCloseWaitsForEachDirectChild(t *testing.T) {
 // architect ends a child whose parent has no architect, and a session with no architect role is
 // refused. An outer root's architect cannot end a reparented root that the daemon reports as its own
 // tree root, nor a child of that root: not while the root has its own architect, and not once that
-// architect left, since the walk stops at the reported root. The reparented root's architect ends
-// its child.
+// architect left, since the walk stops at the reported root. This holds also where the outer root
+// is the reported root's direct Dispatch parent. The reparented root's architect ends its child.
 func TestAnEndedCloseTakesTheNearestArchitectOfItsOwnTree(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
@@ -414,6 +414,12 @@ func TestAnEndedCloseTakesTheNearestArchitectOfItsOwnTree(t *testing.T) {
 	apitest.RequireTaken(t, "the reparented root's architect ends its child",
 		rig.ProvenSession(t, ownArchitect).Send(t, http.MethodPatch, "/api/v2/issues/"+below, endedBody(below)), http.StatusOK)
 	read.RequireIssue(t, below, "done", reparented)
+
+	direct := rig.Issue(t, []string{"legion"}, root, "testing")
+	rig.PublishRoles(t, direct, testserver.ArchitectOf("ses-architect-of-the-root-under-its-direct-parent"))
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, direct, legion.FieldTree, fmt.Sprintf("%q", direct), time.Now())
+	requireChildStatusRefusal(t, outer.Send(t, http.MethodPatch, "/api/v2/issues/"+direct, endedBody(direct)), "STATUS_WRITE_NOT_PERMITTED", "")
+	read.RequireIssue(t, direct, "testing", root)
 }
 
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {

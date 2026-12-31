@@ -903,10 +903,12 @@ export function createLegionTool(deps: {
         "Have the worker push any work the carrier needs before the fold.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before the fold or the ended close, or immediately if the child already closed.\n" +
-        "- When the child leaves the workflow, Legion stops other workers but keeps any open retro and the merged child's production check. " +
-        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
+        "- When the child leaves the workflow by an exit write, Legion stops other workers but keeps any open retro and the merged child's production check. " +
+        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows. " +
+        "A fold or an ended close ends the child's open production checks as not run.\n" +
         "- An agent's exit write (`done`, `backlog`, `icebox` or `triage`) stands and takes the issue out of the workflow; Legion writes no status back.\n" +
-        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
+        "- After an exit write, say why in a Dispatch comment on the child; a fold or an ended close records its reason on the close. " +
+        "Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to check that it closed. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +

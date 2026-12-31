@@ -130,7 +130,7 @@ var endedCloseScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 ), tree_root as (
-	select min(greatest(c.depth, 1)) as depth
+	select min(c.depth) as depth
 	from chain c join legion_current reported
 		on reported.project = c.project_key and reported.issue_key = c.key and reported.field = $5
 	where jsonb_typeof(reported.value) = 'string' and reported.value #>> '{}' = c.key
