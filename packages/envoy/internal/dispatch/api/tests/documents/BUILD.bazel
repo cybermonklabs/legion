@@ -106,6 +106,7 @@ go_test(
         "document_mark_writers_test.go",
         "document_precondition_test.go",
         "document_read_one_version_test.go",
+        "document_reads_test.go",
         "document_roles_test.go",
         "document_search_oracle_test.go",
         "document_search_rule_test.go",

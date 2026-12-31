@@ -26,12 +26,12 @@ type VersionBlocksAnswer struct {
 
 func EditToVersion(t *testing.T, handler http.Handler, artifactID string, version int, op map[string]any) {
 	t.Helper()
-	if edited := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	if edited := DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]any{op},
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("edit %+v: status=%d body=%s", op, edited.Code, edited.Body.String())
 	}
-	written := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(version), nil, "alice")
+	written := DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(version), nil, "alice")
 	if written.Code != http.StatusOK {
 		t.Fatalf("the edit %+v wrote no version %d: status=%d body=%s", op, version, written.Code, written.Body.String())
 	}
