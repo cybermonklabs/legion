@@ -23,7 +23,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/listenerclient"
 )
 
 type stackFile struct {
@@ -555,21 +555,24 @@ func checkStack(ctx context.Context, e endpoints) error {
 	if status != http.StatusOK {
 		return fmt.Errorf("guard: dispatch check failed: GET %s/api/v1/projects with the stack's agent token answered %d %s", redactURL(e.dispatch), status, trunc(body))
 	}
-	status, body, err = (&listenerclient.Client{URL: e.listener, Token: e.listenerToken, HTTP: client}).Sessions(ctx)
+	listener := newListenerClient(e.listener, e.listenerToken, client)
+	_, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)
+	var refusal *listenerclient.Refusal
+	if errors.As(err, &refusal) {
+		return fmt.Errorf("guard: listener check failed: GET %s%s with the stack's listener token answered %d %s", redactURL(e.listener), listenerSessionsRoute, refusal.Status, trunc(refusal.Body))
+	}
 	if err != nil {
 		return fmt.Errorf("guard: listener check failed: %w", err)
-	}
-	if status != http.StatusOK {
-		return fmt.Errorf("guard: listener check failed: GET %s%s with the stack's listener token answered %d %s", redactURL(e.listener), listenerclient.SessionsRoute, status, trunc(body))
 	}
 	other := make([]byte, 16)
 	_, _ = rand.Read(other)
-	status, _, err = (&listenerclient.Client{URL: e.listener, Token: hex.EncodeToString(other), HTTP: client}).Sessions(ctx)
-	if err != nil {
-		return fmt.Errorf("guard: listener check failed: %w", err)
+	listener.Token = hex.EncodeToString(other)
+	status, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)
+	if err == nil {
+		return fmt.Errorf("guard: listener check failed: %s%s answers %d to a token that is not the stack's, so it does not hold the stack's token", redactURL(e.listener), listenerSessionsRoute, status)
 	}
-	if status/100 == 2 {
-		return fmt.Errorf("guard: listener check failed: %s%s answers %d to a token that is not the stack's, so it does not hold the stack's token", redactURL(e.listener), listenerclient.SessionsRoute, status)
+	if !errors.As(err, &refusal) {
+		return fmt.Errorf("guard: listener check failed: %w", err)
 	}
 	return nil
 }
