@@ -67,6 +67,7 @@ go_test(
         "session_pane_test.go",
         "session_signin_take_test.go",
         "store_test.go",
+        "sweep_plan_test.go",
         "token_claims_test.go",
         "token_facts_test.go",
         "use_allocation_test.go",
