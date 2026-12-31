@@ -882,8 +882,6 @@ func (s *Server) StartSearch(ctx context.Context, parameters SearchParameters) (
 
 var ErrSearchDeadlinePassed = errors.New("the search's deadline passed before the read was sent")
 
-// searchAfterPageBound is the least time the reads after a search's page have, from the moment the
-// page is there: a page that is ready is answered, however little of the deadline its stages left.
 const searchAfterPageBound = 5 * time.Second
 
 type searchReads struct {
@@ -945,9 +943,6 @@ func (r searchReads) queueBound(batch *pgx.Batch) error {
 	return nil
 }
 
-// openSnapshot begins a read-only snapshot under a statement_timeout of what is left of the reads'
-// bound and reads the caller's access again in it. The reads it answers run in that snapshot until
-// their end gives the connection back.
 func (s *Server) openSnapshot(ctx context.Context, reads searchReads) (searchReads, model.Viewer, error) {
 	left := reads.left()
 	if left < time.Millisecond {
@@ -2217,8 +2212,13 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		if kind == nil {
 			continue
 		}
+		ofIssue := ownerKind != nil && *ownerKind == "issue"
+		if id == nil || rank == nil || ownerKind == nil || ofIssue && ownerKey == nil ||
+			!ofIssue && (ownerSlug == nil || ownerArtifactID == nil || ownerName == nil) || slug != nil && name == nil {
+			return displaymodel.SearchResponse{}, fmt.Errorf("search: the page shows the %s %q without its rank, its owner or its name", *kind, Deref(id))
+		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
-		if *ownerKind == "issue" {
+		if ofIssue {
 			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: Deref(ownerTitle), Status: Deref(ownerStatus)}
 			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: Deref(ownerTitle), Status: Deref(ownerStatus)}
 		} else {
