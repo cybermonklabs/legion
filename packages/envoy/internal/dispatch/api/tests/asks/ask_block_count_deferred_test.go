@@ -86,7 +86,7 @@ func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		return listedCounts(t, response.Body.Bytes(), asks)[ask]
+		return apitest.ListedCounts(t, response.Body.Bytes(), asks)[ask]
 	}
 	live := func() int {
 		t.Helper()
@@ -184,7 +184,7 @@ func TestALongDocumentsAsksReadCountsAParagraphCitingAQuestionInsideADecisionOnc
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		return listedCounts(t, response.Body.Bytes(), asks)[rig.ask]
+		return apitest.ListedCounts(t, response.Body.Bytes(), asks)[rig.ask]
 	}
 	unrowed := func() []string {
 		t.Helper()

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerclient",
     srcs = [
+        "caller.go",
         "client.go",
         "credential.go",
         "reads.go",
@@ -21,7 +22,11 @@ go_library(
 
 go_test(
     name = "listenerclient_test",
-    srcs = ["client_test.go"],
+    size = "small",
+    srcs = [
+        "caller_test.go",
+        "client_test.go",
+    ],
     deps = [
         ":listenerclient",
         "//packages/envoy/cipherclient",

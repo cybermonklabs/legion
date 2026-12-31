@@ -75,7 +75,7 @@ type Ops struct {
 
 	mu       sync.Mutex
 	settings *envoysettings.Settings
-	clients  map[string]*listenerclient.Client
+	clients  map[string]*listenerclient.Caller
 }
 
 // New runs the session predicate and, with a socket, makes the one socket client; it reads no
@@ -89,7 +89,7 @@ func New(config Config) (*Ops, error) {
 	if detection.Socket == "" && detection.GoHarness {
 		return nil, &Error{Code: CodeGoHarnessWithoutSocket, Detail: agentsession.ErrGoHarnessWithoutSocket.Error(), Applied: listenerclient.AppliedNo}
 	}
-	o := &Ops{config: config, detection: detection, clients: map[string]*listenerclient.Client{}}
+	o := &Ops{config: config, detection: detection, clients: map[string]*listenerclient.Caller{}}
 	if detection.Socket != "" {
 		kind := ""
 		if detection.GoHarness {
@@ -164,7 +164,7 @@ func (o *Ops) loadSettings() (envoysettings.Settings, error) {
 	return loaded, nil
 }
 
-func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Client, error) {
+func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Caller, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if client := o.clients[owner]; client != nil {
@@ -179,7 +179,7 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Clien
 		return nil, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
 	}
 	lookup := o.config.Lookup
-	client, err := listenerclient.New(ctx, listenerclient.Options{
+	client, err := listenerclient.NewCaller(ctx, listenerclient.Options{
 		BaseURL:      settings.URL,
 		UserAgent:    o.config.UserAgent,
 		Bearer:       bearer,
@@ -206,7 +206,7 @@ func invalid(detail string) *Error {
 	return &Error{Code: CodeInvalidRequest, Detail: detail, Applied: listenerclient.AppliedNo}
 }
 
-func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, key string) (*listenerclient.Client, string, error) {
+func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, key string) (*listenerclient.Caller, string, error) {
 	if err := registrationRefusal(r); err != nil {
 		return nil, "", err
 	}
@@ -309,7 +309,7 @@ func (f SessionFilter) query() listenerwire.SessionsQuery {
 	}
 }
 
-func (o *Ops) reader(ctx context.Context) (resolved, *listenerclient.Client, error) {
+func (o *Ops) reader(ctx context.Context) (resolved, *listenerclient.Caller, error) {
 	r, err := o.resolve(ctx)
 	if err != nil {
 		return resolved{}, nil, err
@@ -354,7 +354,7 @@ func (o *Ops) ListAllSessions(ctx context.Context, filter SessionFilter) (listen
 	return client.AllSessions(ctx, filter.query())
 }
 
-func record(ctx context.Context, client *listenerclient.Client, session string) (*SessionRecord, error) {
+func record(ctx context.Context, client *listenerclient.Caller, session string) (*SessionRecord, error) {
 	result, err := client.Sessions(ctx, listenerwire.SessionsQuery{IDs: []string{session}, IncludeUnresponsive: true})
 	if err != nil {
 		return nil, err
