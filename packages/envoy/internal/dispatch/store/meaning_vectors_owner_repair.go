@@ -24,6 +24,10 @@ const (
 
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '2s'`
 
+// ErrSweepCutoff is the answer of a sweep of the maintenance or delivery pass that stopped for the
+// end of its pass.
+var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
+
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
 // RepairMeaningVectorOwners repairs the copies of the queued owners in meaning_vectors.
@@ -63,20 +67,25 @@ type meaningVectorOwnerRepairs struct {
 }
 
 func (repairs meaningVectorOwnerRepairs) runBefore(ctx context.Context, deadline time.Time, limit int) (int, error) {
-	end := repairs.clock.Now().Add(meaningVectorOwnerRepairTime)
+	own := repairs.clock.Now().Add(meaningVectorOwnerRepairTime)
+	end := own
 	if !deadline.IsZero() {
 		end = earlierLimit(end, deadline.Add(-meaningVectorOwnerPutLastTime))
 	}
 	repairs.turnsEnd, repairs.deadline = end.Add(-meaningVectorOwnerLastBatchTime), deadline
 	if !repairs.clock.Now().Before(repairs.turnsEnd) {
-		return 0, nil
+		return 0, ErrSweepCutoff
 	}
 	ctx, cancel := repairs.clock.WithDeadline(ctx, end)
 	defer cancel()
 	if err := observeMeaningVectorOwnerRepairs(ctx, repairs.pool, limit); err != nil {
 		return 0, err
 	}
-	return repairs.run(ctx, limit)
+	repaired, err := repairs.run(ctx, limit)
+	if end.Before(own) && !repairs.clock.Now().Before(repairs.turnsEnd) {
+		err = errors.Join(err, ErrSweepCutoff)
+	}
+	return repaired, err
 }
 
 func earlierLimit(at, limit time.Time) time.Time {

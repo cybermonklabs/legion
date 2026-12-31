@@ -40,6 +40,8 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
 		slog.Info(meaningVectorIndexBuildHeldLine)
+	case errors.Is(err, store.ErrIndexBuildGaveWay):
+		slog.Info("dispatch: the meaning vector index build gave way to a migration; trying again at the next pass", "built", built)
 	case errors.Is(err, store.ErrIndexBuildDeferred):
 		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
 	default:
