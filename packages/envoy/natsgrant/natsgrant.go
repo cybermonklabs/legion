@@ -720,9 +720,6 @@ func SessionPattern() Permissions {
 	return session("*", inboxes)
 }
 
-// Session is the grant of its own that a session the NATS auth service admits holds. It answers the
-// viewers of its own session on the ACP relay (package acprelay, envoy.acp.<session>.*); only
-// Dispatch's grant opens a viewer, and no machine's grant reaches those subjects.
 func Session(sessionID string) (Permissions, error) {
 	if !SessionToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)

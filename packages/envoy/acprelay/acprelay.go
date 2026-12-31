@@ -1,6 +1,10 @@
 // Package acprelay carries ACP between Dispatch and the program beside an agent, over NATS. Dispatch
 // dials an agent's session with Dial, and the program answers with Serve. It carries bytes, and neither
 // side reads them. A fault closes the connection of one viewer; nothing is sent again.
+//
+// A session the NATS auth service admits holds a grant of its own, natsgrant.Session. It answers the
+// viewers of its own session on the ACP relay (envoy.acp.<session>.*); only Dispatch's grant opens a
+// viewer, and no machine's grant reaches those subjects.
 package acprelay
 
 import (
