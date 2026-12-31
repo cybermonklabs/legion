@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type SightFixture struct {
@@ -109,7 +110,7 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 			return f.HiddenSession
 		}
 	case "key":
-		if route.ProjectOf == core.ProjectPathProjectForTest {
+		if route.ProjectOf == routing.ProjectPathProject {
 			return of.Key
 		}
 		return of.Issue
@@ -119,17 +120,17 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 			kind = route.IDs.Kind
 		}
 		switch {
-		case (route.ProjectOf == core.ProjectPathArtifactForTest || kind == "artifact") && apitest.SightSpecOnly(route.Pattern):
+		case (route.ProjectOf == routing.ProjectPathArtifact || kind == "artifact") && apitest.SightSpecOnly(route.Pattern):
 			return f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, of.Issue)
-		case route.ProjectOf == core.ProjectPathArtifactForTest || kind == "artifact":
+		case route.ProjectOf == routing.ProjectPathArtifact || kind == "artifact":
 			return of.Document
-		case route.ProjectOf == core.ProjectPathAskForTest || kind == "ask":
+		case route.ProjectOf == routing.ProjectPathAsk || kind == "ask":
 			return of.Ask
-		case route.ProjectOf == core.ProjectPathCommentForTest || kind == "comment":
+		case route.ProjectOf == routing.ProjectPathComment || kind == "comment":
 			return of.Comment
-		case route.ProjectOf == core.ProjectPathMessageForTest || kind == "message":
+		case route.ProjectOf == routing.ProjectPathMessage || kind == "message":
 			return of.Message
-		case route.ProjectOf == core.ProjectPathResultForTest:
+		case route.ProjectOf == routing.ProjectPathResult:
 			return of.Result
 		}
 	case "slug":
@@ -157,7 +158,7 @@ func (f *SightFixture) Lookup(query, arg string) string {
 
 func (f *SightFixture) Path(route core.ApiRouteForTest, of apitest.ProjectFixture, short bool) string {
 	path := route.Pattern
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		value := f.Value(route, name, of)
 		if short && name == "id" {
 			value = apitest.SightPrefix(value)

@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type otherKindInput struct {
@@ -96,7 +96,7 @@ func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(
 	}{{denied[0], false}, {denied[1], true}, {owner, false}}
 	as := testserver.MissingPlace.As(rig.Private, rig.Private, "")
 	for _, route := range routes {
-		if route.DocumentOwner == api.DocumentOwnerNoneForTest || !strings.Contains(route.Pattern, "{slug}") {
+		if route.DocumentOwner == routing.DocumentOwnerNone || !strings.Contains(route.Pattern, "{slug}") {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -168,7 +168,7 @@ func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []core.ApiRout
 		{rig.Public, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson), browser(apitest.UnlistedPerson), byToken}, []apitest.DocumentCaller{browser(apitest.UnlistedPerson)}, specID(rig.Public)},
 	}
 	for _, route := range routes {
-		if route.DocumentOwner == api.DocumentOwnerNoneForTest || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == documents.PremortemConvertRouteForTest {
+		if route.DocumentOwner == routing.DocumentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == documents.PremortemConvertRouteForTest {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

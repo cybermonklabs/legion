@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -54,8 +55,8 @@ func TestTheReaderWordsArePaged(t *testing.T) {
 	if second := list("limit=2&offset=2"); !slices.Equal(wordsOf(second), []string{"store"}) || second.Total != 3 || second.Offset != 2 {
 		t.Errorf("the second page = %v total %d offset %d, want store of 3 at offset 2", wordsOf(second), second.Total, second.Offset)
 	}
-	if past := list("offset=3"); len(past.Items) != 0 || past.Total != 3 || past.Limit != core.DefaultListLimitForTest || past.Offset != 3 {
-		t.Errorf("a page past the last = %+v, want no word, total 3, limit %d and offset 3", past, core.DefaultListLimitForTest)
+	if past := list("offset=3"); len(past.Items) != 0 || past.Total != 3 || past.Limit != routing.DefaultListLimit || past.Offset != 3 {
+		t.Errorf("a page past the last = %+v, want no word, total 3, limit %d and offset 3", past, routing.DefaultListLimit)
 	}
 	for query, code := range map[string]string{"limit=0": "INVALID_LIMIT", "limit=201": "INVALID_LIMIT", "offset=-1": "INVALID_OFFSET"} {
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/words?reader=alice&"+query, nil, "alice"); response.Code != http.StatusBadRequest ||

@@ -6,13 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			"A task's child_issue binds the existing child named in the plan document. " +
@@ -58,15 +60,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
 			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 		Handler:  (&Server{Server: s}).putIssuePlanV2,
-		Resource: "plans", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PlanRecordInput{}},
+		Resource: "plans", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.PlanRecordInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PlanRecord{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			return core.KeyedRoute{Unkeyed: true}, core.V2Body[core.PlanRecordInput](r).PreviousVersion != nil
 		},
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
-		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		IDs:                    &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
 			core.RunReportForbiddenRefusal, core.RunReportConflictRefusal, core.GraphMovedRefusal,
@@ -74,6 +76,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

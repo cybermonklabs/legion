@@ -65,28 +65,28 @@ type widgetIssueMark struct {
 func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	person, approve := core.RouteScopeSetForTest{model.ScopePerson}, core.RouteScopeSetForTest{model.ScopePerson, model.ScopeApprove}
+	person, approve := routing.Scopes{model.ScopePerson}, routing.Scopes{model.ScopePerson, model.ScopeApprove}
 
 	transition := testserver.MadeUpRow()
-	transition.Versions, transition.Method, transition.Pattern, transition.Kind = core.OnlyV2ForTest, http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
-	transition.Scope = core.ScopeDeploymentForTest
-	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+	transition.Versions, transition.Method, transition.Pattern, transition.Kind = routing.OnlyV2, http.MethodPut, "/widgets/{id}/state", routing.KindState
+	transition.Scope = routing.ScopeDeployment
+	transition.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 		"resolved": reflect.TypeFor[apitest.WidgetResolved](), "accepted": reflect.TypeFor[widgetAccepted](), "approved": reflect.TypeFor[widgetApproved](),
 	}}
-	transition.Authorities = []core.AuthorityRuleForTest{
-		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person},
-		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "approved", Scopes: approve},
+	transition.Authorities = []routing.AuthorityRule{
+		{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "accepted", Scopes: person},
+		{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "approved", Scopes: approve},
 	}
 	change := testserver.MadeUpRow()
-	change.Versions, change.Method, change.Pattern, change.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widgets/{id}", core.KindItemForTest
-	change.Scope = core.ScopeDeploymentForTest
-	change.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	change.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: person}}
+	change.Versions, change.Method, change.Pattern, change.Kind = routing.OnlyV2, http.MethodPatch, "/widgets/{id}", routing.KindItem
+	change.Scope = routing.ScopeDeployment
+	change.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+	change.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
 	inbox := testserver.MadeUpRow()
-	inbox.Versions, inbox.Query, inbox.List = core.OnlyV2ForTest, widgetInboxQuery{}, core.ListBoundsForTest{}
-	inbox.Authorities = []core.AuthorityRuleForTest{
-		{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "waiting_on"}, Value: "me", Scopes: person},
-		{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "include"}, Value: "mark", Scopes: person},
+	inbox.Versions, inbox.Query, inbox.List = routing.OnlyV2, widgetInboxQuery{}, routing.ListBounds{}
+	inbox.Authorities = []routing.AuthorityRule{
+		{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: person},
+		{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "mark", Scopes: person},
 	}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(served, &runs, transition, change, inbox)
@@ -161,13 +161,13 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 
 func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 	t.Parallel()
-	registration := func(t *testing.T, body core.RequestBodyForTest, unread bool) string {
+	registration := func(t *testing.T, body routing.RequestBody, unread bool) string {
 		t.Helper()
 		rows := append(slices.Clone(core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)), func(*core.Server) core.RouteRow {
 			row := testserver.MadeUpRow()
 			row.Method, row.Pattern = http.MethodPost, "/widget-session-writes"
-			row.Scope, row.Sight = core.ScopeDeploymentForTest, core.SightDeploymentForTest
-			row.Body, row.OfINFRA979 = body, unread
+			row.Scope, row.Sight = routing.ScopeDeployment, routing.SightDeployment
+			row.Body, row.Undecoded = body, unread
 			return row
 		})
 		registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
@@ -177,14 +177,14 @@ func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 		registries.Api = withRow
 		return testserver.RegisterRefusalOf(t, registries)
 	}
-	for _, body := range []core.RequestBodyForTest{
-		{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}},
-		{Kind: core.BodyJSONForTest, Type: widgetAgentMark{}},
-		{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Optional: true},
-		{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}},
-		{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}},
-		{Kind: core.BodyUploadForTest, Type: widgetIssueMark{}},
-		{Kind: core.BodyJSONForTest, Type: widgetIssueMark{}, Sensitive: true},
+	for _, body := range []routing.RequestBody{
+		{Kind: routing.BodyJSON, Type: widgetSessionWrite{}},
+		{Kind: routing.BodyJSON, Type: widgetAgentMark{}},
+		{Kind: routing.BodyJSON, Type: widgetSessionWrite{}, Optional: true},
+		{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}},
+		{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}},
+		{Kind: routing.BodyUpload, Type: widgetIssueMark{}},
+		{Kind: routing.BodyJSON, Type: widgetIssueMark{}, Sensitive: true},
 	} {
 		if refusal := registration(t, body, false); refusal != "" {
 			t.Fatalf("api.Register refused a supported body declaration %+v: %s", body, refusal)
@@ -192,23 +192,23 @@ func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name   string
-		body   core.RequestBodyForTest
+		body   routing.RequestBody
 		unread bool
 	}{
-		{"upload", core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: widgetSessionWrite{}}, false},
-		{"sensitive JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Sensitive: true}, false},
-		{"sensitive state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
-		{"sensitive kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
-		{"no body", core.RequestBodyForTest{Kind: core.BodyNone, Type: widgetSessionWrite{}}, false},
-		{"raw bytes", core.RequestBodyForTest{Kind: core.BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
-		{"undecoded row", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}}, true},
-		{"pointer upload", core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: &widgetSessionWrite{}}, false},
-		{"pointer sensitive JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: &widgetSessionWrite{}, Sensitive: true}, false},
-		{"pointer sensitive state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
-		{"pointer sensitive kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
-		{"pointer no body", core.RequestBodyForTest{Kind: core.BodyNone, Type: &widgetSessionWrite{}}, false},
-		{"pointer raw bytes", core.RequestBodyForTest{Kind: core.BodyBytes, Type: &widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
-		{"pointer undecoded row", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: &widgetSessionWrite{}}, true},
+		{"upload", routing.RequestBody{Kind: routing.BodyUpload, Type: widgetSessionWrite{}}, false},
+		{"sensitive JSON", routing.RequestBody{Kind: routing.BodyJSON, Type: widgetSessionWrite{}, Sensitive: true}, false},
+		{"sensitive state union", routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
+		{"sensitive kind union", routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
+		{"no body", routing.RequestBody{Kind: routing.BodyNone, Type: widgetSessionWrite{}}, false},
+		{"raw bytes", routing.RequestBody{Kind: routing.BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"undecoded row", routing.RequestBody{Kind: routing.BodyJSON, Type: widgetSessionWrite{}}, true},
+		{"pointer upload", routing.RequestBody{Kind: routing.BodyUpload, Type: &widgetSessionWrite{}}, false},
+		{"pointer sensitive JSON", routing.RequestBody{Kind: routing.BodyJSON, Type: &widgetSessionWrite{}, Sensitive: true}, false},
+		{"pointer sensitive state union", routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
+		{"pointer sensitive kind union", routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
+		{"pointer no body", routing.RequestBody{Kind: routing.BodyNone, Type: &widgetSessionWrite{}}, false},
+		{"pointer raw bytes", routing.RequestBody{Kind: routing.BodyBytes, Type: &widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"pointer undecoded row", routing.RequestBody{Kind: routing.BodyJSON, Type: &widgetSessionWrite{}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refusal := registration(t, test.body, test.unread)
@@ -232,9 +232,9 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
 	mark := testserver.MadeUpRow()
-	mark.Versions, mark.Method, mark.Pattern, mark.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widget-marks/{kind}/{id}", core.KindItemForTest
-	mark.Scope = core.ScopeSessionForTest
-	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"agent": reflect.TypeFor[widgetAgentMark](), "issue": reflect.TypeFor[widgetIssueMark]()}}
+	mark.Versions, mark.Method, mark.Pattern, mark.Kind = routing.OnlyV2, http.MethodPatch, "/widget-marks/{kind}/{id}", routing.KindItem
+	mark.Scope = routing.ScopeSession
+	mark.Body = routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"agent": reflect.TypeFor[widgetAgentMark](), "issue": reflect.TypeFor[widgetIssueMark]()}}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(rig.Served, &runs, mark)
 	pin := map[string]any{"pinned": true}
@@ -268,17 +268,17 @@ func TestTheV2AuthorityGateHoldsAPointerReceiversNamedSession(t *testing.T) {
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	for _, test := range []struct {
 		name string
-		body core.RequestBodyForTest
+		body routing.RequestBody
 	}{
-		{"JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}}},
-		{"optional JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Optional: true}},
-		{"state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}}},
-		{"kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}}},
+		{"JSON", routing.RequestBody{Kind: routing.BodyJSON, Type: widgetSessionWrite{}}},
+		{"optional JSON", routing.RequestBody{Kind: routing.BodyJSON, Type: widgetSessionWrite{}, Optional: true}},
+		{"state union", routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}}},
+		{"kind union", routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			row := testserver.MadeUpRow()
-			row.Versions, row.Method, row.Pattern, row.Kind = core.OnlyV2ForTest, http.MethodPost, "/widget-session-writes/{kind}", core.KindItemForTest
-			row.Scope, row.Body = core.ScopeSessionForTest, test.body
+			row.Versions, row.Method, row.Pattern, row.Kind = routing.OnlyV2, http.MethodPost, "/widget-session-writes/{kind}", routing.KindItem
+			row.Scope, row.Body = routing.ScopeSession, test.body
 			var runs atomic.Int32
 			handler := testserver.MountMadeUpRows(rig.Served, &runs, row)
 			send := func(session string) *httptest.ResponseRecorder {

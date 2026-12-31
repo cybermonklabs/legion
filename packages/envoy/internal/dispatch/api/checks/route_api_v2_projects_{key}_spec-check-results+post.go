@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/spec-check-results", Caller: core.CallerRule{Kind: core.CallerResultsTokenForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/projects/{key}/spec-check-results", Caller: routing.Caller{Kind: routing.CallerResultsToken}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, " +
 			"verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it " +
 			"(403 RESULTS_SCOPE_REQUIRED for every other credential). A commit that is no commit id, a blank check or a " +
@@ -24,10 +25,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			specResultKeptText,
 		Handler:     (&Server{Server: s}).recordSpecCheckResultV2,
 		GoingExempt: "only a CI job's results token writes it, and the going loop acts as an agent session",
-		Resource:    "spec-check-results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: specCheckResultInput{}},
+		Resource:    "spec-check-results", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: specCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,
 		ResultsScope: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.GitHubReadFailedRefusal,
@@ -43,6 +44,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.CheckRunNotTheChecksJob, Code: apicode.CheckNotThisJobs},
 			{Condition: apicode.WorkflowFileUnshown, Code: apicode.WorkflowNotShown},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

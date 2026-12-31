@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type RouteRoster struct {
@@ -37,7 +38,7 @@ type RouteRoster struct {
 
 // SessionIDsIn answers the ids of every listed session, by session_id where order names it and else
 // newest heartbeat first, in a slice of the caller's own: every read until the next fetch shares the roster.
-func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
 	if order.Field == "session_id" {
 		return slices.Clone(r.byID)
 	}
