@@ -4,6 +4,8 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$ROOT/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
 . "$ENVOY/scripts/lib/pg-url.sh"
 SMOKE=0
@@ -98,17 +100,17 @@ chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
-  go build -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
+  go build $(scripts/nats-server-stamp.sh) -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
 if [ -n "$LISTENER_BIN" ]; then
   [ -f "$LISTENER_BIN" ] || unknown "--listener-bin $LISTENER_BIN is not a file"
   cp "$LISTENER_BIN" "$DATA/bin/listener"
   chmod +x "$DATA/bin/listener"
-  (cd "$ENVOY/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$ENVOY/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   echo "given: $LISTENER_BIN" > "$OUT/listener-revision.txt"
 else
   (cd "$LISTENER_ROOT/packages/envoy" && go build -o "$DATA/bin/listener" ./cmd/listener)
-  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   git -C "$LISTENER_ROOT" rev-parse HEAD > "$OUT/listener-revision.txt"
 fi
 go version -m "$DATA/bin/listener" > "$OUT/listener-build.txt" || unknown "go version -m cannot read the listener binary"

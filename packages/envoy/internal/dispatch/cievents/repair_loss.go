@@ -824,7 +824,7 @@ func (s *RepairStep) openInterior(ctx context.Context, sc *accountScan, work los
 			targets[index] = bus.SequenceTarget{Sequence: uint64(row.rawSeq), ReceiptSequence: uint64(row.receiptSeq)}
 		}
 	}
-	in.proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: c.epoch}, targets)
+	in.proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.Stream, bus.SequenceBinding{Epoch: c.epoch}, targets)
 	if cause := ctx.Err(); cause != nil {
 		in.err = cause
 		for _, proof := range in.proofs {
