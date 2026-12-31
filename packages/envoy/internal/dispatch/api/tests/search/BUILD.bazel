@@ -158,6 +158,7 @@ go_test(
         "search_rerank_file_test.go",
         "search_rerank_passage_test.go",
         "search_rerank_routes_test.go",
+        "search_rerank_slash_test.go",
         "search_rerank_test.go",
         "search_results_route_test.go",
         "search_scan_work_mem_test.go",
