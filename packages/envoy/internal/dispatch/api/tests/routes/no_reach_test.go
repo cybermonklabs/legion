@@ -103,8 +103,11 @@ func personReadReach(t *testing.T) {
 	if want := "/issues/" + issue.Key + "/comments/" + comment.ID; row.Href != want {
 		t.Fatalf("the row opens at %q, want %q", row.Href, want)
 	}
-	if cookie := apitest.DispatchRequest(t, handler, http.MethodGet, page, nil, "alice"); cookie.Code != http.StatusOK {
-		t.Fatalf("alice reading her own page: status=%d body=%s, want 200", cookie.Code, cookie.Body.String())
+	for _, login := range []string{"alice", "Alice"} {
+		own := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+login, nil, "alice")
+		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, own); own.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].ID != comment.ID {
+			t.Fatalf("alice reading her own page as %s: status=%d body=%s, want 200 and the comment %s", login, own.Code, own.Body.String(), comment.ID)
+		}
 	}
 
 	unknown := apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=nobody-at-all", personal)
@@ -114,7 +117,7 @@ func personReadReach(t *testing.T) {
 		"alice reading a member with no node":       apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=bob", personal),
 		"alice reading carol's page with no node":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", personal),
 		"carol reading her own page by her token":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", carol),
-		"carol reading her own page by her browser": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=Carol", nil, "carol"),
+		"carol reading her own page by her browser": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=carol", nil, "carol"),
 	} {
 		if answer.Code != http.StatusOK || answer.Body.String() != unknown.Body.String() {
 			t.Fatalf("%s: status=%d body=%s, want 200 and what an unknown login reads: %s", reader, answer.Code, answer.Body.String(), unknown.Body.String())

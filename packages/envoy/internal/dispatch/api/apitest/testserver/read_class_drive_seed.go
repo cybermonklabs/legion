@@ -386,8 +386,10 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, http.StatusOK)
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": ada}, http.StatusOK)
-	w.As(t, alice, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}}, http.StatusOK)
+	PutSource(t, w.Rig.Handler, project, "legion/arch", "main")
+	if synced := SyncSource(t, w.Rig.Handler, project, "legion/arch"); synced.LastError != nil {
+		t.Fatalf("seed the architecture of %s: %s, want no last_error", project, *synced.LastError)
+	}
 
 	daemon := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, daemon.Close)
