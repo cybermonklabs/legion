@@ -101,7 +101,7 @@ export function HeldFootBox({ children }: { children: ReactNode }): ReactNode {
   if (!inFoot || children === null || children === undefined) return children;
   return (
     <div
-      className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
+      className="px-4 py-3 max-md:px-3 [--growing-limit:calc(6lh+1rem+2px)] touch-floor:[--growing-limit:calc(5lh+1rem+2px)]"
       data-held-foot-box=""
     >
       {children}
