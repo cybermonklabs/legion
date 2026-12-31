@@ -1309,11 +1309,11 @@ describe("a role that the host lets go", () => {
     expect(late.wait(4 * SECOND).since()).toEqual(["holder not-known", "release 7"]);
   });
 
-  test("a role that is taken before its release went out is looked for before a claim by force", () => {
+  test("a role that is taken before its release went out is looked for before its claim", () => {
     const rig = new Rig().holds(1).on({ kind: "let-go", mode: "hand_back" });
     expect(rig.on({ kind: "take" }).since()).toEqual(["told held", "read", "catchup 7 after 0"]);
     rig.answer("catchup", page([])).answer("read", { result: "no_lease" });
-    expect(rig.since()).toContain("claim hard");
+    expect(rig.since()).toContain("claim soft");
   });
 
   test("E3: a lease that is gone needs no release, also while a call is open", () => {

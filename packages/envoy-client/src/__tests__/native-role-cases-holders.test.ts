@@ -321,7 +321,7 @@ describe("a claim that the service has told to wait half an hour", () => {
       await runTo(bench, 29 * MINUTE);
       expect(losses(bench.hears())).toEqual([]);
       await runTo(bench, 31 * MINUTE);
-      expect(bench.asked("claim")).toEqual(["claim reviewer hard", SOFT]);
+      expect(bench.asked("claim")).toEqual([SOFT, SOFT]);
       expect(bench.hears()).toContain(HELD);
     });
   }

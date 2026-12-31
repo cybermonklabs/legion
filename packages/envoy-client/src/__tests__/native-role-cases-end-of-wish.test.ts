@@ -11,6 +11,7 @@ import {
 import {
   free,
   held,
+  hiddenHolder,
   holdOf,
   idle,
   newBench,
@@ -56,10 +57,11 @@ describe("a claim of this process that is younger than 5 seconds and has no answ
 
   async function takenOverABreak() {
     const bench = await idle();
-    bench.service.plan("claim", LATE);
+    hiddenHolder(bench);
+    bench.service.plan("claim", {}, LATE);
     bench.program.mail.take(REVIEWER);
     await bench.run(0.4);
-    expect(bench.asked("claim", "read")).toEqual([LOOK, FORCED]);
+    expect(bench.asked("claim", "read")).toEqual([LOOK, SOFT, FORCED]);
     bench.service.give("reviewer", OTHER_SESSION);
     await comesBack(bench);
     return bench;
@@ -123,7 +125,12 @@ describe("a claim of this process that is younger than 5 seconds and has no answ
       () => wantedOverABreak({ answer: { raw: NAMELESS } }),
       [SOFT, SOFT],
     ],
-    [4, "by force without an epoch, and a look names B", takenOverABreak, [LOOK, FORCED, LOOK]],
+    [
+      4,
+      "by force without an epoch, and a look names B",
+      takenOverABreak,
+      [LOOK, SOFT, FORCED, LOOK],
+    ],
     [
       4,
       "by force with an epoch, and a look names B with a higher one",

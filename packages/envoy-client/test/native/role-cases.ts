@@ -44,6 +44,11 @@ export async function idle(): Promise<Bench> {
   return bench.forgetAsked();
 }
 
+export function hiddenHolder(bench: Bench): void {
+  bench.service.role("reviewer").hidden.add(THIRD_SESSION);
+  bench.service.give("reviewer", THIRD_SESSION);
+}
+
 export async function held(...stored: readonly string[]): Promise<Bench> {
   const bench = newBench();
   bench.start();

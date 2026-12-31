@@ -16,6 +16,7 @@ import {
   free,
   held,
   heldWithOpen,
+  hiddenHolder,
   holdOf,
   newBench,
   runTo,
@@ -160,17 +161,18 @@ describe("a claim by force", () => {
   }
 
   for (const whose of ["this session", "another session"]) {
-    test(`K4, 3: after no_lease its answer is lost, the next look shows a lease that ${whose} has released, and the host holds the role`, async () => {
+    test(`K4, 3: without an epoch its answer is lost, the next look shows a lease that ${whose} has released, and the host holds the role`, async () => {
       const bench = await idle();
       const isOwn = whose === "this session";
-      bench.service.plan("claim", isOwn ? { answer: "lost" } : { request: "lost" });
+      hiddenHolder(bench);
+      bench.service.plan("claim", {}, isOwn ? { answer: "lost" } : { request: "lost" });
       bench.program.mail.take(REVIEWER);
       await bench.run(1);
       if (!isOwn) bench.service.give("reviewer", OTHER_SESSION);
       free(bench);
       await bench.run(2 * MINUTE);
       expect(looksSay(bench).slice(0, 2)).toEqual(["no_lease", "nobody"]);
-      expect(bench.asked("claim")).toEqual([HARD, SOFT]);
+      expect(bench.asked("claim")).toEqual([SOFT, HARD, SOFT]);
       expect(bench.hears()).toEqual([HELD]);
       expect(holdOf(bench)?.session).toBe(SESSION);
     });
@@ -210,21 +212,22 @@ describe("a claim by force", () => {
 
   for (const answer of [{ lateBy: 7_000 }, "lost"] as const) {
     const isLost = answer === "lost";
-    test(`K15, ${isLost ? 2 : 1}: after no_lease the claim names no epoch, the host hears lost without a name, and then held though the answer is ${isLost ? "lost" : "late"}`, async () => {
+    test(`K15, ${isLost ? 2 : 1}: behind a hidden holder the claim names no epoch, the host hears lost without a name, and then held though the answer is ${isLost ? "lost" : "late"}`, async () => {
       const bench = await heldWithOpen("m1");
       bench.service.plan("receipt", { answer: { raw: SUPERSEDED, lateBy: 1_000 } });
       bench.answer("m1", "handled");
       await bench.run(0.1);
       bench.service.loseLeases();
-      bench.service.plan("claim", { answer });
+      hiddenHolder(bench);
+      bench.service.plan("claim", {}, { answer });
       bench.service.plan("read", {}, ...Array(2).fill({ answer: "lost" }));
       bench.program.mail.take(REVIEWER);
       await bench.run(6.5);
       expect(bench.hears()).toEqual([NAMELESS_LOSS]);
-      expect(bench.asked("claim")).toEqual([HARD]);
+      expect(bench.asked("claim")).toEqual([SOFT, HARD]);
       await bench.run(5 * MINUTE);
-      expect(bench.hears()).toEqual([HELD]);
-      expect(bench.asked("claim")).toEqual(isLost ? [HARD, SOFT] : [HARD]);
+      expect(bench.hears()).toEqual([HELD, "m1, maybe again"]);
+      expect(bench.asked("claim")).toEqual(isLost ? [SOFT, HARD, SOFT] : [SOFT, HARD]);
       expect(bench.asked("release")).toEqual([]);
       expect(holdOf(bench)?.session).toBe(SESSION);
       expect(bench.service.waiting()).toBe(0);
@@ -354,7 +357,7 @@ describe("answers that cross", () => {
   });
 
   for (const isLookFirst of [false, true]) {
-    test(`K13, 22: the leases are lost, ${isLookFirst ? "a claim by force follows no_lease and never arrives" : "the look for a claim by force waits for an older claim"}, and the refusal of that older claim ends no wish by force`, async () => {
+    test(`K13, 22: the leases are lost, ${isLookFirst ? "the claim that follows no_lease never arrives" : "the look for a claim by force waits for an older claim"}, and the refusal of that older claim ends no wish by force`, async () => {
       const bench = newBench();
       bench.random = 0.99;
       bench.service.give("reviewer", OTHER_SESSION);
@@ -367,11 +370,11 @@ describe("answers that cross", () => {
       bench.service.loseLeases();
       bench.program.mail.take(REVIEWER);
       await runTo(bench, lateBy / 1_000);
-      const first = isLookFirst ? ["read reviewer", HARD] : [];
+      const first = isLookFirst ? ["read reviewer", SOFT] : [];
       expect(bench.asked("claim", "read")).toEqual([SOFT, ...first]);
       expect(bench.hears()).toEqual([]);
       await bench.run(5 * MINUTE);
-      expect(bench.asked("claim")).toEqual([SOFT, HARD, ...(isLookFirst ? [SOFT] : [])]);
+      expect(bench.asked("claim")).toEqual([SOFT, SOFT, ...(isLookFirst ? [SOFT] : [])]);
       expect(looksSay(bench)[0]).toBe("no_lease");
       expect(looksSay(bench).length).toBeGreaterThan(isLookFirst ? 1 : 0);
       expect(bench.hears().at(-1)).toBe(HELD);
