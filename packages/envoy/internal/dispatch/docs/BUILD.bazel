@@ -397,6 +397,7 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "batch_table_read_back_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
@@ -482,12 +483,14 @@ go_test(
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
+        "edit_offsets_hooks_test.go",
         "edit_read_backs_hooks_test.go",
         "edit_rebuild_plain_test.go",
         "edit_rebuild_refusal_test.go",
         "edit_source_rule_test.go",
         "edit_stored_text_hooks_test.go",
         "edit_stored_text_test.go",
+        "edit_unchanged_rows_test.go",
         "editor_frames_replay_test.go",
         "edits_test.go",
         "emptied_task_test.go",
@@ -779,6 +782,7 @@ go_test(
         "socket_end_test.go",
         "socket_log_test.go",
         "socket_record_test.go",
+        "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
@@ -883,7 +887,7 @@ go_test(
         "cpu:6",
         "resources:memory:384",
     ],  # keep
-    shards = 64,  # keep
+    shards = 63,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
