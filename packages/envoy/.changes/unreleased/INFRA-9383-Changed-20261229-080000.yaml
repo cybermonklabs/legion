@@ -22,6 +22,8 @@ body: |-
   language. Proven earlier cancellation is not a failure at boot or after an outlived build.
   First-try cleanup keeps the age another process's active ranking needs, and a successful BM25
   build reports its repack warning even when declaration cleanup fails.
+  The migration runner's WARN lines about an attempt that was refused a lock at once, or that failed
+  to serialize, no longer carry `lock_timeout`, since no wait reached a bound there.
 time: 2026-12-29T08:00:00Z
 custom:
   Issue: INFRA-9383
