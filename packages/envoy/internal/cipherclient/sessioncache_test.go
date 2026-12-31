@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -617,6 +618,33 @@ func TestSessionCredentialEndsTheCacheLockWaitAtTheAttemptBudget(t *testing.T) {
 	}
 	if _, err := os.Lstat(entry); err != nil {
 		t.Error("the refill under the cache lock did not store its entry")
+	}
+}
+
+func TestSessionCachePartialRefusalMarkerDoesNotBlockALaterRefill(t *testing.T) {
+	requireSessionCacheOS(t)
+	broker, trades := cacheAuditBroker(t, nil)
+	cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
+	refused := strings.TrimPrefix(cacheAuditRequest(t, cfg), "DPoP ")
+	entry := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+	lock, err := os.OpenFile(entry+".lock", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal("open the cache lock")
+	}
+	_, err = lock.WriteAt([]byte(sessionDigest(refused)[:sha256.Size]), 0)
+	if closeErr := lock.Close(); err != nil || closeErr != nil {
+		t.Fatal("write half of a refusal marker into the cache lock")
+	}
+	if err := os.Remove(entry); err != nil {
+		t.Fatal("remove the refused entry")
+	}
+
+	refilled := cacheAuditRequest(t, cfg)
+	if len(trades) != 2 {
+		t.Fatalf("the refill after the refusal made %d trades in all, want 2", len(trades))
+	}
+	if next := cacheAuditRequest(t, cfg); next != refilled || len(trades) != 2 {
+		t.Errorf("a new process after the refill presented the refilled token %t after %d trades in all, want the cached token and no third trade", next == refilled, len(trades))
 	}
 }
 
