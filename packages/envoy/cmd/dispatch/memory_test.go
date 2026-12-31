@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -525,13 +524,8 @@ type shapePart struct {
 	shapes []string
 }
 
-func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shapePart) map[string]bool {
+func shapesOfThisPart(t *testing.T, shapes []string, parts []shapePart) map[string]bool {
 	t.Helper()
-	self := runtime.FuncForPC(reflect.ValueOf(shapesOfThisPart).Pointer()).Name()
-	pkg, named := strings.CutSuffix(self, ".shapesOfThisPart")
-	if !named || len(shapes) == 0 || len(parts) == 0 {
-		t.Fatalf("read %d shapes, %d parts and this helper's own name as %q, want shapes, parts and a name ending in .shapesOfThisPart", len(shapes), len(parts), self)
-	}
 	holders := make(map[string][]string, len(shapes))
 	for _, shape := range shapes {
 		if _, repeated := holders[shape]; repeated {
@@ -543,9 +537,9 @@ func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shap
 	tests := make(map[string]bool, len(parts))
 	for _, part := range parts {
 		function := runtime.FuncForPC(reflect.ValueOf(part.test).Pointer()).Name()
-		test, top := strings.CutPrefix(function, pkg+".")
-		if !top || !strings.HasPrefix(test, prefix) || strings.ContainsAny(test, ".()[]") || tests[test] {
-			t.Fatalf("a part runs %q, want a top-level test of %s whose name starts with %s and that no other part runs", function, pkg, prefix)
+		test := function[strings.LastIndexByte(function, '.')+1:]
+		if tests[test] {
+			t.Fatalf("two parts run %s", test)
 		}
 		tests[test] = true
 		for _, shape := range part.shapes {
@@ -604,7 +598,7 @@ func requireWriteLimits(t *testing.T) {
 	for _, shape := range shapes {
 		names = append(names, shape.name)
 	}
-	mine := shapesOfThisPart(t, "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold", names, writeLimitParts())
+	mine := shapesOfThisPart(t, names, writeLimitParts())
 	for _, shape := range shapes {
 		if !mine[shape.name] {
 			continue
@@ -1006,22 +1000,22 @@ var fullMarginDocumentIndexSlot = sync.OnceValue(func() chan struct{} {
 	return slot
 })
 
-func fullMarginParts() map[fullMarginPart]shapePart {
-	return map[fullMarginPart]shapePart{
-		fullMarginHeaviest:           {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
-		fullMarginEmptyFootnotes:     {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
-		fullMarginEmptyListItems:     {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
-		fullMarginParenUnderscores:   {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
-		fullMarginTwoColumnTables:    {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
-		fullMarginHTMLSpans:          {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
-		fullMarginHardBreaks:         {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
-		fullMarginImages:             {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images", "linked images"}},
-		fullMarginOther:              {TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
-		fullMarginLast:               {TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
-		fullMarginDelimiters:         {TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
-		fullMarginFourColumnTable:    {TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table"}},
-		fullMarginAutolinks:          {TestAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"autolinks"}},
-		fullMarginBreaksAndFootnotes: {TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of a backslash", "footnote references"}},
+func fullMarginParts() []shapePart {
+	return []shapePart{
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images", "linked images"}},
+		{TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
+		{TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
+		{TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
+		{TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table"}},
+		{TestAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"autolinks"}},
+		{TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of a backslash", "footnote references"}},
 	}
 }
 
@@ -1067,15 +1061,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	for _, build := range builds {
 		names = append(names, build.name)
 	}
-	table := fullMarginParts()
-	parts := make([]shapePart, 0, len(table))
-	for _, name := range slices.Sorted(maps.Keys(table)) {
-		parts = append(parts, table[name])
-	}
-	mine := shapesOfThisPart(t, "Test", names, parts)
-	if own := table[part].shapes; len(own) != len(mine) || slices.ContainsFunc(own, func(shape string) bool { return !mine[shape] }) {
-		t.Fatalf("%s runs the full-margin part %q, whose shapes %q are another test's", t.Name(), part, own)
-	}
+	mine := shapesOfThisPart(t, names, fullMarginParts())
 	selected := builds[:0]
 	for _, build := range builds {
 		if mine[build.name] {

@@ -152,8 +152,7 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 // away. The worker still runs its boot pass and each due pass; a wake adds an attempt.
 func (h *memoryHarness) startIndexWokenWriter(t *testing.T) *memoryServer {
 	t.Helper()
-	server := h.startWriter(t, blockIndexWakeSetting+"=1")
-	return server
+	return h.startWriter(t, blockIndexWakeSetting+"=1")
 }
 
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {

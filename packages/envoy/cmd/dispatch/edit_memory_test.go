@@ -75,7 +75,7 @@ func requireColdEditMemoryBound(t *testing.T) {
 	for _, build := range builds {
 		names = append(names, build.name)
 	}
-	mine := shapesOfThisPart(t, "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound", names, coldEditParts())
+	mine := shapesOfThisPart(t, names, coldEditParts())
 	for _, build := range builds {
 		if !mine[build.name] {
 			continue

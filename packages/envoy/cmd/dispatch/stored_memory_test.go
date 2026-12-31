@@ -240,7 +240,7 @@ func requireStoredMemoryBound(t *testing.T) {
 	for _, build := range builds {
 		names = append(names, build.name)
 	}
-	mine := shapesOfThisPart(t, "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound", names, storedMemoryParts())
+	mine := shapesOfThisPart(t, names, storedMemoryParts())
 	for _, build := range builds {
 		if !mine[build.name] {
 			continue
