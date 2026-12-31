@@ -66,7 +66,6 @@ func countAsFrequency(n int) string {
 	}
 }
 
-// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
 func readClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -127,6 +126,27 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		operations[index] = s.withKeyedHooks(operation)
+		served[operation.Method+" "+operation.Pattern] = index
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool {
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].Replaces = row.Ref
+		}
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.Registries()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes, s.mountBrokerReplays(routes)
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
 	declared := s.servedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
@@ -150,14 +170,20 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			routes = append(routes, route)
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == routing.KindComputation {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
-		}
 		for _, route := range mountRow(row.Row) {
 			route.Ref = row.Ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+func stampRoutes(routes []core.ApiRoute, registries core.RouteRegistries) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -173,16 +199,20 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			routes[index].Description += core.ControllerRuleText
 		}
 	}
+	declared := registries.SortedDeclarations()
+	if !slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook }) {
+		declared = slices.DeleteFunc(declared, func(declaration core.RegisteredDecl) bool { return declaration.Decl.TestHook })
+	}
 	if faults := core.ApplyApprovePolicy(routes, core.ApproveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := core.ApplyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	if faults := applyRefusalForms(routes, s.Registries()); len(faults) > 0 {
-		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
+	if faults := applyRefusalForms(routes, registries); len(faults) > 0 {
+		return []string{"api: the route table's refusal forms are invalid: " + strings.Join(faults, "; ")}
 	}
-	return routes, s.mountBrokerReplays(routes)
+	return nil
 }
 
 func applyRefusalForms(routes []core.ApiRoute, registries core.RouteRegistries) []string {
