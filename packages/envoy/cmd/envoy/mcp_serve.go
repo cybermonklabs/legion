@@ -7,7 +7,7 @@ import (
 
 func addMCPServe(program *clikit.Program, root *cobra.Command) {
 	parent := group(root, "mcp", "Serve Envoy to a program without a shell")
-	cmd := &cobra.Command{Use: "serve", Short: "Serve the Envoy tools over MCP on stdin and stdout.", Args: cobra.NoArgs, RunE: runMCPServe}
+	cmd := &cobra.Command{Use: "serve", Short: "Serve the Envoy tools over MCP on stdin and stdout.", RunE: runMCPServe}
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Protocol, Source: "local",

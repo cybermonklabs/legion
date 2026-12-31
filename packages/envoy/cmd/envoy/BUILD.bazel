@@ -179,6 +179,7 @@ go_test(
         "closure_test.go",
         "config_test.go",
         "conformance_test.go",
+        "examples_slack_test.go",
         "examples_test.go",
         "exits_test.go",
         "frame_test.go",
