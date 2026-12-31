@@ -10,8 +10,8 @@ import (
 
 func TestCompleteGivesTheMembersEveryPrintedProblemHas(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		in, want  problem.Problem
+		name     string
+		in, want problem.Problem
 	}{
 		{"a code and a detail", problem.Problem{Code: "SERVER_REFUSED", Detail: "Busy.", Status: 503},
 			problem.Problem{Type: "urn:legion:cli:problem:SERVER_REFUSED", Title: "Command failed", Detail: "Busy.", Status: 503, Code: "SERVER_REFUSED"}},

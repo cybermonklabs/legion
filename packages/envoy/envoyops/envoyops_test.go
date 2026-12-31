@@ -594,7 +594,10 @@ func TestWithoutASocketTheLocalOperationsSendNothing(t *testing.T) {
 			return err
 		}},
 		{"Topics", func(ctx context.Context, ops *envoyops.Ops) error { _, err := ops.Topics(ctx); return err }},
-		{"ClaimRole", func(ctx context.Context, ops *envoyops.Ops) error { _, err := ops.ClaimRole(ctx, "example-lead"); return err }},
+		{"ClaimRole", func(ctx context.Context, ops *envoyops.Ops) error {
+			_, err := ops.ClaimRole(ctx, "example-lead")
+			return err
+		}},
 		{"Inbox", func(ctx context.Context, ops *envoyops.Ops) error { _, err := ops.Inbox(ctx, 10); return err }},
 	}
 	for _, tc := range []struct {
@@ -665,8 +668,14 @@ func TestAnUnknownIdentitySendsNothingAsSessionless(t *testing.T) {
 			_, err := ops.ListAllSessions(ctx, envoyops.SessionFilter{})
 			return err
 		}},
-		{"ViewSession", func(ctx context.Context, ops *envoyops.Ops) error { _, err := ops.ViewSession(ctx, sessionB); return err }},
-		{"ViewRole", func(ctx context.Context, ops *envoyops.Ops) error { _, err := ops.ViewRole(ctx, "example-lead"); return err }},
+		{"ViewSession", func(ctx context.Context, ops *envoyops.Ops) error {
+			_, err := ops.ViewSession(ctx, sessionB)
+			return err
+		}},
+		{"ViewRole", func(ctx context.Context, ops *envoyops.Ops) error {
+			_, err := ops.ViewRole(ctx, "example-lead")
+			return err
+		}},
 	}
 	refused := func(t *testing.T, name string, err error) {
 		t.Helper()
@@ -821,6 +830,55 @@ func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 	}
 }
 
+func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
+	const sessionD = "1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c"
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"},{"session_id":"` + sessionD + `"}]`})
+	r.Listener.Script(http.MethodPost, "/v1/messages/send",
+		listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`},
+		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	ops := open(t, r)
+	_, err := ops.Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
+	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
+	keyD := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionD)).String()
+	p := envoyops.Problem(err)
+	wantHint := "A message may have landed. Send the same message again to each recipient whose step is unknown, with that step's key (" +
+		"envoy session send " + sessionC + " --idempotency-key " + keyC + "; envoy session send " + sessionD + " --idempotency-key " + keyD +
+		"): the listener does not deliver one key twice."
+	if p.Applied != "unknown" || p.Hint != wantHint {
+		t.Fatalf("Problem(err) applied %q, hint %q; want unknown and %q", p.Applied, p.Hint, wantHint)
+	}
+	var lastToC []byte
+	for _, request := range r.Requests("/v1/messages/send") {
+		if body(t, request.Body)["target_session"] == sessionC {
+			lastToC = request.Body
+		}
+	}
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","recipient":"` + sessionC + `","state":"connected"}`})
+	before := len(r.Requests("/v1/messages/send"))
+	if _, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}}); err != nil {
+		t.Fatalf("the recovering Send: %v", err)
+	}
+	sends := r.Requests("/v1/messages/send")
+	if len(sends) != before+1 {
+		t.Fatalf("the recovering Send made %d requests; want one", len(sends)-before)
+	}
+	recovered, broadcast := body(t, sends[before].Body), body(t, lastToC)
+	if a, b := mustJSON(t, recovered), mustJSON(t, broadcast); a != b {
+		t.Errorf("the recovering send's body %s differs from the broadcast's write to %s %s; the listener keeps one key only for the same inputs", a, sessionC, b)
+	}
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -834,9 +892,11 @@ func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
 		{"socket lost write", &agentsocket.Error{Code: "OUTCOME_UNKNOWN", Detail: "the socket connection closed after the request", Applied: "unknown"},
 			`{"type":"","title":"","detail":"The socket connection closed after the request.","code":"OUTCOME_UNKNOWN","applied":"unknown","retryable":false,"hint":"The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."}`},
 		{"socket refused the session", &agentsocket.Error{Code: "refused", Detail: "Envoy refuses the address subagent~QQ~task", Status: 403, Applied: "no"},
-			`{"type":"","title":"","detail":"Envoy refuses the address subagent~QQ~task.","status":403,"code":"refused","applied":"no","retryable":false}`},
+			`{"type":"","title":"","detail":"Envoy refuses the address subagent~QQ~task","status":403,"code":"refused","applied":"no","retryable":false}`},
 		{"socket not connected", &agentsocket.Error{Code: "not_connected", Detail: "Envoy does not answer", Status: 503, Applied: "no", Retryable: true},
-			`{"type":"","title":"","detail":"Envoy does not answer.","status":503,"code":"not_connected","applied":"no","retryable":true}`},
+			`{"type":"","title":"","detail":"Envoy does not answer","status":503,"code":"not_connected","applied":"no","retryable":true}`},
+		{"socket invalid", &agentsocket.Error{Code: "invalid", Detail: "notifications.role.example-lead is a role's topic: its mail goes to who has the role, so take the role", Status: 400, Applied: "no"},
+			`{"type":"","title":"","detail":"notifications.role.example-lead is a role's topic: its mail goes to who has the role, so take the role","status":400,"code":"invalid","applied":"no","retryable":false}`},
 		{"unknown identity", &envoyops.Error{Code: envoyops.CodeUnknownIdentity, Detail: "nothing was sent", Applied: "no"},
 			`{"type":"","title":"","detail":"Nothing was sent.","code":"UNKNOWN_IDENTITY","applied":"no"}`},
 		{"slack may have posted", &slackpost.Error{Code: slackpost.PosterTimeout, Outcome: slackpost.MayHavePosted, Detail: "slack_post's poster exited 1 without an answer: the post may have landed, and posting again may post it twice"},
