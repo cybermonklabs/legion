@@ -9,6 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -46,6 +47,8 @@ import {
   takeFormRefusalFocus,
   useRefusalSurface,
 } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2399,7 +2402,7 @@ for (const moved of [false, true]) {
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();

@@ -1285,6 +1285,16 @@ func FindMark(doc *Node, markType, id string) (Range, string, bool) {
 	return f.Range, f.Quote, ok
 }
 
+// HoldsUnreadNode reports whether within holds a part of a node that a quote does not show: a picture, a footnote reference or HTML.
+func HoldsUnreadNode(doc *Node, within Range) bool {
+	held := false
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		held = held || isInlineNodeType(node.Type) && node.Type != "text" && node.Type != "hardbreak" && pos < within.To && within.From < end
+		return !held
+	})
+	return held
+}
+
 type MarkFound struct {
 	Range Range
 	Quote string
