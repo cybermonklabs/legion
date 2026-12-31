@@ -201,17 +201,14 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, core.V2Body[updateAgentTokenScopesInput](r))
 }
 
-type myAnswersV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
-
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := core.V2Query[myAnswersV2Query](r).PageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{}, "")
+	query := core.V2Query[myAskAnswersV2Query](r)
+	filters := historyFilters{session: query.Session, tokenID: query.TokenID}
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, filters, "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -220,7 +217,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	for index := range answers.Rows {
 		items[index] = answers.Rows[index].MyAnswerItem
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query.PageQuery))
 }
 
 type myAskAnswerRow displaymodel.MyAnswerRow
