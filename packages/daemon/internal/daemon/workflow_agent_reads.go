@@ -192,33 +192,28 @@ func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.Lau
 ) {
 	ctx, cancel := context.WithTimeout(ctx, keepFinalBound)
 	defer cancel()
-	profile := ""
-	if r := w.outboxWake.Load(); keepNewest && r != nil && r.supervisor != nil {
-		if machine, ok := r.supervisor.supervisedMachine(key.Claim); ok {
-			profile = machine.LaunchProfileAt(key.Generation)
-		}
+	var covered, newest error
+	if observed != nil {
+		covered = store.TransactScoped(ctx, w.pool, "keep a step's covering model read", treelock.ForIssues(observed.issue),
+			func(ctx context.Context, tx pgx.Tx) error {
+				if err := record.KeepAwaitedStartRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
+					return err
+				}
+				return record.KeepAwaitedEndRead(ctx, tx, project, observed.issue, observed.boundary, key, read)
+			})
 	}
-	keep := func(ctx context.Context, tx pgx.Tx) error {
-		if observed != nil {
-			if err := record.KeepAwaitedStartRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
-				return err
-			}
-			if err := record.KeepAwaitedEndRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
-				return err
+	if keepNewest {
+		profile := ""
+		if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
+			if machine, ok := r.supervisor.supervisedMachine(key.Claim); ok {
+				profile = machine.LaunchProfileAt(key.Generation)
 			}
 		}
-		if keepNewest {
+		newest = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return record.KeepLaunchRead(ctx, tx, key, record.LaunchRead{Totals: read.Totals, At: read.At}, profile)
-		}
-		return nil
+		})
 	}
-	var err error
-	if observed == nil {
-		err = store.Transact(ctx, w.pool, keep)
-	} else {
-		err = store.TransactScoped(ctx, w.pool, "keep a step's covering model read", treelock.ForIssues(observed.issue), keep)
-	}
-	if err != nil {
+	if err := errors.Join(covered, newest); err != nil {
 		w.log.Warn("workflow: a launch's model totals were not kept", "claim", string(key.Claim), "generation", key.Generation, "error", err)
 	}
 }

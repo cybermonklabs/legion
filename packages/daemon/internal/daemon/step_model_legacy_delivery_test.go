@@ -23,6 +23,16 @@ import (
 
 func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 	t.Parallel()
+	proveLegacyFinalAfterDispatchReceivedTheStepEnd(t, false)
+}
+
+func TestBootEventsCommitWhileTheLegacyProofWriterWaitsForItsCount(t *testing.T) {
+	t.Parallel()
+	proveLegacyFinalAfterDispatchReceivedTheStepEnd(t, true)
+}
+
+func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount bool) {
+	t.Helper()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	origin, err := url.Parse(board.base)
 	if err != nil {
@@ -51,10 +61,20 @@ func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 	defer proxy.Close()
 	defer release()
 	board.acceptProofsAt(proxy.URL)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
-		stepPath = "/api/v1/issues/" + r.key + "/steps"
+	var recoveryRead eventProgressRecoveryRead
+	issues := 1
+	if holdCount {
+		issues = 2
+	}
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, issues, config.Project{}, func(r *ownerStepsRig) {
+		stepPath = "/api/v1/issues/" + r.issues[0].key + "/steps"
 		r.cfg.DispatchURL = proxy.URL
-		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+		r.tune = func(o *overrides) {
+			o.outboxSweep = 20 * time.Millisecond
+			if holdCount {
+				o.beforeTaskSnapshot = recoveryRead.beforeSnapshot
+			}
+		}
 	})
 	ctx, pool := t.Context(), r.st.Pool()
 	worker := r.worker(claim.RoleArchitect)
@@ -115,6 +135,8 @@ func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 	final := record.LaunchRead{At: endedAt, Totals: shimwire.Totals{Read: 2, SetModel: model,
 		Counts: []shimwire.ModelCount{{Model: model, Calls: 5}}}}
 	r.heldOutbox.hold(r.key, record.OutboxKindStepRecord)
+	var missed eventProgressChange
+	var readMissed func()
 	r.restartWith(func() {
 		holdRead.Store(true)
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -122,18 +144,43 @@ func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if holdCount {
+			missed = recordEventProgressChange(r, r.key, "Stop missed during the daemon restart", "backlog")
+			readMissed = recoveryRead.hold(r.key)
+		}
 	})
 	request := testwait.Receive(t, "the recovering daemon to request the delivered step from Dispatch", reading)
-	event, applied := eventProgressTitle(r, r.key, "Title committed while legacy step read is held")
-	if err := testwait.ReceiveWithin(t, 2*time.Second, "the held-read issue update to apply", "the delivered step read is outside the event path", applied); err != nil {
-		t.Fatal(err)
+	if holdCount {
+		defer readMissed()
+		countLock := holdLock(t, pool.Config(), old.Record.ID,
+			`select 1 from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4 for update`,
+			old.Project, old.Issue, old.Record.ID, old.Record.Agent)
+		defer func() { _ = countLock.tx.Rollback(context.Background()) }()
+		release()
+		waiter := awaitWaiter(t, pool, nil, nil, "the boot writer for the delivered proof",
+			"select count, extract(epoch%from step_late_counts%and id = $3 and agent = $4 for update%", countLock)
+		t.Logf("the delivered proof writer backend %d is blocked by backend %d on count %s", waiter.pid, countLock.pid, old.Record.ID)
+		var beforeStop int64
+		if err := pool.QueryRow(ctx, `select last_dispatch_seq from issues where key = $1`, missed.Key).Scan(&beforeStop); err != nil || beforeStop >= missed.LastSeq {
+			t.Fatalf("the missed stop committed before the proof blocked: issue %s has revision %d, want below %d, error %v", missed.Key, beforeStop, missed.LastSeq, err)
+		}
+		readMissed()
+		other, committed := eventProgressTitle(r, r.issues[1].key, "Other issue commits during boot proof settlement")
+		requireProgressWithBlockedWriter(r, waiter, missed, nil)
+		requireProgressWithBlockedWriter(r, waiter, other, committed)
+		countLock.commit(t)
+	} else {
+		event, applied := eventProgressTitle(r, r.key, "Title committed while legacy step read is held")
+		if err := testwait.ReceiveWithin(t, 2*time.Second, "the held-read issue update to apply", "the delivered step read is outside the event path", applied); err != nil {
+			t.Fatal(err)
+		}
+		var receipt bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			event.source, event.id).Scan(&receipt); err != nil || !receipt || request.Err() != nil {
+			t.Fatalf("issue event receipt = %t, read error = %v, request ended = %v", receipt, err, request.Err())
+		}
+		release()
 	}
-	var receipt bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-		event.source, event.id).Scan(&receipt); err != nil || !receipt || request.Err() != nil {
-		t.Fatalf("issue event receipt = %t, read error = %v, request ended = %v", receipt, err, request.Err())
-	}
-	release()
 
 	readAmendments := func() []record.StepRecord {
 		t.Helper()

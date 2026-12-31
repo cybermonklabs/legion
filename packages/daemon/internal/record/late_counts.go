@@ -171,6 +171,9 @@ const lateCountKeptAt = `coalesce((count->>'keptAt')::timestamptz, kept_at)`
 
 // LegacyLateCounts lists the predecessor's pending rows for recovery beside the event path.
 func (s *Postgres) LegacyLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select count from step_late_counts
 		where project = $1 and (`+legacyAwaitingEnd+`) order by id`, project)
 	if err != nil {

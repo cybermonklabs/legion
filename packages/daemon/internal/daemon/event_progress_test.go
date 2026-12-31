@@ -342,6 +342,87 @@ func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	}
 }
 
+func TestAnotherIssueCommitsWhileTheCoveringTotalsWriterWaitsForItsLaunch(t *testing.T) {
+	t.Parallel()
+	var watch atomic.Pointer[eventProgressRequest]
+	r := newEventProgressRig(t, &watch, nil)
+	worker := r.worker(claim.RoleArchitect)
+	generation := r.d.claim(worker.token).Generation
+	worker.count("fixture", "row-lock")
+	held := watchEventProgress(&watch, worker)
+	close(held.release)
+	defer watch.Store(nil)
+
+	_, applied := eventProgressTitle(r, r.key, "Read a covering sample for the original issue")
+	read := testwait.Receive(t, "the original launch's request to start", held.started)
+	reply := testwait.Receive(t, "the original launch to hold its measured sample", held.frames)
+	requireEventProgressApply(t, applied)
+	if read.generation != generation || reply.Totals.Unavailable || reply.Totals.Read == 0 {
+		t.Fatalf("worker launch %d returned %+v, want a measured sample for launch %d", read.generation, reply.Totals, generation)
+	}
+
+	pool := r.st.Pool()
+	lock := holdLock(t, pool.Config(), fmt.Sprintf("%s generation %d", worker.token, generation),
+		`select 1 from claim_launches where claim = $1 and generation = $2 for update`, worker.token, generation)
+	defer func() { _ = lock.tx.Rollback(context.Background()) }()
+	worker.send(reply)
+	response := testwait.Receive(t, "the daemon transport to receive the measured sample", held.responded)
+	if response.err != nil || response.totals.Generation != generation {
+		t.Fatalf("covering sample returned %+v for launch %d", response, generation)
+	}
+	waiter := awaitWaiter(t, pool, nil, nil, "the covering totals upsert",
+		"insert into claim_launches%on conflict (claim, generation) do update set newest%", lock)
+	t.Logf("the covering totals writer backend %d is blocked by backend %d on %s", waiter.pid, lock.pid, lock.what)
+	other, committed := eventProgressTitle(r, r.issues[1].key, "Unrelated issue commits while the launch is locked")
+	requireProgressWithBlockedWriter(r, waiter, other, committed)
+	lock.commit(t)
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the original launch to retain the covering sample", func() bool {
+		launch := eventProgressLaunches(r, worker.token, generation).At(generation)
+		return launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read &&
+			slices.Equal(launch.Newest.Totals.Counts, []shimwire.ModelCount{{Model: "fixture/row-lock", Calls: 1}})
+	})
+}
+
+func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event eventProgressChange, applied <-chan error) {
+	t := r.t
+	t.Helper()
+	var revision int64
+	var title, status, stoppedBy string
+	var receipt bool
+	pool := r.st.Pool()
+	if !testwait.Holds(2*time.Second, 20*time.Millisecond, func() bool {
+		recorded, err := store.ReadOnly(t.Context(), pool, "read the event while the totals writer waits", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+			if event.source != "" {
+				if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+					event.source, event.id).Scan(&receipt); err != nil {
+					return nil, err
+				}
+			}
+			return r.records.Issue(ctx, tx, event.Key)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded != nil {
+			title, revision, status, stoppedBy = recorded.Title, recorded.LastDispatchSeq, recorded.DispatchStatus, recorded.StoppedBy
+		}
+		return title == event.title && revision >= event.LastSeq && (event.source == "" || receipt) &&
+			(event.status == "" || status == event.status && stoppedBy == event.Key)
+	}) {
+		blocked, err := waiter.stillWaits(t.Context(), pool)
+		t.Fatalf("Dispatch event %s on %s did not commit revision %d while writer %d waited on row holder %d (still waiting: %t, error: %v); saw %q at %d, status %q, receipt %t",
+			event.id, event.Key, event.LastSeq, waiter.pid, waiter.lock.pid, blocked, err, title, revision, status, receipt)
+	}
+	if blocked, err := waiter.stillWaits(t.Context(), pool); err != nil || !blocked {
+		t.Fatalf("event %s committed after writer %d stopped waiting on row holder %d: blocked %t, error %v", event.id, waiter.pid, waiter.lock.pid, blocked, err)
+	}
+	if applied != nil {
+		requireEventProgressApply(t, applied)
+	}
+	t.Logf("Dispatch event %s on %s committed revision %d while writer %d still waited on row holder %d",
+		event.id, event.Key, revision, waiter.pid, waiter.lock.pid)
+}
+
 func newEventProgressRig(t *testing.T, watch *atomic.Pointer[eventProgressRequest], tune func(*overrides)) *ownerStepsRig {
 	t.Helper()
 	natsURL := workflowNATS(t)

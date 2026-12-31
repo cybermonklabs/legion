@@ -253,8 +253,9 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 	}
 	records := record.NewStore()
 	var waiting []legacyEndCount
-	err := w.recoveryMirrorTransaction(ctx, "recover delivered step ends and count their finals", func(ctx context.Context, tx pgx.Tx) error {
-		waiting = nil
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	err := store.Transact(attempt, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, proof := range proofs {
 			result, err := records.ResolveLegacyStepEnd(ctx, tx, proof.LateCount, proof.end)
 			if err != nil {
