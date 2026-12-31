@@ -623,6 +623,7 @@ func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
+	service.writerWait = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 
