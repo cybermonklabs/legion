@@ -531,8 +531,6 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	snapshot := dispatch.WorkflowSnapshot{Issue: pathChild, Project: "LEGION", Open: true, Status: "in_progress",
 		Attempts: []dispatch.WorkflowAttempt{attempt}}
 	board := newsModelBoard{confirmed: &atomic.Int32{}}
-	w := &workflowRuntime{pool: m.r.pool, bootStore: m.claims.Store, dispatch: board, dispatchProject: "LEGION",
-		projectID: "legion", outbox: m.r.runner, records: m.r.records, engine: m.r.engine, log: quietLogger(), now: time.Now}
 	var worker *newsModelAgent
 	for _, a := range m.child.agents {
 		if a.role == step.Role && a.machine != nil {
@@ -550,11 +548,18 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 			m.fail("bind %s's %s to its running process: %v", pathChild, step.Role, err)
 		}
 	}
-	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session,
-		Placement: &report.Placement{Workspace: "issue", PlaceKey: pathChild}}}
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: pathChild}
+	if before.WorkingRepository != nil {
+		board.placement.Repository = before.WorkingRepository.StringOrEmpty()
+	}
+	m.t.Logf("REVIEW relaunch: state %s, generation %d, launch generation %d, working repository %q", before.State, before.Generation, launch.ProcessGeneration, board.placement.Repository)
+	placement := board.placement
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session, Placement: &placement}}
 	m.relaunches++
 	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
 		ReadinessRevision: m.relaunches}
+	w := &workflowRuntime{pool: m.r.pool, bootStore: m.claims.Store, dispatch: board, dispatchProject: "LEGION",
+		projectID: "legion", outbox: m.r.runner, records: m.r.records, engine: m.r.engine, log: quietLogger(), now: time.Now}
 	err = w.launchSelectedTask(m.r.ctx, snapshot, slot)
 	if err != nil && !errors.Is(err, errModelWrite) {
 		m.fail("relaunch %s's %s from the read of its tasks: %v", pathChild, step.Role, err)
@@ -593,11 +598,13 @@ type newsModelBoard struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	confirmed *atomic.Int32
+	placement report.Placement
 }
 
-func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
+func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
 	b.confirmed.Add(1)
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+	placement := b.placement
+	return report.Confirmation{Placement: &placement}, nil
 }
 
 func (m *newsModel) taskRead(key string) {
