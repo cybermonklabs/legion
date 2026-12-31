@@ -18,8 +18,7 @@ import (
 // mover names each place, and a person judges it.
 
 // interfacesOfMovedMethods names each interface of the module that has a method with the name of a
-// server method that moves, before or after the move. An assertion of the old server on it fails
-// after the move, and one of the new server may hold.
+// server method that moves. An assertion on it holds for a server before the move and may fail after it.
 func (rw *rewriter) interfacesOfMovedMethods(moduleDir string) ([]string, error) {
 	moved := map[string]bool{}
 	for _, d := range rw.p.decls {
@@ -28,9 +27,6 @@ func (rw *rewriter) interfacesOfMovedMethods(moduleDir string) ([]string, error)
 			continue
 		}
 		moved[fn.Name.Name] = true
-		if obj := rw.p.info.Defs[fn.Name]; obj != nil {
-			moved[rw.renamed(obj)] = true
-		}
 	}
 	var found []string
 	err := eachModuleFile(moduleDir, func(filename string) error {

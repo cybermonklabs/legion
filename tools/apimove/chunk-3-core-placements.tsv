@@ -2927,7 +2927,7 @@ decode_v2.go	querySortType	core
 decode_v2.go	v2QuerySchemas	core
 decode_v2.go	v2Upload	documents
 definition_run.go	DefinitionRun	graph/graphkit
-definition_run.go	DefinitionVisible	graph/graphkit
+definition_run.go	DefinitionVisible	core
 definition_run.go	PendingDefinition	graph/graphkit
 definition_run.go	Server.CheckDefinitionAccess	graph/graphkit
 definition_run.go	Server.ResumeDefinition	graph/graphkit
@@ -2937,7 +2937,7 @@ definition_run.go	Server.recoverDefinitionRecord	graph/graphkit
 definition_run.go	defineRecoveryRoom	graph/graphkit
 definition_run.go	definitionAttempts	graph/graphkit
 definition_run.go	definitionClaimWait	graph/graphkit
-definition_run.go	definitionDocumentLive	graph/graphkit
+definition_run.go	definitionDocumentLive	core
 definition_run.go	definitionDraft	graph/graphkit
 definition_run.go	definitionStopped	graph/graphkit
 definition_run.go	visibleDefinitionByID	graph/graphkit
@@ -3217,7 +3217,7 @@ delivery_pipeline.go	pipelinePopulation.narrowedTo	core
 delivery_sweep.go	Server.SweepBatchSize	core/conversationkit
 delivery_sweep.go	deliverySweepBatch	core/conversationkit
 dependency_locks.go	MarkDependencyWrite	issues/issuekit
-dependency_locks.go	MarkDependencyWrites	issues/issuekit
+dependency_locks.go	MarkDependencyWrites	core
 dependency_locks.go	Server.LockDependencyWrite	issues/issuekit
 deps_agents.go	AgentsDeps	core
 deps_architecture.go	ArchitectureDeps	core
@@ -7389,6 +7389,7 @@ sight.go	ListedCredential	core
 sight.go	MissesProject	core
 sight.go	ProjectRowsSeen	core
 sight.go	ProjectSeen	core
+sight.go	ReadSightDefinition	access
 sight.go	ReadSightRow	core
 sight.go	ReferenceSeen	core
 sight.go	SeenIssueKeys	core
@@ -7418,6 +7419,7 @@ sight.go	cachedViewerFrom	core
 sight.go	seenDescendants	core/documentkit
 sight.go	sightArtifactStatement	core
 sight.go	sightCommentStatement	core
+sight.go	sightDefinitionQuery	access
 sight.go	sightIssueStatement	core
 sight.go	sightMessageStatement	core
 sight.go	sightProjectStatement	core
@@ -7985,7 +7987,7 @@ v2_documents.go	ArtifactV2Include	core/documentkit
 v2_documents.go	BlockMissingRefusal	core/documentkit
 v2_documents.go	DocumentLiveRefusalText	documents
 v2_documents.go	DocumentMissingRefusal	core
-v2_documents.go	DocumentPreconditionRefusal	documents
+v2_documents.go	DocumentPreconditionRefusal	core/documentkit
 v2_documents.go	DocumentUploadRefusals	documents
 v2_documents.go	FileReplacementText	documents
 v2_documents.go	FileStoreDownRefusal	documents
@@ -8114,7 +8116,7 @@ v2_refusals.go	SelectedPlanRefusals	core
 v2_refusals.go	SessionIDMalformedRefusal	core
 v2_refusals.go	TargetMissingRefusal	core
 v2_refusals.go	UnsubscribeRefusals	core
-v2_refusals.go	UploadPreconditionRefusalAnswers	documents
+v2_refusals.go	UploadPreconditionRefusalAnswers	core/documentkit
 v2_refusals.go	ValuePastBoundRefusal	core
 v2_refusals.go	anchorInvalidRefusal	core
 v2_refusals.go	anchorRefusals	core
