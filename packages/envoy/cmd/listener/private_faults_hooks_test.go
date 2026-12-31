@@ -491,7 +491,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				}
 				interests := openInterestBucket(t, a.url)
 				var lost atomic.Bool
-				runAfterLeaderRead(t, b.harness.registry, sessionID, func() {
+				runAfterLeaderRead(t, b.harness.registry, sessionID, rowReadForTheRefusedTopics, func() {
 					generation := b.deps.consumers.registrations.begin(sessionID)
 					b.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
 					if err := interests.Delete(sessionID); err != nil {

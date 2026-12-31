@@ -608,3 +608,81 @@ func TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack(t *testing.T)
 	}
 	s.requireScope(t, "PRIV")
 }
+
+// TestACredentialThatNamesNoProjectTakesTheScopeAloneOffTheRecord: a session is registered for PRIV,
+// and a role claim with a token that names no project ends, or the session stops after one. The record
+// is left with no scope, which every token that is held to projects is refused by, and keeps its topics.
+func TestACredentialThatNamesNoProjectTakesTheScopeAloneOffTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, s stopScopeRig, claim ClaimRegistration)
+	}{
+		{"the claim ends", func(t *testing.T, s stopScopeRig, claim ClaimRegistration) { s.claimsKnown(t, claim) }},
+		{"the session stops", func(t *testing.T, s stopScopeRig, _ ClaimRegistration) { s.stops(t)() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "PRIV")
+			row.end(t, s, s.claimsLive(t))
+			record := storedRecord(t, s.known, stopScopeSession)
+			if record.ScopeRecorded() || !slices.Equal(record.Topics, []string{stopScopeTopic}) {
+				t.Errorf("the record is scoped to %v (recorded %t) and holds topics %v; want no scope and [%s]", record.ScopeProjects(), record.ScopeRecorded(), record.Topics, stopScopeTopic)
+			}
+		})
+	}
+}
+
+// TestARegistrationThatClearedTheRecordRecordsItselfAfterAnExpiryWrite: another person's registration
+// clears the session's record, and the record's expiry is written before that registration records
+// itself. It is recorded, also where it cleared the record a second time for an entry that was stored
+// meanwhile.
+func TestARegistrationThatClearedTheRecordRecordsItselfAfterAnExpiryWrite(t *testing.T) {
+	t.Parallel()
+	const next = "person:grace@example.com"
+	for _, row := range []struct {
+		name          string
+		twice, expiry bool
+	}{
+		{name: "control: cleared once, with nothing between"},
+		{name: "cleared once", expiry: true},
+		{name: "cleared again for an entry stored meanwhile", twice: true, expiry: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			ctx := testwait.Context(t)
+			s.registers(t, "admission-a", "INFRA")
+			reads := 0
+			standing := func(ctx context.Context) EntryCredential {
+				held, err := s.r.ReadCredential(ctx, stopScopeSession)
+				if err != nil {
+					t.Errorf("read the entry's credential: %v", err)
+				}
+				if reads++; reads == 1 && row.twice {
+					s.registersLive(t, "admission-b", "INFRA")
+				}
+				return held
+			}
+			admitted, err := s.known.AdmitRegistration(ctx, stopScopeSession, next, nil, func(Admission) (StandingEntry, error) { return standing, nil })
+			if err != nil {
+				t.Fatalf("clear the record for the other person: %v", err)
+			}
+			if row.expiry {
+				if err := s.known.UpdateExpiry(ctx, stopScopeSession, func(record *KnownSession, _ uint64) error {
+					record.Expiry = &KnownExpiry{StreamID: "stream-a", Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57}}}
+					return nil
+				}); err != nil {
+					t.Fatalf("write the record's expiry: %v", err)
+				}
+			}
+			if err := s.known.RecordRegistrationWithin(ctx, admitted, scoped(stopScopeSession, next, []string{"PUB"}), nil); err != nil {
+				t.Fatalf("the other person's registration could not record itself: %v", err)
+			}
+			if record := storedRecord(t, s.known, stopScopeSession); record.Principal != next || !slices.Equal(record.ScopeProjects(), []string{"PUB"}) {
+				t.Fatalf("the record is of %q for %v, want %q for PUB", record.Principal, record.ScopeProjects(), next)
+			}
+		})
+	}
+}
