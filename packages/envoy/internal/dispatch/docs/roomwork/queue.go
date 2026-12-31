@@ -14,10 +14,12 @@ const workers = 8
 type Queue[K comparable, W any] struct {
 	merge   func(waiting, next W) W
 	perform func(ctx context.Context, key K, work W)
-	ready   chan K
+	limit   int
+	wake    chan struct{}
 
 	mu      sync.Mutex
 	entries map[K]*entry[W]
+	ready   []K
 	space   chan struct{}
 }
 
@@ -27,10 +29,16 @@ type entry[W any] struct {
 	running bool
 }
 
-// New makes a queue of at most limit keys. merge joins the work that waits for a key with the next
-// work put for it.
+// New makes a queue of at most limit keys. It reserves nothing for them, because a deployment can
+// set a limit of any size. merge joins the work that waits for a key with the next work put for it.
 func New[K comparable, W any](limit int, merge func(waiting, next W) W, perform func(ctx context.Context, key K, work W)) *Queue[K, W] {
-	return &Queue[K, W]{merge: merge, perform: perform, ready: make(chan K, limit), entries: map[K]*entry[W]{}}
+	return &Queue[K, W]{
+		merge:   merge,
+		perform: perform,
+		limit:   limit,
+		wake:    make(chan struct{}, 1),
+		entries: map[K]*entry[W]{},
+	}
 }
 
 // Put never blocks. It reports false, and keeps nothing, for a new key past the limit.
@@ -65,7 +73,7 @@ func (q *Queue[K, W]) PutWait(ctx context.Context, key K, work W) error {
 func (q *Queue[K, W]) putLocked(key K, work W) bool {
 	held := q.entries[key]
 	if held == nil {
-		if len(q.entries) == cap(q.ready) {
+		if len(q.entries) >= q.limit {
 			return false
 		}
 		held = &entry[W]{}
@@ -77,9 +85,32 @@ func (q *Queue[K, W]) putLocked(key K, work W) bool {
 	}
 	held.work, held.waiting = work, true
 	if !held.running {
-		q.ready <- key
+		q.addReadyLocked(key)
 	}
 	return true
+}
+
+func (q *Queue[K, W]) addReadyLocked(key K) {
+	q.ready = append(q.ready, key)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *Queue[K, W]) takeReady() (key K, found bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.ready) == 0 {
+		return key, false
+	}
+	key = q.ready[0]
+	clear(q.ready[:1])
+	q.ready = q.ready[1:]
+	if len(q.ready) == 0 {
+		q.ready = nil
+	}
+	return key, true
 }
 
 // Run performs the work of at most eight keys at once, not counting the runs suspended in Wait. It
@@ -88,22 +119,25 @@ func (q *Queue[K, W]) Run(ctx context.Context) {
 	places := make(chan struct{}, workers)
 	var running sync.WaitGroup
 	defer running.Wait()
-	for {
+	for ctx.Err() == nil {
+		key, found := q.takeReady()
+		if !found {
+			select {
+			case <-ctx.Done():
+			case <-q.wake:
+			}
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case key := <-q.ready:
-			select {
-			case <-ctx.Done():
-				return
-			case places <- struct{}{}:
-			}
-			running.Go(func() {
-				run := &activeRun{places: places, ended: ctx.Done(), active: true}
-				defer run.leave()
-				q.run(context.WithValue(ctx, activeRunKey{}, run), key)
-			})
+		case places <- struct{}{}:
 		}
+		running.Go(func() {
+			run := &activeRun{places: places, ended: ctx.Done(), active: true}
+			defer run.leave()
+			q.run(context.WithValue(ctx, activeRunKey{}, run), key)
+		})
 	}
 }
 
@@ -151,7 +185,7 @@ func (q *Queue[K, W]) run(ctx context.Context, key K) {
 	defer q.mu.Unlock()
 	held.running = false
 	if held.waiting {
-		q.ready <- key
+		q.addReadyLocked(key)
 		return
 	}
 	delete(q.entries, key)

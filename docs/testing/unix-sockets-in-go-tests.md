@@ -30,9 +30,10 @@ With a long test name and a socket under it, or under a directory made from it (
 
 - Before you call a test that binds a socket done, run it with a temporary directory of about 64 bytes.
   A pass under `/tmp` does not show that the test works under a longer one.
-  Set `GOTMPDIR` as well, since `t.TempDir()` reads it first:
+  Set `GOTMPDIR` as well, since `t.TempDir()` reads it first.
+  From the repository's root, where `<module>` is `daemon` or `envoy`:
 
   ```sh
   L=/tmp/a-deliberately-long-tmpdir-for-unix-socket-path-tests-0001 && mkdir -p "$L"
-  TMPDIR="$L" GOTMPDIR="$L" go test ./<package>/... -count=1
+  TMPDIR="$L" GOTMPDIR="$L" go -C packages/<module> test $(packages/envoy/scripts/nats-server-stamp.sh) ./<package>/... -count=1
   ```

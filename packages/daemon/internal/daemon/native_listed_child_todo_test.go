@@ -80,7 +80,7 @@ func (r listedTodoRig) listed() {
 // todoEvent is the person's todo of the child, delivered to the issue worker as its own event.
 func (r listedTodoRig) todoEvent() {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the person's todo of %s: %v", writeChild, err)
 	}
 }
