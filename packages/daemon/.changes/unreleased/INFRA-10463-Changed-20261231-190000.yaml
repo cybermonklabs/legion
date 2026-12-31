@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  At its start the daemon reads the step records of an issue at `GET /api/v2/issues/{key}/steps`,
+  over all pages, in place of `GET /api/v1/issues/{key}/steps`. The model calls that it credits to
+  an already delivered step end are the same.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-10463

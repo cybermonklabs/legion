@@ -256,7 +256,6 @@ var callsUnderV1 = map[string][]string{
 	"CheckIssueAdmission":  nil,
 	"DeliveryRank":         {"NOT_FOUND"},
 	"HandOver":             nil,
-	"IssueStepEnds":        nil,
 	"PutDesignGates":       {dispatch.IssueNotFound},
 	"PutGatedSteps":        nil,
 	"PutProjectController": nil,
