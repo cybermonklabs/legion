@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A new test-only setting of `dispatchd-test`, `DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST`: set it to
+  `1` and the process renders its `/api/v2` OpenAPI document on the first request for it, rather
+  than before it listens. The merge bot's runtime tests set it, because each of their many servers
+  spent about half of its start on a document none of them reads. The production build refuses the
+  setting, and a deployment still renders the document before it listens and refuses to start when
+  the render fails.
+time: 2026-12-30T23:54:17Z
+custom:
+    Issue: INFRA-7964
