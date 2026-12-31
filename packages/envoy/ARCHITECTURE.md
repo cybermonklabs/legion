@@ -1589,10 +1589,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a new line of a delivery is held once a test reaches it with such a message.
   A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
 
-- The listener writes its log in two ways: through `logging.New`, whose lines are JSON, and through the standard library's `log`, which `slog.Default` writes through too.
-  Both mask each credential whose form `internal/credentialform` lists: `logging.NewWithWriter` in the writer of its lines, and `main` with `logging.MaskText`, before any line can be written.
-  No mask finds a token that a cut left shorter than its form.
-  So a text that the listener cuts to a bound for its log is masked before the cut.
+- The listener writes its log in three ways: through `logging.New`, whose lines are JSON, through `eventline`, whose lines are JSON too, and through the standard library's `log`, which `slog.Default` and the command `raise-holder-epochs` write through too.
+  Each masks every credential whose form `internal/credentialform` lists: `logging.NewWithWriter` and `eventline` in the writer of their lines, and `main` with `logging.MaskText`, before any line can be written.
+  No mask finds a token that a cut left shorter than its form, and a mask reads the whole of a line under the lock of its log.
+  So the listener masks and cuts a text of a request with `credentialform.MaskCut`, which reads the first 16 KiB of it and no more: the path, host, method and `User-Agent` of a request, what a registration supplies (`callerText`), a value or a header from GitHub (`githubLogBodyField`), the broker's answer (`excerpt`) and a name (`store.DiagnosticName`).
+  `keptFailure`, which keeps both ends of an error's text, masks the whole of it first.
+  Three texts are cut and not masked before it: the workflow file and event that `internal/contracts` logs where a subject is too long, the consumer names' answer in `internal/bus`, and the key id of a token in `internal/oidc`.
 
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.

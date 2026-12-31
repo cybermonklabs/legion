@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Mark stands in the place of each masked credential.
@@ -151,6 +152,47 @@ func Replace(text string, spans []Span) string {
 	}
 	out.WriteString(text[end:])
 	return out.String()
+}
+
+var begunForms = func() []*regexp.Regexp {
+	begun := []*regexp.Regexp{regexp.MustCompile(`eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*){0,2}\z`)}
+	for _, token := range Tokens {
+		begun = append(begun, regexp.MustCompile(token.Prefix+token.Body+`*\z`))
+	}
+	return begun
+}()
+
+const maskCutReads = 16 << 10
+
+// MaskCut is text with its credentials masked and then cut to at most limit bytes, at the start of a
+// character, and whether the cut left anything out. It is for a text that somebody else sent and the
+// log keeps in part: a cut before the mask leaves the start of a credential that the mask no longer
+// knows. It reads the first 16 KiB of text and no more, since a sender chooses how long the text is,
+// and it masks a credential that only begins there too. The result is a copy, so keeping it keeps no
+// other part of text in memory.
+func MaskCut(text string, limit int) (masked string, cut bool) {
+	read := upTo(text, maskCutReads)
+	spans := Spans(read)
+	if len(read) < len(text) {
+		for _, form := range begunForms {
+			if at := form.FindStringIndex(read); at != nil {
+				spans = append(spans, Span{at[0], at[1]})
+			}
+		}
+	}
+	whole := Replace(read, spans)
+	masked = upTo(whole, limit)
+	return strings.Clone(masked), len(read) < len(text) || len(masked) < len(whole)
+}
+
+func upTo(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }
 
 // MaskPrivateKeys is text with each PEM private key block in it replaced by Mark, and no other form

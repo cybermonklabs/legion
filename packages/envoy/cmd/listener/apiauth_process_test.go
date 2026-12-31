@@ -65,16 +65,18 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 func TestTheListenerBinaryMasksACredentialInItsStandardLog(t *testing.T) {
 	t.Parallel()
 	planted := credentialformtest.Planteds(t)[0].Text
-	cmd := exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-listener"))
-	cmd.Env = []string{"ENVOY_MACHINE_ID=masked-log", "NATS_URLS=nats://127.0.0.1:1", config.SourceCheckEnvVar + "=" + planted}
-	output, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the start ended with %v, want exit 1:\n%s", err, output)
-	}
-	refusal := "invalid " + config.SourceCheckEnvVar + " " + strconv.Quote(credentialform.Mark) + ": want true, false, or unset\n"
-	if !strings.Contains(string(output), refusal) || strings.Contains(string(output), planted) {
-		t.Fatalf("the listener refuses its setting with %q, want %q and nowhere the credential the setting holds", output, refusal)
+	for _, args := range [][]string{nil, {raiseHolderEpochsCommand}} {
+		cmd := exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-listener"), args...)
+		cmd.Env = []string{"ENVOY_MACHINE_ID=masked-log", "NATS_URLS=nats://127.0.0.1:1", config.SourceCheckEnvVar + "=" + planted}
+		output, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("envoy-listener %v ended with %v, want exit 1:\n%s", args, err, output)
+		}
+		refusal := "invalid " + config.SourceCheckEnvVar + " " + strconv.Quote(credentialform.Mark) + ": want true, false, or unset\n"
+		if !strings.Contains(string(output), refusal) || strings.Contains(string(output), planted) {
+			t.Errorf("envoy-listener %v refuses its setting with %q, want %q and nowhere the credential the setting holds", args, output, refusal)
+		}
 	}
 }
 

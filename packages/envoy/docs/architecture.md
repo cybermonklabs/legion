@@ -2522,7 +2522,7 @@ A panic before any status gives an uncommitted record with no status, never an i
 | `refusal_code` | a refusal names one | the refusal's `code`, or its `reason` |
 | `refusal_fields` | a refusal names any | the fields the refusal names, its `expected`, joined by commas |
 | `body` | always | `decoded` for a body the route decoded, `undecoded` for one it never decoded: a method it refuses, a body past the limit, a body that does not decode as the request |
-| `session_id`, `plugin`, `plugin_version` | decoded | the session id, trimmed, and the plugin and its version the body names, each cut to its first 256 bytes at a character boundary (`censusSuppliedBytes`) |
+| `session_id`, `plugin`, `plugin_version` | decoded | the session id, trimmed, and the plugin and its version the body names, each with its known credentials masked and then cut to 256 bytes at a character boundary (`callerText`) |
 | `topics` | decoded | the number of topics the body names |
 | `resume` | decoded | whether the registration carries a resume point |
 | `client_instance_id_empty` | decoded | whether the body's trimmed `client_instance_id` is empty, which an omitted, an empty and a blank value all are |

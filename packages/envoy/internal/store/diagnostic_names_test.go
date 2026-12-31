@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 )
 
 func TestDiagnosticName(t *testing.T) {
@@ -41,6 +43,19 @@ func TestDiagnosticName(t *testing.T) {
 				t.Errorf("DiagnosticName(%d bytes) = %q, want the original byte count after the kept text", len(row.input), got)
 			}
 		})
+	}
+}
+
+func TestADiagnosticNameHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for before := range diagnosticNameBytes + 1 {
+			name := strings.Repeat("a", before) + " " + planted.Text
+			if got := DiagnosticName(name); strings.Contains(got, opening) || strings.Contains(got, "Secret") {
+				t.Fatalf("DiagnosticName of %s behind %d bytes = %q", planted.Name, before, got)
+			}
+		}
 	}
 }
 

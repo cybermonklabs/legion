@@ -146,7 +146,7 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	}
 	want := []map[string]any{
 		{"remote": "100.64.0.21:40021", "user_agent": "first/1", "held": float64(0)},
-		{"remote": "100.64.0.22:40022", "user_agent": strings.Repeat("€", admissionUserAgentBytes/len("€")), "held": float64(0)},
+		{"remote": "100.64.0.22:40022", "user_agent": strings.Repeat("€", callerTextBytes/len("€")), "held": float64(0)},
 		{"remote": "100.64.0.23:40023", "user_agent": "third/3", "held": float64(0)},
 		{"remote": "100.64.0.21:40021", "user_agent": "first/1", "held": float64(1)},
 	}
@@ -162,15 +162,14 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
 	t.Parallel()
 	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	upToTheMark := strings.Repeat("a", admissionUserAgentBytes-len(" ")-len(credentialform.Mark))
+	upToTheMark := strings.Repeat("a", callerTextBytes-len(" ")-len(credentialform.Mark))
 	for _, planted := range credentialformtest.Planteds(t) {
 		if strings.Contains(planted.Text, "\n") {
 			continue
 		}
 		for name, row := range map[string]struct{ agent, want string }{
-			"whole":              {"client/1 " + planted.Text + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
-			"across the cut":     {upToTheMark + " " + planted.Text, upToTheMark + " " + credentialform.Mark},
-			"behind a long text": {strings.Repeat("a", admissionUserAgentBytes) + " " + planted.Text, strings.Repeat("a", admissionUserAgentBytes)},
+			"whole":          {"client/1 " + planted.Text + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
+			"across the cut": {upToTheMark + " " + planted.Text, upToTheMark + " " + credentialform.Mark},
 		} {
 			var logged logtest.Buffer
 			handler := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logged)}, served)
@@ -195,17 +194,56 @@ func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
 func TestATextCutForTheLogHoldsNoPartOfACredential(t *testing.T) {
 	t.Parallel()
 	for name, cut := range map[string]func(text string) string{
-		"what a registration supplies": censusSupplied,
-		"a kept report's failure":      func(text string) string { return keptFailure(errors.New(text)) },
+		"what a caller supplies":  callerText,
+		"a kept report's failure": func(text string) string { return keptFailure(errors.New(text)) },
+		"the broker's answer":     func(text string) string { return excerpt([]byte(text)) },
 	} {
 		for _, planted := range credentialformtest.Planteds(t) {
 			opening := planted.Text[:4]
-			for before := range 300 {
-				text := strings.Repeat("a", before) + " " + planted.Text + " " + strings.Repeat("a", 300)
-				if kept := cut(text); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
-					t.Fatalf("%s: %s behind %d bytes is kept as %q", name, planted.Name, before, kept)
+			for near := range 600 {
+				for _, text := range []string{
+					strings.Repeat("a", near) + " " + planted.Text + " " + strings.Repeat("a", 600),
+					strings.Repeat("a", 600) + " " + planted.Text + " " + strings.Repeat("a", near),
+				} {
+					if kept := cut(text); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+						t.Fatalf("%s: %s with %d bytes between it and an end of the text is kept as %q", name, planted.Name, near, kept)
+					}
 				}
 			}
+		}
+	}
+}
+
+func TestALongTextOfACallerIsReadToABoundAlone(t *testing.T) {
+	t.Parallel()
+	const reads = 16 << 10
+	token := "sk-ant-" + strings.Repeat("a", reads-100)
+	long := token + " " + strings.Repeat("b", 1<<20)
+	want := credentialform.Mark + " " + strings.Repeat("b", reads-len(token)-1)
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	open := func(logger *logging.Logger) http.Handler { return apiAuth(listenerAPIAuth{logger: logger}, served) }
+	starting := func(logger *logging.Logger) http.Handler { return newStartingGate("v1", logger) }
+	for _, row := range []struct {
+		message, field string
+		handler        func(logger *logging.Logger) http.Handler
+		sent           func(r *http.Request)
+	}{
+		{openAdmittedMessage, "user_agent", open, func(r *http.Request) { r.Header.Set("User-Agent", long) }},
+		{"listener: request for a host it does not serve", "host", open, func(r *http.Request) { r.Host = long }},
+		{"listener: request for a host it does not serve", "path", open, func(r *http.Request) { r.Host, r.URL.Path = "other.example", long }},
+		{"request refused while starting", "path", starting, func(r *http.Request) { r.URL.Path = long }},
+		{"request refused while starting", "method", starting, func(r *http.Request) { r.Method = long }},
+	} {
+		var logged logtest.Buffer
+		request := bearerRequest("/v1/sessions", "")
+		row.sent(request)
+		row.handler(logging.NewWithWriter("test-machine", &logged)).ServeHTTP(httptest.NewRecorder(), request)
+		var record map[string]any
+		if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
+			t.Fatalf("%s: the log is not one line of JSON: %.300q", row.message, logged.String())
+		}
+		if got, _ := record[row.field].(string); record["msg"] != row.message || got != want {
+			t.Errorf("%q holds the field %s of a caller with %d of its %d bytes, want %d", record["msg"], row.field, len(got), len(long), len(want))
 		}
 	}
 }

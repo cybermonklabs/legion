@@ -2,6 +2,7 @@ package credentialform_test
 
 import (
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -111,4 +112,85 @@ func TestALongTextOfOneRepeatedOpeningIsMaskedInItsOwnLength(t *testing.T) {
 			t.Errorf("Mask of %d bytes that open with %q left %d bytes; want one mark", len(text), text[:3], len(got))
 		}
 	}
+}
+
+func TestACutTextHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	const limit = 64
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for before := range limit + 1 {
+			text := strings.Repeat("a", before) + " " + planted.Text + " " + strings.Repeat("b", limit)
+			kept, cut := credentialform.MaskCut(text, limit)
+			if strings.Contains(kept, opening) || strings.Contains(kept, "Secret") || len(kept) != limit || !cut {
+				t.Fatalf("MaskCut of %s behind %d bytes = %q, %t; want %d bytes with no part of it, true", planted.Name, before, kept, cut, limit)
+			}
+		}
+	}
+}
+
+func TestACutTextIsReadToItsBoundAlone(t *testing.T) {
+	t.Parallel()
+	const reads = 16 << 10
+	token := "sk-ant-" + strings.Repeat("a", 15000)
+	kept, cut := credentialform.MaskCut(token+" "+strings.Repeat("b", 1<<20), 1<<20)
+	if want := credentialform.Mark + " " + strings.Repeat("b", reads-len(token)-1); kept != want || !cut {
+		t.Errorf("MaskCut of 1 MiB behind a token of %d bytes keeps %d bytes, cut %t; want the mark and the %d bytes up to 16 KiB, true", len(token), len(kept), cut, len(want)-len(credentialform.Mark))
+	}
+	for _, planted := range credentialformtest.Planteds(t) {
+		for read := range len(planted.Text) + 1 {
+			before := strings.Repeat("a", reads-read-1) + " "
+			kept, _ := credentialform.MaskCut(before+planted.Text+" "+strings.Repeat("b", 100), 1<<20)
+			rest, ok := strings.CutPrefix(kept, before)
+			if !ok || strings.Contains(rest, "No") || strings.Contains(rest, "NO") || strings.Contains(rest, "eyJ") {
+				t.Fatalf("MaskCut reads %d bytes of %s and keeps %q of it", read, planted.Name, rest)
+			}
+		}
+	}
+}
+
+func TestACutTextEndsAtACharacter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		text, kept string
+		cut        bool
+	}{
+		{"", "", false},
+		{"12345678", "12345678", false},
+		{"123456789", "12345678", true},
+		{"1234567é", "1234567", true},
+		{"123456é9", "123456é", true},
+		{"\xff\xfe345678", "\xff\xfe345678", false},
+		{strings.Repeat("\x80", 1<<20), "", true},
+		{strings.Repeat("é", 1<<20), "éééé", true},
+	} {
+		kept, cut := credentialform.MaskCut(row.text, 8)
+		if kept != row.kept || cut != row.cut {
+			t.Errorf("MaskCut of %d bytes = %q, %t; want %q, %t", len(row.text), kept, cut, row.kept, row.cut)
+		}
+	}
+	short := "a " + credentialformtest.Planteds(t)[0].Text
+	if kept, cut := credentialform.MaskCut(short, 16); kept != "a "+credentialform.Mark || cut {
+		t.Errorf("MaskCut of a text that fits once it is masked = %q, %t; want the whole of it, false", kept, cut)
+	}
+}
+
+// Not parallel: it reads the heap of the whole process.
+func TestACutTextKeepsNoOtherTextInMemory(t *testing.T) {
+	text := strings.Repeat("a", 1<<20)
+	kept := make([]string, 1000)
+	held := func() int64 {
+		runtime.GC()
+		var heap runtime.MemStats
+		runtime.ReadMemStats(&heap)
+		return int64(heap.HeapAlloc)
+	}
+	before := held()
+	for i := range kept {
+		kept[i], _ = credentialform.MaskCut(text, 256)
+	}
+	if grown := held() - before; grown > 1<<20 {
+		t.Errorf("%d texts cut to 256 bytes hold %d bytes of memory", len(kept), grown)
+	}
+	runtime.KeepAlive(kept)
 }
