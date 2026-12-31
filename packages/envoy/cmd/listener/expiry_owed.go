@@ -57,7 +57,7 @@ func (m *sessionRelays) oldestOwed(ctx context.Context, sessionID, streamID stri
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, nil
 	}
 	return expiry.OldestOwed(streamID, from), nil
 }
