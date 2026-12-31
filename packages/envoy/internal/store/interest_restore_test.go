@@ -36,8 +36,9 @@ func (j rowKeptChangingJS) Update(ctx context.Context, key string, value []byte,
 // TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged: two topics are taken out of a session's row,
 // and before they are stored again, another write changes the row. The topics come back beside what
 // that write stored, except those that the session has unsubscribed from. A stopped session stays
-// stopped, and one whose row is gone gets none. Where the row changes under every attempt, nothing
-// comes back and one line at WARN says so.
+// stopped, and one whose row is gone gets none. The topics also come back where the row changes under as
+// many attempts as any other write of a row makes. Where it changes under every attempt, nothing comes
+// back and one line at WARN says so.
 func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 	t.Parallel()
 	const id, kept, first, second, other = "ses_restored", "notifications.kept", "notifications.first", "notifications.second", "notifications.other"
@@ -51,7 +52,7 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		between func(t *testing.T, reg *Registry)
-		always  bool
+		loses   int
 		want    []string
 		stopped bool
 	}{
@@ -73,7 +74,8 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 				t.Fatalf("delete the session's row: %v", err)
 			}
 		}},
-		{name: "the row changes under every attempt", always: true, between: func(t *testing.T, reg *Registry) { upsertOrFail(t, reg, id, other) }, want: []string{kept, other}},
+		{name: "the row changes under the first attempts", loses: interestWriteAttempts, between: func(t *testing.T, reg *Registry) { upsertOrFail(t, reg, id, other) }, want: []string{first, kept, other, second}},
+		{name: "the row changes under every attempt", loses: restoreAttempts, between: func(t *testing.T, reg *Registry) { upsertOrFail(t, reg, id, other) }, want: []string{kept, other}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,9 +96,11 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 			defer removal.End()
 			attempts := 0
 			switch {
-			case row.always:
+			case row.loses > 0:
 				changing.before = func() {
-					attempts++
+					if attempts++; attempts > row.loses {
+						return
+					}
 					clock.Set(clock.Now().Add(InterestRefreshAge))
 					row.between(t, writer)
 				}
@@ -125,8 +129,12 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 					t.Errorf("the restore answers %v for a row of %v", restored, stored.Topics)
 				}
 			}
-			if warned := strings.Count(logs.String(), "could not store topics again"); warned != map[bool]int{true: 1}[row.always] || row.always && attempts != restoreAttempts {
-				t.Errorf("the registry warned %d times after %d attempts: %s", warned, attempts, logs.String())
+			warned, want := strings.Count(logs.String(), "could not store topics again"), 0
+			if row.loses == restoreAttempts {
+				want = 1
+			}
+			if warned != want || row.loses > 0 && attempts != min(row.loses+1, restoreAttempts) {
+				t.Errorf("the registry warned %d times after %d attempts, want %d warnings: %s", warned, attempts, want, logs.String())
 			}
 		})
 	}
