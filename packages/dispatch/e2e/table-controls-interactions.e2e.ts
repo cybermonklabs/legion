@@ -2129,7 +2129,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       group: "Issues and Inbox",
       name: "the List's Move to epic",
       reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
+        await openIssuesTab(page, "CORE", "List", "in-app");
         await main.getByRole("checkbox", { exact: true, name: `Select ${seed.member}` }).check();
       },
       trigger: moveTo,
@@ -2180,7 +2180,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       group: "Issues and Inbox",
       name: "the Board's Priority of a card",
       reach: async () => {
-        await openIssuesTab(page, "CORE", "Board");
+        await openIssuesTab(page, "CORE", "Board", "in-app");
         await setBoardLanes(page, "hidden");
       },
       trigger: cardPriority,

@@ -695,9 +695,12 @@ async function openInbox(page: Page): Promise<Surface> {
 export async function openIssuesTab(
   page: Page,
   project: string,
-  view: "List" | "Board"
+  view: "List" | "Board",
+  reach: "load" | "in-app" = "load"
 ): Promise<void> {
-  await page.goto(`/projects/${project}/issues`);
+  const path = `/projects/${project}/issues`;
+  if (reach === "in-app") await navigateInApp(page, path);
+  else await page.goto(path);
   const button = page.getByRole("button", { exact: true, name: view });
   await expect(button).toBeVisible();
   const shown = await settledState(`the ${view} switch`, [
