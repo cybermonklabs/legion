@@ -359,6 +359,9 @@ func (r *issueReconcileRig) onTheTaskPath(t *testing.T) *issueReconcileRig {
 func (r *issueReconcileRig) settle(t *testing.T) {
 	t.Helper()
 	q := r.w.taskIssues
+	if q == nil {
+		return
+	}
 	idle := func() bool {
 		q.mu.Lock()
 		defer q.mu.Unlock()
@@ -378,8 +381,33 @@ func (r *issueReconcileRig) settle(t *testing.T) {
 func (r *issueReconcileRig) settleAdmission(t *testing.T) {
 	t.Helper()
 	r.settle(t)
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	r.payOwedPasses(t)
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+// payOwedPasses pays admission's owed passes. On the task path it pays them as the daemon's owed
+// pass timer does (applyOwedAdmissionPass), which also settles the listings a read left retained
+// with admission; a pass run while one is retained pays nothing.
+func (r *issueReconcileRig) payOwedPasses(t *testing.T) {
+	t.Helper()
+	if r.w.taskIssues == nil {
+		settleOwedPasses(t, r.w.pool, r.w.handlers...)
+		return
+	}
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	for applied := 0; ; applied++ {
+		owed, paid, last := r.w.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if applied == 3 {
+			t.Fatalf("admission's owed passes did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+		if _, err := r.w.applyOwedAdmissionPass(ctx, id, intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("apply %s: %v", id, err)
+		}
+	}
 }
 
 // taskStopTakenLine is the line the task workflow logs when it takes a stop from Dispatch's current
@@ -433,7 +461,7 @@ func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.Dispat
 	if _, err := intake.ApplyFact(context.Background(), r.w.pool, "dispatch", id, event, r.w.handlers...); err != nil {
 		t.Fatalf("deliver %s: %v", id, err)
 	}
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	r.payOwedPasses(t)
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
 }
 
@@ -652,9 +680,9 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the gap's stop of "+reconcileWaiting, func() bool { return !viewOf(t, rig.w.pool, reconcileWaiting).HandedOver })
 	stop()
-	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 2, reconcileWaiting: 1}) {
-		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, %s's row twice, the give-up's, and %s's row once, the gap's",
-			listings, rows, reconcileRunning, reconcileWaiting)
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 2}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row twice, the give-up's read and the read of the root "+
+			"at its stop's revision; %s has not begun work, so the gap's listing is its only read", listings, rows, reconcileRunning, reconcileWaiting)
 	}
 	if lines := rig.stopsTaken(t); len(lines) != 2 || lines[0]["issue"] != reconcileRunning || lines[1]["issue"] != reconcileWaiting {
 		t.Fatalf("the stops taken = %v, want %s's, the give-up's, then %s's, the gap's", lines, reconcileRunning, reconcileWaiting)
@@ -1054,69 +1082,79 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	}
 }
 
+// TestAnIssueTheListingLeftOutIsOwedAgain reads, on the task workflow, a stale status whose event
+// log read Dispatch refuses: the task queue reads the issue again. A level rename takes no event log
+// read on the task workflow (reconcileTaskAdmission applies only a stop or a close it was not
+// delivered), so its case runs on the listing that reads the log.
 func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name    string
-		change  string
-		move    func(*dispatch.IssueSummary)
-		level   bool
-		applied func(reconcileView, *record.Issue) bool
-	}{
-		{name: "a stale move", change: "status", move: func(summary *dispatch.IssueSummary) { summary.Status = "backlog" },
-			applied: func(got reconcileView, _ *record.Issue) bool { return got.DispatchStatus == "backlog" && !got.Slot }},
-		{name: "a level rename", change: "title", move: func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }, level: true,
-			applied: func(got reconcileView, issue *record.Issue) bool {
-				return issue != nil && issue.Title == "renamed in Dispatch" && got.LastDispatchSeq == 2 && got.Phase == phase.Implementing && got.Slot
-			}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newIssueReconcileRig(t).onTheTaskPath(t)
-			rig.client.move(t, reconcileRunning, c.change, c.move)
-			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+	serverError := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
+	t.Run("a stale move", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t).onTheTaskPath(t)
+		rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+		rig.client.logErrs = map[string]error{reconcileRunning: serverError}
 
-			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 
-			if len(left.issues) != 0 || left.all {
-				t.Fatalf("the pass left %+v owed to the issue reconcile, want nothing: the task workflow's queue reads the issue again", left)
-			}
-			if !rig.w.taskIssues.owesRetry() {
-				t.Fatalf("the task queue owes no read of %s after the left-out pass, want one", reconcileRunning)
-			}
-			if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
-				t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
-			}
-			if lines := rig.stopsTaken(t); len(lines) != 0 {
-				t.Fatalf("the left-out pass took the stops %v, want none", lines)
-			}
-			unseenLines := loggedMessages(t, rig.logs.String(), unseenStatusLeftLine)
-			historyLines := loggedMessages(t, rig.logs.String(), rootHistoryLeftLine)
-			if c.level {
-				if len(unseenLines) != 0 || len(historyLines) != 1 || historyLines[0]["level"] != "WARN" || historyLines[0]["issue"] != reconcileRunning {
-					t.Fatalf("a level issue's left-out pass logged %v and %v, want one WARN naming %s that its history is read again:\n%s",
-						unseenLines, historyLines, reconcileRunning, rig.logs.String())
-				}
-			} else if len(historyLines) != 0 || len(unseenLines) != 1 || unseenLines[0]["level"] != "WARN" || unseenLines[0]["issue"] != reconcileRunning {
-				t.Fatalf("a stale issue's left-out pass logged %v and %v, want one WARN naming %s that its status is read again:\n%s",
-					unseenLines, historyLines, reconcileRunning, rig.logs.String())
-			}
+		if len(left.issues) != 0 || left.all {
+			t.Fatalf("the pass left %+v owed to the issue reconcile, want nothing: the task queue reads the issue again", left)
+		}
+		if !rig.w.taskIssues.owesRetry() {
+			t.Fatalf("the task queue owes no read of %s after the left-out pass, want one", reconcileRunning)
+		}
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
+			t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
+		}
+		if lines := rig.stopsTaken(t); len(lines) != 0 {
+			t.Fatalf("the left-out pass took the stops %v, want none", lines)
+		}
+		if lines := loggedMessages(t, rig.logs.String(), unseenStatusLeftLine); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != reconcileRunning {
+			t.Fatalf("the left-out pass logged %v, want one WARN naming %s that its status is read again:\n%s", lines, reconcileRunning, rig.logs.String())
+		}
 
-			rig.client.logErrs = nil
-			rig.settleAdmission(t)
-			if got := viewOf(t, rig.w.pool, reconcileRunning); !c.applied(got, readIssue(t, rig.w.pool, reconcileRunning)) {
-				t.Fatalf("%s after the owed read = %+v, want the row applied", reconcileRunning, got)
-			}
-			if !c.level {
-				rig.assertStopTaken(t, reconcileRunning, "backlog", true)
-			}
-		})
-	}
+		rig.client.logErrs = nil
+		rig.settleAdmission(t)
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
+			t.Fatalf("%s after the owed read = %+v, want Dispatch's backlog applied", reconcileRunning, got)
+		}
+		rig.assertStopTaken(t, reconcileRunning, "backlog", true)
+	})
+	t.Run("a level rename", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
+		rig.client.logErrs = map[string]error{reconcileRunning: serverError}
+
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+
+		if !left.issues[reconcileRunning] || left.all {
+			t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
+		}
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
+			t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
+		}
+		if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
+			t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
+		}
+		errorLines := loggedMessages(t, rig.logs.String(), serverErrorLine)
+		warnLines := loggedMessages(t, rig.logs.String(), levelServerErrorLine)
+		leftLines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine)
+		if len(errorLines) != 0 || len(warnLines) != 1 || warnLines[0]["level"] != "WARN" || warnLines[0]["issue"] != reconcileRunning || len(leftLines) != 0 {
+			t.Fatalf("a level issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one WARN naming %s:\n%s",
+				errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+		}
+
+		rig.client.logErrs = nil
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		got, issue := viewOf(t, rig.w.pool, reconcileRunning), readIssue(t, rig.w.pool, reconcileRunning)
+		if issue == nil || issue.Title != "renamed in Dispatch" || got.LastDispatchSeq != 2 || got.Phase != phase.Implementing || !got.Slot {
+			t.Fatalf("%s after the owed read = %+v, want the row applied", reconcileRunning, got)
+		}
+	})
 }
 
 const unseenStatusLeftLine = "workflow: could not take a status the listing shows and no delivered event applied; the issue is read again"
-
-const rootHistoryLeftLine = "could not verify the status history of the root before admitting it"
 
 func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 	t.Parallel()

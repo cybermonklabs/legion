@@ -242,25 +242,28 @@ func TestAReplayOfADoneAReadPassedClosesNothing(t *testing.T) {
 		}
 	})
 
-	rig := newIssueReconcileRig(t).onTheTaskPath(t)
-	done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", toDone), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", toTodo), 12)
-	rig.leaveUnread(t)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	rig.settleAdmission(t)
-	if rig.w.admission.HoldsIssue(reconcileRunning) {
-		t.Fatalf("admission holds a row of %s after the give-up's read, want none", reconcileRunning)
-	}
-	kept := func(what string) {
-		t.Helper()
-		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
-			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || !got.Slot {
-			t.Fatalf("%s after %s = %+v, want it at work with Dispatch's todo recorded at 3 and its status kept", reconcileRunning, what, got)
+	t.Run("the replay after the give-up's read of the todo", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t).onTheTaskPath(t)
+		done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", toDone), 11)
+		rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", toTodo), 12)
+		rig.leaveUnread(t)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		rig.settleAdmission(t)
+		if rig.w.admission.HoldsIssue(reconcileRunning) {
+			t.Fatalf("admission holds a row of %s after the give-up's read, want none", reconcileRunning)
 		}
-	}
-	kept("the give-up's read")
-	rig.replay(t, done)
-	kept("the replay of the done after the read")
+		kept := func(what string) {
+			t.Helper()
+			if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
+				got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || !got.Slot {
+				t.Fatalf("%s after %s = %+v, want it at work with Dispatch's todo recorded at 3 and its status kept", reconcileRunning, what, got)
+			}
+		}
+		kept("the give-up's read")
+		rig.replay(t, done)
+		kept("the replay of the done after the read")
+	})
 }
 
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
@@ -412,6 +415,9 @@ func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.
 	}
 }
 
+// TestAReadTakesTheLinksOfTheEventsItPassed reads a stale todo on the task workflow, whose listing
+// records it on the running root. A level read records nothing on the task workflow (it takes only a
+// stop or a close it was not delivered), so its cases run on the listing that records it.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
@@ -425,15 +431,22 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 		},
 	}
 	for _, read := range []string{"level", "stale"} {
+		rigFor := func(t *testing.T) *issueReconcileRig {
+			rig := newIssueReconcileRig(t)
+			if read == "stale" {
+				rig.onTheTaskPath(t)
+			}
+			return rig
+		}
 		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
+				control := rigFor(t)
 				control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileRunning, link), 11))
 				linked(t, control, reconcileRunning, "the control's replay of the link", want)
 			})
 
-			rig := newIssueReconcileRig(t).onTheTaskPath(t)
+			rig := rigFor(t)
 			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 			rig.giveUp(t, later[read](t, rig), 12)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
@@ -447,12 +460,12 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link delivered with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
+				control := rigFor(t)
 				control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
 				linked(t, control, reconcileRunning, "the control's delivered link", want)
 			})
 
-			rig := newIssueReconcileRig(t).onTheTaskPath(t)
+			rig := rigFor(t)
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
