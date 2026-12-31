@@ -191,11 +191,7 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 			}
 		}
 	}
-	refusals := plan.Supported(given, s.deployment)
-	if len(refusals) == 0 {
-		refusals = []plan.Refusal{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}
-	}
-	s.writeRefusal(w, r, intake.PlanRefused(refusals))
+	s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}))
 }
 
 func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, current dispatch.WorkflowSnapshot, grant credential.Grant, given plan.Plan, previous *int) {
