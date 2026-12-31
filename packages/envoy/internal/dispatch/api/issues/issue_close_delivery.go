@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -42,7 +43,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 		included, err := askMergeInclusion(ctx, client, workflow.DeliveryPull(attempt).Repository, inclusion)
 		if err != nil {
 			slog.WarnContext(ctx, "dispatch: could not read a reported commit's inclusion in its merge",
-				"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge, "error", githubapp.ShownErr(err))
+				append([]any{"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge}, apirefusal.LogFields(err)...)...)
 			continue
 		}
 		answers[inclusion] = included

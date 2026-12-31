@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's log lines of a failed ask rewrite and of a run of the command bar's planner name the
+  error by its structured fields, such as its Go types and its SQLSTATE, and no longer by its text.
+  So do the lines of a results read that could not read a result commit's pull requests or a merge's
+  containment, and the lines of a request whose read of GitHub failed: an issue's close, its route
+  status, a GitHub snippet, the refresh of a linked GitHub account's token, a project's default
+  repository, a deploy's commit and a workflow report's pull request. A document test hook that fails
+  answers `TEST_HOOK_FAILED` with the words that Dispatch wrote itself for a document that it cannot
+  read, and in fixed words for any other error, and its log line holds the fields. A row of a command
+  run's plan is skipped only with the plan's own words: any other failure to resolve the row answers
+  as a worker error.
+time: 2026-12-31T12:50:00Z
+custom:
+    Issue: refusal-log-fields-api

@@ -250,7 +250,7 @@ func (s *Server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 	repositoryID, pullID, err := s.Deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
 	if err != nil {
 		read.missing = errors.Is(err, delivery.ErrPullRequestNotFound)
-		slog.InfoContext(ctx, "dispatch: read the identity of a reported pull request", "error", err)
+		slog.InfoContext(ctx, "dispatch: read the identity of a reported pull request", apirefusal.LogFields(err)...)
 		return
 	}
 	read.id = workflowstore.ReportPullIdentity{RepositoryID: repositoryID, PullID: pullID}
