@@ -70,7 +70,7 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	page, err := kv.subjectsPageAt(ctx, key, 0)
+	page, err := kv.subjectsPageAt(ctx, key, 0, anyPage)
 	if err == nil {
 		err = answeredByLeader(page.Cluster, page.Config.Replicas)
 	}

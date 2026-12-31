@@ -85,7 +85,7 @@ func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() 
 func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32)
+	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32, anyPage)
 	if err == nil {
 		err = current(page, 0)
 	}

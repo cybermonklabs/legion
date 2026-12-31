@@ -260,7 +260,7 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
-		return kv.subjectsPageAt(ctx, keys, offset)
+		return kv.subjectsPageAt(ctx, keys, offset, anyPage)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
@@ -274,7 +274,7 @@ func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), 0, func(offset int) (subjectsPage, error) {
-		return kv.judgedPageAt(ctx, ">", offset, func(page subjectsPage) error {
+		return kv.subjectsPageAt(ctx, ">", offset, func(page subjectsPage) error {
 			return RefusePartOf(uint64(page.Total), page.State.NumSubjects)
 		})
 	})
@@ -299,11 +299,9 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 	return jsAPI("STREAM.INFO", "KV_"+bucket), body, nil
 }
 
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
-	return kv.judgedPageAt(ctx, keys, offset, func(subjectsPage) error { return nil })
-}
+func anyPage(subjectsPage) error { return nil }
 
-func (kv KeyValue) judgedPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err

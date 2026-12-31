@@ -171,7 +171,7 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 				}
 			}
 			asks++
-			return kv.subjectsPageAt(ctx, ">", offset)
+			return kv.subjectsPageAt(ctx, ">", offset, anyPage)
 		})
 		if err != nil {
 			t.Fatalf("StoredKeys of %d keys with one replaced after the first page = %v", count, err)
@@ -191,7 +191,7 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 				}
 			}
 			asks++
-			return kv.subjectsPageAt(ctx, ">", offset)
+			return kv.subjectsPageAt(ctx, ">", offset, anyPage)
 		})
 		if err != nil {
 			t.Fatalf("StoredKeys of %d keys with the first one removed after the first page = %v", count, err)
