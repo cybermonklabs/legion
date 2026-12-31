@@ -67,8 +67,9 @@ type todoProof struct {
 // listingProof is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
 // applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
-// event log up to the listing shows no such move, and the history read (TaskRootHistory) that the
-// event log it read proves for a root that has begun work.
+// event log up to the listing shows no such move, and, in a runtime with no native issue worker
+// (taskIssues), the history read (TaskRootHistory) that the event log it read proves for a root
+// that has begun work; the task admission attaches its own.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
@@ -103,7 +104,7 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	if err != nil {
 		return change, todoProof{}, err
 	}
-	if listed.TaskRootHistory == nil {
+	if listed.TaskRootHistory == nil && w.taskIssues == nil {
 		listed.TaskRootHistory = taskRootHistoryIn(*recorded, listed, events)
 	}
 	if !listingReadmits(*recorded, listed) {

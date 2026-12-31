@@ -1599,8 +1599,11 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 // withTaskRootHistory gives issue the history read (intake.TaskRootHistoryRead) that the workflow
 // waits for before it applies the status of a root that has begun work, from a read of the root's
 // event log after its record, where that log proves no verified close and no change of its parent.
+// It reads only in a runtime with no native issue worker (taskIssues): where the worker runs, the
+// worker's own apply path reads the history and makes the root's stop writes, and this path leaves
+// the fact as it was.
 func (w *workflowRuntime) withTaskRootHistory(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
-	if recorded == nil || issue.TaskRootHistory != nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
+	if w.taskIssues != nil || recorded == nil || issue.TaskRootHistory != nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
 		return issue, nil
 	}
 	events, err := w.dispatch.EventsAfter(ctx, issue.Key, recorded.LastDispatchSeq)
