@@ -81,7 +81,6 @@ type SessionPull struct {
 	answered    bool
 	looked      SessionLook
 	seeded      uint64
-	seededSeqs  map[uint64]struct{}
 	received    uint64
 	reply       string
 
@@ -217,11 +216,14 @@ func PullDeferred() PullOption {
 // Adopt begins a pull that PullDeferred started before the restart that answered start kept its
 // consumer. The pull hands on copies, those of the deliveries the restart held (start.HeldThrough)
 // first, drops every other delivery it received of a consumer sequence the restart read
-// (start.ReadDelivered), as one an earlier pull handed on or the server puts back, and asks for the
-// messages the restart put back (start.Requeued), or for one. A delivery whose consumer sequence
-// does not rise past the last the pull received is of a consumer made again: from it on, the pull
-// drops none. Once a status of the pull's own request comes, which the server sends after every
-// delivery it made before the restart's read, the sequence the restart read counts as received.
+// (start.ReadDelivered), as one an earlier pull handed on, and asks for the messages the restart put
+// back (start.Requeued), or for one. A later delivery of a message it handed on a copy of, which the
+// server makes once the message's ack wait passes or a relay gives it back, it hands on again, as
+// the server's redelivery of any message: the session drops a message it already has by its id. A
+// delivery whose consumer sequence does not rise past the last the pull received is of a consumer
+// made again: from it on, the pull drops none. Once a status of the pull's own request comes, which
+// the server sends after every delivery it made before the restart's read, the sequence the restart
+// read counts as received.
 func (p *SessionPull) Adopt(ctx context.Context, start SessionConsumerStart, copies []*nats.Msg) error {
 	if start.HeldThrough == 0 {
 		copies = nil
@@ -237,16 +239,12 @@ func (p *SessionPull) begin(ctx context.Context, requeued int) error {
 
 func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 	p.mu.Lock()
-	if p.seededSeqs == nil {
-		p.seededSeqs = map[uint64]struct{}{}
-	}
+	copied := map[uint64]bool{}
 	var front []sequencedMsg
 	for _, msg := range msgs {
-		if meta, own := p.own.Of(msg); own && meta.Sequence.Consumer <= through {
-			if _, seeded := p.seededSeqs[meta.Sequence.Stream]; !seeded {
-				p.seededSeqs[meta.Sequence.Stream] = struct{}{}
-				front = append(front, sequencedMsg{meta.Sequence.Stream, &nats.Msg{Subject: msg.Subject, Reply: msg.Reply, Header: msg.Header, Data: msg.Data, Sub: p.sub}})
-			}
+		if meta, own := p.own.Of(msg); own && meta.Sequence.Consumer <= through && !copied[meta.Sequence.Stream] {
+			copied[meta.Sequence.Stream] = true
+			front = append(front, sequencedMsg{meta.Sequence.Stream, &nats.Msg{Subject: msg.Subject, Reply: msg.Reply, Header: msg.Header, Data: msg.Data, Sub: p.sub}})
 		}
 	}
 	slices.SortFunc(front, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
@@ -257,7 +255,7 @@ func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 	}
 	for _, msg := range p.queue {
 		if status, _ := pullStatus(msg); status == "" {
-			if meta, err := msg.Metadata(); err == nil && p.seededLocked(meta) {
+			if meta, err := msg.Metadata(); err == nil && meta.Sequence.Consumer <= p.seeded {
 				continue
 			}
 		}
@@ -266,14 +264,6 @@ func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 	p.queue = queue
 	p.mu.Unlock()
 	p.wakeNext()
-}
-
-func (p *SessionPull) seededLocked(meta *nats.MsgMetadata) bool {
-	if meta.Sequence.Consumer <= p.seeded {
-		return true
-	}
-	_, again := p.seededSeqs[meta.Sequence.Stream]
-	return again
 }
 
 // Pull starts a pull of sessionID's consumer name. Its first request asks for one message, or for
@@ -352,14 +342,14 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	p.heardServer, p.serverHeard = p.heard, true
 	if meta != nil {
 		if meta.Sequence.Consumer <= p.received {
-			p.seeded, p.seededSeqs = 0, nil
+			p.seeded = 0
 		}
 		p.received = meta.Sequence.Consumer
 	} else if msg.Subject == p.reply {
 		p.received = max(p.received, p.seeded)
 	}
 	switch {
-	case meta != nil && p.seededLocked(meta):
+	case meta != nil && meta.Sequence.Consumer <= p.seeded:
 	case status != pullStatusHeartbeat:
 		p.queue = append(p.queue, msg)
 	default:
@@ -651,19 +641,6 @@ func (a sessionAck) NakWithDelay(delay time.Duration) error {
 	return Reconnecting(a.msg.NakWithDelay(delay))
 }
 
-type seededAck struct {
-	sessionAck
-	pull *SessionPull
-	seq  uint64
-}
-
-func (a seededAck) NakWithDelay(delay time.Duration) error {
-	a.pull.mu.Lock()
-	delete(a.pull.seededSeqs, a.seq)
-	a.pull.mu.Unlock()
-	return a.sessionAck.NakWithDelay(delay)
-}
-
 func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 	next, err := sessionMessageOf(msg)
 	if err != nil {
@@ -671,9 +648,6 @@ func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 	}
 	p.mu.Lock()
 	seeded := next.ConsumerSeq <= p.seeded
-	if _, again := p.seededSeqs[next.StreamSeq]; again {
-		next.SessionAcker = seededAck{sessionAck{msg}, p, next.StreamSeq}
-	}
 	p.mu.Unlock()
 	if !seeded && p.remaining > 0 {
 		if p.remaining--; p.remaining == 0 {

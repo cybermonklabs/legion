@@ -28,8 +28,16 @@ type adoptRig struct {
 
 func newAdoptRig(t *testing.T, session string) *adoptRig {
 	t.Helper()
+	return newAdoptRigAcking(t, session, 0)
+}
+
+func newAdoptRigAcking(t *testing.T, session string, ackWait time.Duration) *adoptRig {
+	t.Helper()
 	uri := testnats.URL(t)
 	owner, adopter := sessionConsumersThrough(t, uri, uri)
+	if ackWait > 0 {
+		adopter.SetAckWait(ackWait)
+	}
 	lost, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the lost relay's session consumers: %v", err)
@@ -172,7 +180,7 @@ func TestARestartAdoptingTheRequestsOnItsInboxKeepsTheConsumer(t *testing.T) {
 	}
 }
 
-func TestASeededPullHandsOnEachMessageOnce(t *testing.T) {
+func TestASeededPullHandsOnEachDeliveryTheRestartReadOnceAndEachLaterOne(t *testing.T) {
 	t.Parallel()
 	r := newAdoptRig(t, "ses_seeded")
 	ctx := testwait.Context(t)
@@ -198,7 +206,10 @@ func TestASeededPullHandsOnEachMessageOnce(t *testing.T) {
 	}
 	r.awaitCopy(t, first, 2)
 	later := publishStored(t, r.owner, r.filters[0], "later")
-	requireNext(t, pull, later, "the message stored after the restart, not the returned first one again")
+	if again := requireNext(t, pull, first, "the returned first message, which the server delivered after the restart's read"); again.Delivered < 2 {
+		t.Fatalf("the returned message came delivered %d times, want its delivery after the return", again.Delivered)
+	}
+	requireNext(t, pull, later, "the message stored after the restart")
 
 	if err := given.NakWithDelay(0); err != nil {
 		t.Fatalf("give the second message back: %v", err)
@@ -335,6 +346,67 @@ func TestAnAdoptedPullHandsOnTheDeliveriesOfItsConsumerMadeAgain(t *testing.T) {
 				t.Fatalf("after the consumer was made again the pull handed on %d (%v), want the message stored at %d, which the new consumer delivers as its first", msg.StreamSeq, err, want)
 			}
 		})
+	}
+}
+
+func TestAnAdoptedPullHandsOnACopiedMessageTheServerDeliversAgain(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRigAcking(t, "ses_copy_unanswered", time.Second)
+	ctx := testwait.Context(t)
+	first := publishStored(t, r.owner, r.filters[0], "first")
+	lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	requireNext(t, lost, first, "the message the lost relay takes")
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	if info := waitForAckPending(t, r.adopter, r.session, 1); info.NumWaiting != 0 {
+		t.Fatalf("%d requests wait, want none: the lost relay's asked for one message", info.NumWaiting)
+	}
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil || start.Created || start.HeldThrough != 1 {
+		t.Fatalf("restart = %+v, %v; want the consumer kept with the one delivery held", start, err)
+	}
+	if err := pull.Adopt(ctx, start, r.copiesOf(0, 1)); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	requireNext(t, pull, first, "the copy the pull was seeded with, whose ack or give-back the server never hears")
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	again, err := pull.Next(within)
+	if err != nil || again.StreamSeq != first || again.Delivered < 2 {
+		t.Fatalf("within 5 s of an ack wait of 1 s the pull handed on %d delivered %d times (%v), want the message stored at %d delivered again", again.StreamSeq, again.Delivered, err, first)
+	}
+}
+
+func TestAnAdoptedPullAsksAgainAfterTheMessageTheLostRelayGaveBack(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRig(t, "ses_given_back")
+	ctx := testwait.Context(t)
+	first := publishStored(t, r.owner, r.filters[0], "first")
+	lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	requireNext(t, lost, first, "the message the lost relay takes")
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	if info := waitForAckPending(t, r.adopter, r.session, 1); info.NumWaiting != 0 {
+		t.Fatalf("%d requests wait, want none: the lost relay's asked for one message", info.NumWaiting)
+	}
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil || start.Created || start.HeldThrough != 1 {
+		t.Fatalf("restart = %+v, %v; want the consumer kept with the one delivery held", start, err)
+	}
+	if err := pull.Adopt(ctx, start, r.copiesOf(0, 1)); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	requireNext(t, pull, first, "the copy the pull was seeded with")
+	if err := r.owner.Connection().Publish(r.held[1].Reply, []byte("-NAK")); err != nil {
+		t.Fatalf("return the message as the stopping relay's pull would: %v", err)
+	}
+	r.awaitCopy(t, first, 2)
+	later := publishStored(t, r.owner, r.filters[0], "later")
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, want := range []uint64{first, later} {
+		msg, err := pull.Next(within)
+		if err != nil || msg.StreamSeq != want {
+			t.Fatalf("within 5 s the pull handed on %d (%v), want the message stored at %d: the given-back message again, then the one stored after it", msg.StreamSeq, err, want)
+		}
 	}
 }
 
