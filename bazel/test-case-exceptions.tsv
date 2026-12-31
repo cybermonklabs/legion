@@ -3735,13 +3735,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheParentOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestProjectDefaultRepoReadsDispatchsProjectList"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepExperimentWritesTheVariantOnItsOwnRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepRatingWritesTheRatingOnTheRatingRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepSendsAnswersOnlyWhereKnown"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesAnEndUnderTheNamesTheRouteReads"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesTheRecordUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReadsCarryTheClaimHolder"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300	-
