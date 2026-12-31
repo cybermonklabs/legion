@@ -262,6 +262,22 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.Equal(t, []string{team}, l.wants().Topics)
 }
 
+func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	p.server.Register(t, "session-2", "another agent")
+	p.server.Claim(t, "session-2", "lead")
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 1)
+	require.Empty(t, p.described(t).Role)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[0]], "This session no longer has the role lead, and the role's mail does not come here any more: lead is held by session session-2")
+}
+
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()

@@ -41,7 +41,10 @@ go_test(
         "side_test.go",
         "viewers_test.go",
     ],
-    data = ["//packages/envoy/cmd/listener"],  # keep
+    data = [
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+    ],
     embed = [":beside"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode({

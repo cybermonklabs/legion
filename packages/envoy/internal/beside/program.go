@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -100,7 +101,8 @@ func Run(ctx context.Context, s Settings) error {
 		}
 	}
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Unfollowed: l.unfollowed, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
+		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Reported: l.reported, Refused: l.refused, Run: func(errand Errand) bool { return l.run(ctx, errand) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
@@ -275,37 +277,6 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 		return nil, err
 	}
 	return answer.Warnings, l.keepRole(ctx)
-}
-
-// stored asks Dispatch, with the agent's login, for a message to the agent. The route answers with the
-// whole thread that holds the message.
-func (l *link) stored(ctx context.Context, message string) (*StoredMessage, error) {
-	if l.DispatchURL == "" {
-		return nil, nil
-	}
-	var thread struct {
-		Message  StoredMessage   `json:"message"`
-		Replies  []StoredMessage `json:"replies"`
-		Replaced string          `json:"replaced_session"`
-	}
-	err := l.call(ctx, http.MethodGet, l.DispatchURL+"/api/v1/messages/"+url.PathEscape(message)+"?session="+url.QueryEscape(l.session), nil, &thread)
-	var refused *refusal
-	if errors.As(err, &refused) && refused.final() {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, each := range append(thread.Replies, thread.Message) {
-		if each.ID == message {
-			each.Replaced = thread.Replaced
-			if each.byPersonFor(l.session) {
-				each.Pictures = l.pictures(ctx, each.Body)
-			}
-			return &each, nil
-		}
-	}
-	return nil, nil
 }
 
 func refusedText(reason string) string {

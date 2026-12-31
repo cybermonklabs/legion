@@ -51,7 +51,7 @@ func (e dispatchEvent) sideQuestion() bool {
 }
 
 func (e dispatchEvent) errand() Errand {
-	errand := Errand{Text: e.Payload.Body, Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
+	errand := Errand{Text: e.text(), Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
 	if e.Delivery.Comment == "" {
 		return errand
 	}
