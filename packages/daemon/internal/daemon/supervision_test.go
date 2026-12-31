@@ -1146,7 +1146,7 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateQueued, failed: supervise.StateFailed,
+		root: supervise.StateQueued, failed: supervise.StateExhausted,
 		retired: supervise.StateQueued,
 	} {
 		if c := d.claim(token); !claimHeldIn(c, want, nil) || c.Locator != nil {
