@@ -53,6 +53,7 @@ type workflowRuntime struct {
 	admissionWaits                                          sync.Map
 	lostRetros                                              sync.Map
 	waitingRetros                                           sync.Map
+	stopReleases                                            sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission

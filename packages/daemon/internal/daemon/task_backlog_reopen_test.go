@@ -1,0 +1,556 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+type backlogReopenRig struct {
+	t      *testing.T
+	ctx    context.Context
+	board  *scratchDispatch
+	client *dispatch.HTTPClient
+	w      *workflowRuntime
+	queue  *taskIssueQueue
+	rt     *fake.Runtime
+	issue  string
+}
+
+const backlogReopenTask = "check"
+
+func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
+	t.Helper()
+	return newBacklogReopenRigOf(t, false)
+}
+
+func newBacklogReopenRigOf(t *testing.T, child bool) *backlogReopenRig {
+	t.Helper()
+	const project = "LEGION"
+	ctx := t.Context()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": project, "name": "Backlog reopen proof"}, nil, asPerson)
+	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}
+	var parent scratchIssue
+	if child {
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}}, &parent, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key,
+			map[string]string{"status": "in_progress"}, nil, asPerson)
+		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key}
+	}
+	var issue scratchIssue
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", created, &issue, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]string{"status": "in_progress"}, nil, asPerson)
+	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(key string) string {
+		value, _ := envValue(identity, key)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool := st.Pool()
+	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'LEGION', 'Started task', 'testing', 1, 'in_progress', 'A', 1)`, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := client.PutTaskPlan(ctx, issue.Key, workflow.PlanID(issue.Key, 1), dispatch.TaskPlanWrite{
+		Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+			{ID: backlogReopenTask, Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)},
+		},
+	})
+	if err != nil || len(plan.Tasks) != 1 {
+		t.Fatalf("select the checking task: %+v, %v", plan, err)
+	}
+	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: project, projectID: "legion",
+		log: quietLogger(), now: time.Now, records: record.NewStore()}
+	r := &backlogReopenRig{t: t, ctx: ctx, board: board, client: client, w: w, issue: issue.Key}
+	if child {
+		if _, err := client.PutTaskPlan(ctx, parent.Key, workflow.PlanID(parent.Key, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+				{ID: "delegate", Role: "implementer", ChildIssue: issue.Key, Needs: []string{}},
+			},
+		}); err != nil {
+			t.Fatalf("bind the child to its parent's plan: %v", err)
+		}
+	}
+	r.restart()
+	return r
+}
+
+func (r *backlogReopenRig) restart() {
+	r.t.Helper()
+	process := newIssueRig(r.t)
+	process.sup.store, process.sup.deps.Store, process.sup.deps.Specs = r.w.bootStore, r.w.bootStore, custodyPlacementSpecs{}
+	w := &workflowRuntime{pool: r.w.pool, bootStore: r.w.bootStore, dispatch: r.client, dispatchProject: r.w.dispatchProject,
+		projectID: r.w.projectID, log: quietLogger(), now: time.Now, records: record.NewStore(), outbox: &outbox{supervisor: process.sup}}
+	queue, err := newTaskIssueQueue(w, r.client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	w.taskIssues = queue
+	r.w, r.queue, r.rt = w, queue, process.rt
+}
+
+func (r *backlogReopenRig) launches(attempt string) int {
+	r.t.Helper()
+	_, slot := r.read()
+	launch, found, err := r.w.bootStore.LatestTaskLaunch(r.ctx, r.issue, slot.Key, attempt)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !found {
+		return 0
+	}
+	return int(launch.Launch)
+}
+
+func (r *backlogReopenRig) read() (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
+	r.t.Helper()
+	snapshot, err := r.client.WorkflowSnapshot(r.ctx, r.issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.ID == backlogReopenTask {
+			return snapshot, slot
+		}
+	}
+	r.t.Fatalf("%s has no slot for %s: %+v", r.issue, backlogReopenTask, snapshot.Tasks)
+	return snapshot, dispatch.WorkflowTaskSlot{}
+}
+
+func (r *backlogReopenRig) reconcile(why string) {
+	r.t.Helper()
+	snapshot, _ := r.read()
+	if err := r.w.applyTaskSnapshot(r.ctx, snapshot, r.client, nil); err != nil {
+		r.t.Fatalf("reconcile %s %s: %v", r.issue, why, err)
+	}
+}
+
+func (r *backlogReopenRig) attempts() (all []string, current, team string) {
+	r.t.Helper()
+	snapshot, slot := r.read()
+	for _, a := range snapshot.Attempts {
+		if a.TaskKey != slot.Key {
+			continue
+		}
+		all = append(all, a.ID)
+		if a.Current {
+			if current != "" {
+				r.t.Fatalf("%s has two current attempts for %s", r.issue, slot.Key)
+			}
+			current, team = a.ID, a.TeamRun
+		}
+	}
+	return all, current, team
+}
+
+func (r *backlogReopenRig) move(status string) intake.IssueHint {
+	r.t.Helper()
+	before, err := r.client.IssueRow(r.ctx, r.issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": status}, nil, asPerson)
+	events, err := r.client.EventsAfter(r.ctx, r.issue, before.LastSeq)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, raw := range events {
+		var event struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			r.t.Fatal(err)
+		}
+		if event.Type == "issue.updated" {
+			return intake.IssueHint{Issue: r.issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true}
+		}
+	}
+	r.t.Fatalf("Dispatch recorded no issue.updated for the move of %s to %s", r.issue, status)
+	return intake.IssueHint{}
+}
+
+func (r *backlogReopenRig) receive(hint intake.IssueHint) {
+	r.t.Helper()
+	if err := r.queue.reconcile(r.ctx, hint); err != nil {
+		r.t.Fatalf("apply the committed move of %s at %d: %v", r.issue, hint.Revision, err)
+	}
+}
+
+func (r *backlogReopenRig) stoppedBy() string {
+	r.t.Helper()
+	var by string
+	if err := r.w.pool.QueryRow(r.ctx, `select stopped_by from issues where key = $1`, r.issue).Scan(&by); err != nil {
+		r.t.Fatal(err)
+	}
+	return by
+}
+
+func (r *backlogReopenRig) openWhileParked(known ...string) {
+	r.t.Helper()
+	snapshot, slot := r.read()
+	all, current, _ := r.attempts()
+	if snapshot.Status != "backlog" || r.stoppedBy() != r.issue {
+		r.t.Fatalf("premise: %s must still be parked by its own Backlog move: status %s, stopped by %q", r.issue, snapshot.Status, r.stoppedBy())
+	}
+	if slot.ClosedAt != nil || slot.Attempt != "" || current != "" {
+		r.t.Fatalf("after its agents ended, the stopped task is not open again while parked (R57): closed at %v by release %s (stop release %s), team %q, release required %t, held attempt %q, current %q",
+			slot.ClosedAt, slot.ReleaseID, stopTaskReleaseID(r.issue, slot), slot.TeamRun, slot.ReleaseRequired, slot.Attempt, current)
+	}
+	if len(all) != len(known) || slices.ContainsFunc(known, func(id string) bool { return !slices.Contains(all, id) }) {
+		r.t.Fatalf("while parked the task has attempts %v, want only %v and no start", all, known)
+	}
+}
+
+func (r *backlogReopenRig) endsReachedDispatch(original string) {
+	r.t.Helper()
+	snapshot, slot := r.read()
+	local, err := r.w.bootStore.TaskLaunches(r.ctx, r.issue, slot.Key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	checked := 0
+	for _, launch := range local {
+		if launch.Attempt != original {
+			continue
+		}
+		if launch.ExecutionEndedAt == nil {
+			r.t.Fatalf("premise: launch %d of %s must have a recorded end: %+v", launch.Launch, original, launch)
+		}
+		for _, a := range snapshot.Attempts {
+			for _, l := range a.Launches {
+				if a.ID != original || l.Number != launch.Launch {
+					continue
+				}
+				if !l.Retired || l.EndedAt == nil || !l.EndedAt.Equal(*launch.ExecutionEndedAt) {
+					r.t.Fatalf("after the open Dispatch reads launch %d of %s as retired %v, ended at %v, want retired with its end %v",
+						l.Number, original, l.Retired, l.EndedAt, launch.ExecutionEndedAt)
+				}
+				checked++
+			}
+		}
+	}
+	if checked == 0 {
+		r.t.Fatalf("premise: the original attempt %s must have a launch in Dispatch and locally", original)
+	}
+}
+
+func TestAStoppedTaskOpensWhileParkedAndRunsOnceAfterTheTodo(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRig(t)
+	r.reconcile("to start the task")
+	_, original, team := r.attempts()
+	if original == "" || team == "" {
+		t.Fatalf("the task must start with known custody: attempt %q, team %q", original, team)
+	}
+	r.receive(r.move("backlog"))
+	if by := r.stoppedBy(); by != r.issue {
+		t.Fatalf("the person's Backlog move left %s stopped by %q", r.issue, by)
+	}
+	r.reconcile("while parked")
+	r.openWhileParked(original)
+	r.reconcile("again while parked")
+	r.openWhileParked(original)
+
+	todo := r.move("todo")
+	r.receive(todo)
+	if by := r.stoppedBy(); by != "" {
+		t.Fatalf("the person's todo left %s stopped by %q", r.issue, by)
+	}
+	r.move("in_progress")
+	r.reconcile("after the todo")
+	all, resumed, resumedTeam := r.attempts()
+	if resumed == "" || resumed == original || resumedTeam != team || len(all) != 2 {
+		t.Fatalf("after the todo the task has attempts %v with current %q of team %q, want one new attempt of team %s besides %s",
+			all, resumed, resumedTeam, team, original)
+	}
+	r.reconcile("to launch the new attempt")
+	if n, spawns := r.launches(resumed), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 1 {
+		t.Fatalf("the new attempt %s has launch %d and the runtime %d spawns, want one launch", resumed, n, spawns)
+	}
+	r.receive(todo)
+	r.reconcile("after a second delivery of the todo")
+	if again, current, _ := r.attempts(); current != resumed || len(again) != 2 {
+		t.Fatalf("a second delivery of the same todo left attempts %v with current %q, want only %s besides %s", again, current, resumed, original)
+	}
+	if n, spawns := r.launches(resumed), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 1 {
+		t.Fatalf("a second delivery of the same todo left launch %d and %d spawns, want the one launch", n, spawns)
+	}
+
+	// A second Backlog move and todo stop the started attempt and start exactly one more.
+	r.receive(r.move("backlog"))
+	// The agent's session recorded its end; the outbox has not delivered it to Dispatch yet.
+	if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+		where attempt = $1::uuid and execution_ended_at is null`, resumed); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("while parked a second time")
+	r.openWhileParked(original, resumed)
+	r.endsReachedDispatch(resumed)
+	second := r.move("todo")
+	r.receive(second)
+	r.move("in_progress")
+	r.reconcile("after the second todo")
+	all, third, thirdTeam := r.attempts()
+	if third == "" || third == resumed || third == original || thirdTeam != team || len(all) != 3 {
+		t.Fatalf("after the second todo the task has attempts %v with current %q of team %q, want one new attempt of team %s besides %s and %s",
+			all, third, thirdTeam, team, original, resumed)
+	}
+	r.reconcile("to launch the third attempt")
+	r.receive(second)
+	r.reconcile("after a second delivery of the second todo")
+	if again, current, _ := r.attempts(); current != third || len(again) != 3 {
+		t.Fatalf("a second delivery of the second todo left attempts %v with current %q, want only %s", again, current, third)
+	}
+	if n, spawns := r.launches(third), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 2 {
+		t.Fatalf("the third attempt %s has launch %d and the runtime %d spawns, want one launch each for it and %s", third, n, spawns, resumed)
+	}
+	t.Logf("attempt %s of team %s ended at the Backlog move; the task opened while parked; each todo started one attempt (%s, then %s)",
+		original, team, resumed, third)
+}
+
+// A grant that a stop closed and nothing opened, after a crash between the close and the open or by
+// an earlier build, opens on the next read of the issue once its agents have ended, by a new daemon.
+func TestAStoppedTaskClosedWithoutItsOpenOpensOnTheNextRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		resume bool
+	}{
+		{name: "still parked"},
+		{name: "resumed before the open", resume: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRig(t)
+			r.reconcile("to start the task")
+			_, original, team := r.attempts()
+			r.receive(r.move("backlog"))
+			snapshot, slot := r.read()
+			if err := r.w.releaseTaskGrant(r.ctx, r.client, snapshot, slot, team, ""); err != nil {
+				t.Fatalf("close the grant and end its agents as the daemon did before it crashed: %v", err)
+			}
+			if _, closed := r.read(); closed.ClosedAt == nil || closed.Attempt != original {
+				t.Fatalf("premise: the stop must leave the grant closed on %s: %+v", original, closed)
+			}
+			r.restart()
+			if row.resume {
+				r.receive(r.move("todo"))
+				r.move("in_progress")
+			}
+			r.reconcile("after the restart")
+			if !row.resume {
+				r.openWhileParked(original)
+				return
+			}
+			if _, opened := r.read(); opened.ClosedAt != nil {
+				t.Fatalf("the resumed issue's read left the closed grant closed: %+v", opened)
+			}
+			r.reconcile("after the open")
+			all, resumed, resumedTeam := r.attempts()
+			if resumed == "" || resumed == original || resumedTeam != team || len(all) != 2 {
+				t.Fatalf("after the open the task has attempts %v with current %q of team %q, want one new attempt of team %s besides %s",
+					all, resumed, resumedTeam, team, original)
+			}
+		})
+	}
+}
+
+// A task its architect or a person closed for itself, under the release name Dispatch chose, stays
+// closed: the issue was parked and resumed before, but no stop held it when the task closed.
+func TestATaskItsArchitectStoppedStaysStopped(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRig(t)
+	r.reconcile("to start the task")
+	_, original, team := r.attempts()
+	if original == "" || team == "" {
+		t.Fatalf("the task must start with known custody: attempt %q, team %q", original, team)
+	}
+	r.receive(r.move("backlog"))
+	r.reconcile("while parked")
+	r.openWhileParked(original)
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the todo")
+	_, resumed, _ := r.attempts()
+	if resumed == "" || resumed == original {
+		t.Fatalf("premise: the todo must start a new attempt besides %s, got %q", original, resumed)
+	}
+	r.reconcile("to launch the new attempt")
+	_, slot := r.read()
+	closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
+	if err != nil || closed.ClosedAt == nil || !dispatchNamedRelease(closed.ReleaseID) {
+		t.Fatalf("the architect's own close of the task: %+v, %v", closed, err)
+	}
+	if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+		where attempt = $1::uuid and execution_ended_at is null`, resumed); err != nil {
+		t.Fatal(err)
+	}
+	for _, why := range []string{"after the architect's close", "again", "a third time"} {
+		r.reconcile(why)
+	}
+	r.restart()
+	r.reconcile("after a restart")
+	r.receive(r.move("backlog"))
+	r.reconcile("while parked again")
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the second todo")
+	r.reconcile("once more")
+	all, current, _ := r.attempts()
+	if _, slot := r.read(); len(all) != 2 || current != "" && current != resumed || slot.ClosedAt == nil || slot.ReleaseID != closed.ReleaseID {
+		t.Fatalf("after the architect closed the task: attempts %v (current %q), closed at %v by release %s; want only %s and %s and the task still closed by %s",
+			all, current, slot.ClosedAt, slot.ReleaseID, original, resumed, closed.ReleaseID)
+	}
+}
+
+// A task that stood stopped at the workflow import stays closed, also when its issue was parked then.
+// Without the import's record the same close opens (TestAStoppedTaskClosedWithoutItsOpenOpensOnTheNextRead).
+func TestATaskStoppedAtTheImportStaysStopped(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRig(t)
+	r.reconcile("to start the task")
+	_, original, team := r.attempts()
+	r.receive(r.move("backlog"))
+	snapshot, slot := r.read()
+	if err := r.w.releaseTaskGrant(r.ctx, r.client, snapshot, slot, team, ""); err != nil {
+		t.Fatalf("close the grant under a name Dispatch chooses, as the import does: %v", err)
+	}
+	if _, err := r.w.pool.Exec(r.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', gen_random_uuid(), 1, '[]', '{}', jsonb_build_object('stopped_tasks', jsonb_build_array($2::text),
+			'attempts', jsonb_build_array(jsonb_build_object('id', $3::text, 'task', $2::text, 'team_run', $4::text))), now())`,
+		r.issue, slot.ID, original, team); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	r.reconcile("while parked")
+	r.reconcile("again while parked")
+	if _, slot := r.read(); slot.ClosedAt == nil || slot.Attempt != original {
+		t.Fatalf("the task the import closed opened while parked: %+v", slot)
+	}
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the todo")
+	r.reconcile("once more")
+	all, current, _ := r.attempts()
+	if _, slot := r.read(); len(all) != 1 || current != "" && current != original || slot.ClosedAt == nil {
+		t.Fatalf("after the todo the task the import closed has attempts %v (current %q), closed at %v; want only %s and the task still closed",
+			all, current, slot.ClosedAt, original)
+	}
+}
+
+// The task of a closed issue stays closed: the release skips the open when it read the issue
+// closed, and counts Dispatch's refusal of the open on an issue that closed since as done.
+func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
+	t.Parallel()
+	const issue, task = "LEGION-210", "build"
+	var refusal atomic.Value
+	refusal.Store("ISSUE_CLOSED")
+	var opens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": time.Now(), "launches": []any{}})
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+			opens.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.Load().(string), "error": "refused"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{}
+	release := func(issueOpen bool) error {
+		closed, owned, err := closeOwnedTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{
+			Key: task, Attempt: custodyTestAttempt, TeamRun: "team",
+		}, custodyTestRelease)
+		if err != nil || !owned {
+			t.Fatalf("close the grant: owned %t, %v", owned, err)
+		}
+		return work.openEndedTaskGrant(t.Context(), client, issue, "team", closed, issueOpen)
+	}
+	if err := release(false); err != nil || opens.Load() != 0 {
+		t.Fatalf("the release of a task on an issue read closed = %v after %d opens, want done with no open", err, opens.Load())
+	}
+	if err := release(true); err != nil || opens.Load() != 1 {
+		t.Fatalf("the release refused ISSUE_CLOSED = %v after %d opens, want done after one open", err, opens.Load())
+	}
+	refusal.Store("TASK_STALE")
+	if err := release(true); err == nil {
+		t.Fatal("another refusal of the open counted as done")
+	}
+}
+
+// On a child that its parent's plan binds, which needs no legion label, a task closed for itself under
+// a name Dispatch chose stays closed. The same close after a Backlog move and a todo opens: a stop lies
+// between the attempt's start and the close.
+func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		opens bool
+		stop  bool
+	}{
+		{name: "closed for itself"},
+		{name: "parked and resumed before the close", opens: true, stop: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRigOf(t, true)
+			r.reconcile("to start the task")
+			snapshot, _ := r.read()
+			_, original, _ := r.attempts()
+			if original == "" || snapshot.Labeled || snapshot.Parent == nil {
+				t.Fatalf("premise: the unlabeled child's task must start: attempt %q, labeled %t, bound %t", original, snapshot.Labeled, snapshot.Parent != nil)
+			}
+			r.reconcile("to launch the task")
+			if row.stop {
+				r.move("backlog")
+				r.move("todo")
+			}
+			_, slot := r.read()
+			closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
+			if err != nil || closed.ClosedAt == nil || !dispatchNamedRelease(closed.ReleaseID) {
+				t.Fatalf("close the task under a name Dispatch chooses: %+v, %v", closed, err)
+			}
+			if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+				where attempt = $1::uuid and execution_ended_at is null`, original); err != nil {
+				t.Fatal(err)
+			}
+			r.reconcile("after the close")
+			r.reconcile("again")
+			if _, slot := r.read(); (slot.ClosedAt == nil) != row.opens {
+				t.Fatalf("the closed task of the unlabeled child: closed at %v by release %s, want open %t", slot.ClosedAt, slot.ReleaseID, row.opens)
+			}
+		})
+	}
+}
