@@ -277,7 +277,9 @@ func (c *consumer) passPageAcross(t *testing.T, reset func()) (held bool, err er
 // TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent: the event log is reset after a pass has
 // read the old log's horizon. When the pass goes on, the new log has grown past that horizon while
 // its first event is still open, so no comparison of ids tells the two logs apart. The pass moves no
-// cursor to or past that event, and the pass after the event's commit writes the row it owes.
+// cursor to or past that event, and the pass after the event's commit writes the row it owes. The
+// new logs hold one observation, since a project with no observation, setting or stored row gets no
+// row (legionProjectsQuery). It is of the other issue, so the open event alone names its own.
 func TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent(t *testing.T) {
 	for _, window := range []struct {
 		name string
@@ -312,7 +314,7 @@ func TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent(t *testing.T) {
 		t.Run(window.name, func(t *testing.T) {
 			run := newConsumer(t, 2)
 			run.at = run.at.Add(10 * time.Minute)
-			held, other := run.fixture.Roots[0], run.fixture.Roots[1]
+			held, other := run.fixture.Open[0], run.fixture.Open[1]
 			old, err := run.deps.Horizon.Await(t.Context())
 			if err != nil {
 				t.Fatalf("prove the old log's horizon: %v", err)
@@ -329,6 +331,7 @@ func TestAPassUnderWhichTheEventLogIsResetPassesNoOpenEvent(t *testing.T) {
 				for range old {
 					run.writeEvent(t, other, "implementer", "comment.created", `{}`, run.at.Add(-time.Minute))
 				}
+				run.observe(t, other, legion.FieldPhase, legion.PhaseTesting, run.at.Add(-time.Minute))
 				if newest := run.feedHeads(t)[eventsCursor]; low > old || newest <= old {
 					t.Fatalf("the new log's open event is %d and its newest %d, want the open one at or below the old log's horizon %d and the newest above it", low, newest, old)
 				}
