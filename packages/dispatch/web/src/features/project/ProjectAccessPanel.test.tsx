@@ -66,7 +66,7 @@ test("Private project keeps the focus, and the page, when the read after it gets
     await screen.findByText("Could not refresh the project access. Showing what was last loaded.");
     await afterFrameAndTasks();
     expectKept("the project access", pressed, "Private project");
-    expect(pressed).toBeChecked();
+    expect(pressed).not.toBeChecked();
   } finally {
     cleanup();
     queryClient.clear();
@@ -178,6 +178,7 @@ async function pressBeforeRefusal(
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const queryClient = appQueryClient();
+  const readBefore = Promise.withResolvers<ProjectAccess>();
   const read = Promise.withResolvers<ProjectAccess>();
   const getProjectAccess = spyOn(api, "getProjectAccess").mockResolvedValueOnce(publicAccess);
   const written = Promise.withResolvers<Response>();
@@ -204,7 +205,7 @@ async function pressBeforeRefusal(
     );
     await screen.findByRole("switch", { name: "Private project" });
     if (answer === "landing over a read already out") {
-      getProjectAccess.mockReturnValueOnce(Promise.withResolvers<ProjectAccess>().promise);
+      getProjectAccess.mockReturnValueOnce(readBefore.promise);
       await act(async () => {
         void queryClient.invalidateQueries({ exact: true, queryKey: ["project-access", "CORE"] });
       });
@@ -223,6 +224,8 @@ async function pressBeforeRefusal(
           : Response.json({ ...publicAccess, ...ACCESS_AFTER[name] })
       );
     });
+    await afterFrameAndTasks();
+    await act(async () => readBefore.resolve(publicAccess));
     await waitFor(() => expect(getProjectAccess.mock.calls.length).toBeGreaterThan(before));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
