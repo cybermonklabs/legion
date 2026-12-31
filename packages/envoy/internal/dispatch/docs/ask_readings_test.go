@@ -351,6 +351,13 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
+	var built, created, seeded, settled, suiteReads time.Duration
+	var leaves int
+	t.Cleanup(func() {
+		t.Logf("placement advice timings: leaves=%d total=%s build=%s create=%s seed=%s settle=%s fixture_reads=%s",
+			leaves, time.Since(start), built, created, seeded, settled, suiteReads)
+	})
 	for _, path := range []struct {
 		name    string
 		guarded bool
@@ -378,7 +385,11 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									continue
 								}
 								t.Run(anchor.field, func(t *testing.T) {
+									leaves++
+									phase := time.Now()
 									service, _ := newTestService(t)
+									built += time.Since(phase)
+									phase = time.Now()
 									service.settle = time.Hour
 									document := createIssueDocument(t, service.store, 2, "# Initial")
 									ctx := context.Background()
@@ -387,14 +398,20 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									`, document); err != nil {
 										t.Fatal(err)
 									}
+									created += time.Since(phase)
 									const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
 										"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
 									markdown := spec
 									if path.table {
 										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 									}
+									phase = time.Now()
 									seedServiceText(t, service, document, markdown)
+									seeded += time.Since(phase)
+									phase = time.Now()
 									settleCurrentGeneration(t, service, document)
+									settled += time.Since(phase)
+									phase = time.Now()
 									prior := liveTree(t, service, document)
 									stored, err := service.storedTree(ctx, document)
 									if err != nil {
@@ -404,6 +421,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
 										t.Fatal(err)
 									}
+									suiteReads += time.Since(phase)
 									unchanged := func(t *testing.T) {
 										t.Helper()
 										after, err := service.storedTree(ctx, document)
