@@ -128,7 +128,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
-  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  If committed checker files other than `bazel/check-inventory.sh` change, the comparison base's checker runs on both committed trees concurrently.
   In `Main cache`, whose base can be many merges old, the checker of the commit before the push takes its place.
   Neither replay reads the candidate's checker.
   Before the candidate's checker starts, the comparison saves new findings from the other checker.

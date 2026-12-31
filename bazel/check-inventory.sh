@@ -186,9 +186,11 @@ checker=$base
 if [[ $main_push == true ]]; then
   checker=$(git rev-parse --verify "$(jq -r .before "$GITHUB_EVENT_PATH")^{commit}") ||
     unknown 'could not read the commit before the push'
-  printf 'The checker of %s, the commit before the push, also judges it. The earlier limits are those of %s.\n' "$checker" "$base"
+  printf 'Second checker: that of %s, the commit before the push. Earlier limits: those of %s.\n' "$checker" "$base"
 fi
-git diff --no-renames --name-only -z "$checker" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
+# Neither replay runs or reads this script, so a change to it alone starts none.
+git diff --no-renames --name-only -z "$checker" "$head" -- bazel/ ':(exclude)bazel/check-inventory.sh' |
+  checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
 if [[ $main_push == true && -f bazel/test-size-exceptions.tsv && -f bazel/slow-tests.tsv ]]; then
   python3 -IB bazel/ratchet_moves.py "$base" "$head" "$scratch" || unknown 'could not check repeated test moves'
