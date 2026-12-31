@@ -58,6 +58,8 @@ type CompressingWriterForTest = compressingWriter
 
 var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
+const SignInCommitAgeForTest = signInCommitAge
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink
@@ -197,14 +199,16 @@ var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContex
 
 var ServerKeyLeaseForTest = (*server).keyLease
 
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
 var ServerLookUpRoleHolderReplyForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
 }
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string, arg6 apiMoveTime.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
 var ServerReadIssuePartsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
@@ -255,9 +259,15 @@ var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCor
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
 var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 

@@ -12,7 +12,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"), core.AsOfVersionV2AtACut),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"), "At a cut a version made after the cut is 404 VERSION_NOT_FOUND, "+
+			"as JSON and as a download. "+core.AsOfRemovedDocumentAtACut),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
@@ -42,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:          core.V2DocumentIDs(),
 		AbsentFields: []asof.AbsentField{},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.AsOfUnreadableRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.VersionMissingRefusal, core.FileStoreDownRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.VersionMissingRefusal, core.FileStoreDownRefusal,
 			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},

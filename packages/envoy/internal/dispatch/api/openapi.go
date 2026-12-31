@@ -123,10 +123,6 @@ func openAPIDocumentPathOf(version core.ApiVersion) string {
 	return OpenAPIDocumentPath
 }
 
-var openAPIRequiresAtACut = map[string]string{
-	"GET /api/v2/me/inbox": "the web app reads each of the counts as a number that is always there",
-}
-
 type openAPIEmitter struct {
 	version       core.ApiVersion
 	reflector     *openapi31.Reflector
@@ -174,10 +170,13 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
 	for _, route := range routes {
-		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI || openAPIRequiresAtACut[route.Method+" "+route.Pattern] != "" {
+		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI {
 			continue
 		}
 		for _, field := range route.AbsentFields {
+			if field.StillRequired != "" {
+				continue
+			}
 			holder := reflect.TypeOf(route.Shape.Response)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
 			for _, segment := range segments[:len(segments)-1] {
@@ -829,6 +828,7 @@ type RouteFacts struct {
 	Tagged            bool
 	ReportsRecipients bool
 	AmbiguousID       bool
+	DeletedDocument   bool
 	Problem           bool
 }
 
@@ -927,6 +927,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		}
 		if p.Read.Writes == core.ReadWritesNothing && p.Read.AsOf == core.AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
+		if p.Read.AsOf == core.AsOfAnswers {
+			codes = append(codes, apicode.InvalidAsOf)
 		}
 		if !core.AdmitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
@@ -1046,7 +1049,8 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
-		Problem: route.RefusalFormForAPI() == apirefusal.V2Problem,
+		DeletedDocument: route.AnswersDeletedDocument(),
+		Problem:         route.RefusalFormForAPI() == apirefusal.V2Problem,
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -1581,7 +1585,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID) {
+	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}

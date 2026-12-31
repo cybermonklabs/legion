@@ -698,7 +698,15 @@ func planTaskIdentities(answer versionAnswer) (map[string]string, error) {
 	return identities, nil
 }
 
-func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest) {
+type asOfOnV2 bool
+
+const (
+	servesAsOfOnV2 asOfOnV2 = true
+	// mayLackAsOfOnV2 is a release that can be older than the as_of of the /api/v2 version route.
+	mayLackAsOfOnV2 asOfOnV2 = false
+)
+
+func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest, asOf asOfOnV2) {
 	t.Helper()
 	refKey := w.issue + "/plan-md"
 	for _, version := range []struct {
@@ -731,16 +739,7 @@ func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, re
 					t.Errorf("%s: the manifest holds no plan task identity request GET %s", label, read.target)
 					continue
 				}
-				if atCut && route.v2 {
-					var refusal struct {
-						Code string `json:"code"`
-						Key  string `json:"key"`
-					}
-					if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-						refusal.Code != queryKeyUnknownCode || refusal.Key != "as_of" {
-						t.Errorf("%s: GET %s answered %d %s, want 400 %s naming the key as_of, which the /api/v2 version route does not declare: %v",
-							label, read.target, answer.status, abbreviatedBody(answer.body), queryKeyUnknownCode, err)
-					}
+				if route.v2 && asOf == mayLackAsOfOnV2 && unknownQueryKey(read, answer) == "as_of" {
 					continue
 				}
 				if atCut && version.number > 2 {
@@ -836,7 +835,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
 	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest)
+	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest, mayLackAsOfOnV2)
 	releasePlanIndex()
 
 	type versionFact struct {
@@ -913,8 +912,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
-	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading, servesAsOfOnV2)
+	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading, mayLackAsOfOnV2)
 	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
 		if _, err := builds.database.Pool.Exec(ctx, `
 			update artifact_version_forms f set task_run_starts = null
@@ -941,7 +940,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		requireNoStarts()
 		for _, reader := range []*dispatchProcess{current, previous} {
 			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
-			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
+			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading, asOfOnV2(reader == current))
 			requireNoStarts()
 		}
 	})
@@ -956,7 +955,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		problems = append(problems, "the "+builds.previousName()+", beside it: "+line)
 	}
 	for _, addition := range additions {
-		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		t.Logf("the %s: %s: the previous release does not have it, and the comparison does not compare it", builds.currentName(), addition)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -1396,7 +1395,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
 		}
 		for _, addition := range additions {
-			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not send this member, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
+			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not have it, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
 		}
 	}
 	for _, version := range written {
@@ -1480,8 +1479,6 @@ func versionPassOff() map[string]string {
 	return map[string]string{"DISPATCH_VERSION_PASS": "off"}
 }
 
-const versionPassBound = 120 * time.Second
-
 func waitForVersionPass(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1498,14 +1495,8 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 	began := time.Now()
 	var owed int
 	var swept bool
-	if !testwait.Holds(versionPassBound, 200*time.Millisecond, func() bool {
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from artifact_version_pass_owed),
-			       coalesce((select finished_at is not null from artifact_version_pass_sweep), false)`).Scan(&owed, &swept); err != nil {
-			t.Fatalf("read what the version pass has left: %v", err)
-		}
-		return owed == 0 && swept
-	}) {
+	left := lazyText(func() string {
+		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
 			select coalesce(nullif(p.commit, ''), 'no commit') || ' (' || coalesce(f.version_forms::text, 'no row') || ')'
 			  from server_processes p left join server_process_version_forms f on f.instance = p.instance
@@ -1517,9 +1508,17 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("read the registered processes' version forms: %v", err)
 		}
-		t.Fatalf("the version pass left %d documents owed after %s, and its sweep finished: %t; the registered processes whose version forms are not %d, for which the pass writes no delta row: %q",
-			owed, versionPassBound, swept, registeredVersionForms, lacking)
-	}
+		return fmt.Sprintf("%d documents owed, the sweep finished: %t; the registered processes whose version forms are not %d, for which the pass writes no delta row: %q",
+			owed, swept, registeredVersionForms, lacking)
+	})
+	testwait.UntilPolling(t, 200*time.Millisecond, "the version pass to leave no document owed and to finish its sweep", func() (lazyText, bool) {
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from artifact_version_pass_owed),
+			       coalesce((select finished_at is not null from artifact_version_pass_sweep), false)`).Scan(&owed, &swept); err != nil {
+			t.Fatalf("read what the version pass has left: %v", err)
+		}
+		return left, owed == 0 && swept
+	})
 	t.Logf("the version pass had nothing left %s after the wait began", time.Since(began).Round(time.Millisecond))
 }
 
@@ -1676,7 +1675,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
 	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
-	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
+	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped, servesAsOfOnV2)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
 	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
@@ -1701,7 +1700,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
 		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
-		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
+		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading, servesAsOfOnV2)
 		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)

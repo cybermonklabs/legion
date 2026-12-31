@@ -165,10 +165,10 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask api.IssueAsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask usecases.IssueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (api.RunIssueAskRepair) acts on them",
+		t.Errorf("usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -274,8 +274,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step passed a data set holding %s", made)
 			return
 		}
-		if !strings.Contains(err.Error(), "api.IssueAsksOwed") {
-			t.Errorf("the settle step refused the data set holding %s without naming api.IssueAsksOwed: %v", made, err)
+		if !strings.Contains(err.Error(), "usecases.IssueAsksOwed") {
+			t.Errorf("the settle step refused the data set holding %s without naming usecases.IssueAsksOwed: %v", made, err)
 		}
 	}
 

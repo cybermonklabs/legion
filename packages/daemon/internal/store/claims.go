@@ -1060,6 +1060,21 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
+// QueueClaimStop locks the claim before queue takes the stop's outbox row. A start that locks the
+// claim before it takes its own row (StartTaskRetryPastStop) then either reads this stop's mark or
+// takes a later row than the stop. Taken the other way round, a start could take a later row and
+// commit before the stop records its mark, and the stop would no longer hold.
+func QueueClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token, queue func() (int64, error)) error {
+	if _, err := tx.Exec(ctx, `select 1 from claims where token = $1 for update`, string(token)); err != nil {
+		return fmt.Errorf("lock claim %s for its stop: %w", token, err)
+	}
+	stop, err := queue()
+	if err != nil {
+		return err
+	}
+	return RecordClaimStartStop(ctx, tx, token, stop)
+}
+
 func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, stop int64) error {
 	if _, err := tx.Exec(ctx, `update claims set stopped_start_row = $2,
 		boot_relaunch_owed = boot_relaunch_owed and last_start_row > $2
@@ -1123,31 +1138,6 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
 	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
-}
-
-// TransactTask runs write, which writes a task of the claim token, in one transaction. Where the task names what a
-// person decided (kept), or the claim holds some of it, the transaction is TransactKept's. The task that the store has for
-// the claim counts too: a write whose commit was not answered can still give the claim back what that task names. Every
-// other task write takes no shared lock.
-func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
-	if len(kept) == 0 {
-		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var holds bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
-				or exists (select 1 from readmitted_approvals where held_by_claim = $1)
-				or exists (select 1 from pending_task_deliveries where claim_token = $1 and kept_decisions <> '{}'::jsonb)`, string(token)).Scan(&holds); err != nil {
-				return fmt.Errorf("read whether %s holds what a person decided: %w", token, err)
-			}
-			if holds {
-				return treelock.ErrNeedsExclusive
-			}
-			return write(ctx, tx)
-		})
-		if !errors.Is(err, treelock.ErrNeedsExclusive) {
-			return err
-		}
-	}
-	return TransactKept(ctx, s.pool, "write a task that holds what a person decided", write)
 }
 
 type storedTaskLaunch struct {

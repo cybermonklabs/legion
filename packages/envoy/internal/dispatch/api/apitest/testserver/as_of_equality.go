@@ -33,7 +33,7 @@ import (
 
 type AsOfWorld struct {
 	Parent, child, other                                      string
-	spec, notes, verification, Removed, handbook              string
+	spec, notes, verification, Removed, handbook, withdrawn   string
 	notesSlug, handbookSlug, uploadSlug                       string
 	threadRoot, longComment                                   string
 	delivered, editedMessage                                  string
@@ -136,7 +136,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
 	w.openQuestion = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.Parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+w.openQuestion,
 		map[string]any{"snoozed_until": apitest.DatabaseClock(t, database).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := apitest.DecodeBody[struct {
@@ -157,6 +157,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"body": "The handbook's first remark."}, "alice")
 	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
+	w.withdrawn = apitest.AsOfUpload(t, handler, "/api/v1/projects/"+apitest.AsOfProject, "withdrawn.md", "# Withdrawn\n\nA document withdrawn before the cut.\n").ID
+	apitest.MarkDeleted(t, database, w.withdrawn, 1)
 	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
@@ -203,7 +205,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	apitest.SettleAskAsTheCatchUp(t, database, w.resolved, change)
 }
 
-func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
+func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler http.Handler) {
 	t.Helper()
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
 		map[string]any{"body": "The " + apitest.AsOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
@@ -261,8 +263,11 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
-		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+	apitest.UnmarkDeleted(t, database, w.withdrawn)
+	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
+		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
+			t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+		}
 	}
 }
 
@@ -418,38 +423,45 @@ var AsOfEqualityRows = []AsOfRow{
 	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}}
-	}, Window: apitest.WholePageWindow},
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
+	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug}}
-	}, Window: apitest.WholePageWindow},
+		return []apitest.AsOfRead{
+			{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug},
+			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
+		}
+	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/artifacts/{id}/asks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/artifacts/" + w.handbook + "/asks"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?state=open&include=thread"}}
-	}, Window: apitest.WholePageWindow},
-	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: asOfOne(func(w *AsOfWorld) string {
-		return "/api/v2/artifacts/" + w.handbook + "/comments"
-	}), Window: apitest.WholePageWindow},
-	{Route: "GET /api/v2/artifacts/{id}/events", Reads: asOfOne(func(w *AsOfWorld) string {
-		return "/api/v2/artifacts/" + w.handbook + "/events"
-	}), Window: apitest.WholePageWindow},
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?state=open&include=thread"}, {Target: list + "?limit=1"}}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/comments"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=1"}, {Target: list + "?limit=1&offset=1"}}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/events", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/events"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=1&offset=1"}, {Target: list + "?sort=-seq&limit=2"}}
+	}},
 	{Route: "GET /api/v2/artifacts/{id}/versions", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{
 			{Target: "/api/v2/artifacts/" + w.notes + "/versions"},
-			{Target: "/api/v2/artifacts/" + w.spec + "/versions?sort=-number"},
+			{Target: "/api/v2/artifacts/" + w.notes + "/versions?limit=1&offset=1"},
+			{Target: "/api/v2/artifacts/" + w.spec + "/versions?sort=-number&limit=1"},
 			{Target: "/api/v2/artifacts/" + w.Removed + "/versions", Removed: true},
 		}
-	}, Window: apitest.WholePageWindow},
+	}},
 	{Route: "GET /api/v2/artifacts/{id}/versions/{number}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		versions := "/api/v2/artifacts/" + w.notes + "/versions/"
 		return []apitest.AsOfRead{
 			{Target: versions + "2"}, {Target: versions + "2?include=blocks&task-identities=true"}, {Target: versions + "3", Missing: true},
 		}
 	}},
-	{Route: "GET /api/v2/agents/{session_id}/artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
-		return "/api/v2/agents/" + apitest.AsOfAgentSession + "/artifacts?slug=" + w.uploadSlug
-	}), Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/agents/{session_id}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		file := "/api/v2/agents/" + apitest.AsOfAgentSession + "/artifacts?slug=" + w.uploadSlug
+		return []apitest.AsOfRead{{Target: file}, {Target: file + "&sort=-created_at&limit=1"}, {Target: file + "&limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 
@@ -467,7 +479,11 @@ func NewAsOfRig(t *testing.T) *AsOfRig {
 func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	statements := &MarkedStatements{}
-	rig := NewAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	database := serving.Store
+	if database == nil {
+		database = storetest.Open(t)
+	}
+	rig := NewAsOfRigOn(t, storetest.TracedStore(t, database, statements), serving)
 	rig.Statements = statements
 	return rig
 }
