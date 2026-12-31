@@ -89,9 +89,8 @@ func TestAnOrdinaryReadIsNotTheFirstGitHubReadinessRead(t *testing.T) {
 
 	w.h.Exec(`update merge_window_repositories set complete_read_at=null, github_readiness_complete_at=null where repo=$1`,
 		mergewindowtest.Repo)
-	reconcile := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
-		WithEventFeed(delivery.CaughtUpWindowEventFeed())
-	if err := reconcile.Repair(t.Context()); err != nil {
+	reconcile := w.h.CaughtUp(delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil))
+	if _, err := reconcile.Sweep(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	var ordinaryRead *time.Time

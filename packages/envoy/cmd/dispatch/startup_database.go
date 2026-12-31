@@ -46,12 +46,7 @@ func storeOpenOptions(boot bootConfig) []store.OpenOption {
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	opts := make([]store.OpenOption, 0, 4+len(extra))
 	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
-	if boot.PoolBudget > 0 {
-		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
-	}
-	if boot.PoolIdle > 0 {
-		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
-	}
+	opts = append(opts, boot.poolOptions()...)
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
@@ -62,12 +57,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 		return nil, err
 	}
 	database.FileSearch = boot.FileSearch
-	if boot.PoolBudget > 0 {
-		sizes := database.Pool.Sizes()
-		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
-			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
-	}
+	boot.afterPoolOpen(database.Pool)
 	return database, nil
 }
 
@@ -141,7 +131,7 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot)
 	}
 
 	applyStagedSetting(boot)
@@ -165,7 +155,7 @@ func (startup *startupState) openDatabase() {
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	releaseEnv := releasePassEnv{
-		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: release.ReleaseBuild, DecisionsStepHold: boot.DecisionsStepHold,
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
@@ -327,9 +317,7 @@ const (
 )
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
-	if lock <= 0 {
-		lock = searchFillTableLockTimeout
-	}
+	lock = cmp.Or(lock, searchFillTableLockTimeout)
 	statement := lock + searchFillTableStatementMargin
 	return searchFillReadBounds{lock: lock, statement: statement, client: statement + searchFillTableClientMargin}
 }
