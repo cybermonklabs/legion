@@ -71,7 +71,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	project := uniqueProjectKey(t, "ROOM")
 	current.process.createProject(t, project, "Two builds, one room")
 	_, artifactID := createDocument(t, current.process, project, "Both builds batch its room", roomWriterRender)
-	waitForSettled(t, builds, artifactID)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 
 	previousEditor := openPageEditor(t, previous.process, artifactID, previous.page, roomWriterRender)
 	currentEditor := openPageEditor(t, current.process, artifactID, current.page, roomWriterRender)

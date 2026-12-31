@@ -12,6 +12,10 @@ LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/share-volumes-kind.sh   
 
 Runs on an amd64 (x86_64) Linux host only, with the tools `burstable-kind.sh` needs;
 its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-share-volumes-<pid>`, deleted on any exit.
+Before that teardown, the exit removes the `driver` and `probe` containers by their exact names.
+After a passing run it then deletes the `legion` namespace's Sandboxes and pods, and in every run it shuts the node's NFS clients down, with `sudo nsenter` into the node's network namespace, so the node can stop with the NFS server gone.
+Each of these steps runs, also when the one before it failed or passed its deadline, and one that fails is named on standard error.
+A read of the network namespace that fails skips the shutdown alone.
 The kind node's own `mount.nfs` mounts the share, as a GKE node's does.
 
 | check | what it holds |

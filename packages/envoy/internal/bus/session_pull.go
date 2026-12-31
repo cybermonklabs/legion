@@ -231,7 +231,7 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
 		stands: func(ctx context.Context) error {
-			_, err := s.info(ctx, name)
+			_, err := s.standing(ctx, name)
 			return err
 		},
 	}

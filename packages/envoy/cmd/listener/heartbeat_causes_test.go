@@ -381,6 +381,92 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
 }
 
+// holdRemoval keeps back the write with which an unsubscribe takes left off s's interest row, and
+// ends the unsubscribe before that write is answered. land lets the write reach the bucket, and
+// returns once the bucket has answered it.
+func (c *causeCase) holdRemoval(t *testing.T, rows *testnats.UnansweredRelay, s *causeSession, left string) (land func()) {
+	t.Helper()
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	rows.HoldNext(release)
+	calling, hangUp := context.WithCancel(testwait.Context(t))
+	defer hangUp()
+	body, answered := unsubscribeBody(t, s.id, left), make(chan int, 1)
+	go func() {
+		answered <- c.a.sendWithContext(calling, http.MethodPost, "/v1/interests/unsubscribe", body, nil).Code
+	}()
+	testwait.UntilBeforeAnswer(t, "the removal's write of the row was sent", "the unsubscribe", answered, func() (int, bool) {
+		sent := rows.Sent()
+		return sent, sent == 1
+	})
+	hangUp()
+	if code := testwait.Receive(t, "the unsubscribe to end with its caller", answered); code != http.StatusServiceUnavailable {
+		t.Fatalf("the plant did not take: the unsubscribe whose write got no answer answered %d, want 503", code)
+	}
+	watch := testnats.Connect(t, c.url)
+	t.Cleanup(watch.Close)
+	subscribe := func(subject string) *natsgo.Subscription {
+		sub, err := watch.SubscribeSync(subject)
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
+		}
+		return sub
+	}
+	next := func(sub *natsgo.Subscription, what string) *natsgo.Msg {
+		t.Helper()
+		msg, err := sub.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("wait for %s: %v", what, err)
+		}
+		return msg
+	}
+	return func() {
+		t.Helper()
+		writes, answers := subscribe(rows.Subject()), subscribe(natsgo.InboxPrefix+">")
+		if err := watch.Flush(); err != nil {
+			t.Fatalf("flush the watch of the late write: %v", err)
+		}
+		unhold()
+		late := next(writes, "the late write of the row")
+		for {
+			if next(answers, "the bucket's answer to the late write").Subject == late.Reply {
+				return
+			}
+		}
+	}
+}
+
+func (c *causeCase) requireRowHolds(t *testing.T, s *causeSession, topic, when string) uint64 {
+	t.Helper()
+	row, revision, err := c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+	if err != nil || !slices.Contains(row.Topics, topic) {
+		t.Fatalf("%s: %s's row holds %v at revision %d (%v), want %s", when, s.id, row.Topics, revision, err, topic)
+	}
+	return revision
+}
+
+func TestAFollowMadeAgainOnTheFullPathOutlastsTheRowsUnansweredRemoval(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.row-left", "notifications.team.row-kept"
+	s := newCauseSession(t, "late_row", left, kept)
+	url := testnats.URL(t)
+	rows := testnats.StartUnansweredRelayOn(t, url, testnats.KVSubject(bus.InterestBucket, s.id))
+	c := newCauseCaseOn(t, url, causeRigConfig{interestURL: rows.URL()})
+	c.keep(t, s)
+	land := c.holdRemoval(t, rows, s, left)
+
+	s.body = s.body.with("title", "a title that the row does not hold")
+	c.register(t, s, "the registration that follows the topic again", wantFullPath)
+	land()
+	followed := c.requireRowHolds(t, s, left, "after the late removal")
+	s.body = s.body.with("title", "another title that the row does not hold")
+	c.register(t, s, "the second registration", wantFullPath)
+	if revision := c.requireRowHolds(t, s, left, "after the second registration"); revision != followed {
+		t.Errorf("the second registration moved the row of %s from revision %d to %d, want no write of an unchanged row", s.id, followed, revision)
+	}
+}
+
 func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	const left, kept = "notifications.team.handed-left", "notifications.team.handed-kept"

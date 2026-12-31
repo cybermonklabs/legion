@@ -11,7 +11,8 @@ Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file F
   Dispatch must then take the report of the first launch once, and no agent may start again for the same work in the next two minutes.
 
 - `refused`: the same, and `FILE` asks for a report whose content Dispatch refuses.
-  The architect and the worker must each hear of each refused report once, with the code and the text that Dispatch gave.
+  The worker must hear of each refused report once, with the code and the text that Dispatch gave.
+  The architect must hear in the same way of the report that waited in that time, and of each later one whose attempt does not count in the end.
 
 - `replaced`: the same, and a planned replacement of the pod is due in that time.
   The daemon must hold the replacement because of the report, and replace the pod after the report has its answer.
