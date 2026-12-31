@@ -115,6 +115,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	write.review, err = core.FirstAnswer(ctx, asked, func() (reviewLaunchProof, error) {
 		return s.proveReviewLaunch(ctx, asked, write.review.comparisonSupported), nil
 	})
+	write.readGitHub = write.readGitHub || write.review.readGitHub
 	return err
 }
 
@@ -129,6 +130,7 @@ type reviewLaunchProof struct {
 	comparison          *report.ReviewComparison
 	comparisonPullID    int64
 	comparisonSupported bool
+	readGitHub          bool
 }
 
 // The provider and comparison must leave time for the daemon's confirmation and the binding transaction.
@@ -149,6 +151,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	repositoryID := identity.Observed.RepositoryID
 	var token string
 	if compare {
+		proof.readGitHub = true
 		fetchToken, contentsID, err := client.RepositoryContentsAccess(ctx, owner, repo)
 		if err == nil {
 			if repositoryID > 0 && contentsID != repositoryID {
@@ -160,6 +163,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	if repositoryID <= 0 {
 		return proof
 	}
+	proof.readGitHub = true
 	currentBase, err := client.ReadReviewPullBase(ctx, owner, repo, repositoryID, identity.Observed.PullID,
 		comparison.PullRequest, comparison.Head)
 	if err != nil {
