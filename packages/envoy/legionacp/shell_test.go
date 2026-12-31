@@ -15,7 +15,7 @@ func TestTheReportOfACommand(t *testing.T) {
 	require.NoError(t, err)
 	var rows []struct {
 		Name, Line, Report string
-		Ended              legionacp.ShellEnded
+		Ended              legionacp.ShellResult
 	}
 	require.NoError(t, json.Unmarshal(raw, &rows))
 	require.NotEmpty(t, rows)
