@@ -11474,6 +11474,48 @@ test("a question's document whose later read gets no answer stays drawn where th
   }
 });
 
+test("a question's document whose later read Dispatch refuses gives its place to the error, and the next good read draws it again", async () => {
+  const narrow = widenToReadingPane();
+  const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
+  const rows = [ask];
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const reads = mockDocumentColumnReads(rows);
+  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+    runtime: withAskBlocksDrawn(fake.runtime, [["block-a", ask.question]]),
+  });
+  const readAgain = () =>
+    act(() => queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] }));
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    act(() => fake.sync());
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    const editor = fake.editors[0];
+    if (editor === undefined) throw new Error("the column mounted no editor");
+    expect(pane.contains(editor.root)).toBe(true);
+
+    reads.getArtifact.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the document cannot be loaded" })
+    );
+    await readAgain();
+    const error = await within(pane).findByRole("alert");
+    expect(error).toHaveTextContent("Could not open spec.md.");
+    expect(within(error).getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(pane.contains(editor.root)).toBe(false);
+    expect(within(pane).getByText(ask.question)).toBeVisible();
+
+    reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
+    await readAgain();
+    await waitFor(() => expect(within(pane).queryByRole("alert")).toBeNull());
+    expect(fake.connections).toHaveLength(2);
+  } finally {
+    unmount();
+    narrow();
+    reads.restore();
+  }
+});
+
 test("opening another question arms a placement of its own", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

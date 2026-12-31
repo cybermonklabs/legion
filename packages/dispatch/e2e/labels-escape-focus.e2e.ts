@@ -80,12 +80,12 @@ for (const which of ["new", "old"] as const) {
           writes.push(route);
         });
         await untilRoutesSeeRequests(page);
+        const button = await trigger.elementHandle();
+        if (button === null) throw new Error("the page draws no labels' button");
         await pickLabel(page, trigger, removes ? "night" : "urgent");
         await page.keyboard.press("Escape");
         await expect.poll(() => writes.length).toBe(1);
         await afterPress(page);
-        const button = await trigger.elementHandle();
-        if (button === null) throw new Error("the page draws no labels' button");
         await expectFocus(button, { message: "while the labels are saved", timeout: 2_000 });
 
         await becomeDone(page, key);

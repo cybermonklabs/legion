@@ -53,6 +53,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  openCardMore,
   paneScroller,
   readingView,
   selectRow,
@@ -1154,23 +1155,44 @@ for (const [name, first] of [
   });
 }
 
-for (const [label, ask] of [
-  ["Skip to the answer", "decisionAskId"],
-  ["Next change", "approvalAskId"],
+for (const { ask, label, lands, shows, to } of [
+  {
+    ask: "decisionAskId",
+    label: "Skip to the answer",
+    lands: "the answer's first control",
+    shows: "form[data-ask-answer-form]",
+    to: (page: Page) => readingView(page).locator("form[data-ask-answer-form]").getByRole("radio"),
+  },
+  {
+    ask: "approvalAskId",
+    label: "Next change",
+    lands: "the menu's button",
+    shows: ".dispatch-change-block",
+    to: (page: Page) => readingView(page).locator("[data-ask-card-head] [data-ask-more]"),
+  },
 ] as const) {
-  test(`${label} in the phone's More panel gives the focus to the pane it moves`, async ({
+  test(`${label} in the More menu of the phone's card brings its place into view and gives the focus to ${lands}`, async ({
     page,
   }) => {
     const seed = await seedPaneInbox();
     await page.setViewportSize({ height: 800, width: 390 });
     await page.goto(INBOX);
     await selectRow(page, seed[ask]);
-    const control = (await headControls(page)).getByRole("button", { exact: true, name: label });
+    const menu = await openCardMore(await headControls(page));
+    const control = menu.getByRole("menuitem", { exact: true, name: label });
     await expect(control).toBeVisible();
+    const place = readingView(page).locator(shows).first();
+    await expect(place, `${label}: its place is drawn`).toBeAttached();
+    const above = () => place.evaluate((element) => element.getBoundingClientRect().top);
+    const before = await above();
     await control.focus();
     await control.press("Enter");
-    await expect(control, `${label}: the panel shuts`).toBeHidden();
-    await expectHandoff(page, paneScroller(page), label);
+    await expect(menu, `${label}: the menu shuts`).toBeHidden();
+    await expect(place, `${label}: its place is in view`).toBeInViewport();
+    if (label === "Next change") {
+      await expect.poll(above, { message: `${label}: the pane moves` }).not.toBe(before);
+    }
+    await expectHandoff(page, to(page).first(), label);
   });
 }
 
