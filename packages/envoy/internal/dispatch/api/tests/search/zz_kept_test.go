@@ -297,8 +297,11 @@ func (r *keptReplay) play(t *testing.T, ops []keptOp, at int, form keptForm, exp
 			into, bound = &run.Bind, true
 		case strings.HasPrefix(notice.Message, "EXECUTE MESSAGE"):
 			into = &run.Execute
-		case strings.Contains(notice.Message, "plan:") && run.plan == "":
-			_, run.plan, _ = strings.Cut(notice.Message, "plan:")
+		case strings.Contains(notice.Message, "plan:"):
+			// Functions that the planner runs report plans of their own.
+			if _, plan, _ := strings.Cut(notice.Message, "plan:"); len(plan) > len(run.plan) {
+				run.plan = plan
+			}
 		}
 		if into != nil {
 			elapsed, cpu := sum(notice)
