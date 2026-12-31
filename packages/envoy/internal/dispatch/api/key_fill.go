@@ -32,7 +32,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 		saidPaused = false
 		return keyFillWait(share, walBytesPerSecond, elapsed, walBytes)
 	}
-	runLeasedFill(ctx, c, leases, keyFillLease, fillLoop{
+	runLeasedFill(ctx, c, leases, keyFillLease, cmp.Or(retry, keyFillRetry), fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
 			err := database.FillKeysInBackground(ctx, slog.Default(), c, wait)
 			if errors.Is(err, store.ErrKeyFillPaused) && !saidPaused {
@@ -48,7 +48,6 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 			return 0, err
 		},
 		done:           database.KeyFillsDone,
-		retry:          cmp.Or(retry, keyFillRetry),
 		gone:           store.ErrKeyFillsGone,
 		table:          "key_fills",
 		expectedRetry:  store.ErrKeyFillPaused,
