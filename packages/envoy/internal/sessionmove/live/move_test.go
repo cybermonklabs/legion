@@ -483,6 +483,17 @@ func moveCases() []moveCase {
 			want.refused = []string{refusedHere}
 			return want
 		}},
+		{name: "wide topics", set: func(t *testing.T, m *mover) started {
+			wide := []string{"notifications.github.example.app.>", "notifications.github.example.*.pr.>", "notifications.dispatch.issue.EXAMPLE.>", "notifications.slack.>"}
+			m.isServed(t, listenertest.Done, append([]string{m.Follows}, wide...)...)
+			m.awaitConfirmed(t, m.mail(t, m.Follows, "first"))
+			if filters := m.consumer(t).Config.FilterSubjects; slices.Contains(filters, wide[0]) {
+				t.Fatalf("the listener takes a repository whole: %v", filters)
+			}
+			want := atTheEnd(m)
+			want.topics = append(want.topics, wide...)
+			return want
+		}},
 		{name: "many short topics", set: func(t *testing.T, m *mover) started {
 			topics := upTo(t, m, 60)
 			if len(topics) <= 256 {

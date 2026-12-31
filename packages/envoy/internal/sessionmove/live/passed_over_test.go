@@ -3,76 +3,140 @@ package live_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const pastTheClocks = 6 * time.Second
 
-func TestThreeServersThatPassOverTheMailOfOthersKeepThePlace(t *testing.T) {
+func TestThePlaceOnThreeServers(t *testing.T) {
 	t.Parallel()
 	hub := livetest.StartThree(t)
+	const (
+		confirmed   = "the message that the session confirmed"
+		theLast     = "the server's number, which is the log's last"
+		rightBefore = "right before the later message on the session's topic"
+		theEnd      = "the end of the log"
+		rawCI       = "notifications.ci.example"
+	)
 	type reader struct {
 		*livetest.Hub
-		held *nats.Msg
+		held         *nats.Msg
+		first, later uint64
 	}
-	readers := map[string]*reader{}
-	for _, tc := range []struct {
-		name          string
-		gets, confirm bool
+	added := func(s *livetest.Hub) string { return s.Follows + "_added" }
+	repository := func(s *livetest.Hub) string { return "notifications.github.example." + s.ID + ".>" }
+	cases := []struct {
+		name       string
+		noMail     bool
+		late       bool
+		stored     func(s *livetest.Hub) []string
+		filters    func(s *livetest.Hub) []string
+		later      func(s *livetest.Hub) string
+		nobodyAsks bool
+		want       string
 	}{
-		{name: "confirmed at once", gets: true, confirm: true},
-		{name: "confirmed late", gets: true},
-		{name: "no mail yet"},
-	} {
-		r := &reader{Hub: hub.Of("ses_" + fmt.Sprint(len(readers)))}
-		readers[tc.name] = r
-		r.Put(t, bus.InterestBucket, store.Interest{SessionID: r.ID, MachineID: "machine", UpdatedAt: 1, Topics: []string{r.Follows}})
-		r.Consumer(t, r.FixedName(t), 0, 0)
-		if !tc.gets {
+		{name: "it confirmed at once, and the server passed over the mail of others", want: theLast},
+		{name: "it confirmed late, and the server passed over the mail of others", late: true, want: theLast},
+		{name: "it had no mail yet, and the server passed over the mail of others", noMail: true, want: theLast},
+		{name: "the server passed over mail on a stored topic that the consumer lacks",
+			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
+		{name: "the consumer has each stored topic", nobodyAsks: true,
+			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, filters: func(s *livetest.Hub) []string { return []string{added(s)} }, want: theEnd},
+		{name: "the consumer lacks a stored topic without mail", nobodyAsks: true,
+			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, want: theEnd},
+		{name: "the consumer lacks a stored topic with mail", nobodyAsks: true,
+			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: confirmed},
+		{name: "a repository has mail of a kind that a session must name", nobodyAsks: true,
+			stored:  func(s *livetest.Hub) []string { return []string{repository(s)} },
+			filters: func(s *livetest.Hub) []string { return contracts.GithubSessionTopics(repository(s)) },
+			later:   func(s *livetest.Hub) string { return "notifications.github.example." + s.ID + ".ci.check" }, want: theEnd},
+		{name: "a stored topic brings nothing today", nobodyAsks: true,
+			stored: func(*livetest.Hub) []string { return []string{"notifications.>", rawCI} },
+			later:  func(*livetest.Hub) string { return rawCI }, want: theEnd},
+	}
+	readers := make([]*reader, len(cases))
+	for i, tc := range cases {
+		r := &reader{Hub: hub.Of(fmt.Sprintf("ses_%d", i))}
+		readers[i] = r
+		stored, filters := []string{r.Follows}, []string(nil)
+		if tc.stored != nil {
+			stored = append(stored, tc.stored(r.Hub)...)
+		}
+		if tc.filters != nil {
+			filters = tc.filters(r.Hub)
+		}
+		r.Put(t, bus.InterestBucket, store.Interest{SessionID: r.ID, MachineID: "machine", UpdatedAt: 1, Topics: stored})
+		r.Consumer(t, r.FixedName(t), 0, 0, filters...)
+		if tc.want != theLast {
+			r.Seen(t, time.Hour)
+		}
+		if tc.noMail {
 			continue
 		}
-		r.Mail(t, r.Follows)
+		r.first = storedAt(t, hub, r.Follows)
 		got, err := pullsOf(t, r.Hub, r.FixedName(t)).Fetch(1, nats.Context(testwait.Context(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !tc.confirm {
+		if tc.late {
 			r.held = got[0]
 		} else if err := got[0].AckSync(nats.Context(testwait.Context(t))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	time.Sleep(pastTheClocks)
-	hub.Mail(t, other, other, other)
-	log, err := hub.JS.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatal(err)
+	for i, tc := range cases {
+		if tc.later != nil {
+			readers[i].later = storedAt(t, hub, tc.later(readers[i].Hub))
+		}
 	}
-	for name, r := range readers {
-		t.Run(name, func(t *testing.T) {
-			awaitPassedOver(t, r.Hub, r.FixedName(t), log.State.LastSeq)
+	hub.Mail(t, other, other)
+	last := storedAt(t, hub, other)
+	for i, tc := range cases {
+		r := readers[i]
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.nobodyAsks {
+				awaitPassedOver(t, r.Hub, r.FixedName(t), last)
+			}
 			if r.held != nil {
 				if err := r.held.AckSync(nats.Context(testwait.Context(t))); err != nil {
 					t.Fatal(err)
 				}
 			}
+			want := map[string]string{
+				confirmed: fmt.Sprintf("%d server", r.first), theLast: fmt.Sprintf("%d server", last),
+				rightBefore: fmt.Sprintf("%d server", r.later-1), theEnd: fmt.Sprintf("%d log_end", last),
+			}[tc.want]
 			state, err := open(t, r.URL).OldSide().Look(testwait.Context(t), r.ID)
-			if got, want := placeText(state), fmt.Sprintf("%d server", log.State.LastSeq); err != nil || got != want {
-				t.Errorf("the look gave %q and %v, want %q", got, err, want)
+			if got := placeText(state); err != nil || state.ListErr != nil || got != want {
+				t.Errorf("the look gave %q, %v and %v, want %q, %s", got, err, state.ListErr, want, tc.want)
 			}
 		})
 	}
+}
+
+func storedAt(t *testing.T, s *livetest.Hub, subject string) uint64 {
+	t.Helper()
+	stored, err := s.JS.Publish(subject, []byte(livetest.Words))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored.Sequence
 }
 
 func pullsOf(t *testing.T, s *livetest.Hub, consumer string) *nats.Subscription {
@@ -126,18 +190,62 @@ func TestAMoveBringsMailThatTheServerPassedOver(t *testing.T) {
 	}
 	m.requireStart(t, started{source: native.StartSourceServer, from: passed - 1, below: passed, topics: []string{m.Follows, added}})
 	m.requireHandedOver(t, stood)
+	m.requireBrings(t, added, passed, last)
+}
+
+func (m *mover) requireBrings(t *testing.T, topic string, want ...uint64) {
+	t.Helper()
 	record, _ := m.record(t)
-	next, err := m.JS.SubscribeSync(added, nats.BindStream(bus.Stream), nats.OrderedConsumer(), nats.StartSequence(record.Change.Start.Seq+1))
+	mail, err := m.JS.SubscribeSync(topic, nats.BindStream(bus.Stream), nats.OrderedConsumer(), nats.StartSequence(record.Change.Start.Seq+1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []uint64{passed, last} {
-		message, err := next.NextMsgWithContext(testwait.Context(t))
+	for _, seq := range want {
+		message, err := mail.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if meta, err := message.Metadata(); err != nil || meta.Sequence.Stream != want {
-			t.Errorf("the new side gets message %+v and %v, want message %d", meta, err, want)
+		if meta, err := message.Metadata(); err != nil || meta.Sequence.Stream != seq {
+			t.Errorf("the new side gets message %+v on %s and %v, want message %d", meta, topic, err, seq)
 		}
 	}
+}
+
+func TestAMoveBringsMailOnATopicThatTheConsumerWasMadeWithout(t *testing.T) {
+	t.Parallel()
+	var proxy *testnats.Proxy
+	s := newStand(t, consumernames.ModeFixed, func(url string) string {
+		proxy = testnats.StartProxy(t, url)
+		return proxy.URL()
+	})
+	m := s.mover(t, "adds a topic beside the create")
+	create := proxy.Withhold("", `"durable_name":"`+m.FixedName(t)+`"`)
+	m.isServed(t, listenertest.Done, m.Follows)
+	testwait.Receive(t, "the create of the consumer", create.Held())
+	added := "notifications.team.added"
+	if answer := m.registers(t, m.Follows, added); answer.status != http.StatusOK {
+		t.Fatalf("the registration beside the create answered %d %s", answer.status, answer.body)
+	}
+	_, before := m.lastNumber(t)
+	waits := m.mail(t, added, "on the added topic")
+	var stood *nats.ConsumerInfo
+	m.atFirst = func() {
+		create.Release()
+		stood = testwait.Until(t, "the consumer to be made", func() (*nats.ConsumerInfo, bool) {
+			info := m.consumer(t)
+			return info, info != nil
+		})
+	}
+	run := m.start(t)
+	m.awaitPermission(t)
+	m.hasTheListenerAsk(t)
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move ended with %d and\n%s", code, result)
+	}
+	if slices.Contains(stood.Config.FilterSubjects, added) {
+		t.Fatalf("the consumer was made with the added topic: %v", stood.Config.FilterSubjects)
+	}
+	m.requireStart(t, started{source: native.StartSourceServer, from: before, below: waits, topics: []string{m.Follows, added}})
+	m.requireHandedOver(t, stood)
+	m.requireBrings(t, added, waits)
 }

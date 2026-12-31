@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionmove"
@@ -60,7 +62,7 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 		state.PlaceErr = err
 		return state, nil
 	}
-	state.Place, state.Lost, state.PlaceErr = o.place(ctx, sessionID, names, log)
+	state.Place, state.Lost, state.PlaceErr = o.place(ctx, sessionID, names, state.Topics, log)
 	return state, nil
 }
 
@@ -148,7 +150,7 @@ func (o oldSide) consumer(ctx context.Context, names []string) (*jetstream.Consu
 	return nil, nil
 }
 
-func (o oldSide) place(ctx context.Context, sessionID string, names []string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
+func (o oldSide) place(ctx context.Context, sessionID string, names, stored []string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
 	for reads := 1; ; reads++ {
 		info, err := o.consumer(ctx, names)
 		if err != nil {
@@ -164,14 +166,18 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 		if lost, err := o.lost(ctx, log, confirmed.Seq); err != nil || lost {
 			return nil, native.FloorUnknownStreamReplaced, err
 		}
-		if before, err := o.beforePassedOver(ctx, info, confirmed.Seq); err != nil || before < confirmed.Seq {
+		topics, err := topicsOf(sessionID, info, stored)
+		if err != nil {
+			return nil, "", err
+		}
+		if before, err := o.beforePassedOver(ctx, info, topics, confirmed.Seq); err != nil || before < confirmed.Seq {
 			confirmed.Seq = before
 			return confirmed, "", err
 		}
 		if info.NumPending != 0 || info.NumAckPending != 0 {
 			return confirmed, "", nil
 		}
-		newer, err := o.holdsNewer(ctx, info)
+		newer, err := o.holdsNewer(ctx, info, topics)
 		switch {
 		case err != nil:
 			return nil, "", err
@@ -211,7 +217,7 @@ func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64) (bo
 	return lost, err
 }
 
-func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerInfo, place uint64) (uint64, error) {
+func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerInfo, topics []string, place uint64) (uint64, error) {
 	by := handedOutBy(info)
 	if place == 0 || by.IsZero() {
 		return place, nil
@@ -219,10 +225,6 @@ func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerI
 	since := by.Add(hubsClocksApart)
 	stored, err := o.storedAt(ctx, place)
 	if err != nil || !stored.IsZero() && !stored.After(since) {
-		return place, err
-	}
-	topics, err := filtersOf(info)
-	if err != nil {
 		return place, err
 	}
 	for _, topic := range topics {
@@ -288,14 +290,10 @@ func handedOutBy(info *jetstream.ConsumerInfo) time.Time {
 	return time.Time{}
 }
 
-func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (bool, error) {
+func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo, topics []string) (bool, error) {
 	seen := info.Delivered.Stream
 	if info.Config.OptStartSeq > 0 {
 		seen = max(seen, info.Config.OptStartSeq-1)
-	}
-	topics, err := filtersOf(info)
-	if err != nil {
-		return false, err
 	}
 	for _, topic := range topics {
 		last, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer)
@@ -309,15 +307,21 @@ func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (
 	return false, nil
 }
 
-func filtersOf(info *jetstream.ConsumerInfo) ([]string, error) {
-	topics := info.Config.FilterSubjects
+func topicsOf(sessionID string, info *jetstream.ConsumerInfo, stored []string) ([]string, error) {
+	topics := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		topics = append(topics, info.Config.FilterSubject)
 	}
 	if len(topics) == 0 {
 		return nil, errors.New("the session's consumer names no topic")
 	}
-	return topics, nil
+	for _, topic := range stored {
+		if native.FollowRefusal(sessionID, topic).Kind == native.Taken && !bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
+			topics = append(topics, contracts.GithubSessionTopics(topic)...)
+		}
+	}
+	slices.Sort(topics)
+	return slices.Compact(topics), nil
 }
 
 func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {

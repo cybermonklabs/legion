@@ -181,11 +181,11 @@ func (s *Hub) Mail(t testing.TB, subjects ...string) {
 	}
 }
 
-// Consumer makes the session's consumer under name, delivers what it gets and confirms the first
-// confirmed of it.
-func (s *Hub) Consumer(t testing.TB, name string, delivered, confirmed int) {
+// Consumer makes the session's consumer under name with the topics also beside the session's own, delivers
+// what it gets and confirms the first confirmed of it.
+func (s *Hub) Consumer(t testing.TB, name string, delivered, confirmed int, also ...string) {
 	t.Helper()
-	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, FilterSubjects: []string{s.Follows, s.Follows + ".too"}, AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true, Metadata: consumernames.SessionNaming().Metadata(s.ID)}); err != nil {
+	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, FilterSubjects: append([]string{s.Follows, s.Follows + ".too"}, also...), AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true, Metadata: consumernames.SessionNaming().Metadata(s.ID)}); err != nil {
 		t.Fatal(err)
 	}
 	if delivered == 0 {
