@@ -169,9 +169,9 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 
 // TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape: a pod that serves the server's pool gauges
 // beside its envoy_dispatch_* series has each scrape keep its pool's connections in use, the
-// interior scrapes too, which the scraper cuts to what every scrape needs, so the sizing reads the
-// in-use reading of every scrape; a series of neither kind is not kept, and an interior scrape
-// drops its buckets.
+// older scrapes too, which the scraper cuts to what every scrape needs, so the sizing reads the
+// in-use reading of every scrape; a series of neither kind is not kept, and a scrape older than
+// those that stay whole while no window is known drops its buckets.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
 func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
@@ -187,12 +187,13 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now, noWindowStart)
-	for range 3 {
+	const rounds = wholeUntilTheWindowIsKnown + 1
+	for range rounds {
 		s.round()
 	}
 	got := s.scrapes[addr]
-	if len(got) != 3 {
-		t.Fatalf("%d scrapes, want 3", len(got))
+	if len(got) != rounds {
+		t.Fatalf("%d scrapes, want %d", len(got), rounds)
 	}
 	inUse := metricKey(poolInUseGauge, map[string]string{"pool": "shared"})
 	bucket := metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "shared", "le": "0.005"})
@@ -204,7 +205,9 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 			t.Errorf("scrape %d kept a series that is neither the server's nor a pool gauge", i+1)
 		}
 	}
-	if _, ok := got[1].Series[bucket]; ok {
-		t.Error("the interior scrape kept its buckets, which only a process's first and last scrapes need")
+	for i, scrape := range got {
+		if _, whole := scrape.Series[bucket]; whole != (i > 0) {
+			t.Errorf("scrape %d of %d kept its buckets: %t, want the newest %d alone to keep them", i+1, rounds, whole, wholeUntilTheWindowIsKnown)
+		}
 	}
 }
