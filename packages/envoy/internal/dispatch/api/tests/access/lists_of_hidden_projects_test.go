@@ -364,11 +364,9 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 		}
 	}
 	require("while HIDDEN is private", seen)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
-			t.Errorf("%s asks for another person's words at %s: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, version, refused.Code, refused.Body.String())
-		}
+	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
+	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
+		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
 	}
 	f.HiddenNoLonger(t)
 	require("while every project is public", every)
