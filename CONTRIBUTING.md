@@ -140,10 +140,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It reports identical failures on both schemas as uncovered cases.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   Only a result line that `go test -json` frames for that test loses its duration.
-  The comparison drops only lines in the exact form and place that their writer uses: the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the package's final `PASS` and `FAIL` lines, the replay's own markers, testdb's migrated-template line, the sqlcheck summaries in the package output, and the `outbox notice queued` log records.
+  The comparison drops only lines in the exact form and place that their writer uses: the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the package's final `PASS` and `FAIL` lines, the replay's own markers, testdb's migrated-template line, and the sqlcheck summaries in the package output.
   It keeps `=== ATTR` and every other framing line.
-  A database name that the run's test process drew matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as a whole double-quoted identifier.
-  Any other difference, such as a port, a duration or another log line, refuses.
+  `go test -json` gives an `outbox notice queued` record to whichever test printed last, so a test's own records are known only by the file that declares the test in the previous release.
+  The comparison drops an ERROR record whose callers name a `_test.go` file but not that file, and an INFO record in its exact form, and compares the test's other records, without their time, in any order.
+  It refuses a callers list it cannot parse, and it drops no record of a test that no single `_test.go` file declares.
+  For each compared test it prints how many records it dropped on each schema.
+  A database name that the run's test process drew matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
+  Any other difference, such as a port, a duration, another log line or a blank line, refuses.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
