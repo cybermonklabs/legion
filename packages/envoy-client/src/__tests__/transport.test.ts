@@ -48,12 +48,14 @@ import {
   isBusUnanswered,
   type KeyTakenResult,
   lastAnswerOf,
+  listTransportSessions,
   mayActOnRoleRecord,
   mayHaveReachedListener,
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
   roleHeldBy,
+  type SessionInfo,
 } from "../transport";
 
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -428,12 +430,14 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
     };
     const key = { stream_id: "lost-stream", sequence: 12 };
-    expect(
-      parseSubscribeAnswer({
-        ...interest,
-        delivery: { ...CONSUMER, gap: true, gap_key: key },
-      }).delivery
-    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
+      expect(
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        }).delivery
+      ).toMatchObject({ gap: true, gap_key });
+    }
     for (const gap_key of [
       { sequence: 12 },
       { stream_id: "", sequence: 12 },
@@ -4622,4 +4626,28 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       await claim(Response.json(held, { status: 409 }))
     );
   });
+});
+
+test("a native-free listener list warns that missing sessions can still be live", async () => {
+  let sessions: readonly SessionInfo[] = [];
+  const listener = { listSessions: async () => sessions };
+  const nativeSession = (session: SessionInfo) => session.delivery === "native";
+  const empty = await listTransportSessions(listener, nativeSession);
+  expect(empty.sessions).toEqual([]);
+  expect(empty.notice).toContain("missing");
+  const native: SessionInfo = {
+    session_id: "ses_elsewhere",
+    machine_id: "example",
+    dir: "/work",
+    port: 0,
+    title: "example",
+    topics: [],
+    roles: [],
+    capabilities: [],
+    self_subscribed: false,
+    state: "live",
+    delivery: "native",
+  };
+  sessions = [native];
+  expect(await listTransportSessions(listener, nativeSession)).toEqual({ sessions });
 });
