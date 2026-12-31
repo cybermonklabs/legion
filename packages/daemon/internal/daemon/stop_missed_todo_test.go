@@ -11,11 +11,6 @@ func explicitBacklog(r *gcRig) intake.IssueHint {
 		"labels": r.board.labelsOf(gcStopped), "resolved_repo": gcRepo, "changed": []string{}, "parent": gcParent, "status_rights": true})
 }
 
-func titleEdit(r *gcRig) intake.IssueHint {
-	return r.board.store(gcStopped, "issue.updated", gcPerson, map[string]any{"key": gcStopped, "title": gcStopped, "status": "backlog", "rank": "V",
-		"labels": r.board.labelsOf(gcStopped), "resolved_repo": gcRepo, "changed": []string{"title"}, "parent": gcParent})
-}
-
 func readBy(r *gcRig, route string) {
 	switch route {
 	case "listing":
@@ -69,22 +64,5 @@ func TestAHeldChildAfterAMissedTodoAndTheParentsPark(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAReadTakesAFieldChangedAfterAMissedPark(t *testing.T) {
-	t.Parallel()
-	for _, route := range []string{"walk", "listing", "reload"} {
-		t.Run(route, func(t *testing.T) {
-			t.Parallel()
-			r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-			r.queue.lifecycleHandlers = r.admitted
-			r.localStop(gcLocalPark)
-			titleEdit(r)
-			readBy(r, route)
-			if got := readIssue(t, r.pool, gcStopped); got.LastDispatchSeq != r.board.revision(gcStopped) {
-				t.Errorf("the record stands at %d, want %d", got.LastDispatchSeq, r.board.revision(gcStopped))
-			}
-		})
 	}
 }

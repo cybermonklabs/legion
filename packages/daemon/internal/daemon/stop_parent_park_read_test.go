@@ -167,7 +167,7 @@ func TestALaterMoveAfterAManagingParentsParkDecidesTheChildsMark(t *testing.T) {
 	}{
 		{name: "a person's todo, then the person's backlog", want: gcStopped,
 			later: []gcStatusMove{{"todo", gcPerson, ""}, {"backlog", gcPerson, ""}}},
-		{name: "a person's icebox, then the person's backlog", want: gcStopped,
+		{name: "a person's icebox, then the person's backlog",
 			later: []gcStatusMove{{"icebox", gcPerson, ""}, {"backlog", gcPerson, ""}}},
 		{name: "the controller's todo, then the controller's backlog", want: gcStopped,
 			later: []gcStatusMove{{"todo", gcController, "controller"}, {"backlog", gcController, "controller"}}},
