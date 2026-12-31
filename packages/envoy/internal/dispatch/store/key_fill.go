@@ -299,6 +299,10 @@ var errorReceipts = map[string]errorReceipt{
 	"message_deliveries": {events: []string{"message.delivery"}, post: "message_id"},
 }
 
+func errorAuthorStepOf(table string) string { return table + "_error_author" }
+
+func errorReceiptsStep(table string) string { return table + "_error_receipts" }
+
 func (r errorReceipt) of(delivery, event string) string {
 	return r.ofAttempt(delivery, event) + " and " + event + ".payload ->> 'error' = " + delivery + ".error"
 }
@@ -317,7 +321,7 @@ func (r errorReceipt) ofAttempt(delivery, event string) string {
 // the delivery.
 func (r errorReceipt) authorsIn(table string) keyFill {
 	const unnamed = `delivery.error is not null and delivery.error_author is null`
-	return keyFill{table: table, progress: table + "_error_author", writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
+	return keyFill{table: table, progress: errorAuthorStepOf(table), writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
 	with named as materialized (
 		select delivery.ctid as row_place, delivery.error, receipt.actor, texts.projects
 		from public.` + table + ` delivery
@@ -360,7 +364,7 @@ func (r errorReceipt) authorsIn(table string) keyFill {
 // receipt with its keys, and a server from before error_author wrote such a one without the project of the error's author.
 // A mark for a missing source stays with the delivery, which loses it once the source is there.
 func (r errorReceipt) projectsFrom(table string) keyFill {
-	return keyFill{table: "events", over: table, progress: table + "_error_receipts", statement: `
+	return keyFill{table: "events", over: table, progress: errorReceiptsStep(table), statement: `
 	with owed as materialized (
 		select event.ctid as row_place, event.id, array_remove(delivery.target_project_keys, '` + NobodyTarget + `') as projects
 		from public.` + table + ` delivery

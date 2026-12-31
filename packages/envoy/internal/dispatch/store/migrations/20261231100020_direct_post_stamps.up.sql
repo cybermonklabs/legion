@@ -243,14 +243,13 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-if new.error is not null and new.error_author is null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) then
+if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) then
   select held.error_author, held.copied_project_keys into twin from public.message_deliveries held
   join public.messages sent on sent.id = held.message_id and sent.target = new.target
   where held.message_id = new.comment_id and held.attempt = new.attempt and held.error = new.error;
   if found then
-    new.error_author := twin.error_author;
-    new.copied_project_keys := array(select distinct project from unnest(new.copied_project_keys || twin.copied_project_keys) project
-      where project is not null and project <> '*' order by project);
+    new.error_author := coalesce(new.error_author, twin.error_author);
+    new.copied_project_keys := array(select distinct project from unnest(new.copied_project_keys || array_remove(twin.copied_project_keys, null)) project order by project);
   end if;
 end if;
 if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) then
@@ -3754,8 +3753,8 @@ source_fact_3_values text[] := '{}'::text[];
 begin
 if tg_op = 'UPDATE' then replacing := (new.author is distinct from old.author or new.body is distinct from old.body or new.direct_session_id is distinct from old.direct_session_id or new.answers is distinct from old.answers or new.reply_to is distinct from old.reply_to or new.replies_to_quote is distinct from old.replies_to_quote or new.replies_to_block is distinct from old.replies_to_block or new.writer_origin is distinct from old.writer_origin or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := (new.answers is distinct from old.answers or new.reply_to is distinct from old.reply_to or new.replies_to_quote is distinct from old.replies_to_quote or new.replies_to_block is distinct from old.replies_to_block); was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 if tg_op = 'INSERT' or replacing or was_unfilled then
-  select held.project_key, held.owner, held.parties, held.target_project_keys, held.target_owner_required, held.target_parties, held.copied_project_keys, held.copied_owner_required, held.copied_parties, held.writer_project, held.writer_person, held.writer_recorded, held.writer_decides, held.writer_project_known, held.writer_origin, held.recipient_project, held.recipient_person, held.recipient_decided into twin from public.messages held where held.id = new.id and not ((held.project_key is null and held.owner is null) or held.target_project_keys is null);
-  if found then
+  select held.project_key, held.owner, held.parties, held.target_project_keys, held.target_owner_required, held.target_parties, held.copied_project_keys, held.copied_owner_required, held.copied_parties, held.writer_project, held.writer_person, held.writer_recorded, held.writer_decides, held.writer_project_known, held.writer_origin, held.recipient_project, held.recipient_person, held.recipient_decided, ((held.project_key is null and held.owner is null) or held.target_project_keys is null) as waits into twin from public.messages held where held.id = new.id;
+  if found and not twin.waits then
     new.project_key := twin.project_key;
     new.owner := twin.owner;
     new.parties := twin.parties;
@@ -3774,6 +3773,27 @@ if tg_op = 'INSERT' or replacing or was_unfilled then
     new.recipient_project := twin.recipient_project;
     new.recipient_person := twin.recipient_person;
     new.recipient_decided := twin.recipient_decided;
+    return new;
+  end if;
+  if found and not exists (select from public.key_fills fill where fill.table_name = 'messages' and fill.done_at is not null) then
+    new.project_key := null;
+    new.owner := null;
+    new.parties := null;
+    new.target_project_keys := null;
+    new.target_owner_required := null;
+    new.target_parties := null;
+    new.copied_project_keys := null;
+    new.copied_owner_required := null;
+    new.copied_parties := null;
+    new.writer_project := null;
+    new.writer_person := null;
+    new.writer_recorded := null;
+    new.writer_decides := null;
+    new.writer_project_known := null;
+    new.writer_origin := null;
+    new.recipient_project := null;
+    new.recipient_person := null;
+    new.recipient_decided := null;
     return new;
   end if;
 end if;

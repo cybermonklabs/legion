@@ -102,22 +102,30 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 }
 
 // stepsBeforeDirectPosts are the steps that end before the last one of the direct posts begins: comments, and each table
-// that takes keys from one, also by way of another table.
+// that takes keys from one, also by way of another table, with the steps for the errors of its attempts.
 func (l RowSecurityList) stepsBeforeDirectPosts() []string {
 	reached := map[string]bool{"comments": true}
 	l.holdDependents(reached)
 	steps := []string{directPostBroadcastsStep, directPostRequestKeysStep}
 	for _, name := range slices.Sorted(maps.Keys(reached)) {
 		if l[name].installed() && name != filledLast {
-			steps = append(steps, name)
+			steps = append(steps, withErrorSteps(name)...)
 		}
 	}
 	return steps
 }
 
+func withErrorSteps(table string) []string {
+	if _, written := errorReceipts[table]; written {
+		return []string{table, errorAuthorStepOf(table), errorReceiptsStep(table)}
+	}
+	return []string{table}
+}
+
 // stepsThatBeginAgain are the steps that a finished key fill runs once more for the direct posts that are stored already.
 // The first keys of a comment pass on to the rows below it by themselves, but not to a row that copies them. The last step
-// of the direct posts finds the events, of which a walk would read every one.
+// of the direct posts finds the events, of which a walk would read every one. An attempt that was stored after the steps for
+// errors had ended has nobody's name and no mark yet, so those begin again too.
 func (l RowSecurityList) stepsThatBeginAgain() []string {
 	again := []string{"comments"}
 	for grown := true; grown; {
@@ -133,17 +141,22 @@ func (l RowSecurityList) stepsThatBeginAgain() []string {
 			}
 		}
 	}
-	slices.Sort(again)
-	return again
+	var steps []string
+	for _, name := range again {
+		steps = append(steps, withErrorSteps(name)...)
+	}
+	slices.Sort(steps)
+	return steps
 }
 
 // directPostsWaitFor says what the last step of the direct posts waits for. Only a database that holds a direct post needs
-// the pass that brings the facts of the messages: on another one the step ends at once.
+// the pass that brings the facts of the messages, and only until that pass has once found nothing more to bring: a comment
+// made from a message after this file has them from its stamp.
 func (s *Store) directPostsWaitFor(ctx context.Context) (string, error) {
 	var writers bool
 	var steps []string
 	if err := s.Pool.QueryRow(ctx, `select exists (select from public.comments where direct_session_id is not null)
-			and not exists (select from public.moved_post_writers_copy where done),
+			and not exists (select from public.moved_post_writers_copy where caught_up),
 		array(select step from unnest($1::text[]) step where not exists (select from public.key_fills where table_name = step and done_at is not null) order by step)`,
 		RowSecurityClasses.stepsBeforeDirectPosts()).Scan(&writers, &steps); err != nil {
 		return "", fmt.Errorf("read what the last step of the direct posts waits for: %w", ProgressRowGone(ErrKeyFillsGone, err))

@@ -164,7 +164,9 @@ func (l RowSecurityList) stampsByWriterSQL(name string) (string, error) {
 }
 
 // factsOfTwinSQL gives a row the keys of the row with the same id in WriterFactsFrom, and all that is known there about its
-// writer: a row that Dispatch copies says neither itself.
+// writer: a row that Dispatch copies says neither itself. A twin that the key fill has yet to reach leaves the row without
+// keys, and the walk over this table gives them: it follows the one over the twin's, and waits before it begins for every
+// transaction that could have seen the twin without its keys (prepareKeyFill).
 func (l RowSecurityList) factsOfTwinSQL(name string) (string, error) {
 	twin := l[name].WriterFactsFrom
 	if twin == "" {
@@ -174,31 +176,40 @@ func (l RowSecurityList) factsOfTwinSQL(name string) (string, error) {
 	for _, column := range rowSecurityStoredColumns(l, twin) {
 		held[column.Name] = true
 	}
-	var read, given []string
+	var read, given, empty []string
 	for _, column := range rowSecurityStoredColumns(l, name) {
 		if !held[column.Name] {
 			return "", fmt.Errorf("row security: %s takes %s from %s, which has no such column", name, column.Name, twin)
 		}
 		read, given = append(read, "held."+column.Name), append(given, "    new."+column.Name+" := twin."+column.Name+";\n")
+		empty = append(empty, "    new."+column.Name+" := null;\n")
 	}
-	return "if tg_op = 'INSERT' or replacing or was_unfilled then\n  select " + strings.Join(read, ", ") + " into twin from public." + twin +
-		" held where held.id = new.id and not (" + l.unfilledRow(twin, "held") + ");\n  if found then\n" + strings.Join(given, "") + "    return new;\n  end if;\nend if;\n", nil
+	return `if tg_op = 'INSERT' or replacing or was_unfilled then
+  select ` + strings.Join(read, ", ") + ", (" + l.unfilledRow(twin, "held") + ") as waits into twin from public." + twin + ` held where held.id = new.id;
+  if found and not twin.waits then
+` + strings.Join(given, "") + `    return new;
+  end if;
+  if found and not exists (select from public.key_fills fill where fill.table_name = '` + twin + `' and fill.done_at is not null) then
+` + strings.Join(empty, "") + `    return new;
+  end if;
+end if;
+`, nil
 }
 
-// errorAuthorOfTwinSQL gives an error without an author the one that the same attempt has in ErrorAuthorFrom, with the
-// projects of everybody who wrote an error of it.
+// errorAuthorOfTwinSQL gives an error all that the same attempt says in ErrorAuthorFrom about who wrote it: the author, the
+// projects of everybody who wrote an error of the attempt, and the mark that keeps an error of an unknown author for readers
+// of every project. A null in the row's own copied_project_keys stays, since it says that the comment has no keys yet.
 func (t RowSecurityTable) errorAuthorOfTwinSQL() string {
 	if t.ErrorAuthorFrom == "" {
 		return ""
 	}
-	return `if new.error is not null and new.error_author is null and (was_unfilled or ` + errorChanged + `) then
+	return `if new.error is not null and (was_unfilled or ` + errorChanged + `) then
   select held.error_author, held.copied_project_keys into twin from public.` + t.ErrorAuthorFrom + ` held
   join public.messages sent on sent.id = held.message_id and sent.target = new.target
   where held.message_id = new.comment_id and held.attempt = new.attempt and held.error = new.error;
   if found then
-    new.error_author := twin.error_author;
-    new.copied_project_keys := array(select distinct project from unnest(new.copied_project_keys || twin.copied_project_keys) project
-      where project is not null and project <> '` + EveryProjectTarget + `' order by project);
+    new.error_author := coalesce(new.error_author, twin.error_author);
+    new.copied_project_keys := array(select distinct project from unnest(new.copied_project_keys || array_remove(twin.copied_project_keys, null)) project order by project);
   end if;
 end if;
 `

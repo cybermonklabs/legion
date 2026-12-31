@@ -1273,10 +1273,12 @@ The key columns that such a comment does not need have a constant default, which
 The tables that hold rows of one comment and name nothing else copy its keys (`KeysOfParent`).
 
 A comment that Dispatch makes from a message says neither who wrote it nor with which credential.
-Its stamp takes both from the message of the same id, and the stamp of an attempt takes the error's author from the message's attempt.
+Its stamp takes both from the message of the same id, in the statement that stores the comment.
+The stamp of an attempt takes from the message's attempt who wrote the error, with the projects of everybody who wrote one and the mark (`*`) of an error whose author nobody knows.
+A message that the key fill has yet to reach leaves its comment without keys, and the walk over `comments`, which follows the one over `messages`, gives them. So Dispatch can make comments from messages beside a running key fill and after a finished one (`TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys`).
 The release pass `moved-post-writers-copy` does the same for the comments and attempts that were stored before those stamps.
-`moved_post_writers_copy.done` says that no message and no message's attempt holds a fact that its comment or its attempt lacks, and that every message has its comment.
-Read it before you drop the message tables. The two stamps read those tables, so replace `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` first.
+`moved_post_writers_copy.caught_up` says that no message and no message's attempt holds a fact that its comment or its attempt lacks. `done` says that, and that every message has its comment.
+Read `done` before you drop the message tables. The two stamps read those tables, so replace `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` first.
 
 A broadcast is stored before its copies and takes the projects of its agents from them, so each copy passes its projects on when it is stored.
 No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStoredBeforeItsCopies` holds that order for the server.
@@ -1284,8 +1286,9 @@ No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStor
 Three steps of the key fill follow the walks over the tables: `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts`.
 Each goes through the direct posts and stamps a row again that took its keys while the post had none, because a walk passes by a row that looks whole.
 `direct_posts` ends last. Its row in `key_fills` says that every direct post, and every row that takes keys from one, has them.
-It waits for the steps of all tables that take keys from a comment, and for `moved_post_writers_copy.done` while the database holds a direct post. The log says what it waits for.
-A fill that had ended before the direct posts got their keys walks five tables again: `comments` and the tables that copy keys from a comment (`stepsThatBeginAgain`).
+It waits for the steps of all tables that take keys from a comment, and for `moved_post_writers_copy.caught_up` while the database holds a direct post. The log says what it waits for.
+On a database without a direct post it waits for no pass, and ends after the other steps and one walk over `comments`.
+A fill that had ended before the direct posts got their keys walks five tables again: `comments` and the tables that copy keys from a comment (`stepsThatBeginAgain`). It walks `comment_deliveries` three times, since the two steps for the errors of attempts go through it as well.
 The first keys of a comment pass on to every other row below it, and `direct_posts` finds the events by their comment, so no walk reads all events again.
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.

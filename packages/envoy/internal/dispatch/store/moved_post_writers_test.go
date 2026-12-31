@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // messageBridgeForTest makes the comment of a message, and its attempts, in the message's own transaction and after its row,
@@ -108,7 +109,7 @@ func TestACommentMadeFromAMessageKeepsWhatTheMessageKnows(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 
 	changeRow(t, database, `drop trigger test_comment_of_message on messages`)
-	editStoredFunction(t, database, "control: the stamp reads no message", functionEdit{"public.comments_direct_row_security_stamp()", "where held.id = new.id and", "where false and"})
+	editStoredFunction(t, database, "control: the stamp reads no message", functionEdit{"public.comments_direct_row_security_stamp()", "from public.messages held where held.id = new.id", "from public.messages held where false"})
 	blind := messageToUnplaced(t, request)
 	changeRow(t, database, copyMessagesForTest, blind)
 	if comment, message := keysHeldIn(t, database, "comments", "id = $1::uuid", blind), keysHeldIn(t, database, "messages", "id = $1::uuid", blind); comment == message {
@@ -179,7 +180,7 @@ func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 // endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
 func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
-	changeRow(t, database, `update moved_post_writers_copy set done = true`)
+	changeRow(t, database, `update moved_post_writers_copy set caught_up = true, done = true`)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
 		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, RowSecurityClasses.stepsBeforeDirectPosts())
 }
@@ -369,10 +370,9 @@ func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testin
 	fill()
 	requireDirectPostsStep(t, database, "beside a direct post and an open pass", false)
 
-	recordMessagesCopied(t, database, true)
-	copyMovedPostWriters(t, database, 0, true)
+	copyMovedPostWriters(t, database, 0, false)
 	fill()
-	requireDirectPostsStep(t, database, "after the pass", true)
+	requireDirectPostsStep(t, database, "after a pass that found nothing to bring, before every message has its comment", true)
 }
 
 // TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: an ended step passes by a direct post that is stored
@@ -448,6 +448,330 @@ func TestAnErrorKeepsItsAuthorWhenItsMessageBecomesAComment(t *testing.T) {
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"comment_deliveries"})
+}
+
+// copyAllMessagesForTest makes the comments of all messages that have none, with their attempts and mentions, as the copy of the
+// release does that stores every message as a comment.
+var copyAllMessagesForTest = []string{
+	`insert into comments (id, author, body, created_at, answers, reply_to, direct_session_id, broadcast_id, broadcast_position, replies_to_quote)
+		select m.id, m.author, m.body, m.created_at, m.in_reply_to, m.in_reply_to, substring(m.target from 9), m.broadcast_id, m.broadcast_position, m.replies_to_quote
+		from messages m where not exists (select from comments c where c.id = m.id) order by m.in_reply_to is not null, m.created_at, m.id`,
+	`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, error_author)
+		select d.message_id, m.target, d.attempt, d.delivery, d.session_id, d.state, d.error, d.error_author from message_deliveries d join messages m on m.id = d.message_id
+		where not exists (select from comment_deliveries c where c.comment_id = d.message_id)`,
+	`insert into comment_mentions (comment_id, target, delivery) select m.id, m.target, 'btw' from messages m
+		where not exists (select from comment_mentions c where c.comment_id = m.id)`,
+}
+
+func failAttempt(t *testing.T, database *Store, message, author string) {
+	t.Helper()
+	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) select id, 1, 'btw', substring(target from 9), 'sent' from messages where id = $1::uuid`, message)
+	changeRow(t, database, `update message_deliveries set state = 'failed', error = 'Words of an error.', error_author = nullif($2, '')::jsonb where message_id = $1::uuid`, message, author)
+}
+
+func readerOfEveryProject(t *testing.T, database *Store) Viewer {
+	t.Helper()
+	viewer := Viewer{Person: "alice", Open: true}
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(key) from projects`).Scan(&viewer.Sees); err != nil {
+		t.Fatal(err)
+	}
+	return viewer
+}
+
+func readsRow(t *testing.T, request *Pool, viewer Viewer, table, where, id string) (reads bool) {
+	t.Helper()
+	var role string
+	if err := request.QueryRow(WithViewer(t.Context(), viewer), "select current_user::text, exists (select from "+table+" where "+where+")", id).Scan(&role, &reads); err != nil || role != RequestRole {
+		t.Fatalf("%+v reads %s as %q: %v", viewer, table, role, err)
+	}
+	return reads
+}
+
+// TestAnErrorOfAnUnknownAuthorStaysForReadersOfEveryProject: the text of such an error can quote any project. The message's
+// attempt says so by a mark, and whoever may not read that attempt may not read the comment's, or the event with its text.
+func TestAnErrorOfAnUnknownAuthorStaysForReadersOfEveryProject(t *testing.T) {
+	t.Parallel()
+	database, request := openDirectPostStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIROTHER', 'direct other', 'alice', 'private', 'alice')`)
+	failed := func(author string) string {
+		t.Helper()
+		id := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, database.Pool, nil, "messages")
+		failAttempt(t, database, id, author)
+		changeRow(t, database, `update message_deliveries set copied_project_keys = copied_project_keys || '{*}' where message_id = $1::uuid`, id)
+		return id
+	}
+	byPass := failed("")
+	changeRow(t, database, copyMessagesForTest, byPass)
+	storeWithoutKeys(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, project_key, target_project_keys, target_owner_required, target_parties,
+			copied_project_keys, copied_owner_required, copied_parties)
+		select message_id, 'session:direct-private', attempt, delivery, session_id, state, error, 'DIRPRIV', '{}', false, '{}', '{}', false, '{}' from message_deliveries where message_id = $1::uuid`, byPass)
+	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.delivery', '{"kind":"system","id":"dispatch-outbox"}',
+		jsonb_build_object('comment_id', $1::text, 'attempt', 1, 'target', 'session:direct-private', 'state', 'failed', 'error', 'Words of an error.'), false, 1)`, byPass)
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
+		on conflict (table_name) do update set started_at = now(), done_at = now()`, keyFillSteps())
+	copyMovedPostWriters(t, database, 1, false)
+	copyMovedPostWriters(t, database, 0, false)
+
+	byCopy, named := failed(""), failed(`{"kind":"session","id":"`+agentOfPrivate+`"}`)
+	for _, statement := range copyAllMessagesForTest {
+		changeRow(t, database, statement)
+	}
+	changeRow(t, database, messageBridgeForTest)
+	byBridge := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, database.Pool, nil, "messages")
+	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, copied_project_keys)
+		values ($1::uuid, 1, 'btw', 'direct-private', 'failed', 'Words of an error.', '{*}')`, byBridge)
+
+	readers := []struct {
+		name   string
+		viewer Viewer
+		reads  bool
+	}{
+		{"an outsider", Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, false},
+		{"a member of the private project", Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, false},
+		{"a reader of every project", readerOfEveryProject(t, database), true},
+	}
+	for way, id := range map[string]string{"the pass": byPass, "the copy": byCopy, "the copy of an attempt whose author was named later": named, "the bridge": byBridge} {
+		for _, reader := range readers {
+			message := readsRow(t, request, reader.viewer, "message_deliveries", "message_id = $1::uuid", id)
+			comment := readsRow(t, request, reader.viewer, "comment_deliveries", "comment_id = $1::uuid", id)
+			if message != reader.reads || comment != reader.reads {
+				t.Errorf("by %s: %s reads the message's attempt %t and the comment's %t, want %t for both", way, reader.name, message, comment, reader.reads)
+			}
+		}
+	}
+
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range readers {
+		if reads := readsRow(t, request, reader.viewer, "events", "type = 'comment.delivery' and payload ->> 'comment_id' = $1::text", byPass); reads != reader.reads {
+			t.Errorf("after the pass and the fill %s reads the event with the error's text %t, want %t", reader.name, reads, reader.reads)
+		}
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"comment_deliveries"})
+}
+
+// TestAnAttemptWaitsForTheKeysOfItsComment: an attempt that is stored while its comment still has a key to get must not look
+// whole, since no walk comes back to a row that does. The copy names no author, so the stamp takes the message's. The control
+// drops the null that says that a key is missing.
+func TestAnAttemptWaitsForTheKeysOfItsComment(t *testing.T) {
+	t.Parallel()
+	const stamp, keepsNull = "public.comment_deliveries_row_security_stamp()", "array_remove(twin.copied_project_keys, null)) project order by project"
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("null dropped %t", dropped), func(t *testing.T) {
+			t.Parallel()
+			database, request := openDirectPostStore(t)
+			if dropped {
+				editStoredFunction(t, database, "control: the null is dropped", functionEdit{stamp, keepsNull, "array_remove(twin.copied_project_keys, null)) project where project is not null order by project"})
+			}
+			hidden := agentPost{author: carolWrites, session: agentOfPrivate, body: "Hidden words."}.storeAs(t, database.Pool, nil, "messages")
+			quoting := agentPost{author: carolWrites, session: agentOfPublic, body: "Words.", answers: hidden, quotes: true}.storeAs(t, database.Pool, nil, "messages")
+			failAttempt(t, database, quoting, `{"kind":"session","id":"`+agentOfPublic+`"}`)
+			storeWithoutKeys(t, database, `update message_deliveries set copied_project_keys = '{DIRPUB}' where message_id = $1::uuid`, quoting)
+			changeRow(t, database, copyAllMessagesForTest[0])
+			storeWithoutKeys(t, database, `update comments set target_project_keys = null where id = $1::uuid`, quoting)
+			changeRow(t, database, strings.Replace(copyAllMessagesForTest[1], "d.error, d.error_author from", "d.error, null from", 1))
+			if waits := countRowSecurityRows(t, database, "comment_deliveries", RowSecurityClasses.unfilledRow("comment_deliveries", "t")) == 1; waits == dropped {
+				t.Errorf("the attempt waits for its comment's keys: %t, want %t", waits, !dropped)
+			}
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "comments"}, {table: "comment_deliveries"}}); err != nil {
+				t.Fatal(err)
+			}
+			outsider := Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}
+			if post := readsRow(t, request, outsider, "comments", "id = $1::uuid", quoting); post {
+				t.Error("an outsider reads the post that quotes a private project, so the attempt has nothing to wait for")
+			}
+			if attempt := readsRow(t, request, outsider, "comment_deliveries", "comment_id = $1::uuid", quoting); attempt != dropped {
+				t.Errorf("after the walk an outsider reads the attempt of that post: %t, want %t", attempt, dropped)
+			}
+		})
+	}
+}
+
+// TestACopiedPostIsForItsPartiesAtOnce: once the rules are on, no key fill comes by any more. So the statement that makes a
+// comment from a message has to give the comment, its attempt and its broadcast their readers, and so has each event about it.
+// A broadcast's own row is its sender's: the agent reads its copy. The control takes the stamp away, and then an outsider reads
+// the post.
+func TestACopiedPostIsForItsPartiesAtOnce(t *testing.T) {
+	t.Parallel()
+	database, request := openDirectPostStore(t)
+	writer := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIROTHER', 'direct other', 'alice', 'private', 'alice')`)
+	broadcastWith, before := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "messages")
+	failAttempt(t, database, before, "")
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range copyAllMessagesForTest {
+		changeRow(t, database, statement)
+	}
+	changeRow(t, database, messageBridgeForTest)
+	broadcastNew, written := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "messages")
+	failAttempt(t, database, written, `{"kind":"session","id":"`+agentOfPrivate+`"}`)
+	broadcastOwn, own := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "comments")
+
+	about := func(id string) {
+		t.Helper()
+		changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.edited', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text, 'body', 'Words.'), false, 1)`, id)
+		changeRow(t, database, `insert into events (type, actor, payload, notify, seq) select 'comment.delivery', '{"kind":"system","id":"dispatch-outbox"}',
+			jsonb_build_object('comment_id', comment_id, 'attempt', attempt, 'target', target, 'state', state, 'error', error), false, 1 from comment_deliveries where comment_id = $1::uuid`, id)
+	}
+	about(before)
+	about(written)
+	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text, 'body', 'Words.'), false, 1)`, own)
+
+	const post, attempt, edited, delivery, created = "id = $1::uuid", "comment_id = $1::uuid", "type = 'comment.edited' and payload ->> 'id' = $1::text",
+		"type = 'comment.delivery' and payload ->> 'comment_id' = $1::text", "type = 'comment.created' and payload ->> 'id' = $1::text"
+	parties := map[string]Viewer{"the writer": *writer, "the agent": {Session: agentOfPrivate, HeldTo: directPrivate, Sees: []string{directPrivate}}}
+	outsider, everything := Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, readerOfEveryProject(t, database)
+	for _, row := range []struct {
+		what, table, where, id string
+		unknown                bool
+	}{
+		{"the post copied from before", "comments", post, before, false},
+		{"its edit", "events", edited, before, false},
+		{"its broadcast", "broadcasts", post, broadcastWith, false},
+		{"its attempt, with an error of an unknown author", "comment_deliveries", attempt, before, true},
+		{"the event of that attempt", "events", delivery, before, true},
+		{"the post written new", "comments", post, written, false},
+		{"its edit", "events", edited, written, false},
+		{"its broadcast", "broadcasts", post, broadcastNew, false},
+		{"its attempt, with the agent's own error", "comment_deliveries", attempt, written, false},
+		{"the event of that attempt", "events", delivery, written, false},
+		{"the post that never was a message", "comments", post, own, false},
+		{"its first event", "events", created, own, false},
+		{"its broadcast", "broadcasts", post, broadcastOwn, false},
+	} {
+		for name, party := range parties {
+			want := !row.unknown && (row.table != "broadcasts" || name == "the writer")
+			if reads := readsRow(t, request, party, row.table, row.where, row.id); reads != want {
+				t.Errorf("%s reads %s of %s: %t, want %t", name, row.what, row.id, reads, want)
+			}
+		}
+		if readsRow(t, request, outsider, row.table, row.where, row.id) {
+			t.Errorf("a full member who is no party reads %s of %s", row.what, row.id)
+		}
+		if !readsRow(t, request, everything, row.table, row.where, row.id) {
+			t.Errorf("a reader of every project does not read %s of %s", row.what, row.id)
+		}
+	}
+
+	changeRow(t, database, `drop trigger test_comment_of_message on messages`)
+	changeRow(t, database, `drop trigger zz_row_security_stamp_direct on comments`)
+	_, bare := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "messages")
+	changeRow(t, database, copyMessagesForTest, bare)
+	if !readsRow(t, request, outsider, "comments", post, bare) {
+		t.Error("control: without the stamp the outsider does not read the copied post either, so this test asks nothing of it")
+	}
+}
+
+// TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys: the copy runs once beside a key fill that has yet to reach the messages, in a
+// transaction that stays open, and once after the fill has ended. The walk over comments does not end beside the open copy, whose
+// rows it cannot see. Each comment then has all that its message has, and the last step of the direct posts ends although not
+// every message has its comment. The control gives a comment keys although its message has none yet.
+func TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys(t *testing.T) {
+	t.Parallel()
+	const stamp = "public.comments_direct_row_security_stamp()"
+	for _, waits := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the comment waits for its message %t", waits), func(t *testing.T) {
+			t.Parallel()
+			database, request := openDirectPostStore(t)
+			if !waits {
+				editStoredFunction(t, database, "control: no comment waits", functionEdit{stamp, "if found and not exists (select from public.key_fills fill", "if false and not exists (select from public.key_fills fill"})
+			}
+			changeRow(t, database, `delete from key_fills`)
+			changeRow(t, database, `insert into key_fills (table_name) values ('direct_posts')`)
+			posts := func() []string {
+				t.Helper()
+				everything := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
+				hidden := agentPost{author: carolWrites, session: agentOfPrivate, body: "Hidden words."}.storeAs(t, request, everything, "messages")
+				quoting := agentPost{author: carolWrites, session: agentOfPublic, body: "Words.", answers: hidden, quotes: true}.storeAs(t, request, everything, "messages")
+				_, copied := storeBroadcast(t, request, everything, carolWrites, agentOfPrivate, "messages")
+				onToken := messageToUnplaced(t, request)
+				fromOutside := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, request, onAProjectsToken, "messages")
+				failAttempt(t, database, hidden, `{"kind":"session","id":"`+agentOfPrivate+`"}`)
+				failAttempt(t, database, copied, "")
+				return []string{hidden, quoting, copied, onToken, fromOutside}
+			}
+			copyAll := func(exec func(context.Context, string, ...any) (pgconn.CommandTag, error)) {
+				t.Helper()
+				for _, statement := range copyAllMessagesForTest {
+					if _, err := exec(t.Context(), statement); err != nil {
+						t.Fatalf("copy the messages: %v", err)
+					}
+				}
+			}
+			wantKeys := func(when string) {
+				t.Helper()
+				for _, table := range []string{"comments", "comment_deliveries", "comment_mentions", "broadcasts"} {
+					if left := countRowSecurityRows(t, database, table, RowSecurityClasses.unfilledRow(table, "t")); left != 0 {
+						t.Errorf("%s %d rows of %s have no keys", when, left, table)
+					}
+				}
+			}
+			ended := func(step string) (done bool) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), `select exists (select from key_fills where table_name = $1 and done_at is not null)`, step).Scan(&done); err != nil {
+					t.Fatal(err)
+				}
+				return done
+			}
+
+			early := posts()
+			storeWithoutKeys(t, database, `update messages set project_key = null, owner = null, parties = null, target_project_keys = null`)
+			storeWithoutKeys(t, database, `update message_deliveries set project_key = null, owner = null, parties = null, target_project_keys = null`)
+			copyMovedPostWriters(t, database, 0, false)
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(t.Context()))
+			copyAll(tx.Exec)
+			beside, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			if err := database.FillKeys(beside, discardLog); err == nil || ended("comments") {
+				t.Errorf("beside the open copy the key fill gives %v and has ended the walk over comments: %t, want it to wait", err, ended("comments"))
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+				t.Fatal(err)
+			}
+			wantKeys("after the fill")
+			if !waits {
+				if comment, message := keysHeldIn(t, database, "comments", "id = $1::uuid", early[4]), keysHeldIn(t, database, "messages", "id = $1::uuid", early[4]); comment == message {
+					t.Errorf("the comment has its message's keys all the same, %s: the messages of this test tell nothing", comment)
+				}
+				return
+			}
+			for _, id := range early {
+				requireMessagesKeys(t, database, "copied beside the fill", id)
+			}
+			requireDirectPostsStep(t, database, "after a fill beside the copy", true)
+
+			late := posts()
+			copyAll(database.Pool.Exec)
+			wantKeys("after a copy behind the fill")
+			for _, id := range late {
+				requireMessagesKeys(t, database, "copied after the fill", id)
+			}
+			requireDirectPostsStep(t, database, "after a copy behind the fill", true)
+
+			changeRow(t, database, messageBridgeForTest)
+			olderServer := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, database.Pool, nil, "messages")
+			failAttempt(t, database, olderServer, "")
+			wantKeys("after a message of a server from before, whose request says nothing of its reader,")
+			requireMessagesKeys(t, database, "made from the message of a server from before", olderServer)
+			copyMovedPostWriters(t, database, 0, false)
+			var caughtUp bool
+			if err := database.Pool.QueryRow(t.Context(), `select caught_up from moved_post_writers_copy`).Scan(&caughtUp); err != nil || !caughtUp {
+				t.Errorf("after that message caught_up is %t (%v), want true: its comment lacks nothing", caughtUp, err)
+			}
+			requireDirectPostsStep(t, database, "after that message", true)
+			requireRowSecurityExpectedKeys(t, database, []string{"comments", "comment_deliveries", "comment_mentions", "broadcasts"})
+		})
+	}
 }
 
 // TestTheFillFindsTheAuthorOfAnErrorInTheMessagesEvent: an attempt from before error_author has its author in the event that
