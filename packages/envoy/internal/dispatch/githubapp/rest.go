@@ -195,6 +195,7 @@ func (c *Client) buildREST() error {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
 		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		err = withStopCause(req.Context(), err)
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)

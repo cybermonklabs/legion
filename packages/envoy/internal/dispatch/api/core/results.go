@@ -180,7 +180,7 @@ func (s *Server) discoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(delivery.WithoutResultsRead(ctx), reader, issueKey, checks, gate)
+		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}

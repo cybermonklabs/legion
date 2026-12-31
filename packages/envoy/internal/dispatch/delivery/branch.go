@@ -197,6 +197,11 @@ type BranchComparison struct {
 	err      error
 }
 
+// Err is why GitHub did not answer the comparison, or nil where it did.
+func (b *BranchComparison) Err() error {
+	return b.err
+}
+
 func (b BranchCommit) stands(now time.Time) bool {
 	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
 }
@@ -214,7 +219,10 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 		found && stored.stands(now) || ctx.Err() != nil {
 		return nil
 	}
-	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+	onBranch, err := shareFact(ctx, sharedAsk{client: client, what: "branch", repo: strings.ToLower(repoFull), subject: branch + "@" + sha},
+		func(ctx context.Context) (bool, error) {
+			return askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+		})
 	return &BranchComparison{onBranch: onBranch, err: err}
 }
 

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,18 +27,22 @@ func (s *Server) ExactResultCommitOnBranch(ctx context.Context, repository, bran
 		return false, err
 	}
 	client := s.Deps.ResultsGitHubForAPI()
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return false, err
-	}
-	head, err := client.Branch(ctx, token, owner, repo, branch)
-	if err != nil {
-		return false, err
-	}
-	if head == commit {
-		return true, nil
-	}
-	return client.CommitOnBranch(ctx, token, owner, repo, head, commit)
+	// Results reads of the process that ask at once share one ask (delivery.ShareFact); any other
+	// caller asks as it is.
+	return delivery.ShareFact(ctx, client, "exact_branch", repository, branch+"@"+commit, func(ctx context.Context) (bool, error) {
+		token, err := client.RepositoryToken(ctx, owner, repo)
+		if err != nil {
+			return false, err
+		}
+		head, err := client.Branch(ctx, token, owner, repo, branch)
+		if err != nil {
+			return false, err
+		}
+		if head == commit {
+			return true, nil
+		}
+		return client.CommitOnBranch(ctx, token, owner, repo, head, commit)
+	})
 }
 
 func VerifiedLegacyBranchAttestation(annotation displaymodel.CheckResultSupersession) bool {

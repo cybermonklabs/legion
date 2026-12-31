@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -290,10 +291,14 @@ func (c *Branches) commitHolds(
 	case !errors.Is(err, pgx.ErrNoRows):
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 	}
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
-	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
-	}
+	holds, err = shareFact(ctx, sharedAsk{client: client, what: "holds", repo: strings.ToLower(repoFull), subject: commit + "..." + merge},
+		func(ctx context.Context) (bool, error) {
+			owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+			if err != nil {
+				return false, err
+			}
+			return client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		})
 	if err != nil {
 		if !cannotSeeRepository(err) && !ResultsLimitKept(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)

@@ -208,6 +208,10 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	if err != nil {
 		return nil, err
 	}
+	// The CI evidence a results read lists is read as main reads it: no results permit, share or
+	// time limit (INFRA-8661 rule 18558ccf: the new loop never reads CI evidence). The facts the
+	// heads above rest on were read under the read's limits.
+	ci := delivery.WithoutResultsRead(ctx)
 	if windowEvent, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && windowEvent != event {
 		return nil, errors.New("the CI serving mode changed after the merge window read the head")
 	}
@@ -216,12 +220,12 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case event:
-		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, asked, gate)
+		atHeads, err = s.readCIRecordAt(ci, reader, issueKey, heads, asked, gate)
 	case gate != nil:
-		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)
+		atHeads, err = s.readCIRecordsAt(ci, reader, issueKey, heads, asked, gate, bridgeSubjects)
 		gate.ListenerHeads = len(heads)
 	default:
-		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, bridgeSubjects)
+		atHeads, err = s.readCIAtHeads(ci, reader, issueKey, heads, asked, ordinaryHeads, bridgeSubjects)
 	}
 	if err != nil {
 		return nil, err
@@ -303,7 +307,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					atHead[key] = bridgeUnreadCase(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words, unreadCase).Ci
 					continue
 				}
-				answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, at, *p.check, p.name, head, listed, &supersessions, words, unreadCase)
+				answer, err := s.readBridgeCIAt(ci, bridgeReads, subject, at, *p.check, p.name, head, listed, &supersessions, words, unreadCase)
 				if err != nil {
 					return nil, err
 				}
@@ -335,7 +339,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)
 				}
 				if fallback {
-					bridge, err := EventBridgeCIAnswer(ctx, s.Deps.Store.Pool, at.absenceVerified, selected, at.read.byID, *p.check, p.name, head, false, &supersessions, words, unreadCase)
+					bridge, err := EventBridgeCIAnswer(ci, s.Deps.Store.Pool, at.absenceVerified, selected, at.read.byID, *p.check, p.name, head, false, &supersessions, words, unreadCase)
 					if err != nil {
 						return nil, err
 					}

@@ -195,7 +195,7 @@ func WithResultsRead(ctx context.Context, read *ResultsRead, permit *ResultsPerm
 		read.sharing = permit.Sharing
 	}
 	ctx = context.WithValue(ctx, resultsReadKey{}, read)
-	ctx = githubapp.WithRESTRequestPermit(ctx, permit.Permit)
+	ctx = githubapp.WithSharedLookups(githubapp.WithRESTRequestPermit(ctx, permit.Permit))
 	return githubapp.WithSendStop(ctx, permit.Stop, func(call context.Context) {
 		if fact, _ := call.Value(factReadKey{}).(*factRead); fact != nil {
 			fact.keptBy(context.Cause(permit.Stop))
@@ -327,6 +327,10 @@ func (p *ResultsPermit) Permit(ctx context.Context) error {
 	}
 	if share != nil {
 		if err := share.Permit(ctx); err != nil {
+			if p.Stop != nil && p.Stop.Err() != nil {
+				// The stop ended the permit's own statement: the time limit kept the send.
+				err = context.Cause(p.Stop)
+			}
 			return refuse(err)
 		}
 	}
@@ -356,6 +360,9 @@ type factFlight struct {
 	done  chan struct{}
 	value any
 	err   error
+	// own is that the read that led the flight ended it for a cause of its own, its context's end
+	// or its time limit, which is not the fact's: each read that waited on it asks again.
+	own bool
 }
 
 // sharedAsk is the key of one ask of GitHub that the results reads of a process share
@@ -367,38 +374,81 @@ type sharedAsk struct {
 	subject string
 }
 
+// ShareFact is shareFact for a package that reads a fact of its own: what names the ask, and
+// client, repo and subject what it is asked of.
+func ShareFact[T any](ctx context.Context, client *githubapp.Client, what, repo, subject string, ask func(context.Context) (T, error)) (T, error) {
+	return shareFact(ctx, sharedAsk{client: client, what: what, repo: strings.ToLower(repo), subject: subject}, ask)
+}
+
+// errFlightLeaderPanicked ends the flight of a read whose ask panicked; each waiter asks again.
+var errFlightLeaderPanicked = errors.New("the results read that led the shared ask panicked")
+
 // shareFact runs ask once for every results read of the process that asks for key while it runs:
-// the first runs ask on its own context, and each other waits for its answer on its own. Outside
-// a results read, or where the process shares nothing, ask runs as it is.
+// the first runs ask on its own context, and each other waits for its answer on its own context,
+// up to its own time limit. A flight its leader ended for a cause of its own (its context's end,
+// its time limit or a panic) answers no waiter: each asks again. Outside a results read, or where
+// the process shares nothing, ask runs as it is.
 func shareFact[T any](ctx context.Context, key any, ask func(context.Context) (T, error)) (T, error) {
 	read := resultsReadOf(ctx)
 	if read == nil || read.sharing == nil {
 		return ask(ctx)
 	}
 	flights := &read.sharing.flights
-	flights.mu.Lock()
-	if flights.calls == nil {
-		flights.calls = map[any]*factFlight{}
-	}
-	if flight, running := flights.calls[key]; running {
+	var zero T
+	for {
+		flights.mu.Lock()
+		if flights.calls == nil {
+			flights.calls = map[any]*factFlight{}
+		}
+		flight, running := flights.calls[key]
+		if !running {
+			flight = &factFlight{done: make(chan struct{})}
+			flights.calls[key] = flight
+			flights.mu.Unlock()
+			return leadFact(ctx, read, flights, key, flight, ask)
+		}
 		flights.mu.Unlock()
+		var stopped <-chan struct{}
+		if read.stop != nil {
+			stopped = read.stop.Done()
+		}
 		select {
 		case <-flight.done:
+			if flight.own {
+				continue
+			}
 			value, _ := flight.value.(T)
 			return value, flight.err
 		case <-ctx.Done():
-			var zero T
 			return zero, context.Cause(ctx)
+		case <-stopped:
+			cause := context.Cause(read.stop)
+			if fact, _ := ctx.Value(factReadKey{}).(*factRead); fact != nil {
+				fact.keptBy(cause)
+			}
+			return zero, cause
 		}
 	}
-	flight := &factFlight{done: make(chan struct{})}
-	flights.calls[key] = flight
-	flights.mu.Unlock()
-	value, err := ask(ctx)
-	flight.value, flight.err = value, err
-	flights.mu.Lock()
-	delete(flights.calls, key)
-	flights.mu.Unlock()
-	close(flight.done)
+}
+
+// leadFact runs ask for the flight's waiters and ends the flight, also where ask panics.
+func leadFact[T any](ctx context.Context, read *ResultsRead, flights *factFlights, key any, flight *factFlight, ask func(context.Context) (T, error)) (value T, err error) {
+	ended := false
+	defer func() {
+		flight.value, flight.err = value, err
+		switch {
+		case !ended:
+			flight.err, flight.own = errFlightLeaderPanicked, true
+		case err != nil:
+			stopped := read.stop != nil && read.stop.Err() != nil && errors.Is(err, context.Cause(read.stop))
+			flight.own = ctx.Err() != nil || stopped
+		}
+		flights.mu.Lock()
+		delete(flights.calls, key)
+		flights.mu.Unlock()
+		close(flight.done)
+	}()
+	value, err = ask(ctx)
+	ended = true
 	return value, err
 }

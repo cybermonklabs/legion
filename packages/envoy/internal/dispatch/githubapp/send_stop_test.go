@@ -51,8 +51,8 @@ func TestASendStopEndsACallInFlightAndNotTheCallersContext(t *testing.T) {
 	}()
 	began := time.Now()
 	_, _, _, err := client.Read(WithSendStop(ctx, stop, nil), "ghs_stop", "/repos/acme/web/pulls/1")
-	if err == nil {
-		t.Fatal("a call past its send stop answered no error")
+	if !errors.Is(err, errTestStop) {
+		t.Fatalf("a call its send stop ended answered %v, want an error that names the stop's cause", err)
 	}
 	if waited := time.Since(began); waited > RequestTimeout/2 {
 		t.Fatalf("the call ended %s after it began, want it ended at the stop, far inside its own %s bound", waited, RequestTimeout)
@@ -78,11 +78,11 @@ func TestACallPastItsSendStopSendsNothing(t *testing.T) {
 		}
 	})
 	ctx = context.WithValue(ctx, stopMarkKey{}, "marked")
-	if _, _, _, err := client.Read(ctx, "ghs_stop", "/repos/acme/web/pulls/1"); err == nil {
-		t.Fatal("a REST call past its send stop answered no error")
+	if _, _, _, err := client.Read(ctx, "ghs_stop", "/repos/acme/web/pulls/1"); !errors.Is(err, errTestStop) {
+		t.Fatalf("a REST call past its send stop answered %v, want an error that names the stop's cause", err)
 	}
-	if _, _, _, err := client.GraphQL(ctx, "ghs_stop", "query { viewer { login } }", nil); err == nil {
-		t.Fatal("a GraphQL query past its send stop answered no error")
+	if _, _, _, err := client.GraphQL(ctx, "ghs_stop", "query { viewer { login } }", nil); !errors.Is(err, errTestStop) {
+		t.Fatalf("a GraphQL query past its send stop answered %v, want an error that names the stop's cause", err)
 	}
 	if got := sent.Load(); got != 0 {
 		t.Fatalf("GitHub was sent %d requests past the stop, want none", got)
@@ -104,9 +104,9 @@ func TestAContextWithNoSendStopIsItself(t *testing.T) {
 	}
 }
 
-// The permit of each send names the installation whose token signs it: an installation token's
-// REST call and GraphQL query name the installation, and the token lookup and mint the App's JWT
-// signs name none.
+// The permit of each send names the installation it is about: an installation token's REST call
+// and GraphQL query name the installation, the App's read of the installation and its token's mint
+// name the installation too, and the App's lookup of the repository's installation names none.
 func TestAPermitNamesTheInstallationOfItsSend(t *testing.T) {
 	t.Parallel()
 	_, client := startRateGitHub(t, WithRateCounter(githubrate.NewCounter()))
@@ -130,8 +130,8 @@ func TestAPermitNamesTheInstallationOfItsSend(t *testing.T) {
 	minting := slices.Clone(named)
 	named = nil
 	mu.Unlock()
-	if len(minting) == 0 || slices.ContainsFunc(minting, func(id int64) bool { return id != -1 }) {
-		t.Fatalf("the lookup and mint's permits named installations %v, want at least one permit and none naming an installation", minting)
+	if !slices.Contains(minting, -1) || !slices.Contains(minting, 7) || slices.ContainsFunc(minting, func(id int64) bool { return id != -1 && id != 7 }) {
+		t.Fatalf("the lookup and mint's permits named installations %v, want the repository's lookup naming none (-1) and the mint naming installation 7", minting)
 	}
 	if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 		t.Fatalf("read with the minted token: status %d, %v", status, err)

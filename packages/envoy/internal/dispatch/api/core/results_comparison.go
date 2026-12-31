@@ -248,7 +248,7 @@ func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 			if reads[index] == nil {
 				return delivery.ErrFactNotRead
 			}
-			return nil
+			return reads[index].Err()
 		})
 	})
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
@@ -983,6 +983,13 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
+	if delivery.ResultsLimitKept(readErr) {
+		// A results limit kept the read from GitHub: the commit's pull requests are not known,
+		// and no reader of the process (the close and the merge gate among them) is told they
+		// failed, so the next read asks again.
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{failed: true}
+	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
@@ -1068,7 +1075,9 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0
 	if readErr != nil {
-		logFailedDiscovery(repo, sha, readErr)
+		if !delivery.ResultsLimitKept(readErr) {
+			logFailedDiscovery(repo, sha, readErr)
+		}
 		return commitDiscovery{learned: learned, failed: true}
 	}
 	if unattributedPast(pulls, sha, issue) {

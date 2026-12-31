@@ -247,12 +247,12 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		}
 		led := false
 		source := githubrate.WithCallerSource(ctx)
-		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+		results := c.group.DoChan(fmt.Sprintf("%t:%v", lookupPermitted(ctx), key), func() (any, error) {
 			led = true
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			shared, cancel := c.bound(context.WithoutCancel(source), calls)
+			shared, cancel := c.bound(context.WithoutCancel(withoutSendStop(source)), calls)
 			defer cancel()
 			fetched, err := fetch(shared)
 			if err != nil {
@@ -1271,7 +1271,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		cancel()
 		unstop()
 		if err != nil {
-			err = fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
+			err = withStopCause(ctx, fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err))
 			noteFailure(ctx, err)
 			return nil, 0, nil, times, err
 		}
@@ -1716,7 +1716,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	request.Header.Set("Accept", mediaTypeJSON)
 	request.Header.Set("Content-Type", "application/json")
 	if err := bounded.Err(); err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, withStopCause(ctx, err)
 	}
 	githubreads.NoteSent(ctx)
 	times.Sent = true
@@ -1724,7 +1724,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	response, err := c.http.Do(request)
 	if err != nil {
 		times.GitHub = c.RateLimitClock.Now().Sub(began)
-		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
+		err = withStopCause(ctx, fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err)))
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}

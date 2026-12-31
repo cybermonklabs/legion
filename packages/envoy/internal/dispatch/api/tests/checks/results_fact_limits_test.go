@@ -213,18 +213,19 @@ func TestAResultsReadKeepsWhatItStoredWhenItsTimeLimitEndsIt(t *testing.T) {
 	rig := startFactLimitsRig(t, options, github, "FLSTOP", quick, slow)
 	began := time.Now()
 	first, firstRequests := rig.read(t, testserver.CiReadsRoutes[0])
-	if took := time.Since(began); took > 20*time.Second {
-		t.Fatalf("the first read took %s, past its time limit of %s", took, delivery.ResultsFactStop)
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("the first read took %s: its time limit of %s did not end the compare that hangs for 15 s", took, delivery.ResultsFactStop)
 	}
-	if first[slow] != model.CommitUnknown {
-		t.Fatalf("the first read answered the result at the hanging compare %q, want unknown; requests %+v", first[slow], firstRequests)
+	if first[quick] != model.CommitAtBasis || first[slow] != model.CommitUnknown {
+		t.Fatalf("the first read answered %q at the quick compare and %q at the hanging one, want at_basis and unknown; requests %+v",
+			first[quick], first[slow], firstRequests)
 	}
 	hang.Store(false)
 	delivery.ResultsFactStop = 40 * time.Second
 	second, secondRequests := rig.read(t, testserver.CiReadsRoutes[0])
 	for _, commit := range []string{quick, slow} {
 		want := 0
-		if first[commit] == model.CommitUnknown {
+		if commit == slow {
 			want = 1
 		}
 		if got := comparesOf(secondRequests)[commit]; got != want || second[commit] != model.CommitAtBasis {
