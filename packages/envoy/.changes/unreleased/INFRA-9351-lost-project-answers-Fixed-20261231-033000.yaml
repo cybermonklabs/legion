@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A repeated `PUT /api/v2/going-runs/{id}/state` under its `Idempotency-Key` answers 404
+  `GOING_RUN_NOT_FOUND` where the stored answer holds a plan that its caller may no longer read. A
+  repeated result or carry of a check answers 400 `UNKNOWN_CHECK` where its caller may no longer see
+  the issue that holds the check.
+  `GET /api/v1/whoami` and `GET /api/v2/me` answer `project_lost: true` for a token that named one
+  project and lost it, and name no lost project. An open event stream, such as a command run's, ends
+  once the broker's answer gives its token other rights than it was admitted with.
+time: 2026-12-31T03:30:00Z
+custom:
+    Issue: INFRA-9351

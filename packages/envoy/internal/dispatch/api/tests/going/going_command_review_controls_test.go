@@ -108,7 +108,7 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 
 func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 	t.Parallel()
-	for _, route := range []string{"plan-review", "reversal"} {
+	for _, route := range []string{"plan-review", "reversal", "state"} {
 		t.Run(route, func(t *testing.T) {
 			const (
 				project = "VAULT"
@@ -127,7 +127,10 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 			var body any = map[string]any{
 				"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []apitest.CommandTick{{Row: 0, Tick: true}},
 			}
-			if route == "reversal" {
+			switch route {
+			case "state":
+				body = map[string]string{"state": "stopped"}
+			case "reversal":
 				apitest.RequireCommandStatus(t, "approve the real edit", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 				apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 				apitest.E4IssueTitle(t, w.Bob, issue, "", changed)
@@ -151,13 +154,20 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 			if first.Header().Get(contracts.IdempotencyKeyHeader) != key || apitest.Replayed(first) {
 				t.Fatal("first write must use the request key without replaying")
 			}
-			if route == "plan-review" {
+			switch route {
+			case "state":
+				stopped := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, first)
+				if stopped.Run.ID != plan.Run || stopped.Run.State != "stopped" || stopped.Plan == nil || len(stopped.Plan.Rows) != 1 ||
+					!bytes.Contains(stopped.Plan.Rows[0].Before, []byte(prior)) || !bytes.Contains(stopped.Plan.Rows[0].After, []byte(changed)) {
+					t.Fatalf("the stop did not return the stopped run with the private target and both title markers: %s", first.Body)
+				}
+			case "plan-review":
 				approved := apitest.DecodeBody[goingplan.Plan](t, first)
 				if approved.State != "approved" || len(approved.Rows) != 1 || approved.Rows[0].Item != issue ||
 					!bytes.Contains(approved.Rows[0].Before, []byte(prior)) || !bytes.Contains(approved.Rows[0].After, []byte(changed)) {
 					t.Fatalf("approval did not return the private target and both title markers: %s", first.Body)
 				}
-			} else {
+			case "reversal":
 				undo := apitest.DecodeBody[goingplan.Undo](t, first)
 				if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) != 1 {
 					t.Fatalf("first reversal did not return a receipt for the landed row: %s", first.Body)
@@ -251,6 +261,27 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				checkNoPrivateData(t, again)
 				if apitest.Replayed(again) {
 					t.Error("the refusal sent a stored replay header")
+				}
+				if route == "state" {
+					apitest.RequireCommandStatus(t, "the repeated stop refuses the private plan", again, http.StatusNotFound)
+					if code, _ := testserver.RefusalOf(t, again); code != apicode.GoingRunNotFound.Name() {
+						t.Fatalf("the repeated stop did not give the opaque run refusal: %s", again.Body)
+					}
+					stop := func() *httptest.ResponseRecorder {
+						return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/state", body, "", key+"-fresh")
+					}
+					fresh := stop()
+					apitest.RequireCommandStatus(t, "a fresh key answers the run alone", fresh, http.StatusOK)
+					checkNoPrivateData(t, fresh)
+					if stopped := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, fresh); stopped.Run.ID != plan.Run || stopped.Plan != nil {
+						t.Fatalf("a stop under a fresh key did not answer the run without its private plan: %s", fresh.Body)
+					}
+					repeat := stop()
+					apitest.RequireCommandStatus(t, "repeat the stop that answered no plan", repeat, http.StatusOK)
+					if !apitest.Replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), fresh.Body.Bytes()) {
+						t.Fatalf("the answer without a plan did not replay unchanged: %s", repeat.Body)
+					}
+					return
 				}
 				if route == "reversal" {
 					apitest.RequireCommandStatus(t, "the keyed reversal refuses the private receipt", again, http.StatusNotFound)
