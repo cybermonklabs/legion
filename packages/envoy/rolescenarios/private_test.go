@@ -69,12 +69,20 @@ func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
 	if len(copies) != 1 || !strings.Contains(copies[0].Body, "of its own") || !strings.Contains(copies[0].Body, "ACME-3") || strings.Contains(copies[0].Body, "CORE") {
 		t.Errorf("a limited holder reads %+v, want the event of its own project without the issue of the other", copies)
 	}
+	for _, c := range copies {
+		a.receipt(c)
+	}
+	a.takes(pushed)
 	r.pass()
 	if n := a.takes(pushed); n != 0 {
 		t.Errorf("%d more pushes tell the holder of a message that it does not see", n)
 	}
 
 	for member, want := range map[string]native.LeaseResult{native.TokenMemberLimited: native.LeaseResultNotAllowed, native.TokenMemberFull: native.LeaseResultLease} {
+		wantSent := native.RoleSendAnswer{Outcome: rolelease.SendRefused, Reason: rolelease.SendNotInProject}
+		if member == native.TokenMemberFull {
+			wantSent = native.RoleSendAnswer{Outcome: rolelease.SendDelivered}
+		}
 		outsider := r.agentOfMember(member, lovelace, "ses_"+member, "CORE")
 		outsider.beat()
 		if got := outsider.asks(); got.Result != want || (got.Holder != nil) != (want == native.LeaseResultLease) {
@@ -82,6 +90,9 @@ func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
 		}
 		if got := outsider.claim(native.RoleClaimModeSoft); (got.Reason == native.RoleClaimRefusalNotAllowed) != (member == native.TokenMemberLimited) {
 			t.Errorf("a %s member of another project claims the role and hears %+v", member, got)
+		}
+		if got := r.send(outsider.by, reviewer, "of-a-"+member+"-member", "a word"); got.Outcome != wantSent.Outcome || got.Reason != wantSent.Reason {
+			t.Errorf("a %s member of another project writes to the role and hears %+v, want %+v", member, got, wantSent)
 		}
 	}
 }
