@@ -606,7 +606,7 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			drifted := strings.Join(driftOf(t, g, r2, loc), "; ")
@@ -866,7 +866,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			})()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
