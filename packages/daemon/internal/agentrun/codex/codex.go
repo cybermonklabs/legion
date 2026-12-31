@@ -170,7 +170,8 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 	return signal
 }
 
-// Background gives the commands and subagents that run.
+// Background gives the commands and subagents that run. After the death of Codex none runs, and it gives those
+// that nobody was told of yet, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
