@@ -325,6 +325,7 @@ bun_test(
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
