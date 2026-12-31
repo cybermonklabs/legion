@@ -3,31 +3,38 @@ package config
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/consumernames"
 )
 
-func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
+func TestConsumerNamesFixedOrAbsentAreAccepted(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		block string
 		env   map[string]string
-		want  consumernames.Mode
 	}{
-		{name: "absent, the default", want: consumernames.ModeFixed},
-		{name: "no value, which reads as absent", block: "consumer_names:\n", want: consumernames.ModeFixed},
-		{name: "fixed", block: "consumer_names: fixed\n", want: consumernames.ModeFixed},
-		{name: "fresh", block: "consumer_names: fresh\n", want: consumernames.ModeFresh},
-		{name: "the environment's variable, which the daemon does not read", env: map[string]string{"ENVOY_CONSUMER_NAMES": "fresh"}, want: consumernames.ModeFixed},
-		{name: "the file's fixed over the environment's fresh", block: "consumer_names: fixed\n", env: map[string]string{"ENVOY_CONSUMER_NAMES": "fresh"}, want: consumernames.ModeFixed},
+		{name: "absent, the default"},
+		{name: "no value, which reads as absent", block: "consumer_names:\n"},
+		{name: "fixed", block: "consumer_names: fixed\n"},
+		{name: "the environment's variable, which the daemon does not read", env: map[string]string{"ENVOY_CONSUMER_NAMES": "fresh"}},
+		{name: "the file's fixed over the environment's fresh", block: "consumer_names: fixed\n", env: map[string]string{"ENVOY_CONSUMER_NAMES": "fresh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, minimalFile+tc.block), envMap(tc.env))
+			_, err := Load(writeConfigFile(t, minimalFile+tc.block), envMap(tc.env))
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
-			if cfg.ConsumerNames != tc.want {
-				t.Fatalf("ConsumerNames = %q, want %q", cfg.ConsumerNames, tc.want)
+		})
+	}
+}
+
+func TestFreshConsumerNamesAreRefusedWhenTheConfigurationIsRead(t *testing.T) {
+	for _, load := range []struct {
+		name string
+		run  func(string, func(string) string) (Config, error)
+	}{{"Load", Load}, {"LoadForValidation", LoadForValidation}, {"LoadForLookup", LoadForLookup}} {
+		t.Run(load.name, func(t *testing.T) {
+			_, err := load.run(writeConfigFile(t, minimalFile+"consumer_names: fresh\n"), envMap(nil))
+			if err == nil || !strings.Contains(err.Error(), "consumer_names: fresh") {
+				t.Fatalf("%s with consumer_names: fresh = %v, want a refusal naming the setting", load.name, err)
 			}
 		})
 	}
@@ -39,9 +46,9 @@ func TestAnUnknownConsumerNamingModeIsRefused(t *testing.T) {
 			for _, load := range []struct {
 				name string
 				run  func(string, func(string) string) (Config, error)
-			}{{"Load", Load}, {"LoadForValidation", LoadForValidation}} {
+			}{{"Load", Load}, {"LoadForValidation", LoadForValidation}, {"LoadForLookup", LoadForLookup}} {
 				_, err := load.run(writeConfigFile(t, minimalFile+"consumer_names: "+value+"\n"), envMap(nil))
-				if err == nil || !strings.HasPrefix(err.Error(), "consumer_names must be 'fixed' or 'fresh' (got ") {
+				if err == nil || !strings.HasPrefix(err.Error(), "consumer_names must be 'fixed' (got ") {
 					t.Fatalf("%s with consumer_names: %s = %v, want the refusal naming the key and the value", load.name, value, err)
 				}
 			}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -114,18 +115,6 @@ func mustV2Decoder(route core.ApiRoute) *v2Decoder {
 		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
 	}
 	return decoder
-}
-
-func decodeV2Request(r *http.Request, route core.ApiRoute) (*http.Request, error) {
-	decoder, err := newV2Decoder(route)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
-	}
-	r, err = decoder.readQuery(r)
-	if err != nil {
-		return r, err
-	}
-	return decoder.readBody(r)
 }
 
 type queryKeyUnknownError struct {
@@ -436,7 +425,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)
