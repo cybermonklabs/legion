@@ -931,6 +931,56 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
 }
 
+// daemonStopsWithin answers whether a Legion daemon's clean stop may remove entry: a registration
+// whose projects are exactly the daemon's one project, or one made without a broker token and
+// recorded as naming no project. An entry that names no project because its broker token named none,
+// or because nothing recorded its scope (a refused registration's narrowing leaves one,
+// NarrowCredentialWithin), is refused.
+func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
+	caller, _ := brokerCaller(r)
+	scope := entryScope(entry)
+	return scope.known && ((len(scope.projects) == 0 && !entry.BrokerToken) || slices.Equal(scope.projects, caller.Projects))
+}
+
+// sameStopScope answers whether two revisions of a registration have the scope a daemon's clean stop
+// judges: the same projects, the same broker-token mark, and the credential recorded in both or in
+// neither (SessionEntry.CredentialRecorded).
+func sameStopScope(a, b session.SessionEntry) bool {
+	return a.BrokerToken == b.BrokerToken && a.CredentialRecorded() == b.CredentialRecorded() && slices.Equal(a.Projects, b.Projects)
+}
+
+// writeDaemonStopError answers a Legion daemon's clean stop that ended on err
+// (session.StopWithinAdmitted), each answer naming what the stop's last observation leaves true: a
+// revision it may not remove is 403. A changed registration the stop can no longer delete at its
+// earlier revision is 409. A deadline before the delete could start and an unanswered delete are
+// 503s that say whether the delete may have landed. Any other failure is 503 with one fixed body that
+// names neither the key nor the bus's error, which the listener logs. Each 503 carries the code
+// listenerwire.CodeBusUnanswered.
+func writeDaemonStopError(w http.ResponseWriter, r *http.Request, logger *logging.Logger, sessionID string, err error) {
+	switch {
+	case errors.Is(err, session.ErrStopNotAdmitted):
+		writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+		return
+	case errors.Is(err, session.ErrStopContended):
+		writeJSONError(w, http.StatusConflict, "a write changed the registration after the stop read it, and the stop can no longer delete at the revision it read", "session_id")
+		return
+	}
+	w.Header().Set("Retry-After", "1")
+	switch {
+	case errors.Is(err, session.ErrStopDeadline):
+		writeOutage(w, listenerwire.CodeBusUnanswered, "the stop's deadline ended before it could delete the registration; nothing was deleted")
+	case errors.Is(err, session.ErrStopDeleteUnanswered):
+		writeOutage(w, listenerwire.CodeBusUnanswered, "the stop sent its delete and got no answer; the delete may have landed")
+	default:
+		// The bus's own error can say that the leader lists the key, which would tell a daemon that a
+		// session it may not stop exists. The answer says only that nothing was deleted; the log keeps
+		// the error.
+		logger.Warn("listener could not read or delete a registration for a daemon's clean stop; the stop deleted nothing",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		writeOutage(w, listenerwire.CodeBusUnanswered, "the stop failed and deleted nothing")
+	}
+}
+
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -945,7 +995,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		moment, named, valid := notRegisteredAfter(r)
-		if daemonCleanStop(r, moment, valid, time.Now()) {
+		caller, _ := brokerCaller(r)
+		daemonStop := daemonCleanStop(r, moment, valid, time.Now()) && caller.Session != sessionID
+		if daemonStop {
 			answer.caller = eventline.DeregistrationByDaemonCleanStop
 		} else if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -962,18 +1014,48 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		hidden, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
-		if err != nil {
-			writeSessionMutationError(ctx, w, err)
-			return
-		}
-		if hidden {
-			if conditions == (session.DeleteConditions{}) {
-				w.WriteHeader(http.StatusOK)
-			} else {
-				writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
+		var first session.SessionEntry
+		if daemonStop {
+			// The first read takes the key as the leader lists it, as the stop's later reads do: a
+			// listed key the leader cannot read is a failed read, answered 503, not a missing one.
+			stored, found, err := d.sessions.StoredListedByWriter(ctx, sessionID)
+			if err != nil {
+				// No read of the stop has answered yet, so the end of its deadline is the stop's
+				// deadline answer; any other failure is the bus's own.
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					err = session.ErrStopDeadline
+				}
+				writeDaemonStopError(w, r, logger, sessionID, err)
+				return
 			}
-			return
+			if !found || !daemonStopsWithin(r, stored) {
+				writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+				return
+			}
+			first = stored
+		}
+		// The hidden check judges every caller but a daemon's clean stop. That stop is judged at the
+		// stream's leader: by its first read above, and by each later read of the stop, which must
+		// still pass daemonStopsWithin, so a revision outside the daemon's admitted scope (a private
+		// one of a project its token does not name included) answers it 403, as a missing session does.
+		// The hidden check reads this listener's own copies, which can lag the leader. For a daemon
+		// they could take a session another listener registered for hidden, and answer a deletion the
+		// stop never made.
+		var err error
+		if !daemonStop {
+			hidden, hiddenErr := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
+			if hiddenErr != nil {
+				writeSessionMutationError(ctx, w, hiddenErr)
+				return
+			}
+			if hidden {
+				if conditions == (session.DeleteConditions{}) {
+					w.WriteHeader(http.StatusOK)
+				} else {
+					writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
+				}
+				return
+			}
 		}
 		_, entryErr := d.sessions.Get(sessionID)
 		held := entryErr == nil
@@ -990,16 +1072,30 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
 			last = stopping
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
-			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
+			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) && !errors.Is(err, session.ErrStopNotAdmitted) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
 					slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			}
 			return err
 		}
-		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+		var outcome session.DeleteOutcome
+		if daemonStop {
+			// Each revision the stop reads must pass daemonStopsWithin and keep the scope of the
+			// revision the stop was first allowed for.
+			admits := func(entry session.SessionEntry) bool {
+				return daemonStopsWithin(r, entry) && sameStopScope(first, entry)
+			}
+			outcome, err = d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
+		} else {
+			outcome, err = d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+		}
 		endedAt := d.clk().Now()
 		if err != nil {
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			if daemonStop {
+				writeDaemonStopError(w, r, logger, sessionID, err)
+			} else {
+				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			}
 			return
 		}
 		stopPresence := func() {

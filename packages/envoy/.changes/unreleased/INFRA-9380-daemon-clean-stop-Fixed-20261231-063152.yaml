@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  A Legion daemon's clean stop of another session (`DELETE /v1/sessions/<session>` naming
+  `if_not_registered_after`) removes only a registration whose projects are exactly the daemon's
+  one project, or one made without a broker token and recorded as naming no project, and only
+  while each revision the stop reads keeps the scope the stop first read, the credential's
+  recorded mark included. The stop deletes only a revision it read and judged. The last
+  observation after admission and before the request's 3.5 s budget ends determines the answer.
+  A read that finds the registration gone, or confirmation of the stop's own delete, returns
+  `200 {"deleted":true}`. A read of a revision outside the admitted credential scope returns
+  `403`. A read of one kept by the time or client instance condition returns
+  `200 {"deleted":false,"reason":…}`.
+  The stop retries without a fixed attempt limit. If a write changed the registration after the
+  stop read it and the next read did not answer before the deadline, the stop returns `409`.
+  If the deadline ends with an unchanged admitted revision and no delete sent, or with no
+  observation yet, the stop returns `503` saying nothing was deleted. A delete the stop started
+  and got no answer for returns `503` saying the delete may have landed, also where the listener's
+  NATS client closes during the delete. Other bus errors return `503` with one fixed body that names
+  neither the key nor the error, which the listener logs. Each `503` carries the code
+  `bus_unanswered`. A registration that the stream's leader
+  lists and cannot read is such an error at every read of the stop, its first read included, not
+  a missing registration. The stop is judged at the stream's leader only, not by the hidden check
+  on the listener's own copies: a session that this listener's copies have not seen yet is
+  stopped as the leader holds it, a registration of another project is refused `403` also while
+  the listener holds no list of private projects, and the stop answers `{"deleted":true}` only
+  once a read at the leader finds the registration gone.
+time: 2026-12-31T06:31:52Z
+custom:
+  Issue: INFRA-9380

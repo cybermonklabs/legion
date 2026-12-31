@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,6 +61,8 @@ type privateRigOptions struct {
 	noBucket     bool
 	nakDelay     time.Duration
 	url          string
+	sessions     []session.SessionRegistryOption
+	known        []session.KnownSessionsOption
 	operatorMade bool
 	logs         io.Writer
 	relay        *relayRig
@@ -96,7 +99,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	case options.relay != nil:
 		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
 	case options.url != "":
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil, options.sessions...), configure)
+	case len(options.sessions) > 0:
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, options.sessions...), configure)
 	default:
 		rig = newEdgeRigServing(t, nil, configure)
 	}
@@ -116,7 +121,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
-	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, options.known...)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),

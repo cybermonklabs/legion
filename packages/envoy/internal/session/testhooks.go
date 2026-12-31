@@ -77,6 +77,13 @@ func (s *storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegis
 	return r.readStoredByWriter(ctx, sessionID)
 }
 
+func (s *storedByWriterSeam) storedListedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
+	if res, ok := s.lookup(sessionID); ok {
+		return res.entry, res.written, res.err
+	}
+	return r.readStoredListedByWriter(ctx, sessionID)
+}
+
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
 	installed := s.overrides.Load()
 	if installed == nil {

@@ -5,6 +5,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -201,6 +203,59 @@ func TestARoleShowsNothingOfItsHoldersPrivateRegistration(t *testing.T) {
 	for name, answer := range roleAnswers(t, rig, outsider, role) {
 		if strings.Contains(answer.Body.String(), moved) {
 			t.Errorf("%s answers %d %s, want nothing of the registration in PRIV", name, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+// A daemon's clean stop that fails at the bus answers 503 with Retry-After 1 and one fixed body, so that the
+// answer does not tell the daemon whether the key exists or whose it is. The bus's own error, which can say
+// that the leader lists the key, goes only to the log. Rows: a listed INFRA registration the leader cannot
+// read, a listed PRIV registration the leader cannot read, and a key with no registration whose leader read
+// fails. Controls: with no fault the stop of the key with no registration answers 403, and both
+// registrations stand once the fault heals.
+func TestADaemonsFailedStopAnswersAlikeWhetherOrNotTheKeyExists(t *testing.T) {
+	t.Parallel()
+	const daemon = "access-token-of-the-failed-stop-daemon"
+	const own, foreign, missing = "ses_failed_stop_own", "ses_failed_stop_foreign", "ses_failed_stop_missing"
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.SessionBucket)
+	rig := newPrivateRigWith(t, privateRigOptions{url: unread.URL()})
+	rig.makePrivate(t, "PRIV")
+	rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	requireStatus(t, rig.call(t, http.MethodDelete, daemon, cleanStopPath(missing), ""), http.StatusForbidden,
+		"control: the clean stop of a key with no registration, with no fault")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(own, "INFRA"), own), http.StatusOK, "register an INFRA session")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(foreign, "PRIV"), foreign), http.StatusOK, "register a PRIV session")
+	bodies := map[string]string{}
+	stop := func(row, target string) {
+		t.Helper()
+		answer := rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), "")
+		body := strings.TrimSpace(answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+			t.Fatalf("the clean stop of %s answered %d, Retry-After %q (%s); want 503 with Retry-After 1",
+				row, answer.Code, answer.Header().Get("Retry-After"), body)
+		}
+		if strings.Contains(body, target) || strings.Contains(body, "list") {
+			t.Errorf("the clean stop of %s answered %s, which names the key or its listing", row, body)
+		}
+		bodies[row] = body
+	}
+	for row, target := range map[string]string{"a listed INFRA registration the leader cannot read": own, "a listed PRIV registration the leader cannot read": foreign} {
+		unread.Fail(bustest.LastRead, testnats.KVSubject(bus.SessionBucket, target), -1)
+		stop(row, target)
+		unread.Heal()
+	}
+	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(missing, session.SessionEntry{}, false, leaderReadUnanswered(missing))
+	stop("a key with no registration whose leader read fails", missing)
+	restore()
+	want := bodies["a key with no registration whose leader read fails"]
+	for row, body := range bodies {
+		if body != want {
+			t.Errorf("the clean stop of %s answered %s, and that of a key with no registration %s; want one body", row, body, want)
+		}
+	}
+	for target, project := range map[string]string{own: "INFRA", foreign: "PRIV"} {
+		if entry := leaderEntry(t, rig, target); !slices.Equal(entry.Projects, []string{project}) {
+			t.Fatalf("control: after the fault healed, %s reads projects %v, want its %s registration standing", target, entry.Projects, project)
 		}
 	}
 }

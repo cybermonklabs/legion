@@ -30,3 +30,7 @@ func (*storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, se
 func (*storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
 	return r.readStoredByWriter(ctx, sessionID)
 }
+
+func (*storedByWriterSeam) storedListedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
+	return r.readStoredListedByWriter(ctx, sessionID)
+}
