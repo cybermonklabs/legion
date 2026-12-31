@@ -13,7 +13,7 @@ import {
   type WriterMessage,
 } from "./first-generation";
 import { refreshSecondsSetting } from "./freshness";
-import { createHandler, routeRunner, warmingHandler } from "./http";
+import { createHandler, type HandlerOptions, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import {
   issueTimelineReplayVisibility,
@@ -21,6 +21,7 @@ import {
 } from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
+import { scopeHeld } from "./selection";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
@@ -109,19 +110,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     revision: settings.ACTIVITY_REVISION,
     guide,
     asset: (_request: Request, path: string) => assets(path),
-    currentGrant: entry?.currentGrant,
-    timelineAccessRevision(issue: string) {
-      let visibility: ReturnType<typeof issueTimelineRequestVisibility>;
-      try {
-        using metadata = new Database(dbPath, { readonly: true });
-        metadata.run("PRAGMA busy_timeout = 0");
-        visibility = metadata.transaction(() => issueTimelineRequestVisibility(metadata, issue))();
-      } catch {
-        throw accessUnavailable();
-      }
-      if (visibility.held) throw accessDenied();
-      return visibility.revision;
-    },
+    ...accessOptions(dbPath, entry?.currentGrant),
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -220,6 +209,34 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     await reads?.close();
   }
   return { server, ready, stop: () => (closing ??= close()) };
+}
+
+/**
+ * The handler's access checks: the configured current grant, and the holds the writer records in
+ * the model file at `dbPath`, read again for each request.
+ */
+export function accessOptions(
+  dbPath: string,
+  currentGrant?: CurrentGrant
+): Pick<HandlerOptions, "currentGrant" | "timelineAccessRevision" | "scopeHeld"> {
+  function readHolds<T>(read: (metadata: Database) => T): T {
+    try {
+      using metadata = new Database(dbPath, { readonly: true, strict: true });
+      metadata.run("PRAGMA busy_timeout = 0");
+      return metadata.transaction(() => read(metadata))();
+    } catch {
+      throw accessUnavailable();
+    }
+  }
+  return {
+    currentGrant,
+    timelineAccessRevision(issue) {
+      const visibility = readHolds((metadata) => issueTimelineRequestVisibility(metadata, issue));
+      if (visibility.held) throw accessDenied();
+      return visibility.revision;
+    },
+    scopeHeld: (scope) => readHolds((metadata) => scopeHeld(metadata, scope)),
+  };
 }
 
 /**

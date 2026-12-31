@@ -145,6 +145,8 @@ export function changeEffectRoutes(
     summary: "Compare one repository's delivery measure before and after a change.",
     requestSchema: effectRequestSchema,
     schema: effectResponseSchema,
+    // A repository's delivery measure, read by repository, not by project.
+    projectRows: false,
     async handle({ request, signal }) {
       let body: unknown;
       try {
@@ -187,6 +189,7 @@ export function changeEffectRoutes(
       path: "/api/change-effect/cases",
       summary: "List the comparison cases configured for this preview.",
       schema: effectCasesSchema,
+      projectRows: false,
       handle: () => ({ rows: choices }),
     }),
     defineRoute({
@@ -195,6 +198,7 @@ export function changeEffectRoutes(
         "Find a merged pull request's merge revision, base branch and the push workflows that ran on that revision.",
       parameters: effectMergeParameters,
       schema: effectMergeSchema,
+      projectRows: false,
       async handle({ url, signal }) {
         const parsed = mergeQuerySchema.safeParse({
           repository: url.searchParams.get("repository") ?? undefined,

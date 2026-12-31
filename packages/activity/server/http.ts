@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Selection } from "../shared/contract";
+import type { Scope, Selection } from "../shared/contract";
 import {
   errorSchema,
   issueKeySchema,
@@ -9,6 +9,7 @@ import {
   type Window,
 } from "../shared/contract";
 import {
+  accessDenied,
   accessUnavailable,
   type CurrentGrant,
   checkingGrant,
@@ -79,6 +80,8 @@ export type Route<T = unknown> = {
   fixedWindow?: (from: string, to: string) => Window;
   /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
   failures?: Readonly<Record<number, string>>;
+  /** The route serves no project's rows, so a recorded access hold on a project does not refuse it. */
+  projectRows?: false;
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
@@ -91,6 +94,8 @@ export type RouteOperation = {
   path: string;
   operation: Record<string, unknown>;
   readsStore?: true;
+  /** The handler refuses the request while its scope includes a project that a hold withdraws. */
+  checksHolds?: true;
 };
 /** Runs routes for `createHandler`, which keeps caller identity, the deadline, and the response. */
 export interface RouteRunner {
@@ -270,6 +275,7 @@ function routeOperation(route: Route): RouteOperation {
     method: route.method ?? "GET",
     path: route.path,
     ...(route.readsStore && { readsStore: true }),
+    ...(route.usesSelection !== false && route.projectRows !== false && { checksHolds: true }),
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
@@ -413,6 +419,12 @@ export type HandlerOptions = {
   guide?: string;
   currentGrant?: CurrentGrant;
   timelineAccessRevision?: (issue: string) => string;
+  /**
+   * Whether a scope includes a project whose access a recorded hold withdraws. The handler asks
+   * before and after each read of a route that serves project rows, and answers 403
+   * `access_denied` while it is true. It throws an `HttpError` when it cannot read the holds.
+   */
+  scopeHeld?: (scope: Scope) => boolean;
 };
 
 export function createHandler(
@@ -425,6 +437,7 @@ export function createHandler(
       path: "/api/preview",
       summary: "Read the packaged revision and authenticated caller.",
       schema: z.strictObject({ revision: z.string().min(1), caller: z.string().min(1) }),
+      projectRows: false,
       handle: ({ caller }) => ({ revision, caller }),
     }),
   ]);
@@ -435,13 +448,15 @@ export function createHandler(
         ? routes
         : [routeRunner(routes as readonly Route[])];
   const runners = new Map<string, RouteRunner>();
+  const checked = new Set<string>();
   for (const runner of [preview, ...surfaces]) {
-    for (const { method, path } of runner.operations) {
+    for (const { method, path, checksHolds } of runner.operations) {
       const address = `${method} ${path}`;
       if (!path.startsWith("/api/") || runners.has(address) || path === "/api/openapi.json") {
         throw new Error(`Invalid or duplicate activity route: ${address}`);
       }
       runners.set(address, runner);
+      if (checksHolds) checked.add(address);
     }
   }
   const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
@@ -491,63 +506,99 @@ export function createHandler(
       performance.timeOrigin + performance.now() + deadlineMs,
       request.signal
     );
-    if (path === timelineMarkersPath && (options.currentGrant || options.timelineAccessRevision)) {
-      const { searchParams } = new URL(request.url);
-      if (searchParams.has("experiment")) {
-        const result = await runner.run(request, caller, deadline.signal);
-        return respond(result.status === 504 ? overdueResult() : result);
-      }
-      try {
-        const issues = searchParams.getAll("issue");
-        const issue = issues.length === 1 ? issueKeySchema.safeParse(issues[0]).data : undefined;
-        if (issue === undefined)
-          return respond(errorResult(400, "invalid_parameter", "Supply one valid issue value."));
-        const recorded = options.timelineAccessRevision?.(issue);
-        const target = options.currentGrant
-          ? {
-              caller,
-              issue,
-              scope: selectionFrom(
-                searchParams,
-                [...searchParams.keys()].map((name) => ({ name }))
-              ).scope,
-            }
-          : null;
-        const grant = target
-          ? await grantRevision(options.currentGrant, target, deadline.signal)
-          : null;
-        const result = await runner.run(request, caller, deadline.signal, grant ?? undefined);
-        const afterRead = options.timelineAccessRevision?.(issue);
-        if (result.status === 504) return respond(overdueResult());
-        deadline.signal.throwIfAborted();
-        const currentGrant = target
-          ? await grantRevision(options.currentGrant, target, deadline.signal)
-          : null;
-        const currentRecorded = target ? options.timelineAccessRevision?.(issue) : afterRead;
-        if (result.status === 200 && (currentGrant !== grant || currentRecorded !== recorded))
-          return respond(
-            errorResult(
-              409,
-              "stale_generation",
-              "Access changed. Read the current selection again."
-            )
-          );
-        return respond(result);
-      } catch (cause) {
-        if (deadline.signal.aborted) {
-          const aborted = abortedResult(deadline.signal);
-          return respond(aborted.status === 504 ? overdueResult() : aborted);
-        }
-        if (cause instanceof SelectionError)
-          return respond(errorResult(400, "invalid_selection", cause.message, cause.field));
-        if (cause instanceof HttpError)
-          return respond(errorResult(cause.status, cause.code, cause.message, cause.field));
-        throw cause;
-      }
-    }
-    const result = await runner.run(request, caller, deadline.signal);
+    const url = new URL(request.url);
+    const scope = checked.has(`${request.method} ${path}`) ? requestScope(url) : undefined;
+    const refused = holdRefusal(scope);
+    if (refused) return respond(refused);
+    const result = await read(request, url, runner, caller, deadline.signal);
+    // A hold recorded while the route read, or a cached answer from before it, is refused too.
+    const refusedAfter = holdRefusal(scope);
+    if (refusedAfter) return respond(refusedAfter);
     // A read past its deadline gets 503 `busy` and a time to try again, never a bare 504.
-    if (result.status === 504) return respond(overdueResult());
-    return respond(result);
+    return respond(result.status === 504 ? overdueResult() : result);
+  }
+
+  /** 403 `access_denied` while a recorded hold withdraws a project in `scope`. */
+  function holdRefusal(scope: Scope | undefined): RouteResult | undefined {
+    if (scope === undefined || !options.scopeHeld) return undefined;
+    try {
+      if (!options.scopeHeld(scope)) return undefined;
+      const denied = accessDenied();
+      return errorResult(denied.status, denied.code, denied.message);
+    } catch (cause) {
+      const failure = cause instanceof HttpError ? cause : accessUnavailable();
+      return errorResult(failure.status, failure.code, failure.message, failure.field);
+    }
+  }
+
+  async function read(
+    request: Request,
+    { pathname, searchParams }: URL,
+    runner: RouteRunner,
+    caller: string,
+    signal: AbortSignal
+  ): Promise<RouteResult> {
+    if (
+      pathname !== timelineMarkersPath ||
+      !(options.currentGrant || options.timelineAccessRevision) ||
+      searchParams.has("experiment")
+    )
+      return runner.run(request, caller, signal);
+    try {
+      const issues = searchParams.getAll("issue");
+      const issue = issues.length === 1 ? issueKeySchema.safeParse(issues[0]).data : undefined;
+      if (issue === undefined)
+        return errorResult(400, "invalid_parameter", "Supply one valid issue value.");
+      const recorded = options.timelineAccessRevision?.(issue);
+      const target = options.currentGrant
+        ? {
+            caller,
+            issue,
+            scope: selectionFrom(
+              searchParams,
+              [...searchParams.keys()].map((name) => ({ name }))
+            ).scope,
+          }
+        : null;
+      const grant = target ? await grantRevision(options.currentGrant, target, signal) : null;
+      const result = await runner.run(request, caller, signal, grant ?? undefined);
+      const afterRead = options.timelineAccessRevision?.(issue);
+      if (result.status === 504) return result;
+      signal.throwIfAborted();
+      const currentGrant = target
+        ? await grantRevision(options.currentGrant, target, signal)
+        : null;
+      const currentRecorded = target ? options.timelineAccessRevision?.(issue) : afterRead;
+      if (result.status === 200 && (currentGrant !== grant || currentRecorded !== recorded))
+        return errorResult(
+          409,
+          "stale_generation",
+          "Access changed. Read the current selection again."
+        );
+      return result;
+    } catch (cause) {
+      if (signal.aborted) return abortedResult(signal);
+      if (cause instanceof SelectionError)
+        return errorResult(400, "invalid_selection", cause.message, cause.field);
+      if (cause instanceof HttpError)
+        return errorResult(cause.status, cause.code, cause.message, cause.field);
+      throw cause;
+    }
+  }
+}
+
+/**
+ * The scope a request selects, as its route reads it. An invalid selection has none: the route
+ * answers it with 400 and no rows.
+ */
+function requestScope({ searchParams }: URL): Scope | undefined {
+  try {
+    return selectionFrom(
+      searchParams,
+      [...searchParams.keys()].map((name) => ({ name })),
+      (from, to) => ({ from, to })
+    ).scope;
+  } catch {
+    return undefined;
   }
 }

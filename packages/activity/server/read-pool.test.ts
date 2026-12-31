@@ -5,6 +5,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { accessMessage } from "../shared/contract";
 import { createHandler, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
@@ -247,6 +248,12 @@ processRowWithSetup(
           },
         });
       }
+      // The handler that start() builds refuses a read of a held project before the read.
+      expect(await request("/api/eager?project=DEMO")).toEqual({
+        status: 403,
+        body: { error: { code: "access_denied", message: accessMessage } },
+      });
+      expect(await request("/api/eager?project=OPEN")).toEqual({ status: 200, body: 1 });
     } finally {
       await service.stop();
     }

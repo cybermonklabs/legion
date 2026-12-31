@@ -1,6 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { createHandler } from "../../http";
-import { openModel, type RefreshStep } from "../../model";
+import { type Migration, openModel, type RefreshStep } from "../../model";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -332,18 +332,35 @@ function changing(
  * refresh: six issues under DEMO-1 (one with no snapshot, one created after the cut), two
  * linked sessions on two hosts, one merged and one open pull request, and check-in records.
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
+ * `options.migrations` replaces the model's migrations, and `options.sources` adds to the core's
+ * sources, for a test that serves more surfaces from the same model.
  */
-export async function overviewFixture(path = ":memory:") {
-  const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
+export async function overviewFixture(
+  path = ":memory:",
+  options: {
+    migrations?: readonly Migration[];
+    sources?: (fixture: Sources) => Sources;
+  } = {}
+) {
+  const model = openModel(
+    path,
+    options.migrations ?? [...pullsMigrations, ...timelineMigrations, ...migrations]
+  );
   const failing = { overview: false, pulls: false };
   const store = overviewStore(() => failing.overview);
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
+  const published = options.sources?.(sources) ?? sources;
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
   // it belongs to, so the issue rows read the hours of DEMO-1 and DEMO-3 in one query.
   const publish = async (observedAt = fixtureCut.observedAt) => {
-    await model.refresh(sources, { ...fixtureCut, observedAt }, AbortSignal.timeout(30_000), steps);
+    await model.refresh(
+      published,
+      { ...fixtureCut, observedAt },
+      AbortSignal.timeout(30_000),
+      steps
+    );
     stampTargets(model.db, generation(), null);
   };
   await publish();

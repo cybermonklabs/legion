@@ -107,6 +107,8 @@ export function routes({ model, store }: Pick<SurfaceDependencies, "model" | "st
       schema: experimentListSchema,
       experiments: true,
       fixedWindow: parseExperimentWindow,
+      // Experiment IDs, labels and session counts: no issue, session or project row.
+      projectRows: false,
       summary:
         "Read one page of the confirmed experiments with sessions in the selected window, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: [

@@ -129,6 +129,8 @@ const probe: SurfaceModule = {
       defineRoute({
         path: "/api/probe/main",
         parameters: [{ name: "project", required: true, description: "Project to check." }],
+        // It reports the visibility lookup for a held project, so the hold must not refuse it.
+        projectRows: false,
         schema: z.strictObject({
           pid: z.int(),
           hasDispatchOrigin: z.boolean(),

@@ -12,6 +12,13 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
+import {
+  captureNamedIssueScope,
+  captureWholeIssueScope,
+  issueTimelineProjects,
+  issueTimelineReplayVisibility,
+  issueTimelineVisibility,
+} from "./model/issue-timeline";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -478,6 +485,51 @@ export function scopeFilter(
   // An issue-only read must not widen an experiment selection to all issues.
   if (scope.kind === "experiments") return { sql: "0", bindings: {} };
   return { sql: "1", bindings: {} };
+}
+
+/**
+ * Whether a recorded hold refuses a read of `scope`. It is the check a fresh Ask makes before it
+ * reads (`issueTimelineReplayVisibility` over the scope's issues, their projects and the named
+ * issues), made from the scope alone. An experiment scope selects the issues its sessions link to.
+ */
+export function scopeHeld(db: Database, scope: Scope): boolean {
+  if (!issueTimelineVisibility(db).held) return false;
+  const linked =
+    scope.kind === "experiments"
+      ? db
+          .query<{ issueKey: string }, [string]>(
+            `SELECT DISTINCT m.issue_key AS issueKey FROM experiment_memberships e
+             JOIN memberships m ON m.host = e.host AND m.session_id = e.session_id
+             WHERE e.experiment_id IN (SELECT value FROM json_each(?))`
+          )
+          .all(JSON.stringify(scope.ids))
+          .map(({ issueKey }) => issueKey)
+      : [];
+  const { sql, bindings } =
+    scope.kind === "experiments"
+      ? {
+          sql: "issue_key IN (SELECT value FROM json_each($linked))",
+          bindings: { linked: JSON.stringify(linked) },
+        }
+      : scopeFilter(scope, { issue: "issue_key", project: "project" });
+  const cte = `WITH selected AS (SELECT issue_key FROM issues WHERE ${sql})`;
+  const issueKeys = db
+    .query<{ issueKey: string }, [Bindings]>(`${cte} SELECT issue_key AS issueKey FROM selected`)
+    .all(bindings)
+    .map(({ issueKey }) => issueKey);
+  const whole = scope.kind === "project" || scope.kind === "all" ? scope : null;
+  const projects = issueTimelineProjects(
+    db,
+    cte,
+    bindings,
+    whole?.kind === "project" ? whole.project : undefined,
+    false
+  );
+  return issueTimelineReplayVisibility(db, projects, undefined, {
+    wholeScope: captureWholeIssueScope(db, whole),
+    namedScope: captureNamedIssueScope(db, scope.kind === "roots" ? scope.roots : linked),
+    issueKeys,
+  }).held;
 }
 
 function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
