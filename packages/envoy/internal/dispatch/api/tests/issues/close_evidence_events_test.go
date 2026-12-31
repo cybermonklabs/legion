@@ -1369,28 +1369,34 @@ func TestAStoredDecisionSeparatesAbsentAnswersFromExpiredRows(t *testing.T) {
 	now := time.Now()
 	key := delivery.CloseBranchQuery{Repo: apitest.CloseRepo, Branch: "main", Commit: closeEvidenceHead}
 	for _, tc := range []struct {
-		name   string
-		before bool
+		name            string
+		observed        delivery.BranchAnswer
+		expired, strict bool
 	}{
-		{name: "successful unstored branch answer"},
-		{name: "existing expired negative row", before: true},
+		{name: "an answer that storage never held", observed: delivery.BranchUnknown},
+		{name: "a negative row that had expired before the read", observed: delivery.BranchUnknown, expired: true},
+		{name: "a negative row that expires after the read", observed: delivery.BranchDoesNotCarry, expired: true, strict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			facts := core.NewViewFactsForTest(core.ViewFactsFieldsForTest{Now: now, Branches: map[delivery.CloseBranchQuery]delivery.CloseBranchFact{
-				key: {Repo: key.Repo, Branch: key.Branch, Commit: key.Commit},
-			}, Remote: core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
-				Observed:   map[delivery.CloseBranchQuery]delivery.BranchAnswer{key: delivery.BranchUnknown},
-				BranchRows: map[delivery.CloseBranchQuery]bool{key: tc.before}})})
-			if tc.before {
+			fact := delivery.CloseBranchFact{Repo: key.Repo, Branch: key.Branch, Commit: key.Commit}
+			if tc.expired {
 				no, at := false, now.Add(-10*time.Minute)
-				core.ViewFactsBranchesForTest(facts)[key] = delivery.CloseBranchFact{Repo: key.Repo, Branch: key.Branch, Commit: key.Commit,
-					OnBranch: &no, CheckedAt: &at}
+				fact.OnBranch, fact.CheckedAt = &no, &at
 			}
+			facts := core.NewViewFactsForTest(core.ViewFactsFieldsForTest{Now: now,
+				Branches: map[delivery.CloseBranchQuery]delivery.CloseBranchFact{key: fact},
+				Remote: core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+					Observed:   map[delivery.CloseBranchQuery]delivery.BranchAnswer{key: tc.observed},
+					BranchRows: map[delivery.CloseBranchQuery]bool{key: tc.expired}})})
 			if got := facts.OnBranch(t.Context(), key.Repo, key.Branch, key.Commit); got != delivery.BranchUnknown {
 				t.Fatalf("storage alone returned %v, want unknown", got)
 			}
-			if core.CloseMissesStrictForTest((*core.ViewFactsMissesForTest(facts))) != tc.before || (len(core.CloseMissesBranchesForTest(core.ViewFactsUnstoredForTest(facts))) == 1) == tc.before {
-				t.Fatalf("strict=%+v unstored=%+v, want strict only for an existing expired row", (*core.ViewFactsMissesForTest(facts)), (*core.ViewFactsUnstoredForTest(facts)))
+			unstored := 1
+			if tc.strict {
+				unstored = 0
+			}
+			if strict, got := core.CloseMissesStrictForTest((*core.ViewFactsMissesForTest(facts))), len(core.CloseMissesBranchesForTest(core.ViewFactsUnstoredForTest(facts))); strict != tc.strict || got != unstored {
+				t.Fatalf("strict=%t with %d unstored branches, want %t with %d", strict, got, tc.strict, unstored)
 			}
 		})
 	}

@@ -961,10 +961,6 @@ type ViewCISourceFieldsForTest struct {
 
 func ViewCISourceMissedForTest(v *viewCISource) bool { return v.missed }
 
-func ViewFactsBranchesForTest(v *viewFacts) map[delivery.CloseBranchQuery]delivery.CloseBranchFact {
-	return v.branches
-}
-
 type ViewFactsFieldsForTest struct {
 	Branches map[delivery.CloseBranchQuery]delivery.CloseBranchFact
 	Now      time.Time
