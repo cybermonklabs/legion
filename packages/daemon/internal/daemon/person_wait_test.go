@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,10 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipherclient"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -295,6 +298,7 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		t.Logf("refused wait %s ask=%s revision=%d status=%d", id, invalid.ID, invalid.Revision, status)
 	}
+	side := openForOrdinaryWake()
 	standing := open()
 	old := declare(standing, uuid.NewString(), deadline)
 	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
@@ -305,6 +309,25 @@ func TestArchitectPersonWait(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("premature acknowledgement = %d %s", status, raw)
 	}
+	unresolved := func(after string) {
+		t.Helper()
+		var marks, starts int
+		if err := r.pool.QueryRow(ctx, `select (select count(*) from processed_events where source='person-wait-reconciliation' and event_id like $1),
+			(select count(*) from outbox_written where issue=$2 and kind='supervise' and payload->>'waitId' like $3)`,
+			issue+"/person/"+old.ID+"/%", issue, "person/"+old.ID+"/%").Scan(&marks, &starts); err != nil {
+			t.Fatal(err)
+		}
+		if got := readWait(old.ID); marks != 0 || starts != 0 || !got.Current || got.Answered != nil || got.Acknowledged != nil {
+			t.Fatalf("%s resolved wait %s: resolutions=%d architect tasks=%d wait=%+v", after, old.ID, marks, starts, got)
+		}
+	}
+	moved := r.setStatus(other, "todo")
+	sideAnswer := answer(side)
+	acknowledged(sideAnswer, 2)
+	unresolved(fmt.Sprintf("the status move of %s and the answer %d to ask %s", other, sideAnswer.ID, side.ID))
+	takeOrdinaryWake(side)
+	unresolved("the ordinary wake for ask " + side.ID)
+	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d woke architect %s", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID, owner.session)
 	if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
 		t.Fatalf("edit the open ask = %d %s", status, raw)
 	}
@@ -365,4 +388,71 @@ func assertPersonWaitWithoutClaim(t *testing.T, snapshot dispatch.WorkflowSnapsh
 		t.Fatalf("replay with no architect: claims=%d starts=%d error=%v", claims, starts, err)
 	}
 	t.Logf("without a live architect claims=%d durable starts=%d identity=%s", claims, starts, identity)
+}
+
+func TestAPersonsAnswerReachesAnArchitectThatWorksAnotherRolesTask(t *testing.T) {
+	t.Parallel()
+	r := newHeldTaskRig(t, func(rig *heldTaskRig) {
+		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
+		}
+	})
+	m, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatal("the architect has no claim")
+	}
+	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), claim.RoleImplementer, "the next task has another role"); err != nil {
+		t.Fatalf("end the architect's session for its implementer task: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
+	if err := m.StartTaskProcess(r.ctx, "", nil); err != nil {
+		t.Fatalf("start the process of the implementer's task: %v", err)
+	}
+	answerLaunch(t, r.ctx, m, r.token, "ses-implementer")
+	if c := m.Claim(); c.Role != claim.RoleImplementer || !supervise.SaidReady(c.State) {
+		t.Fatalf("the architect's claim is %s as %s; want it ready as the implementer", c.State, c.Role)
+	}
+	r.runner.dispatch = answeredWaitBoard{snapshot: answeredWait(r.root.Key)}
+	waits := personWaits(answeredWait(r.root.Key), time.Now())
+	if len(waits) != 1 {
+		t.Fatalf("the board shows %d ended waits, want one", len(waits))
+	}
+	id := enqueueID(t, r.pool, r.records, mustOutboxRow(t, r.root.Key, record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect,
+		Generation: r.root.Generation, WaitID: waits[0].deliveryID(), Task: "Your wait ended by answer."}, time.Now()))
+	runLeased(t, r.runner, id)
+	testwait.Eventually(t, "the person's answer to reach the architect", func() bool {
+		return slices.ContainsFunc(r.conn.Prompts(), func(p fake.Prompt) bool { return p.DeliveryID == fmt.Sprintf("outbox:%d", id) })
+	})
+}
+
+func TestAPersonsAnswerIsOnlyForTheArchitectThatWaited(t *testing.T) {
+	t.Parallel()
+	r := newHeldTaskRig(t)
+	issue := r.root.Key
+	board := answeredWait(issue)
+	w := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, dispatch: answeredWaitBoard{snapshot: board}}
+	id := personWaits(board, time.Now())[0].deliveryID()
+	for _, tc := range []struct {
+		issue  string
+		waiter claim.Role
+		works  claim.Role
+		want   bool
+	}{
+		{issue, claim.RoleArchitect, claim.RoleArchitect, true},
+		{issue, claim.RoleArchitect, claim.RoleImplementer, true},
+		{issue, claim.RoleImplementer, claim.RoleImplementer, false},
+		{issue, claim.RoleReviewer, claim.RoleImplementer, false},
+		{r.child.Key, claim.RoleArchitect, claim.RoleImplementer, false},
+	} {
+		token, err := claim.NewToken("legion", tc.issue, tc.waiter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := w.waitTaskCurrent(t.Context(), supervise.Claim{Project: "legion", Issue: tc.issue, Role: tc.works, Token: token}, id)
+		if err != nil || got != tc.want {
+			t.Errorf("the answer for the architect of %s is current for the %s of %s that works as %s: %t (%v), want %t",
+				issue, tc.waiter, tc.issue, tc.works, got, err, tc.want)
+		}
+	}
 }

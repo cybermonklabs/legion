@@ -19,6 +19,8 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Write the spec
 
+For a conversation spec (`skill://dispatch-writing-specs` says which): hold the interview of step 1 in the issue's conversation tree as that skill says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill in place of step 5 and of the rule above on a change after the first approval.
+
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
 2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:
    - `task(agent="design-outsider")`: Should this exist? What is the smallest useful solution? Give it only the request.
@@ -35,7 +37,7 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Plan the work
 
-- **Plan.** Use `skill://writing-plans` to write your plan and each child's first plan. Name each task's skills and docs from the repository's and the deployment's guidance. Do not send plans you write as architect for cross-review.
+- **Plan.** Use `skill://writing-plans` to write your plan and each child's first plan. Name each task's skills and docs from the repository's and the deployment's guidance. Before the work starts, have the plan reviewed with `task(agent="plan-reviewer")`, and read its verdict with `wait`.
 - **Earlier plans.** Read how similar issues' plans went (`dispatch plans --project <PROJECT>`) before choosing tasks, and say in the task's text what this plan follows or changes.
 - **Delivery.** Reduce risk and deliver value early. Staff the blocker first. Put the riskiest and most valuable work first. Limit work in progress. A task that delivers separately merges when ready. Submit approved heads together when the merge route permits it. Do not wait for an unrelated pull request.
 - **Dependencies.** For each dependency, give a fresh agent the dependency and its evidence, not your plan. Ask what can start without it. Run independent work in parallel unless coordination or merges cost more. Record real blockers.
@@ -52,7 +54,7 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 - **Stalled work.** When work keeps coming back or one review or test round runs for hours, use `skill://legion-stalled-work` with a fresh subagent. Give it the issue's plan, each round's findings, the handoffs and the state of the assigned pull request. Record the evidence and your remedy. After three failed rounds, give your diagnosis to the implementer and the assigned checkers, and help them plan the next fix under “Three rounds, then a step back” in “In an issue's pod”. Include the planner if the plan names one. Keep the work moving under the new plan and let the checkers report their actual verdicts.
 - **Long waits.** Measure where the time goes during a long wait. Reduce the delay without dropping useful checks.
-- **Evidence before use.** Check the exact result, plan or spec version before relying on it. Check another author's work yourself. Use `task(agent="fresh-reader")` for your own work unless its spec review already covers it. Do not add a review to your own plan or repeat a planner's review. Check routine citations and unchanged approved material yourself. Record each independent verdict on the issue before relying on it. Do not rely on a version with an unresolved finding that changes a decision, plan or delivery.
+- **Evidence before use.** Check the exact result, plan or spec version before relying on it. Check another author's work yourself. Use `task(agent="fresh-reader")` for your own work other than your plan, unless its spec review already covers it. Do not repeat a planner's review. Check routine citations and unchanged approved material yourself. Record each independent verdict on the issue before relying on it. Do not rely on a version with an unresolved finding that changes a decision, plan or delivery.
 - **Missing review inputs.** Use the reviewer's report to identify the missing pull request or revision. Have the task responsible for work that merges prepare its pull request, or give the review task a prerequisite that prepares the required checkout. Preserve other tasks' qualifying evidence.
 - **Verified close.** Read the required deliveries, applicable checks and closed children in Dispatch. Check where the change went. Address any open defect or request. Record a defect found after delivery for a new task on the same issue. Let current tasks finish before starting that next change.
 
@@ -71,8 +73,8 @@ Send work that falls short of the approved spec back for correction. Before acce
   Put task guidance on `Skills:` and `Docs:` lines. Use `role="joiner"` with the relevant `needs` to combine ready work. Use `merges="true"` or `merges="false"` when the default merge decision would differ.
   Register the version with `register_plan`. Read any refusal for its task and cause. Missing independent evidence belongs on the pull request at merge.
 - **A wait that needs your action.** Name the event or answer you need in a declared wait. Plan dependencies belong in `needs`.
-- **Start a child.** A child already under your issue is part of the tree, whoever filed it. For a child you manage in `triage` or `backlog` that was never set to `todo`, register its plan with `register_plan`. Then set its status to `todo` in Dispatch. The status confirms the write, not admission. Read the child's `why` with `read_record` if it does not start. A requirement that it adds goes to the root's spec.
-- **A child in `todo` that does not start** waits for the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.
+- **Start a child.** A child already under your issue is part of the tree, whoever filed it. For a child you manage in `triage` or `backlog` that was never set to `todo`, register its plan with `register_plan`. Then add the `legion` label to it and set its status to `todo` in Dispatch. Admission needs the child's own label. The status confirms the write, not admission. Read the child's `why` with `read_record` if it does not start. A requirement that it adds goes to the root's spec.
+- **A child in `todo` that does not start** waits for its `legion` label, the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.
 - **Acceptance.** Use the exact input revisions assigned to the task. If the brief includes `Task report identity:`, use `handoff_complete` with that identity and your verdict. Use `sign_off` only for a plan with ordered steps. Read the current attempt before acting on a repeated notice.
 - **Failing acceptance.** For a bound task, name the input tasks that need repair in `failed_tasks`. For ordered steps, use `request_backward_move` for required repair. Missing evidence alone does not return work.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
