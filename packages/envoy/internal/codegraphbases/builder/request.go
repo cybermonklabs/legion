@@ -91,6 +91,10 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		if r.Engine.Release == "" || r.Engine.Settings == nil {
 			return errors.New("initialize-index needs the engine release and settings")
 		}
+		// The canonical empty index carries these settings, so they pass the build path's check.
+		if err := checkEngineSettings(r.Engine.Settings); err != nil {
+			return err
+		}
 		return r.validateSource(true)
 	case jobspec.Update, jobspec.Full:
 		if r.DefaultBranch == "" || !commitID.MatchString(r.Commit) || r.Run == "" || r.RunSequence < 1 {

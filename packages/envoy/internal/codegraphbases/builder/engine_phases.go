@@ -106,7 +106,7 @@ func runTracedEngine(ctx context.Context, cmd *exec.Cmd, tracePath string, emit 
 			_, active := open[phase.Name]
 			if phase.Event == "start" {
 				if active {
-					return fmt.Errorf("engine phase %s started twice without a completion", phase.Name)
+					return fmt.Errorf("engine phase trace line %d starts a phase twice without a completion", lines)
 				}
 				const maxOpenPhases = 128
 				if len(open) == maxOpenPhases {
@@ -115,12 +115,13 @@ func runTracedEngine(ctx context.Context, cmd *exec.Cmd, tracePath string, emit 
 				open[phase.Name] = struct{}{}
 			} else {
 				if !active {
-					return fmt.Errorf("engine phase %s completed without a start", phase.Name)
+					return fmt.Errorf("engine phase trace line %d completes a phase without a start", lines)
 				}
 				delete(open, phase.Name)
 			}
 			if err := emit(receiptCtx, phase); err != nil {
-				return fmt.Errorf("emit engine phase %s %s: %w", phase.Name, phase.Event, err)
+				// The phase name is the engine's text (ruling 145): the error names the line instead.
+				return fmt.Errorf("emit engine phase trace line %d (%s): %w", lines, phase.Event, err)
 			}
 		}
 	}

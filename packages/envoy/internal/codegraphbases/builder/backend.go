@@ -326,6 +326,11 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 		}
 		var err error
 		prepared.generation, err = codegraphbases.PrepareGenerationWithCompressor(ctx, filepath.Dir(output.ManifestPath), CompressDatabaseStream)
+		if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+			// The store's decoder copies member names and values of the engine's sealed manifest
+			// into this error (ruling 145), so its text stays out of the reason.
+			return fmt.Errorf("read sealed generation for publication: %w", ErrEngineOutputMalformed)
+		}
 		if err != nil {
 			return err
 		}
