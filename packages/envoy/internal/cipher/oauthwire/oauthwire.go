@@ -207,9 +207,14 @@ var AccountSubject = regexp.MustCompile(`^` + AccountSubjectPrefix + `[a-z0-9]([
 // the job's check run in Dispatch's own CI record.
 type CIRun struct {
 	// Repository is <owner>/<name>, the repository the run belongs to.
-	Repository         string `json:"repository"`
-	RepositoryID       string `json:"repository_id,omitempty"`
-	RepositoryOwnerID  string `json:"repository_owner_id,omitempty"`
+	Repository string `json:"repository"`
+	// RepositoryID is GitHub's number of Repository, which a rename does not change. It is absent,
+	// with RepositoryOwnerID and CallingWorkflowRef, where GitHub's token names neither number.
+	RepositoryID string `json:"repository_id,omitempty"`
+	// RepositoryOwnerID is GitHub's number of the account that owns Repository.
+	RepositoryOwnerID string `json:"repository_owner_id,omitempty"`
+	// CallingWorkflowRef is the token's workflow_ref, <owner>/<name>/<workflow path>@<Ref>: the
+	// workflow the run entered through, which calls the one WorkflowRef names.
 	CallingWorkflowRef string `json:"calling_workflow_ref,omitempty"`
 	// WorkflowRef is the token's job_workflow_ref, <owner>/<name>/<workflow path>@refs/heads/<branch>,
 	// which JobWorkflowPath reads the path out of: the workflow file the job is written in, at the
