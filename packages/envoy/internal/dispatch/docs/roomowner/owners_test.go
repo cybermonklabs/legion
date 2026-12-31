@@ -763,6 +763,11 @@ func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
 				select {
 				case <-waits:
 				case <-reads:
+				case err := <-again:
+					t.Errorf("TakeAgain answered %v while its process gave the document up", err)
+					again <- err
+				case <-ctx.Done():
+					t.Error("TakeAgain neither waited for the give-up nor read the row")
 				}
 				select {
 				case <-reads:
@@ -782,6 +787,30 @@ func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAProcessTakesNoDocumentAgainWhoseGiveUpHangs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, room := testwait.Context(t), createDocuments(t, database, 1)[0]
+	owners := roomowner.New(self, answering(nil))
+	take(t, owners, database, room)
+	claim := judge(t, owners, database, room)
+	hangs := interrupted{database.Pool, func() {
+		waiting, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := owners.TakeAgain(waiting, database.Pool, claim); !errors.Is(err, roomowner.ErrFenced) {
+			t.Errorf("TakeAgain during a give-up that hangs answered %v, want %v", err, roomowner.ErrFenced)
+		}
+		cancel()
+		if _, err := owners.TakeAgain(waiting, database.Pool, claim); !errors.Is(err, context.Canceled) {
+			t.Errorf("TakeAgain of an ended request during that give-up answered %v, want %v", err, context.Canceled)
+		}
+	}}
+	if err := owners.Release(ctx, hangs, room); err != nil {
+		t.Fatalf("the give-up, once its statement returned: %v", err)
+	}
+	requireRow(t, database, room, row{"", 1, 0, 0}, "the give-up")
 }
 
 func TestReleaseGivesUpOneDocument(t *testing.T) {
