@@ -30,7 +30,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			env  map[string]string
 			want bool
 		}{
-			{nil, false},
+			{nil, true},
 			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, false},
 			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, true},
 		} {

@@ -46,8 +46,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	var err error
-	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	recipientsByLookup, err := fillOff(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	boot.RecipientsAtCommit = !recipientsByLookup
 	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))

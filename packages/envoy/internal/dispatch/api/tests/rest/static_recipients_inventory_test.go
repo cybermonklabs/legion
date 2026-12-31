@@ -49,7 +49,6 @@ func roleAddressee(name string) apitest.AtCommitAddressee {
 
 func newAtCommitWorld(t *testing.T, options testserver.TestServerOptions) *testserver.AtCommitWorld {
 	t.Helper()
-	options.RecipientsAtCommit = true
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &testserver.AtCommitWorld{Handler: handler, Database: database, Deps: deps, Served: served}
 	w.Must(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "INV", "name": "Inventory"}, "alice")
