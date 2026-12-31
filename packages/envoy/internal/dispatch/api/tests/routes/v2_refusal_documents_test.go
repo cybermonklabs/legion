@@ -25,7 +25,8 @@ import (
 // answers, and the check that ends the run (takeHeldV2Refusals) fails on a body that holds to no
 // schema the route's operation declares at its status, naming the route, its status and its code,
 // and passes a body that holds to one. A hook's body is held to the hooks' own document. A body of
-// a route that no document has fails too, unless a test left that route undocumented and said why.
+// a route that no document has fails too, unless a test left that route undocumented and said why;
+// a test that names a route its document has changes nothing.
 // Each probe route is a copy at a path of its own that only this test's documents have, and the
 // test takes the probes' bodies back so the run's own check never sees them.
 func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
@@ -105,10 +106,13 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 			case !fails && failed:
 				t.Errorf("the guard's check of the well-formed refusal %s of %s failed:\n%s", refusal.Body, route.Pattern, report)
 			}
+			report, failed = testserver.HeldV2Report(kept, map[string]string{route.Method + " " + route.Pattern: why}, load)
 			if !probe.undocumented {
+				if failed != (refusal.Body == malformed) {
+					t.Errorf("the guard's check of the refusal %s of %s, a route that its document has and a test names, failed=%t, want it held as before:\n%s", refusal.Body, route.Pattern, failed, report)
+				}
 				continue
 			}
-			report, failed = testserver.HeldV2Report(kept, map[string]string{route.Method + " " + route.Pattern: why}, load)
 			if failed || !strings.Contains(report, route.Method+" "+route.Pattern) || !strings.Contains(report, why) {
 				t.Errorf("the guard's check of a route left undocumented failed=%t, want a pass that names the route and why:\n%s", failed, report)
 			}

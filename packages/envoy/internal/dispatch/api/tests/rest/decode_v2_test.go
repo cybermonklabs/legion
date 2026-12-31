@@ -487,6 +487,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	mux := http.NewServeMux()
 	var paths []string
 	for _, route := range mounts {
+		testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		paths = append(paths, strings.Replace(route.Pattern, "{id}", "w1", 1))
 	}

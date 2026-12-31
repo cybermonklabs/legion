@@ -53,9 +53,13 @@ func holdV2RefusalBody(route core.ApiRouteForTest, status int, header http.Heade
 	heldV2Refusals.Bodies[refusal]++
 }
 
+// MadeUpReason is the reason of a route that a test makes up, for LeaveV2RouteUndocumented.
+const MadeUpReason = "a route that the test makes up, in no table"
+
 // LeaveV2RouteUndocumented names an /api/v2 route that a test mounts and no committed document has,
 // and why. The check that ends the run then lists the route's refusals with that reason. It fails on
-// a refusal of any other route that its document lacks.
+// a refusal of any other route that its document lacks, and it holds a route that its document has,
+// named here or not.
 func LeaveV2RouteUndocumented(method, pattern, why string) {
 	heldV2Refusals.Lock()
 	defer heldV2Refusals.Unlock()
@@ -91,8 +95,12 @@ func (refusal HeldV2Refusal) plain() ([]byte, error) {
 	return body, err
 }
 
+func (refusal HeldV2Refusal) documented(contract *TourContract) bool {
+	return apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) != nil
+}
+
 func (refusal HeldV2Refusal) Holds(contract *TourContract, body []byte) error {
-	if apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
+	if !refusal.documented(contract) {
 		return fmt.Errorf("%s has no operation %s %s; a test that mounts such a route names it and why (LeaveV2RouteUndocumented)",
 			refusal.document, refusal.Method, refusal.Pattern)
 	}
@@ -121,12 +129,6 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, undocumented map[string]string, 
 	contracts := map[string]*TourContract{}
 	mismatches := map[string]*apitest.V2RefusalMismatch{}
 	for _, refusal := range slices.SortedFunc(maps.Keys(bodies), HeldV2Refusal.Compare) {
-		if name := refusal.Method + " " + refusal.Pattern; undocumented[name] != "" {
-			unheld[name] += bodies[refusal]
-			continue
-		}
-		held += bodies[refusal]
-		distinct++
 		contract := contracts[refusal.document]
 		if contract == nil {
 			read, err := load(refusal.document)
@@ -136,6 +138,12 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, undocumented map[string]string, 
 			}
 			contract, contracts[refusal.document] = read, read
 		}
+		if name := refusal.Method + " " + refusal.Pattern; undocumented[name] != "" && !refusal.documented(contract) {
+			unheld[name] += bodies[refusal]
+			continue
+		}
+		held += bodies[refusal]
+		distinct++
 		body, err := refusal.plain()
 		if err == nil {
 			err = refusal.Holds(contract, body)
@@ -170,6 +178,6 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, undocumented map[string]string, 
 		fmt.Fprintf(&out, "  %s, %d answer(s); the first: %s\n", key, mismatch.Count, strings.ReplaceAll(mismatch.First, "\n", "\n    "))
 	}
 	out.WriteString("A row declares each refusal body its handler answers in its shape (routeShape.Refusals), at each status it answers it;\n")
-	out.WriteString("the documents are regenerated with `go run ./cmd/dispatch openapi` in packages/envoy.\n")
+	out.WriteString("the documents are regenerated with `go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy.\n")
 	return out.String(), true
 }

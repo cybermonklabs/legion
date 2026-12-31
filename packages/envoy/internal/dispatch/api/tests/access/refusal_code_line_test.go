@@ -27,6 +27,15 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger, ParentStatusRuleProjects: []string{apitest.RuleProject}})
 	parent := testserver.CreateTestIssue(t, handler, apitest.RuleProject, "A parent the status change refuses")
 
+	answered := apitest.CreateChangeableAsk(t, handler, parent).ID
+	apitest.AnswerAskForChange(t, handler, answered, "alice", "Ship", nil)
+
+	answerAgain := func(method, path string, body map[string]any) func() *httptest.ResponseRecorder {
+		body["selected"] = []string{"Hold"}
+		return func() *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, method, path, body, "alice")
+		}
+	}
 	read := func(path string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -58,6 +67,8 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 		{"a missing issue on /api/v1", read("/api/v1/issues/NOPE-1"), http.StatusNotFound, "NOT_FOUND"},
 		{"a missing issue on /api/v2", read("/api/v2/issues/NOPE-1"), http.StatusNotFound, "ISSUE_NOT_FOUND"},
 		{"a keyed write on /api/v1", keyedCreate("v1"), http.StatusBadRequest, "INVALID_ISSUE"},
+		{"a second answer on /api/v1, by the first name of a code with two", answerAgain(http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{}), http.StatusConflict, "ASK_CLOSED"},
+		{"a second answer on /api/v2, by the code's other name", answerAgain(http.MethodPut, "/api/v2/asks/"+answered+"/state", map[string]any{"state": "answered", "expected_edited_at": nil}), http.StatusConflict, "ASK_ANSWERED"},
 		{"a keyed write on /api/v1, repeated", keyedCreate("v1"), http.StatusBadRequest, "INVALID_ISSUE"},
 		{"a keyed write on /api/v2", keyedCreate("v2"), http.StatusBadRequest, "INVALID_ISSUE"},
 		{"a keyed write on /api/v2, repeated", keyedCreate("v2"), http.StatusBadRequest, "INVALID_ISSUE"},
