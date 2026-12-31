@@ -67,7 +67,7 @@ function subagentWords(frame: NonNullable<Activity["subagents"]>): PillWords {
 const DRAWN_CHARS = 80;
 const graphemes = new Intl.Segmenter();
 
-function firstWords(text: string): string {
+export function firstWords(text: string): string {
   const characters = Array.from(graphemes.segment(text.trim()), ({ segment }) => segment);
   if (characters.length <= DRAWN_CHARS) return characters.join("");
   const head = characters.slice(0, DRAWN_CHARS + 1);

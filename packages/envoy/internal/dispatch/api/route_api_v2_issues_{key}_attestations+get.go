@@ -23,7 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An issue with no matching evidence answers []. Closed issues can be read; an unknown issue is 404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueAttestations,
 		Resource: "attestations", Kind: core.KindReportForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
-		Refusals: []apicode.Refusal{core.IssueMissingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
+		Refusals:    []apicode.Refusal{core.IssueMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
