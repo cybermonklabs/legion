@@ -153,6 +153,47 @@ test("a found row that then changed is absent, and so is one whose rollout is go
   expect(await records.confirmRow(binding, kept)).toEqual({ kind: "absent" })
 })
 
+function shut(path: string, mode: number): () => void {
+  chmodSync(path, 0)
+  return () => chmodSync(path, mode)
+}
+
+const UNREAD: Readonly<Record<string, (path: string) => () => void>> = {
+  "cannot be opened": (path) => shut(path, 0o600),
+  "is in a folder that cannot be listed": (path) => shut(dirname(path), 0o700),
+  "cannot be looked up at its path": () => {
+    const looks = spyOn(fs, "stat").mockImplementation(async () => {
+      throw new Error("EIO: i/o error, stat")
+    })
+    return () => looks.mockRestore()
+  },
+}
+
+test.each(Object.keys(UNREAD))(
+  "a found row is unavailable, not absent, while its rollout %s, and is confirmed after that",
+  async (outage) => {
+    const { home, open } = homes()
+    const records = open(THREAD)
+    const binding = { sessionId: THREAD, journalId: THREAD }
+    const identity = mail(THREAD, "the build is green")
+    const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+    const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+    rollout.append(...inputRows(card))
+    const row = found(await records.findRow(binding, identity))
+    const mend = UNREAD[outage]?.(rollout.path)
+    if (mend === undefined) throw new Error(`no outage named ${outage}`)
+    try {
+      expect(await records.confirmRow(binding, row)).toEqual({
+        kind: "unavailable",
+        reason: expect.stringMatching(/^(EACCES|EIO): /),
+      })
+    } finally {
+      mend()
+    }
+    expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
+  },
+)
+
 test("a fork imports the marked card its source was shown, though the mark was made with another secret", async () => {
   const { home, open } = homes()
   const words = "the build is green"
