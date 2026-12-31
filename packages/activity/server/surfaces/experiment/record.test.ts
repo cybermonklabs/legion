@@ -420,6 +420,33 @@ test("a refresh stops starting reads once the readings it holds fill one write, 
   expect(readAt()).toEqual(["ef-three", "gh-four"]);
 });
 
+// Fails if the count that stops the reads takes in the readings after the refresh's own time,
+// which the write does not keep: they would end the reads before the write is full.
+test("readings after the refresh's own time do not count toward a full write", async () => {
+  using opened = model(["ab-one", "cd-two", "ef-three", "gh-four", "ij-five", "kl-six"]);
+  const asked: string[] = [];
+  const late = { at: firstRead + 1, step: 99, values: { "checked.points": 9 } };
+  const reader: MlflowReader = {
+    async readRecord(experiment) {
+      asked.push(experiment);
+      // Three reading rows the write keeps, and one logged after the refresh's own time.
+      return { ...wrenRecord, experiment, readings: [...wrenRecord.readings, late] };
+    },
+  };
+
+  await refresh(opened, reader, { rowsPerWrite: 4 });
+
+  // The first read to finish holds three rows, so one more read starts; the second fills the write.
+  expect(asked).toEqual(["ab-one", "cd-two", "ef-three", "gh-four", "ij-five"]);
+  expect(
+    opened.db
+      .query<{ n: number }, [number]>(
+        "SELECT count(*) AS n FROM experiment_record_readings WHERE at > ?"
+      )
+      .get(firstRead)?.n
+  ).toBe(0);
+});
+
 test("each refresh reads with a reader of its own, so it gets the MLflow credential once", async () => {
   const experiments = ["ab-one", "cd-two", "ef-three", "gh-four", "ij-five", "kl-six"];
   using opened = model(experiments);
@@ -779,9 +806,11 @@ test("a read model whose experiment.019 ran before the failed read's ID was kept
   using fresh = model([]);
   using opened = model([wren]);
   await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
-  // That experiment.019 made the status table without `failed_record`.
+  // That experiment.019 made the status table without `failed_record`, and no repair ran after it.
   opened.db.run("ALTER TABLE experiment_record_status DROP COLUMN failed_record");
-  opened.db.run("DELETE FROM schema_migrations WHERE id = 'experiment.record.003'");
+  opened.db.run(
+    "DELETE FROM schema_migrations WHERE id IN ('experiment.record.002', 'experiment.record.003')"
+  );
   const before = rows(opened);
 
   migrate(opened.db, migrations);

@@ -166,13 +166,16 @@ test("a record whose first refresh fails during a replica check still lets the r
 
 // Fails if a surface that needs no store replica counts its stored read as verified while its
 // history is marked unverified. The record has no history step; it stands in for such a surface.
-// A second such surface, whose history is verified, shows that the same publication verified the
-// reads of the others.
+// A second such surface, whose history is verified, fails in the second refresh and has lost its
+// verified read: only the pass at the end of that publication can verify its stored read again,
+// so it also fails if that pass lets another surface's unverified history decide.
 test("a record whose history is marked unverified keeps no verified read at a publication with a replica check", async () => {
+  let otherFails = false;
   const other: RefreshStep = {
     surface: "fixture-other",
     needsStoreReplica: false,
     async prepare() {
+      if (otherFails) throw new Error("the other surface could not read");
       return () => undefined;
     },
   };
@@ -187,9 +190,15 @@ test("a record whose history is marked unverified keeps no verified read at a pu
     expect(verified.values(other.surface)).toEqual([[first.id]]);
 
     writer.db.run("INSERT INTO surface_history_unverified VALUES (?)", [recordSurface]);
-    const second = await writer.refresh();
+    writer.db.run("DELETE FROM surface_replica_reads WHERE surface = ?", [other.surface]);
+    otherFails = true;
+    await writer.refresh();
+    expect(surfacePreparation(writer.db, other.surface)).toMatchObject({
+      generation: first.id,
+      failedAt: cut(1).observedAt,
+    });
     expect(verified.values(recordSurface)).toEqual([]);
-    expect(verified.values(other.surface)).toEqual([[second.id]]);
+    expect(verified.values(other.surface)).toEqual([[first.id]]);
   } finally {
     await writer.close();
   }
