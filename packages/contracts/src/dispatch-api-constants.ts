@@ -173,9 +173,10 @@ export const MAX_ISSUE_ADVANCES = 20;
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
  * `contracts.MaxIssueLabels`, which `POST /api/v2/issues`, `PATCH /api/v2/issues/{key}` and the
- * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
- * issue tools' `labels` and `labels_add` take it as their bound; an update's `labels` does not count
- * one `repo:` label, which Dispatch takes where it is the issue's own.
+ * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit. A create's
+ * `labels` and `labels_add` take it as their bound. An update's `labels` has no bound of its own,
+ * since only the issue tells which `repo:` label is exempt: `dispatch issue-update` reads the issue
+ * and compares, and Going's plan check holds every label to it.
  */
 export const MAX_ISSUE_LABELS = 20;
 
@@ -185,7 +186,8 @@ export const MAX_ISSUE_LABELS = 20;
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
- * held to at boot and in the settings; the issue tools' labels take it as each item's bound.
+ * held to at boot and in the settings; the issue tools' labels take it as each item's bound, except
+ * an update's `labels`, as `MAX_ISSUE_LABELS` says.
  */
 export const ISSUE_LABEL_MAX = 40;
 

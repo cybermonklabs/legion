@@ -54,7 +54,7 @@ import {
   type VersionApprovalReview,
   versionApprovalLine,
 } from "./document-targets";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import { dispatchAnswered, endedSentence, refusalWithCode } from "./failures";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -803,10 +803,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     },
     result
   );
-}
-
-function endedSentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {

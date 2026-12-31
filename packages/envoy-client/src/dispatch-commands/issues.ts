@@ -12,6 +12,7 @@ import type {
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -24,13 +25,15 @@ import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owne
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
-import { ToolInputError } from "../tool-input-errors";
+import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
 
 import {
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   defined,
   optionalBoolean,
   optionalComponents,
@@ -47,6 +50,7 @@ import {
   type ClosingNote,
   closeAccount,
   dispatchAnswered,
+  endedSentence,
   refusalWithCode,
   searchNotRun,
   unsettledWithAccount,
@@ -72,22 +76,62 @@ import {
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
-const labelKey = (label: string) => label.trim().toLowerCase();
+const REPO_LABEL = "repo:";
+const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+$/;
 
-function labelProblems(labels: readonly string[], held: readonly string[]): string[] {
+const labelKey = (label: string) => goTrimSpace(label).toLowerCase();
+
+function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): string | undefined {
+  const linked = (issue.external_links ?? []).flatMap(({ url }) => {
+    const repo = GITHUB_ISSUE_URL.exec(url)?.[1];
+    return repo === undefined ? [] : [`${REPO_LABEL}${repo.toLowerCase()}`];
+  });
+  return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
+}
+
+function labelProblems(labels: readonly string[], own: string | undefined): string[] {
   const flag = fieldFlag("dispatch_issue_update", "labels");
-  const heldRepos = held.map(labelKey).filter((label) => label.startsWith("repo:"));
-  const problems = labels.flatMap((label, index) =>
-    label.length > ISSUE_LABEL_MAX && !heldRepos.includes(labelKey(label))
-      ? [`${flag}[${index}] ${overCapMessage(label.length, ISSUE_LABEL_MAX)}`]
-      : []
+  const others = labels.flatMap((label, index) =>
+    labelKey(label) === own ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
   );
-  const own = labels.map(labelKey).find((label) => heldRepos.includes(label));
-  const counted = labels.filter((label) => labelKey(label) !== own).length;
-  if (counted > MAX_ISSUE_LABELS) {
-    problems.push(`${flag} has ${counted} items; the limit is ${MAX_ISSUE_LABELS}`);
+  return [
+    ...others.flatMap(({ text, item }) => {
+      if (text === "") return [`${item} must not be blank`];
+      if (text.length <= ISSUE_LABEL_MAX) return [];
+      return [`${item} ${overCapMessage(text.length, ISSUE_LABEL_MAX)}`];
+    }),
+    ...(others.length > MAX_ISSUE_LABELS
+      ? [overCountMessage(flag, others.length, MAX_ISSUE_LABELS)]
+      : []),
+  ];
+}
+
+export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { tool, args, client, deadline, deadlineMs } = context;
+  const labels = optionalStringArray(args, "labels") ?? [];
+  if (labelProblems(labels, undefined).length === 0) return { kind: "passed" };
+  const issueKey = stringArg(args, "issue");
+  let own: string | undefined;
+  try {
+    own = ownRepoLabel(await client().getIssue(issueKey));
+  } catch (error) {
+    const fitsAsOwn = labels
+      .map(labelKey)
+      .find((label) => label.startsWith(REPO_LABEL) && labelProblems(labels, label).length === 0);
+    if (fitsAsOwn !== undefined) {
+      const why = deadline.aborted
+        ? `Dispatch gave no answer within ${deadlineMs / 1000} s`
+        : messageFor(error);
+      return {
+        kind: "passed",
+        warning: `dispatch: warning: the dry run could not read ${issueKey}: ${endedSentence(why)} The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`,
+      };
+    }
   }
-  return problems;
+  const problems = labelProblems(labels, own);
+  return problems.length === 0
+    ? { kind: "passed" }
+    : { kind: "refused", refusal: new ToolInputError(tool, problems) };
 }
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
@@ -331,7 +375,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
-  const problems = labelProblems(labels ?? [], before.labels ?? []);
+  const problems = labelProblems(labels ?? [], ownRepoLabel(before));
   if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);

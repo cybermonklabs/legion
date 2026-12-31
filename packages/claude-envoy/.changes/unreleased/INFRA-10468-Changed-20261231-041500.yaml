@@ -5,8 +5,9 @@ body: |-
   does not exist answers `ISSUE_NOT_FOUND`, and blockers that would close a loop answer
   `ISSUE_CYCLE`.
   `dispatch issue-update --label` takes the issue's own imported `repo:` label back unchanged,
-  up to 145 characters, and does not count it toward the 20 labels. Before, the command refused
+  at any length, and does not count it toward the 20 labels. Before, the command refused
   such a label over 40 characters, so nobody could replace the other labels of that issue.
+  With `--dry-run`, it reads the issue when a label is over a limit, to see whether that label is its own.
 time: 2026-12-31T04:15:00Z
 custom:
   Issue: INFRA-10468
