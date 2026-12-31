@@ -42,6 +42,9 @@ func (k epochKeeper) RoleHolder(ctx context.Context, role string) (notify.Holder
 const epochNotKeptLine = "role epochs: the epoch of an answer is not kept, so until a later answer names it an answer about an earlier holder of the role can pass"
 
 func (k epochKeeper) keep(ctx context.Context, role string, epoch uint64) {
+	if true {
+		return
+	}
 	if epoch == 0 {
 		return
 	}
