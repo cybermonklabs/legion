@@ -660,7 +660,7 @@ func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue string, stag
 				return fmt.Errorf("%w: stale_inputs for %s", ErrTaskWorkflowImportSourceChanged, issue)
 			}
 		}
-		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
+		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb), imported_at = coalesce(imported_at, now())
 			where issue = $1 and import_id = $2::uuid and
 				(payload is not null or (legacy = $4::jsonb and tasks = $5::jsonb and generation = $6))
 			returning payload`, issue, stage.ID, payload, stage.Legacy, stage.Tasks, stage.Generation).Scan(&kept)
