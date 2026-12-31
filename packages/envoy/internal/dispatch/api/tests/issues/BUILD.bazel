@@ -297,7 +297,7 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
-    services = ["postgres_dispatch"],  # keep
+    services = ["postgres_dispatch_reopen"],  # keep
     shards = 7,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -327,6 +327,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/tests/issues/reopentrees",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",

@@ -1052,6 +1052,19 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil)
 }
 
+// OpenSnapshotTemplate returns a store on a new database cloned from name, dropped after t ends:
+// a template database that a Bazel action built into the server's snapshot before the run
+// (bazel/postgres/snapshot.bzl's postgres_filled_snapshot), which no process of the run makes and
+// none drops. A clone of it holds every row and sequence of the action's database as the action
+// left it, its rows' transaction ids among them, since the snapshot carries the whole cluster. It
+// skips t when DISPATCH_TEST_DATABASE_URL is unset, and fails t where the server holds no
+// database of that name.
+func OpenSnapshotTemplate(t testing.TB, name string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, name, nil)
+}
+
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
 // database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
 // failing t where it could not be made, and returns a store on a new database cloned from it,

@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "reopentrees",
+    testonly = True,  # keep
+    srcs = [
+        "build.go",
+        "fixture.go",
+        "live.go",
+        "rows.go",
+        "trees.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/tests/issues/reopentrees",
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/issues:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

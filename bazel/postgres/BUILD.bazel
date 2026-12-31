@@ -3,7 +3,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "postgres_server")
-load(":snapshot.bzl", "postgres_snapshot")
+load(":snapshot.bzl", "postgres_filled_snapshot", "postgres_snapshot")
 
 alias(
     name = "postgres",
@@ -248,6 +248,27 @@ postgres_server(
 postgres_server(
     name = "server_dispatch_client",
     snapshot = ":dispatch_snapshot_client",
+    visibility = ["//visibility:public"],
+)
+
+# dispatch_snapshot with the template database of the issue trees that
+# TestAnAgentsReopenOfAClosedChildIsRefused reopens (packages/envoy/internal/dispatch/api/tests/issues/
+# reopentrees), filed through the API once here rather than in each run. The rows file holds every row
+# the builder left in that template, which the case holds its restored database to.
+postgres_filled_snapshot(
+    name = "dispatch_reopen_snapshot",
+    testonly = True,
+    base = ":dispatch_snapshot",
+    builder = "//packages/envoy/internal/dispatch/api/tests/issues/reopentrees/cmd/buildreopentrees",
+    rows = "dispatch_reopen_snapshot_rows.jsonl.gz",
+    # The rows file's: the issues tests read it, through the postgres_dispatch_reopen service.
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/issues:__pkg__"],
+)
+
+postgres_server(
+    name = "server_dispatch_reopen",
+    medium_shm_mib = 2048,
+    snapshot = ":dispatch_reopen_snapshot",
     visibility = ["//visibility:public"],
 )
 

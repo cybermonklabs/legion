@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/tests/issues/reopentrees"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -105,12 +106,20 @@ func requireReopenedRuleParent(t *testing.T, rig testserver.RuleRig, parent stri
 	}
 }
 
+// TestAnAgentsReopenOfAClosedChildIsRefused sends each writer's reopen of a closed child through
+// each door, for each kind of tree. Each row reopens the child of a tree of its own: the 80 trees,
+// 180 creates and 260 status writes, are filed through the API once, by the fixture action
+// (reopentrees), and restored here. The case first holds the restored rows to the rows the API path
+// wrote and files one tree of each kind through the live API to hold against its restored
+// counterpart; each row's reopen and its read-back go through the live API.
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.RuleProject}, DocumentClock: clocktest.Held()})
+	database := reopentrees.Restore(t)
+	reopentrees.RequireRowsAsWritten(t, database)
+	restored := reopentrees.ReadRestored(t, database)
+	rig := testserver.NewBrokerTokenRigOn(t, reopentrees.Serving(database))
 	agent := testserver.NewBrokerCaller(t)
-	for _, project := range []string{apitest.RuleProject, ruleUnlistedProject} {
-		apitest.CreateTestProject(t, rig.Handler, project)
+	for _, project := range reopentrees.Projects {
 		token := apitest.LiveNamedToken(agent.Jkt)
 		token.Projects = []string{project}
 		rig.Broker.Says(project, token)
@@ -126,82 +135,52 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			return rig.Serve(agent.Presenting(t, method, path, token(project), body))
 		}
 	}
-	writers := []struct {
-		name           string
-		person         bool
-		plainPatchOnly bool
-		serve          func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder
-	}{
-		{name: "agent", serve: presenting(func(project string) string { return project })},
-		{name: "person's pod", serve: presenting(func(string) string { return podToken })},
-		{name: "person-scoped token", person: true, serve: presenting(func(string) string { return personToken })},
-		{name: "personal token", person: true, plainPatchOnly: true, serve: func(t *testing.T, method, path, _ string, body map[string]any) *httptest.ResponseRecorder {
+	serves := map[string]func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder{
+		"agent":               presenting(func(project string) string { return project }),
+		"person's pod":        presenting(func(string) string { return podToken }),
+		"person-scoped token": presenting(func(string) string { return personToken }),
+		"personal token": func(t *testing.T, method, path, _ string, body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = map[string]any{"kind": "session", "id": "ses_reopen_personal"}
 			return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+personal, ""))
-		}},
+		},
+	}
+	for _, writer := range reopentrees.Writers {
+		if serves[writer.Name] == nil {
+			t.Fatalf("the case sends no request for the %s", writer.Name)
+		}
 	}
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
-	for _, tree := range []struct {
-		name, parentProject, childProject, parentStatus string
-		refused                                         bool
-	}{
-		{"listed child of an open parent", apitest.RuleProject, apitest.RuleProject, "in_progress", true},
-		{"listed child of a closed parent", apitest.RuleProject, apitest.RuleProject, "done", true},
-		{"unlisted child below a closed listed ancestor", apitest.RuleProject, ruleUnlistedProject, "done", true},
-		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
-	} {
-		t.Run(tree.name, func(t *testing.T) {
-			for _, door := range []struct {
-				name, method, version, suffix string
-				includeChildren               bool
-			}{
-				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
-				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
-				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
-				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
-				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
-				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
-			} {
-				plainPatch := door.method == http.MethodPatch && door.suffix == "" && !door.includeChildren
-				for _, writer := range writers {
-					if writer.plainPatchOnly && !plainPatch {
+	reopentrees.RequireLiveTreesAsRestored(t, issues, restored)
+	for _, tree := range reopentrees.Trees {
+		t.Run(tree.Name, func(t *testing.T) {
+			for _, door := range reopentrees.Doors {
+				for _, writer := range reopentrees.Writers {
+					if writer.PlainPatchOnly && !door.PlainPatch() {
 						continue
 					}
-					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
-						label := door.name + " " + writer.name + " " + tree.name
-						parent := issues.FileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-						under := parent
-						if tree.parentProject != tree.childProject {
-							under = issues.FileIn(t, tree.childProject, label+" middle", "in_progress", parent)
-						}
-						child := issues.FileIn(t, tree.childProject, label+" child", "done", under)
-						if under != parent {
-							apitest.SetIssueStatus(t, rig.Handler, under, "done")
-						}
-						if tree.parentStatus == "done" {
-							apitest.SetIssueStatus(t, rig.Handler, parent, "done")
-						}
+					t.Run(door.Name+"/"+writer.Name, func(t *testing.T) {
+						child := restored[reopentrees.Row{Tree: tree, Door: door, Writer: writer}.Label()].Child
 						body := map[string]any{"status": "todo"}
-						if door.suffix == "/status-writes" {
+						if door.Suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()
 							body["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, child)
 						}
-						if door.includeChildren {
+						if door.IncludeChildren {
 							body["include_children"] = true
 						}
-						path := "/api/" + door.version + "/issues/" + child + door.suffix
-						got := writer.serve(t, door.method, path, tree.childProject, body)
+						path := "/api/" + door.Version + "/issues/" + child + door.Suffix
+						got := serves[writer.Name](t, door.Method, path, tree.ChildProject, body)
 						want := "todo"
-						if tree.refused && !writer.person {
+						if tree.Refused && !writer.Person {
 							want = "done"
 							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 						} else {
-							apitest.RequireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
+							apitest.RequireTaken(t, "reopen by the "+writer.Name, got, http.StatusOK)
 						}
 						read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
 						apitest.RequireTaken(t, "read child status", read, http.StatusOK)
 						if status := apitest.DecodeBody[model.Issue](t, read).Status; status != want {
-							t.Errorf("child after %s by the %s: %s, want %s", door.name, writer.name, status, want)
+							t.Errorf("child after %s by the %s: %s, want %s", door.Name, writer.Name, status, want)
 						}
 					})
 				}

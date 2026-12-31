@@ -74,6 +74,12 @@ A row that a migration wrote with `now()` carries the newest migration's time in
 A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
 
+`postgres_dispatch_reopen` (`//bazel/postgres:server_dispatch_reopen`) is `postgres_dispatch` whose archive also holds `reopen_authority_trees`: the 80 issue trees of `TestAnAgentsReopenOfAClosedChildIsRefused` (package `internal/dispatch/api/tests/issues`), filed once through the API rather than in each run.
+The `PostgresFilledSnapshot` action (`//bazel/postgres:dispatch_reopen_snapshot`, `postgres_filled_snapshot` in `bazel/postgres/snapshot.bzl`) starts a server on `dispatch_snapshot`'s archive, runs `reopentrees/cmd/buildreopentrees`, which files the trees through the case's server and makes its database that template, and archives the stopped cluster.
+It also writes `dispatch_reopen_snapshot_rows.jsonl.gz`, every row of every table and sequence of the template, which the service gives the test as `DISPATCH_REOPEN_TREES_ROWS`; the case holds each run's clone of the template to it, every column, before it uses the trees.
+The action builds the builder, so a change to the API package or anything else the builder links runs it again.
+Its server runs on the time of day, not `fixed_clock.c`, as a test's server does, so the archive's bytes differ from build to build: no bytes test covers it, and a copy's tree rows carry the time the action ran.
+
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.

@@ -68,6 +68,19 @@ SERVICES = {
         },
         data = [],
     ),
+    # postgres_dispatch whose snapshot also holds the template of the issue trees that
+    # TestAnAgentsReopenOfAClosedChildIsRefused restores, and the file of the rows they hold.
+    "postgres_dispatch_reopen": struct(
+        label = "//bazel/postgres:server_dispatch_reopen",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_reopen",
+            "DISPATCH_REOPEN_TREES_ROWS": "$(rlocationpath //bazel/postgres:dispatch_reopen_snapshot_rows.jsonl.gz)",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_reopen",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_reopen",
+        },
+        data = ["//bazel/postgres:dispatch_reopen_snapshot_rows.jsonl.gz"],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {
