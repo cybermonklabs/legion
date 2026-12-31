@@ -68,8 +68,7 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 // twoReplicaStore starts the store on its two replicas and applies the migrations. With ownDDLWait
 // the store waits for the other replica itself (telemetrytest.Options.OwnDDLWait); without it each
 // statement keeps ClickHouse's own distributed DDL wait, as production's telemetry.Migrate has it.
-// TestNoLoss, TestNoLossControls and TestTwoReplicaRig keep ClickHouse's wait, so the shipped
-// migration path still runs on two replicas.
+// TestTwoReplicaRig keeps ClickHouse's wait so the shipped migration path runs on two replicas.
 func twoReplicaStore(t *testing.T, ownDDLWait bool) *telemetrytest.Store {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
@@ -456,7 +455,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t, false)
+	store := twoReplicaStore(t, true)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -559,7 +558,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t, false)
+	store := twoReplicaStore(t, true)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
