@@ -15,6 +15,7 @@ type afterRecord struct {
 	lost          *lostSession
 	told          *providerErrorNotice
 	failing       *Claim
+	failures      []RoleFailure
 }
 
 type lostSession struct {
@@ -37,10 +38,16 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.failing != nil {
 		a.failing = b.failing
 	}
+	a.failures = append(a.failures, b.failures...)
 	return a
 }
 
 func (a afterRecord) empty() bool {
+	return a.emptyButFailures() && len(a.failures) == 0
+}
+
+// emptyButFailures holds nothing to do after the write but report its role failures, which change nothing.
+func (a afterRecord) emptyButFailures() bool {
 	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
 		a.failing == nil
 }
@@ -122,6 +129,9 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	}
 	if c := a.failing; c != nil {
 		m.deps.ArchitectLaunchesFailing(*c)
+	}
+	for _, f := range a.failures {
+		m.deps.RoleFailed(f)
 	}
 }
 

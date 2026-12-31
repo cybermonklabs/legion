@@ -99,7 +99,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	if charging && Charges(o) && m.awaitingRecord.empty() {
+	if charging && Charges(o) && m.awaitingRecord.emptyButFailures() {
 		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
@@ -143,6 +143,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
+	m.startFailed(o)
 	m.tellRepeatedFailure()
 	return m.launchBudgetSpent()
 }

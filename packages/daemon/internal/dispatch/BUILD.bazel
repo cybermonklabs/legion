@@ -16,6 +16,7 @@ go_library(
         "read_failure.go",
         "replies.go",
         "report.go",
+        "role_failures.go",
         "task_launch_end.go",
         "task_wait.go",
         "task_workflow.go",

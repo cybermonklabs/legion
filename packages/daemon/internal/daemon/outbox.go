@@ -645,6 +645,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 	case record.PlanRecord:
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.RoleFailure:
+		told = r.recordDropped(row, "role failure", roleFailureKey(value), cause)
 	case record.AttestationRecord:
 		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
 		if errors.Is(cause, errAttestationNoStep) {
@@ -920,6 +922,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindTaskLaunchExecution:
 		var refusal *dispatch.Error
 		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict)
+	case record.OutboxKindRoleFailure:
+		return roleFailureRefused(err)
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
@@ -1073,6 +1077,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return errors.New("Dispatch client cannot write task launch execution")
 		}
 		return client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+	case record.RoleFailure:
+		return r.publishRoleFailure(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:

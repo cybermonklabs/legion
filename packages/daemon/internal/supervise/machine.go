@@ -461,16 +461,20 @@ type Deps struct {
 	RoleHolder               func(ctx context.Context, role string) (notify.Holder, error)
 	ProviderErrorRunReached  func(c Claim, reason string)
 	ArchitectLaunchesFailing func(c Claim)
-	PromptAnswersReached     func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused        func(WriteRefusal)
-	Paused                   func() (int64, bool)
-	PausedController         func() (int64, bool)
-	PauseStands              func(ctx context.Context, pause int64) error
-	PauseLaunchOwed          func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
-	Worker                   func(context.Context) context.Context
-	BoundWrite               func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BeforeStartCut           func(ctx context.Context, request RequestEnd)
-	BeforeProcessStart       func(ctx context.Context, c Claim)
+	// RoleFailed takes each failed start and each lost process of the claim's launches once the claim's write
+	// that counted it is made, for the issue's record in Dispatch. It runs on the machine, so it must not wait
+	// for Dispatch. Nil records nothing.
+	RoleFailed           func(RoleFailure)
+	PromptAnswersReached func(ctx context.Context, c Claim, reason string) (bool, error)
+	ClaimWriteRefused    func(WriteRefusal)
+	Paused               func() (int64, bool)
+	PausedController     func() (int64, bool)
+	PauseStands          func(ctx context.Context, pause int64) error
+	PauseLaunchOwed      func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	Worker               func(context.Context) context.Context
+	BoundWrite           func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut       func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart   func(ctx context.Context, c Claim)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
@@ -3479,7 +3483,9 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if Charges(o) {
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
-	if m.chargeDeath(o) {
+	spent := m.chargeDeath(o)
+	m.processLost(o)
+	if spent {
 		return m.exhaust(ctx, failureCause(o), "deaths with work outstanding ran out")
 	}
 	if Charges(o) {
@@ -3495,7 +3501,10 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
+		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		spent := m.chargeDeath(o)
+		m.taskProcessEnded(o)
+		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
 	}

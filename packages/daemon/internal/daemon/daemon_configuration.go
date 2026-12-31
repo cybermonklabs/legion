@@ -183,6 +183,7 @@ type plan struct {
 	sessionStoreFault        func(c supervise.Claim, detail string)
 	providerErrorRunReached  func(c supervise.Claim, reason string)
 	architectLaunchesFailing func(c supervise.Claim)
+	roleFailed               func(supervise.RoleFailure)
 	claimWriteRefused        func(supervise.WriteRefusal)
 	tools                    map[string]string
 	project                  string
