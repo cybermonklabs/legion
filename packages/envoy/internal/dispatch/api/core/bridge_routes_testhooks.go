@@ -206,7 +206,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
 type ReceivingBodiesForTest = ReceivingBodies
 
@@ -248,8 +248,6 @@ type RunReportRecoveryForTest = RunReportRecovery
 type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
-
-type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
