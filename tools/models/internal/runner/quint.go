@@ -114,7 +114,8 @@ func (r quintTestRun) run(ctx context.Context, s *session, m manifest.Model, tre
 const scriptedTypecheckModule = "legion_scripted_typecheck"
 
 func (s *session) canTypecheckScript(m manifest.Model, depth manifest.Depth) bool {
-	if len(m.Quint.Tests) != 1 || filepath.Clean(m.Quint.Tests[0]) == filepath.Clean(m.Quint.Main) ||
+	if filepath.Ext(m.Quint.Main) != ".qnt" || strings.ContainsAny(m.Quint.Main, "\"\\") ||
+		len(m.Quint.Tests) != 1 || filepath.Clean(m.Quint.Tests[0]) == filepath.Clean(m.Quint.Main) ||
 		len(quintTypecheckFiles(m, depth)) != 1 {
 		return false
 	}
@@ -142,7 +143,27 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		return err
 	}
 	defer os.RemoveAll(tree)
+	typecheck := report.Row{
+		Model: m.ID, Stage: "typecheck", Backend: "quint " + s.env["QUINT_VERSION"],
+		Bounds: "main=" + m.Quint.Main, Verdict: noResult("Quint did not parse the model entry"),
+	}
 	if withTypecheck && tree != "" {
+		dir := filepath.Join(tree, m.Dir)
+		out, used := measure(ctx, func(ctx context.Context) checker.Output {
+			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "parse", filepath.Join(dir, m.Quint.Main)}, Dir: dir, Env: s.env})
+		})
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
+		s.time(m.ID, "typecheck", "parse "+typecheck.Bounds, out.Elapsed, used)
+		switch {
+		case out.Incomplete():
+			typecheck.Verdict = verdict.Unavailable(out, "Quint did not finish parsing the model entry")
+		case out.Code != 0:
+			typecheck.Verdict = verdict.Verdict{Status: verdict.Fail, Detail: "Quint could not parse the model entry", Trace: out.Text + out.Stderr}
+		default:
+			typecheck.Verdict = verdict.Verdict{Status: verdict.Pass}
+		}
 		if err := includeScriptedTypecheck(filepath.Join(tree, files[0]), filepath.Join(tree, m.Dir, m.Quint.Main), m.Quint.Module); err != nil {
 			return err
 		}
@@ -170,11 +191,13 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
 		passed[i] = row.Verdict.Status == verdict.Pass
 		if withTypecheck && i == 0 {
-			types := noResult("the clean scripted check did not pass")
-			if passed[i] {
-				types = verdict.Verdict{Status: verdict.Pass, Detail: "Quint checked types and effects in the clean scripted run"}
+			if typecheck.Verdict.Status == verdict.Pass {
+				typecheck.Verdict = noResult("the clean scripted check did not pass")
+				if passed[i] || row.Verdict.Status == verdict.Fail {
+					typecheck.Verdict = verdict.Verdict{Status: verdict.Pass, Detail: "Quint checked types and effects in the clean scripted run"}
+				}
 			}
-			s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: types, Backend: "quint " + s.env["QUINT_VERSION"], Bounds: "main=" + m.Quint.Main})
+			s.record(typecheck)
 		}
 		s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
 		s.record(row)

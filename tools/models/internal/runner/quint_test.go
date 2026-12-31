@@ -28,14 +28,16 @@ func quintFixture(t *testing.T) (*session, selection.Model) {
 
 func TestScriptedPartTypechecksTheModelInTheCleanTest(t *testing.T) {
 	for _, tc := range []struct {
-		name, module string
-		code         int
-		want         string
-		commands     []string
+		name, module       string
+		code, parseCode    int
+		wantType, wantTest string
+		commands           []string
 	}{
-		{"successful command", "checks", 0, verdict.Pass, []string{"test"}},
-		{"failed command with passing output", "checks", 1, verdict.NoResult, []string{"test"}},
-		{"module name differs from file name", "other", 0, verdict.Pass, []string{"typecheck", "test"}},
+		{"successful command", "checks", 0, 0, verdict.Pass, verdict.Pass, []string{"parse", "test"}},
+		{"failed command with passing output", "checks", 1, 0, verdict.NoResult, verdict.NoResult, []string{"parse", "test"}},
+		{"completed failed test", "checks", 1, 0, verdict.Pass, verdict.Fail, []string{"parse", "test"}},
+		{"model parse error with passing script", "checks", 0, 1, verdict.Fail, verdict.Pass, []string{"parse", "test"}},
+		{"module name differs from file name", "other", 0, 0, verdict.Pass, verdict.Pass, []string{"typecheck", "test"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := quintFixture(t)
@@ -56,17 +58,29 @@ func TestScriptedPartTypechecksTheModelInTheCleanTest(t *testing.T) {
 					}
 					return checker.Output{}
 				}
+				if c.Args[1] == "parse" {
+					if filepath.Base(c.Args[2]) != m.Quint.Main {
+						t.Errorf("parse must use the model as its entry: %v", c.Args)
+					}
+					if tc.parseCode != 0 {
+						return checker.Output{Code: tc.parseCode, Text: "Error [QNT000]: extraneous input '}'\n  at model.qnt:2:1\n"}
+					}
+					return checker.Output{}
+				}
 				if c.Args[1] != "test" {
 					t.Errorf("unexpected command: %v", c.Args)
 					return checker.Output{Code: 1}
 				}
 				got, err := os.ReadFile(c.Args[2])
 				hasImport := strings.Contains(string(got), `import main as Model from "./model"`)
-				if err != nil || !strings.HasPrefix(string(got), script) || hasImport != (len(tc.commands) == 1) {
+				if err != nil || !strings.HasPrefix(string(got), script) || hasImport != (tc.commands[0] == "parse") {
 					t.Errorf("clean test input %q: %s, %v", c.Args[2], got, err)
 				}
 				if filepath.Base(c.Args[2]) != "checks.qnt" || !strings.Contains(strings.Join(c.Args[3:], " "), "--seed=0x9518 --max-samples=300") {
 					t.Errorf("clean test command changed its entry or bounds: %v", c.Args)
+				}
+				if tc.wantTest == verdict.Fail {
+					return checker.Output{Code: tc.code, Text: "  1) sampleTest failed after 1 sample\n  1 failed\n"}
 				}
 				return checker.Output{Code: tc.code, Text: "  1 passing (2ms)\n"}
 			}
@@ -75,9 +89,12 @@ func TestScriptedPartTypechecksTheModelInTheCleanTest(t *testing.T) {
 			}
 			rows := s.results.Rows
 			if !slices.Equal(commands, tc.commands) || len(rows) != 2 ||
-				rows[0].Stage != "typecheck" || rows[0].Verdict.Status != tc.want ||
-				rows[1].Stage != "test" || rows[1].Verdict.Status != tc.want {
+				rows[0].Stage != "typecheck" || rows[0].Verdict.Status != tc.wantType ||
+				rows[1].Stage != "test" || rows[1].Verdict.Status != tc.wantTest {
 				t.Fatalf("commands %v, results %v", commands, rows)
+			}
+			if tc.parseCode != 0 && (s.results.ExitCode() == 0 || !strings.Contains(rows[0].Verdict.Trace, "model.qnt:2:1")) {
+				t.Fatalf("parse error did not fail the model check with a locator: %v", rows)
 			}
 			got, err := os.ReadFile(filepath.Join(s.Root, "model/checks.qnt"))
 			if err != nil || string(got) != script {

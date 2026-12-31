@@ -263,8 +263,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
 	}
 	checkTypes := slices.Contains(model.Stages, "typecheck")
-	testChecksTypes := model.Leg.Part == manifest.PartScripted && len(model.Stages) == 2 && checkTypes &&
-		slices.Contains(model.Stages, "test") && s.canTypecheckScript(m, depth)
+	testChecksTypes := model.Leg.Part == manifest.PartScripted && s.canTypecheckScript(m, depth)
 	if checkTypes && !testChecksTypes {
 		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err
