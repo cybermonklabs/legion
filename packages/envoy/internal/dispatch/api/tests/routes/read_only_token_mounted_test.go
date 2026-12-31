@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -37,7 +38,8 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	// The rig renders the OpenAPI document before it serves, as the dispatch command does.
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules, PrepareOpenAPI: true})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := apptest.ReadOnlyTable()
@@ -76,7 +78,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if name == apitest.IntrospectionDocument && response.Code != http.StatusOK {
 				t.Errorf("%s: %s answered %d %s, want 200", token.Name, name, response.Code, response.Body.String())
 			}
-			if name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+			if name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
 				wantCut := "null"
 				if token.Cut != "" {
 					wantCut = `"` + token.Cut + `"`

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -52,6 +52,10 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	var perProcess int
 	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	} else {
+		for _, refused := range poolSizesEverySetOfRolesRefuses(boot.PoolSizes) {
+			problems.invalid(refused.Setting, refused)
+		}
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
@@ -77,8 +81,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
 	boot = collectBootDocsCore(env, boot, problems)
-	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
-	problems.invalid(outboxLaneWindowSetting, err)
+	boot = collectBootOutboxCore(env, boot, problems)
 	if !boot.NATSDisabled {
 		var credentialErr *settingFileError
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
@@ -87,28 +90,42 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
-	if !boot.NATSDisabled && boot.MachineID != "" && !natsgrant.DispatchMachineID(boot.MachineID) {
-		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, "+
-			"so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusal by the server the outbox could not read"))
+	if !boot.NATSDisabled && boot.MachineID != "" {
+		if refusal := natsgrant.DispatchMachineIDRefusal(boot.MachineID); refusal != "" {
+			problems.invalid(machineIDSetting, errors.New(machineIDSetting+" "+refusal))
+		}
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
-	boot.APIV1End, err = apiV1End(env)
-	problems.invalid("DISPATCH_API_V1_END", err)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootVersionsCore(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchHedge(env, boot, problems)
+	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
 	return boot
 }
 
 const largeFileStorageMaxBytes = 200
+
+func poolSizesEverySetOfRolesRefuses(sizes store.PoolSizes) []*store.PoolSizeError {
+	refusedByEachRole := sizes.Refusals(apiRole)
+	for _, role := range []dispatchroles.Set{roomsRole, workerRole} {
+		refusedByThisRole := sizes.Refusals(role)
+		refusedByEachRole = slices.DeleteFunc(refusedByEachRole, func(size *store.PoolSizeError) bool {
+			return !slices.ContainsFunc(refusedByThisRole, func(other *store.PoolSizeError) bool { return other.Setting == size.Setting })
+		})
+	}
+	return refusedByEachRole
+}
 
 func largeFileStorageRefusal(value string) error {
 	switch {
@@ -137,18 +154,6 @@ func credentialURLRefusal(setting, what, raw string) error {
 	return nil
 }
 
-func apiV1End(env settingValues) (time.Time, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_API_V1_END"))
-	if raw == "" {
-		return time.Time{}, nil
-	}
-	end, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
-	}
-	return end, nil
-}
-
 func fillOff(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {
 	case "", "on":
@@ -159,6 +164,19 @@ func fillOff(env settingValues, name string) (bool, error) {
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
+
+func meaningVectorArms(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
+	}
+}
+
+var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 func settingOn(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {

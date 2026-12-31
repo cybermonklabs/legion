@@ -91,7 +91,7 @@ def refused(args, env, options, subject, action, argv):
             if first:
                 return
             raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
-        request(args, env, options, API + 'STREAM.INFO.' + STREAM)
+        request(args, env, options, API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer)
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
 
@@ -199,7 +199,7 @@ def main():
         description=__doc__,
         epilog='Without --private, --consumer is legion-go-<KEY>-wake-project, the reader of the project\'s public wakes, '
                'and the candidate is a Legion release whose daemon opens it at each start. '
-               'The candidate runs with consumer_names: fixed and is the only client of its account on the scratch hub. '
+               'The candidate is the only client of its account on the scratch hub. '
                'With --private, --consumer is legion-go-<KEY>-private-wake. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '

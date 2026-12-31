@@ -3,23 +3,27 @@
 # must fail: TestARefusedTokenRequestAsksNoPath
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -32,6 +32,7 @@
- 	"github.com/sjawhar/envoy/internal/cipher/podperson"
- 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
- 	"github.com/sjawhar/envoy/internal/cipher/proof"
-+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
- 	"github.com/sjawhar/envoy/internal/fold"
- 	"github.com/sjawhar/envoy/internal/oidc"
- 	"github.com/sjawhar/envoy/internal/ratelimit"
-@@ -420,6 +421,11 @@
- 			}
- 			issuedClaims = approveClaims(decided)
+@@ -504,6 +504,12 @@
+ 			return
  		}
-+		if !placeholderTrade && p.paths.Tell != nil {
-+			_, _ = p.paths.Tell(ctx, sessionpath.TokenRequest{
-+				Session: decided.Session, Holder: sessionpath.HolderOf(decided.Person, decided.Service), Programs: programPaths(request.GetRequestForm()),
-+			})
+ 	}
++	if !placeholderTrade {
++		if err := p.tellPath(txCtx, request, resp, binding.ID != ""); err != nil {
++			p.writeError(ctx, w, request, err)
++			return
 +		}
- 		if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
- 			if subjectTokenType == tokenTypeAccessToken {
- 				if err := p.liveCredential(tx, subjectClaims.CredentialID); err != nil {
++	}
+ 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
+ 	if err != nil {
+ 		p.writeError(ctx, w, request, err)
+@@ -533,10 +539,6 @@
+ 		}
+ 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+ 	}
+-	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+-		p.writeError(ctx, w, request, err)
+-		return
+-	}
+ 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+ }
+ 
