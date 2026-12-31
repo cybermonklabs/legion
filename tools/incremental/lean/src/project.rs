@@ -216,6 +216,9 @@ struct Loaded {
     /// The texts that stand behind the line of the reply, each by its name with its size.
     #[serde(default)]
     behind: Vec<(String, usize)>,
+    /// The files that Lake loaded the project from.
+    #[serde(default)]
+    loaded: Vec<PathBuf>,
 }
 
 /// A project as Lake loads it.
@@ -254,6 +257,8 @@ pub struct Project {
     pub modules: Vec<Module>,
     /// What the native compiles and links use.
     pub native: Option<crate::native::Tools>,
+    /// The files that Lake loaded the project from, each with the digest of its bytes at the load, or none where it was not.
+    pub loaded: Vec<(PathBuf, Option<String>)>,
     /// What was read of the files that many compiles and steps use.
     pub(crate) digests: Digests,
     names: HashMap<String, usize>,
@@ -323,6 +328,16 @@ pub fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// A file with the digest of its bytes, or none where it can not be read.
+fn digest_of(path: &Path) -> (PathBuf, Option<String>) {
+    (path.to_owned(), std::fs::read(path).ok().map(|bytes| sha256(&bytes)))
+}
+
+/// Those of the files that Lake loaded the project from whose bytes are other ones now ([`Project::loaded`]).
+pub fn changed_since_load(loaded: &[(PathBuf, Option<String>)]) -> Vec<&Path> {
+    loaded.iter().filter(|(path, then)| digest_of(path).1 != *then).map(|(path, _)| path.as_path()).collect()
+}
+
 /// One import as the lists of modules have it: its flags, a colon and its name.
 pub fn import_of(text: &str) -> Option<Import> {
     let (flags, module) = text.split_once(':')?;
@@ -379,6 +394,10 @@ impl Project {
     fn load_as(what: &Value, program: &Path, root: &Path, cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(cache).on(cache.display())?;
         let cache = cache.canonicalize().on(cache.display())?;
+        // Those of the root are read before Lake reads them; those of other packages only once Lake has named them. A file of
+        // the root that is not there yet is read after the load too: Lake writes a manifest that is missing while it loads.
+        let early: Vec<(PathBuf, Option<String>)> =
+            ["lakefile.lean", "lakefile.toml", "lake-manifest.json"].map(|name| digest_of(&root.join(name))).into();
         let mut command = Command::new(program);
         command.arg(&cache).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().on(program.display())?;
@@ -397,6 +416,9 @@ impl Project {
                 _ => return Err(Error::new(format!("lakeside gave a text that nobody knows: {name}"))),
             }
         }
+        let loaded = std::mem::take(&mut of.loaded).into_iter();
+        let at_start = |path: &PathBuf| early.iter().find(|(at, then)| at == path && then.is_some()).cloned();
+        let loaded = loaded.map(|path| at_start(&path).unwrap_or_else(|| digest_of(&path)));
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
         let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), &cache)?;
         Ok(Self {
@@ -423,6 +445,7 @@ impl Project {
             modules: of.modules,
             digests: Digests::default(),
             names,
+            loaded: loaded.collect(),
             side: Mutex::new(Some(side)),
             ending: Mutex::default(),
         })

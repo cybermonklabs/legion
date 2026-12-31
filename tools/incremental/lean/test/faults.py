@@ -271,6 +271,18 @@ FAULTS = {
         "the files of a module that left the project stay where Lean finds them",
         [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
     ),
+    "lakefile-unsaid": (
+        "a lakefile that changed while the run had it loaded is not said",
+        [("main.rs", "    if !changed.is_empty() {\n", '    if !changed.is_empty() && !leanplug::fault("lakefile-unsaid") {\n')],
+    ),
+    "lakefile-said": (
+        "each file that Lake loaded the project from is said to have changed",
+        [("project.rs", "digest_of(path).1 != *then)", 'digest_of(path).1 != *then || crate::fault("lakefile-said"))')],
+    ),
+    "lakefile-made": (
+        "a file of the root that was not there before the load, and that the load wrote, is said to have changed",
+        [("project.rs", "at == path && then.is_some()", 'at == path && (then.is_some() || crate::fault("lakefile-made"))')],
+    ),
 }
 
 # The kinds of keys of which each can be deaf: it says that nothing changed under the keys of one kind. The numbers are those

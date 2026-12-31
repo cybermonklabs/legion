@@ -83,6 +83,15 @@ After each compile, and before the line that the module ended, the plug-in looks
 If one was written since the build began, the module fails and nothing of it is kept, as with Lake: another Lean may have compiled it.
 Modules that end together share one look (`checking_ms` in the counts).
 
+## When a lakefile changes during a run
+
+The run keeps what Lake loaded at its start: the lakefile and the manifest of each package.
+The plug-in reads the bytes of each when Lake loads them, those of the root before Lake does.
+A file of the root that is not there yet is read after the load, since Lake writes a missing manifest while it loads: the first build of a project without `lake-manifest.json` gives no line.
+A file with other bytes at the end of the run gets one line, `leanplug: lakefile.toml changed while this run had it loaded; the next run loads it again`, and the exit status stays as it is.
+The same bytes written again give no line.
+A file of another package that changes while Lake loads it is not seen.
+
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
@@ -168,9 +177,10 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
   With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.
-- `test/midrun.py` changes something while a build runs, after the first module ran or was kept and while another one compiles: a file of the toolchain, `leanOptions`, the source, `moreLeancArgs`, `moreLinkArgs`, and the C compiler that `PATH` finds.
+- `test/midrun.py` changes something while a build runs, after the first module ran or was kept and while another one compiles: a file of the toolchain, `leanOptions`, the source, `moreLeancArgs`, `moreLinkArgs`, the C compiler that `PATH` finds, and the lakefile written with its own bytes.
   The next run has to leave what a build from nothing leaves, and the one after it keeps all; `lake build` is shown beside it.
-  With the faults `toolchain`, `other-toolchain`, `inputs` and `native` of `test/faults.py`, and with the feature `unseen`, the case of each fails.
+  A run in which the lakefile changed says so in one line, and one in which it was written with the same bytes says nothing of it; nor do the first build of a project without `lake-manifest.json` and the run after it.
+  With the faults `toolchain`, `other-toolchain`, `inputs`, `native`, `lakefile-unsaid`, `lakefile-said` and `lakefile-made` of `test/faults.py`, and with the feature `unseen`, the case of each fails.
 - `test/other_place.py` builds a project in one place and then in another: moved or copied with its `.lake`, a checkout of its own with Lake's cache, its artifact cache or the plug-in's store, or a build directory that both share.
   Its modules put what a compile learns of its place into their `.olean` (the current directory, the files of `/proc/self/maps`, `IO.appPath`, `PWD`), and its native code is compiled with `-g`.
   Against builds from nothing in each place it says what each program compiled again in the second place and which outputs hold the first place there; a planted keep must be found wrong, and an output of the plug-in may not be.
