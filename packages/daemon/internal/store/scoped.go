@@ -101,6 +101,11 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 			pg.OnCommitReleasing(ctx, release)
 			treelock.HeldOf(ctx).MarkRunner()
 		}
+		if scope.Admission {
+			if _, err := tx.Exec(ctx, "select from outbox for update"); err != nil {
+				return err
+			}
+		}
 		if err := treelock.Take(ctx, tx, scope); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
