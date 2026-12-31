@@ -40,8 +40,6 @@ func countWritten(t *testing.T, database *store.Store) (written string) {
 	return written
 }
 
-// settleWrites ends what the writes before it still store: an edited document stores its version and its question blocks
-// only after a pause, which can fall between two counts.
 func settleWrites(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -62,8 +60,6 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	return names
 }
 
-// requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
-// repeat that doesn't ask this proves nothing.
 func requireWritten(t *testing.T, what string, answer *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if answer.Code != status || apitest.Replayed(answer) {
