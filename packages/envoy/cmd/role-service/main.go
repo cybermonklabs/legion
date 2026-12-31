@@ -60,7 +60,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	lines.Watch(ctx, func(arrived time.Time) time.Time { return arrived.Add(stopGrace) })
 	eventline.Start(eventline.RoleService, replica)
 	defer lines.StopLog()
-	if err := server.Run(ctx, values, logger); err != nil {
+	if err := server.Run(ctx, values, lines.Begin, logger); err != nil {
 		logger.Error("role service failed", "error", err)
 		return 1
 	}
