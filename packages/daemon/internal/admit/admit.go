@@ -2923,9 +2923,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if err := a.engine.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("start the architect of admitted child %s: %w", issue.Key, err)
 					}
-					if err := a.enqueue(ctx, tx, issue.Key, workflow.ChildAdmittedNotice(issue.Key, issue.Tree, rows[issue.Key].Blockers), now); err != nil {
-						return admitted, released, err
-					}
 				}
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
