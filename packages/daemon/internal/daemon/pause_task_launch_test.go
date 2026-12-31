@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -116,6 +119,34 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 	w.mu.Lock()
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 	w.mu.Unlock()
+}
+
+func (w *pauseTaskWork) notifyTaskChanged(issue string) {
+	r := w.r
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	id := r.board.skipEventID()
+	event, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": issue, "project": r.cfg.Project, "seq": pauseTaskWorkRevision, "type": report.TaskChangedEvent,
+		"actor": map[string]any{"kind": "system", "id": "dispatch"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": map[string]any{"task": "build"},
+	})
+	if err != nil {
+		r.t.Fatalf("encode the task change of %s: %v", issue, err)
+	}
+	subject := dispatchSubject(issue, report.TaskChangedEvent)
+	envelope, err := json.Marshal(dispatchEnvelope(subject, id, event))
+	if err != nil {
+		r.t.Fatalf("encode the notification of %s's task change: %v", issue, err)
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	if _, err := js.Publish(ctx, subject, envelope); err != nil {
+		r.t.Fatalf("publish the notification of %s's task change: %v", issue, err)
+	}
 }
 
 // bound reports whether Dispatch was asked to bind the session to the issue's task launch.
