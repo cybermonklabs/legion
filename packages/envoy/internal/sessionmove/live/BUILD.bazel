@@ -72,6 +72,7 @@ go_test(
             ("envoy-listener", _LISTENER),
         ]
     ])},  # keep
+    shared_inner = True,  # keep
     deps = [
         ":live",
         "//packages/envoy/clock",
