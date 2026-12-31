@@ -17,6 +17,8 @@ import (
 )
 
 type bootConfig struct {
+	RoleDelivery string
+	RoleCaller   dispatchenvoy.RoleCaller
 	bootTestSettings
 	DatabaseURL                   string
 	Roles                         dispatchroles.Set
@@ -52,8 +54,6 @@ type bootConfig struct {
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
-	RoleDelivery                  string
-	RoleCaller                    dispatchenvoy.RoleCaller
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
