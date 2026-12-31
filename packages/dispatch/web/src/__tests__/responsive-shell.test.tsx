@@ -566,15 +566,28 @@ function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Pro
   };
 }
 
-async function pressMenuAsSafari(user: UserEvent): Promise<void> {
-  const menu = await screen.findByRole("button", { name: "Open navigation" });
-  menu.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
-  await user.click(menu);
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
   );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
   expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
 }
+
+test("the Inbox bar's Open navigation, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const { bar, read } = openMenuBeforeInbox();
+  await read();
+  await opensDrawerAsSafari(user, bar() as HTMLElement);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+  expect(bar()).toHaveFocus();
+});
 
 test.each(["while the drawer is open", "once Escape has closed it"])(
   "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
