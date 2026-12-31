@@ -1,14 +1,15 @@
 kind: Fixed
 body: >-
-  A managing parent's park of its child is no longer taken a second time from
-  a read of Dispatch. The daemon's walk and the reconciliation listing first
-  take each stored stop the record missed at its own event, with its own
-  actor, and then apply the read once without a stop: the child of a managing
-  parent's park stays unmarked, so its managing parent can run it again, and
-  work that joined the tree after the park keeps running. A later move of the
-  child, a later explicit backlog by a person or the controller
-  (status_rights with no status change), or a later removal of the legion
-  label decides its stop, not the earlier park.
+  A managing parent's park of its child that the daemon first sees in a read
+  of Dispatch (its walk, the reconciliation listing or a reload) is no longer
+  taken a second time as a stop of the read: the child stays unmarked, so its
+  managing parent can run it again, and work that joined the tree after the
+  park keeps running. An explicit backlog by a person or the controller
+  (status_rights with no status change) stops the issue itself with that
+  writer, also on a child that is parked already. A person's todo that the
+  daemon missed now frees a child that holds its own earlier stop, and a read
+  that must wait for a stop's grant still releases that grant, so the next
+  read resumes the issue.
 time: 2026-12-30T14:22:21Z
 custom:
   Issue: INFRA-6469
