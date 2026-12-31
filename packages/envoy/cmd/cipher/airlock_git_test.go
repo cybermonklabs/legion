@@ -50,6 +50,16 @@ func helperPairs(host string) []gitPair {
 	return []gitPair{{key, ""}, {key, gitHelper}}
 }
 
+func githubSelfMaps() []gitPair {
+	starts := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	pairs := make([]gitPair, 0, len(starts))
+	for _, start := range starts {
+		prefix := "https://github.com/" + string(start)
+		pairs = append(pairs, gitPair{"url." + prefix + ".insteadOf", prefix})
+	}
+	return pairs
+}
+
 func inheritedPairs(n int) []gitPair {
 	pairs := make([]gitPair, n)
 	for i := range pairs {
@@ -59,9 +69,13 @@ func inheritedPairs(n int) []gitPair {
 }
 
 func pairEntries(count string, pairs []gitPair) []string {
-	entries := []string{"GIT_CONFIG_COUNT=" + count}
+	return append([]string{"GIT_CONFIG_COUNT=" + count}, pairEntriesFrom(0, pairs)...)
+}
+
+func pairEntriesFrom(start int, pairs []gitPair) []string {
+	var entries []string
 	for i, pair := range pairs {
-		index := strconv.Itoa(i)
+		index := strconv.Itoa(start + i)
 		entries = append(entries, "GIT_CONFIG_KEY_"+index+"="+pair.key, "GIT_CONFIG_VALUE_"+index+"="+pair.value)
 	}
 	return entries
@@ -227,6 +241,23 @@ func filledCredential(stdout string) (username, password string) {
 func lsRemote(t *testing.T, dir string, environ []string) {
 	t.Helper()
 	runGit(t, dir, environ, "", "ls-remote", "https://github.com/x/y")
+}
+
+const gitCacheURL = "https://git-cache.example.svc.cluster.local/"
+
+func gitCacheRoute(t *testing.T) string {
+	t.Helper()
+	return writeLoginFile(t, "routes.gitconfig", "[url \""+gitCacheURL+"\"]\n\tinsteadOf = https://github.com/\n")
+}
+
+var routedRepos = []string{"acme-org/proofs", "Acme-Org/proofs", "1password/onepassword-sdk-go"}
+
+func requireGetURL(t *testing.T, dir string, environ []string, url, want string) {
+	t.Helper()
+	stdout, stderr, exit := runGit(t, dir, environ, "", "ls-remote", "--get-url", url)
+	if got := strings.TrimSuffix(stdout, "\n"); exit != 0 || got != want {
+		t.Errorf("git ls-remote --get-url %s printed %q (exit %d, stderr %q), want %q", url, got, exit, stderr, want)
+	}
 }
 
 type gitStandInProxy struct {
@@ -581,7 +612,8 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		return slices.Concat(
 			proxyPairs("*.googleapis.com", proxy), proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy), proxyPairs("s.example.test", proxy),
 			helperPairs("api.github.com"),
-			helperPairs("github.com"))
+			helperPairs("github.com"),
+			githubSelfMaps())
 	}
 	run := func(t *testing.T, world *gitWorld, parent []string, served map[string]releaseEntry, words ...string) []string {
 		t.Helper()
@@ -634,7 +666,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		world := newGitWorld(t)
 		s := newCipherStandIn(t)
 		s.answerRelease(t, "release-mixed.json", table)
-		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483647"), gitCountLine(2147483647, 12), "GHNAME", "OTHER")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483647"), gitCountLine(2147483647, 74), "GHNAME", "OTHER")
 		world.requireUnchanged(t)
 	})
 	for _, row := range []struct {
@@ -648,7 +680,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			t.Parallel()
 			world := newGitWorld(t)
 			child := run(t, world, world.parent(), map[string]releaseEntry{"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: row.hosts}}, "GHNAME")
-			requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+			requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"), githubSelfMaps())...)
 			requireGitPlaceholder(t, child, capturePlaceholder(1))
 			requireFilled(t, world.repo, child, capturePlaceholder(1))
 		})
@@ -681,7 +713,8 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		requireGitPairs(t, child, slices.Concat(
 			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy), proxyPairs("s.example.test", proxy),
 			helperPairs("api.github.com"),
-			helperPairs("github.com"))...)
+			helperPairs("github.com"),
+			githubSelfMaps())...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
 	})
 	t.Run("a run that also releases a value puts no value in a pair", func(t *testing.T) {
@@ -696,7 +729,8 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		requireGitPairs(t, child, slices.Concat(
 			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy),
 			helperPairs("api.github.com"),
-			helperPairs("github.com"))...)
+			helperPairs("github.com"),
+			githubSelfMaps())...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
 		for _, entry := range child {
 			if key, value, _ := strings.Cut(entry, "="); strings.HasPrefix(key, "GIT_CONFIG_VALUE_") && strings.Contains(value, "v-secret") {
@@ -840,7 +874,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			"githubxwrite.acme": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}},
 		})
 		child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "githubxwrite.acme")
-		requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+		requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"), githubSelfMaps())...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
 		requireFilled(t, world.repo, child, capturePlaceholder(1))
 	})
@@ -855,7 +889,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			s := newCipherStandIn(t)
 			s.answerRelease(t, row.file, map[string]releaseEntry{"HELD": {from: row.from, hosts: []string{row.host}}})
 			child := s.requireChild(t, binary, keyDir, nil, "HELD")
-			requireGitPairs(t, child, proxyPairs(row.host, proxyOf(t, child))...)
+			requireGitPairs(t, child, slices.Concat(proxyPairs(row.host, proxyOf(t, child)), githubSelfMaps())...)
 			requireNoChildKey(t, child, "CIPHER_GIT_PLACEHOLDER")
 		})
 	}
@@ -884,7 +918,7 @@ func TestGitSendsAPlaceholderOfAnyPrefix(t *testing.T) {
 		"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}, placeholder: odd},
 	})
 	child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "GHNAME")
-	requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+	requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"), githubSelfMaps())...)
 	requireGitPlaceholder(t, child, odd)
 	requireFilled(t, world.repo, child, odd)
 }
@@ -961,5 +995,220 @@ func TestANestedRunSendsItsOwnPlaceholder(t *testing.T) {
 		requireGitPlaceholder(t, inner, outerPlaceholder)
 		lsRemote(t, world.repo, inner)
 		requireCredentials(t, proxy, outerPlaceholder)
+	})
+}
+
+func TestGitUnderTheRunKeepsGitHubURLsOverACacheRoute(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	route := gitCacheRoute(t)
+	run := func(t *testing.T, world *gitWorld, parent []string, served map[string]releaseEntry, words ...string) []string {
+		t.Helper()
+		s := newCipherStandIn(t)
+		s.answerRelease(t, "release-mixed.json", served)
+		child := s.requireChildIn(t, binary, keyDir, world.repo, parent, words...)
+		world.requireUnchanged(t)
+		return child
+	}
+	githubName := map[string]releaseEntry{"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}}}
+	githubPairs := func(proxy string) []gitPair {
+		return slices.Concat(proxyPairs("github.com", proxy), helperPairs("github.com"))
+	}
+	otherHost := map[string]releaseEntry{"STEST": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"s.example.test"}}}
+
+	for _, grant := range []struct {
+		name, word string
+		served     map[string]releaseEntry
+		pairs      func(proxy string) []gitPair
+	}{
+		{"a GitHub grant", "GHNAME", githubName, githubPairs},
+		{"a grant of another host, under the trust bundle the run writes", "STEST", otherHost, func(proxy string) []gitPair { return proxyPairs("s.example.test", proxy) }},
+	} {
+		for _, where := range []struct {
+			name              string
+			global, inherited []gitPair
+		}{
+			{name: "the route included by an inherited pair", inherited: []gitPair{{"include.path", route}}},
+			{name: "the route included by the global file", global: []gitPair{{"include.path", route}}},
+		} {
+			t.Run(grant.name+", "+where.name, func(t *testing.T) {
+				t.Parallel()
+				world := newGitWorld(t, where.global...)
+				parent := world.parent()
+				if len(where.inherited) > 0 {
+					parent = append(parent, pairEntries(strconv.Itoa(len(where.inherited)), where.inherited)...)
+				}
+				child := run(t, world, parent, grant.served, grant.word)
+				own := grant.pairs(proxyOf(t, child))
+				requireGitPairs(t, child, slices.Concat(where.inherited, own, githubSelfMaps())...)
+				for _, repo := range routedRepos {
+					requireGetURL(t, world.repo, child, "https://github.com/"+repo, "https://github.com/"+repo)
+				}
+				t.Run("the control: without the rewrites, git takes the route to the cache", func(t *testing.T) {
+					without := withGitPairs(child, slices.Concat(where.inherited, own)...)
+					for _, repo := range routedRepos {
+						requireGetURL(t, world.repo, without, "https://github.com/"+repo, gitCacheURL+repo)
+					}
+				})
+			})
+		}
+	}
+	for _, row := range []struct {
+		name, prefix, base, want string
+	}{
+		{"a job's rewrite of https://github.com/acme-org/, longer than the run's, wins over them", "https://github.com/acme-org/", "https://job-mirror.example.test/acme-org/", "https://job-mirror.example.test/acme-org/proofs"},
+		{"the control: a job's rewrite of https://github.com/ itself loses to them, as the cache's does", "https://github.com/", "https://job-mirror.example.test/", "https://github.com/acme-org/proofs"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			world := newGitWorld(t)
+			inherited := []gitPair{{"include.path", route}, {"url." + row.base + ".insteadOf", row.prefix}}
+			child := run(t, world, world.parent(pairEntries("2", inherited)...), githubName, "GHNAME")
+			requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)), githubSelfMaps())...)
+			requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", row.want)
+			requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
+		})
+	}
+	t.Run("GIT_CONFIG_COUNT=2147483645 under a grant of another host, room for its proxy pairs and not for the rewrites", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t)
+		s := newCipherStandIn(t)
+		s.answerRelease(t, "release-mixed.json", otherHost)
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483645"), gitCountLine(2147483645, 64), "STEST")
+		world.requireUnchanged(t)
+	})
+	t.Run("the control: GIT_CONFIG_COUNT=2147483583 under a grant of another host, room for all 64 pairs", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t)
+		child := run(t, world, world.parent("GIT_CONFIG_COUNT=2147483583"), otherHost, "STEST")
+		requireChildValue(t, child, "GIT_CONFIG_COUNT", "2147483647")
+		requireChildValue(t, child, "GIT_CONFIG_KEY_2147483583", "http.https://s.example.test/.proxy")
+		requireChildValue(t, child, "GIT_CONFIG_KEY_2147483646", "url.https://github.com/z.insteadOf")
+	})
+}
+
+func TestTheRunsGitHubRewritesFollowItsBindingAndItsBundle(t *testing.T) {
+	// Not parallel: useSystemTrustFiles sets a package variable.
+
+	root := proxyTestRoot(t, "test proxy root of the GitHub rewrites")
+	rootFile := writeLoginFile(t, "root.pem", root)
+	inherited := []gitPair{{"include.path", gitCacheRoute(t)}}
+	githubSlot := map[string]string{"value": testAirlockPlaceholder}
+	trustWords := map[bool]string{true: "under the trust the command has", false: "under the trust bundle the run writes"}
+	prepare := func(t *testing.T, inStore bool, hosts []string, slots map[string]string, parent ...string) ([]string, *AirlockRelease, string) {
+		t.Helper()
+		system := proxyTestRoot(t, "test system root")
+		if inStore {
+			system = root
+		}
+		useSystemTrustFiles(t, writeLoginFile(t, "ca-certificates.crt", system))
+		runtime := t.TempDir()
+		isolation := []string{"XDG_RUNTIME_DIR=" + runtime, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+		release := testRelease("HELD", hosts, slots)
+		release.CACertificate = root
+		return slices.Concat(isolation, proxyStoreSettings(t, rootFile), parent), release, runtime
+	}
+	requireRefusal := func(t *testing.T, err error, want string) {
+		t.Helper()
+		var refused *releaseRefusal
+		if !errors.As(err, &refused) || err.Error() != want {
+			t.Errorf("the run answered %v, want the refusal %q", err, want)
+		}
+	}
+	githubPairs := func(proxy string) []gitPair {
+		return slices.Concat(proxyPairs("github.com", proxy), helperPairs("github.com"))
+	}
+
+	for _, row := range []struct {
+		name     string
+		hosts    []string
+		slots    map[string]string
+		inStore  bool
+		own      func(proxy string) []gitPair
+		rewrites bool
+	}{
+		{"a GitHub name", []string{"github.com"}, githubSlot, true, githubPairs, true},
+		{"a GitHub name", []string{"github.com"}, githubSlot, false, githubPairs, true},
+		{"a name bound to github.com that is no GitHub name", []string{"github.com"}, nil, true, func(proxy string) []gitPair { return proxyPairs("github.com", proxy) }, true},
+		{"a name bound to api.github.com alone", []string{"api.github.com"}, nil, true, func(proxy string) []gitPair { return proxyPairs("api.github.com", proxy) }, false},
+		{"a name of another host", []string{"s.example.test"}, nil, true, func(proxy string) []gitPair { return proxyPairs("s.example.test", proxy) }, false},
+		{"a name of another host", []string{"s.example.test"}, nil, false, func(proxy string) []gitPair { return proxyPairs("s.example.test", proxy) }, true},
+	} {
+		t.Run(row.name+", "+trustWords[row.inStore], func(t *testing.T) {
+			environ, release, _ := prepare(t, row.inStore, row.hosts, row.slots, pairEntries("1", inherited)...)
+			released := releasedOf(t, environ, nil, release)
+			files, err := prepareProxyTrustForCommand(environ, released, release, "grant-one", nil, io.Discard)
+			if err != nil {
+				t.Fatalf("prepareProxyTrustForCommand: %v", err)
+			}
+			if wrote := files.bundle != ""; wrote == row.inStore {
+				t.Fatalf("prepareProxyTrustForCommand wrote a bundle: %v; want one only where the system store lacks the release's root", wrote)
+			}
+			child, err := buildChildEnv(environ, released, release, files)
+			if err != nil {
+				t.Fatalf("buildChildEnv: %v", err)
+			}
+			want, base := slices.Concat(inherited, row.own(proxyOf(t, child))), gitCacheURL
+			if row.rewrites {
+				want, base = append(want, githubSelfMaps()...), "https://github.com/"
+			}
+			requireGitPairs(t, child, want...)
+			for _, repo := range routedRepos {
+				requireGetURL(t, t.TempDir(), child, "https://github.com/"+repo, base+repo)
+			}
+		})
+	}
+	for _, inStore := range []bool{true, false} {
+		t.Run("GIT_CONFIG_COUNT=2147483645 for a name of another host, "+trustWords[inStore], func(t *testing.T) {
+			environ, release, runtime := prepare(t, inStore, []string{"s.example.test"}, nil, "GIT_CONFIG_COUNT=2147483645")
+			released := releasedOf(t, environ, nil, release)
+			files, err := prepareProxyTrustForCommand(environ, released, release, "grant-one", nil, io.Discard)
+			if !inStore {
+				requireRefusal(t, err, "the inherited GIT_CONFIG_COUNT of 2147483645 leaves no room for the 64 pairs the run writes for git, which reads at most 2147483647")
+				requireNothingInTheAirlockRoot(t, runtime)
+				return
+			}
+			if err != nil || files.bundle != "" {
+				t.Fatalf("prepareProxyTrustForCommand: files %+v, error %v; want no bundle and no error", files, err)
+			}
+			child, err := buildChildEnv(environ, released, release, files)
+			if err != nil {
+				t.Fatalf("buildChildEnv: %v", err)
+			}
+			requireChildValue(t, child, "GIT_CONFIG_COUNT", "2147483647")
+			requireChildValue(t, child, "GIT_CONFIG_KEY_2147483645", "http.https://s.example.test/.proxy")
+			requireChildValue(t, child, "GIT_CONFIG_KEY_2147483646", "http.https://s.example.test/.proxyAuthMethod")
+		})
+		t.Run("HELD=GIT_CONFIG_KEY_2 for a name of another host, "+trustWords[inStore], func(t *testing.T) {
+			environ, release, runtime := prepare(t, inStore, []string{"s.example.test"}, nil)
+			released, err := releasedVariables(environ, []nameArg{{Name: "HELD", Variable: "GIT_CONFIG_KEY_2", hasVariable: true}}, nil, release)
+			if err != nil {
+				t.Fatalf("releasedVariables: %v", err)
+			}
+			files, err := prepareProxyTrustForCommand(environ, released, release, "grant-one", nil, io.Discard)
+			if !inStore {
+				requireRefusal(t, err, "HELD would go in the variable GIT_CONFIG_KEY_2, which the run sets itself for git when it writes the trust bundle")
+				requireNothingInTheAirlockRoot(t, runtime)
+				return
+			}
+			if err != nil || files.bundle != "" {
+				t.Fatalf("prepareProxyTrustForCommand: files %+v, error %v; want no bundle and no error", files, err)
+			}
+			child, err := buildChildEnv(environ, released, release, files)
+			if err != nil {
+				t.Fatalf("buildChildEnv: %v", err)
+			}
+			requireChildValue(t, child, "GIT_CONFIG_KEY_2", testAirlockPlaceholder)
+			requireChildValue(t, child, "GIT_CONFIG_COUNT", "2")
+		})
+	}
+	t.Run("HELD=GIT_CONFIG_KEY_65 for a GitHub name is refused before the trust is read, and HELD=GIT_CONFIG_KEY_66 is not", func(t *testing.T) {
+		environ, release, _ := prepare(t, true, []string{"github.com"}, githubSlot)
+		_, err := releasedVariables(environ, []nameArg{{Name: "HELD", Variable: "GIT_CONFIG_KEY_65", hasVariable: true}}, nil, release)
+		requireRefusal(t, err, "HELD would go in the variable GIT_CONFIG_KEY_65, which the run sets itself for git")
+		if _, err := releasedVariables(environ, []nameArg{{Name: "HELD", Variable: "GIT_CONFIG_KEY_66", hasVariable: true}}, nil, release); err != nil {
+			t.Errorf("releasedVariables for HELD=GIT_CONFIG_KEY_66: %v, want no refusal, since the run's 66 pairs end at index 65", err)
+		}
 	})
 }

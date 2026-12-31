@@ -2843,7 +2843,15 @@ URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`,
 entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
 `http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
-(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
+(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
+Where the run binds `github.com`, or writes the trust bundle below, it also appends
+`url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit `C`, the
+characters a GitHub owner's name can start with. git rewrites a URL by the longest `insteadOf`
+that is a prefix of it, so these keep every `https://github.com/` URL on GitHub over a rewrite
+of `https://github.com/` itself, from an inherited pair or any configuration file, such as the
+catch-all of a pod's git cache: the cache's address takes neither the run's proxy nor its
+placeholder, and the run's trust bundle does not hold the cache's root. A rewrite of a longer
+prefix, such as `https://github.com/OWNER/`, still wins over them. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
