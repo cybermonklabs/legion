@@ -99,7 +99,7 @@ type Observation struct {
 
 const observationsAt = `
 select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind,
-       coalesce(r.dispatch_mode, ''), r.tested_sha, r.workflow, r.publisher, r.branch, r.project, r.repository,
+       coalesce(r.dispatch_mode, ''), r.tested_sha, r.workflow, r.publisher, r.branch, r.project, r.repository, r.payload->'inventory',
        scope.compatible, scope.compatible and exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
                  and (other.repository_id, other.repository_owner_id) = (r.repository_id, r.repository_owner_id)
@@ -130,6 +130,7 @@ type observedReport struct {
 	compatible bool
 	scoped     []Test
 	repository string
+	files      declaringFiles
 }
 
 func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
@@ -144,20 +145,26 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 	for rows.Next() {
 		var header Observation
 		var project, repository string
+		var inventory []byte
 		var testID, outcome, branch *string
 		var taggedRevision *int
 		var compatible bool
 		if err := rows.Scan(&header.ReportID, &header.RepositoryID, &header.RepositoryOwnerID, &header.RunID, &header.RunAttempt, &header.RunKind,
 			&header.DispatchMode, &header.TestedCommit, &header.Workflow, &header.Publisher,
-			&header.Branch, &project, &repository, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
+			&header.Branch, &project, &repository, &inventory, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
 			return nil, err
 		}
 		if current == nil || current.ReportID != header.ReportID {
+			files, err := readDeclaringFiles(inventory)
+			if err != nil {
+				return nil, fmt.Errorf("read the declaration list of test report %d: %w", header.ReportID, err)
+			}
 			reports = append(reports, observedReport{
 				Observation: header,
 				key:         attemptKey{project, header.RepositoryID, header.RepositoryOwnerID, header.Workflow, header.RunID, header.RunAttempt},
 				compatible:  compatible,
 				repository:  repository,
+				files:       files,
 			})
 			current = &reports[len(reports)-1]
 		}
@@ -247,6 +254,8 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	}
 	if answer.State == "pass" && failedAtRevision {
 		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
+	} else if answer.State == "pass" && sameFileOmission(reports) {
+		answer.State, answer.Reason = "unknown", "another declaration list at the same commit holds the declaring file unchanged and omits the check"
 	} else if answer.State != "pass" && answer.RunID != 0 {
 		for _, test := range answer.Tests {
 			delete(expected, test.TestID)
@@ -260,6 +269,26 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 		}
 	}
 	return answer, nil
+}
+
+// sameFileOmission answers whether a report at the commit omits the check while another declares
+// it from a file that the first report's list holds at the same blob: the two lists conflict on
+// the check, so neither passes it.
+func sameFileOmission(reports []observedReport) bool {
+	for _, declaring := range reports {
+		for _, test := range declaring.scoped {
+			path, blob := declaring.files.blobOf(test.TestID)
+			if blob == "" {
+				continue
+			}
+			for _, other := range reports {
+				if other.compatible && len(other.Tests) == 0 && other.files.blobs[path] == blob {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func testState(tests []Test, expected int) (state string, freshFailure bool) {

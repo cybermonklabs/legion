@@ -586,10 +586,10 @@ func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testi
 	}
 }
 
-// A second complete list of the same tree that omits a declaration the first held is a conflict,
-// not a removal: the check stays declared and neither report passes it there. A later commit whose
-// tree changed the declaring file and whose list omits the declaration returns the check to agent
-// evidence.
+// A second complete list that holds the declaring file at the same blob and omits a declaration
+// the first held is a conflict, not a removal: the check stays declared and neither report passes
+// it there. At a pull request head, whose runs test different merge commits, a list whose tree
+// changed the declaring file and omits the declaration returns the check to agent evidence.
 func TestAnOmissionAtTheSameTreeIsAConflict(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -616,7 +616,10 @@ func TestAnOmissionAtTheSameTreeIsAConflict(t *testing.T) {
 		t.Fatalf("the conflict gives no reason: %+v", answer)
 	}
 
-	insert(t, db, withInventory(report(group, "main", 60, 1), "tree-2", "blob-2", false))
-	declared([]Basis{MainAt(repo, group), MainAt(repo, merge)})
-	wantState(t, db, MainAt(repo, group), "none")
+	insert(t, db, withInventory(report(head, "pull_request", 60, 1), "tree-1", "blob-1", true), binding(testA, "pass", revision))
+	insert(t, db, withInventory(report(head, "pull_request", 61, 1), "tree-3", "blob-1", false))
+	declared([]Basis{PullRequestHead(repo, head)}, testA)
+	wantState(t, db, PullRequestHead(repo, head), "unknown")
+	insert(t, db, withInventory(report(head, "pull_request", 62, 1), "tree-2", "blob-2", false))
+	declared([]Basis{PullRequestHead(repo, head)})
 }
