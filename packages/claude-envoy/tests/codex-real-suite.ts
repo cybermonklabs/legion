@@ -682,20 +682,28 @@ function codexTests(group: "exec" | "terminal"): void {
 
     function typist({
       running,
+      screen,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "screen" | "terminal">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
-        return until(what, async () => {
-          running()
-          const found = await read()
-          if (found === undefined && performance.now() >= enterAt) {
-            terminal.write("\r")
-            enterAt = performance.now() + ENTER_AGAIN_MS
-          }
-          return found
-        })
+        try {
+          return await until(what, async () => {
+            running()
+            const found = await read()
+            if (found === undefined && performance.now() >= enterAt) {
+              terminal.write("\r")
+              enterAt = performance.now() + ENTER_AGAIN_MS
+            }
+            return found
+          })
+        } catch (error) {
+          throw new Error(
+            `${(error as Error).message}\nThe screen ends with: ${screen().slice(-2_000)}`,
+            { cause: error },
+          )
+        }
       }
     }
 
@@ -1186,6 +1194,16 @@ function codexTests(group: "exec" | "terminal"): void {
           return readForkedFrom(file, id)
         }
 
+        const held = Promise.withResolvers<Record<string, unknown>[]>()
+        respond = () => held.promise
+        const asked = requests.length
+        await type(`HELD-${source}`, "a turn that is held", async () =>
+          requests.length > asked ? true : undefined,
+        )
+        setTimeout(() => {
+          respond = undefined
+          held.resolve(answer({ input: [] }))
+        }, 3_000)
         const fork = await forked()
         expect(await handedOver(fork)).toEqual([source])
 
