@@ -1304,8 +1304,14 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
-		// issue's tree (ensureSandbox), which it carries from then on.
+		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+				if err := r.settleStrandedGuest(ctx, u); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
 		r.warnPodDrift(u)
@@ -1416,7 +1422,7 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	home, held, err := r.sandboxHome(ctx, issue, tree)
+	home, held, _, err := r.sandboxHome(ctx, issue, tree)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
