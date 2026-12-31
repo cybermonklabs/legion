@@ -95,7 +95,10 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     there.st_rdev = makedev(said.stx_rdev_major, said.stx_rdev_minor);
     there.st_ino = said.stx_ino;
     there.st_mode = said.stx_mode.into();
-    there.st_nlink = said.stx_nlink.into();
+    #[allow(clippy::useless_conversion)] // u32 into u64 on x86-64, into u32 on aarch64
+    {
+        there.st_nlink = said.stx_nlink.into();
+    }
     (there.st_uid, there.st_gid) = (said.stx_uid, said.stx_gid);
     there.st_size = said.stx_size.cast_signed();
     // blksize_t is i64 on x86_64 and i32 on aarch64.
@@ -711,6 +714,8 @@ pub fn host(what: &str) -> Got {
                 if uname(&mut said) != 0 {
                     return Got::Unknown;
                 }
+                // c_char is i8 on x86-64 and u8 on aarch64.
+                #[allow(clippy::unnecessary_cast)]
                 let word = |field: &[c_char]| {
                     field.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect::<String>()
                 };

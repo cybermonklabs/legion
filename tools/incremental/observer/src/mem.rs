@@ -39,6 +39,13 @@ pub fn words<const N: usize>(tid: i32, at: u64) -> Result<[u64; N], i32> {
     Ok(std::array::from_fn(|i| u64::from_ne_bytes(b[i * 8..i * 8 + 8].try_into().unwrap())))
 }
 
+/// The 32 bits at `at`, as an instruction of the program.
+#[cfg(target_arch = "aarch64")]
+pub fn word32(tid: i32, at: u64) -> Option<u32> {
+    let mut b = [0u8; 4];
+    (read(tid, at, &mut b) == Ok(4)).then(|| u32::from_ne_bytes(b))
+}
+
 pub fn is_empty(tid: i32, at: u64) -> bool {
     let mut b = [1u8];
     at == 0 || (read(tid, at, &mut b) == Ok(1) && b[0] == 0)

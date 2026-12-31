@@ -15,7 +15,7 @@
 
 use crate::filter::{Filter, RET_USER_NOTIF};
 use crate::mem;
-use crate::regs::{self, Regs};
+use crate::regs::{self, Back, Frame, Regs};
 use libc::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Error;
@@ -190,7 +190,8 @@ impl Guard {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let thread = std::thread::spawn(move || {
                 let _ = say.send(gettid());
-                Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
+                let (leaving, awaited, asked, stepping) = (HashSet::new(), Vec::new(), HashMap::new(), HashMap::new());
+                Tracer { shared, leaving, awaited, asked, stepping }.serve(&ordered);
             });
             Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) }
         })
@@ -236,6 +237,8 @@ struct Tracer {
     awaited: Vec<(HashSet<i32>, Sender<bool>)>,
     /// The threads whose next stop is behind a call that counts.
     asked: HashMap<i32, Asked>,
+    /// The threads that step into a handler, each with what its frame has to hold so that the call is made again.
+    stepping: HashMap<i32, Frame>,
 }
 
 impl Tracer {
@@ -311,23 +314,34 @@ impl Tracer {
             lock(&self.shared.held).remove(&tid);
             lock(&self.shared.taken).remove(&tid);
             self.asked.remove(&tid);
+            self.stepping.remove(&tid);
             return self.left(tid);
         }
         if let Some(asked) = self.asked.remove(&tid)
-            && let Ok(regs) = Regs::of(tid)
-            && (regs.nr() as i32, regs.pc()) == asked.call
+            && let Some(back) = Regs::of(tid).ok().and_then(|regs| regs.back(tid))
+            && (back.nr as i32, back.next) == asked.call
         {
-            let _ = asked.gave.send(regs.ret());
+            let _ = asked.gave.send(back.gave);
             let _ = asked.goes_on.recv(); // comes back once nobody has the other end
         }
         let (signal, event) = (WSTOPSIG(status), status >> 16);
-        let mut deliver = 0;
+        let (mut deliver, mut step) = (0, None);
         if event == 0 {
-            deliver = signal;
-            spare(tid, signal, |regs| self.is_lost(tid, regs));
+            if let Some(frame) = self.stepping.remove(&tid)
+                && signal == SIGTRAP
+            {
+                // It stands at the start of its handler, and the frame is there.
+                frame.put(tid);
+            } else {
+                deliver = signal;
+                let taken = lock(&self.shared.taken).get(&tid).copied();
+                step = spare(tid, signal, taken, |back| self.is_lost(tid, back));
+            }
         }
         let is_stop = event == EVENT_STOP && [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal);
-        let how = if event == EVENT_EXEC {
+        let how = if step.is_some() {
+            PTRACE_SINGLESTEP
+        } else if event == EVENT_EXEC {
             // The new program has no handler.
             lock(&self.shared.held).remove(&tid);
             PTRACE_DETACH
@@ -339,6 +353,9 @@ impl Tracer {
             PTRACE_CONT
         };
         unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
+        if let Some(frame) = step {
+            self.stepping.insert(tid, frame);
+        }
         if how == PTRACE_DETACH {
             self.left(tid);
         }
@@ -358,17 +375,13 @@ impl Tracer {
 
     /// Whether the call that ended is one that the recorder has not taken. One that it took ends so only where it waits
     /// itself.
-    fn is_lost(&self, tid: i32, regs: &Regs) -> bool {
-        let (nr, mut args) = (regs.nr() as c_long, regs.args());
+    fn is_lost(&self, tid: i32, back: &Back) -> bool {
+        let (nr, args) = (back.nr as c_long, back.args);
         let taken = lock(&self.shared.taken).get(&tid).copied();
-        // Where the result of a call that ended took the place of its first arguments, the call that was taken gives them.
-        if let Some((_, given, _)) = taken {
-            args[..regs::FIRST_KEPT].copy_from_slice(&given[..regs::FIRST_KEPT]);
-        }
         if self.shared.filter.answer(nr as u32, regs::ARCH, args) != RET_USER_NOTIF {
             return false;
         }
-        if taken != Some((nr as i32, args, regs.pc())) {
+        if taken != Some((nr as i32, args, back.next)) {
             return true;
         }
         // The same call once more, or that one.
@@ -383,23 +396,30 @@ impl Tracer {
 }
 
 /// A signal is about to come to this traced thread. If it ended a call that it would not have ended when nobody watches, the
-/// kernel makes that call again. `is_lost` says that of a call that ended before it began.
-pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&Regs) -> bool) {
-    let Ok(mut regs) = Regs::of(tid) else { return };
-    if regs.nr() < 0 {
-        return;
+/// kernel makes that call again. `is_lost` says that of a call that ended before it began. `taken` is the last call of the
+/// thread that the recorder took. Where the thread has to step into its handler for that, this says what its frame has to
+/// hold ([`Regs::again`]).
+pub fn spare(tid: i32, signal: c_int, taken: Option<Call>, is_lost: impl Fn(&Back) -> bool) -> Option<Frame> {
+    let Ok(mut regs) = Regs::of(tid) else { return None };
+    let mut back = regs.back(tid)?;
+    // Where what the call gave took the place of its first argument, the call that the recorder took gives that.
+    if !back.has_first
+        && let Some((nr, given, next)) = taken
+        && (i64::from(nr), next, &given[1..]) == (back.nr, back.next, &back.args[1..])
+    {
+        (back.args[0], back.has_first) = (given[0], true);
     }
-    let is_again = match -regs.ret() {
-        ERESTARTSYS => is_lost(&regs),
+    let is_again = match -back.gave {
+        ERESTARTSYS => is_lost(&back),
         // The kernel wakes a traced thread also for a signal that its process ignores, as for the end of a child, and else
         // never. Some waits do not begin again then, such as `epoll_wait`.
         said if said == i64::from(EINTR) => is_ignored(tid, signal),
         _ => false,
     };
-    if is_again {
-        regs.set_ret(-i64::from(ERESTARTNOINTR));
-        let _ = regs.put(tid);
+    if !is_again {
+        return None;
     }
+    regs.again(tid, &back, || is_caught(tid, signal))
 }
 
 /// Whether what is at a path can let somebody wait who opens it.
@@ -440,6 +460,12 @@ fn seize(pid: i32) -> bool {
             return true;
         }
     }
+}
+
+/// Whether the process has a handler for this signal.
+fn is_caught(tid: i32, signal: c_int) -> bool {
+    let Ok(said) = mem::text_of(format!("/proc/{tid}/status")) else { return false };
+    mem::set_in(&said, "SigCgt").unwrap_or(0) & 1u64 << (signal - 1) != 0
 }
 
 /// Whether the process ignores this signal, and no other one waits that it has a handler for.

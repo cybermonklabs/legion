@@ -153,7 +153,7 @@ fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>)
         }
         0 => {
             deliver = signal;
-            crate::guard::spare(tid, signal, |_| false);
+            crate::guard::spare(tid, signal, None, |_| false);
         }
         _ => {}
     }
