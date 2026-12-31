@@ -728,6 +728,140 @@ test("CLI checks the authenticated writing session for GitHub deployment decisio
   }
 });
 
+test("CLI joins same-run GitHub deployment decisions by environment and authenticated session", async () => {
+  const act = {
+    service: "github",
+    repository: "example/widget",
+    route: "/repos/{repository}/actions/runs/{id}/pending_deployments",
+    item: "92",
+    credential: "shared-credential",
+    judge_session: firstJudge,
+  };
+  const path = `/repos/${act.repository}/actions/runs/${act.item}/pending_deployments`;
+  const staging = { environmentId: 7, key: keyA, session: "session-a" };
+  const production = { environmentId: 8, key: keyB, session: "session-b" };
+  const payload = (environmentId: number) =>
+    JSON.stringify({
+      environment_ids: [environmentId],
+      state: "approved",
+      comment: requestPayload,
+    });
+  const allowedPayloads = [payload(7), payload(8)];
+  const deploymentReply = [{ id: 301, description: responsePayload }];
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      if (
+        request.method !== "POST" ||
+        new URL(request.url).pathname !== path ||
+        request.headers.get("authorization") !== authorization ||
+        request.headers.has("x-owner-proxy-judge-session") ||
+        !allowedPayloads.includes(await request.text())
+      )
+        return new Response(null, { status: 400 });
+      return Response.json(deploymentReply);
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [act.repository],
+        credentials: [{ service: "github", id: act.credential, env: "FIXTURE_BEARER" }],
+      }
+    );
+    const expected = join(dirname(run.log), "expected-same-run-deployment-judges.json");
+    await writeFile(
+      expected,
+      JSON.stringify(
+        [staging, production].map(({ environmentId, session }) => ({
+          ...act,
+          environment_id: String(environmentId),
+          session,
+        }))
+      )
+    );
+    const captures = [];
+    let capturedLength = 0;
+    for (const swapped of [false, true]) {
+      const submissions = [
+        { gate: staging, sender: swapped ? production : staging },
+        { gate: production, sender: swapped ? staging : production },
+      ];
+      for (const { gate, sender } of submissions) {
+        const response = await through(run.url, sender.key, `/github${path}`, {
+          method: "POST",
+          body: payload(gate.environmentId),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Owner-Proxy-Judge-Session": firstJudge,
+          },
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(deploymentReply);
+      }
+      const recorded = await readFile(run.log, "utf8");
+      const evidence = recorded.slice(capturedLength);
+      capturedLength = recorded.length;
+      const log = join(
+        dirname(run.log),
+        swapped ? "swapped-senders.jsonl" : "expected-senders.jsonl"
+      );
+      await writeFile(log, evidence, { mode: 0o600 });
+      captures.push({ log, evidence, submissions, swapped });
+    }
+    const checks = await Promise.all(
+      captures.map(async (capture) => {
+        const check = Bun.spawn(
+          [
+            process.execPath,
+            join(import.meta.dir, "request-judge-check.ts"),
+            expected,
+            capture.log,
+          ],
+          { stdout: "pipe", stderr: "pipe" }
+        );
+        const [status, stdout, stderr] = await Promise.all([
+          check.exited,
+          new Response(check.stdout).text(),
+          new Response(check.stderr).text(),
+        ]);
+        return { ...capture, status, stdout, stderr };
+      })
+    );
+    const sessionFailure = { item: "92", reason: "session", responses: 1 };
+    for (const { evidence, submissions, swapped, status, stdout, stderr } of checks) {
+      expect({ status, stderr }).toEqual({ status: swapped ? 1 : 0, stderr: "" });
+      expect(JSON.parse(stdout)).toMatchObject({
+        checked: 2,
+        mismatches: swapped ? 2 : 0,
+        failures: swapped
+          ? [
+              { ...sessionFailure, environment_id: "7" },
+              { ...sessionFailure, environment_id: "8" },
+            ]
+          : [],
+      });
+      expect(evidenceRows(evidence).filter((row) => row.phase === "response")).toMatchObject(
+        submissions.map(({ gate, sender }) => ({
+          ...act,
+          environment_ids: [String(gate.environmentId)],
+          session: sender.session,
+          status: 200,
+        }))
+      );
+      for (const privateValue of [authorization.slice(7), requestPayload, responsePayload]) {
+        expect(evidence).not.toContain(privateValue);
+      }
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
 test("the request recorder distinguishes an initial Dispatch answer response from its replay", async () => {
   const body = { id: questionId, answer: { at: "2026-01-01T00:01:00Z" } };
   let calls = 0;
@@ -911,11 +1045,58 @@ test("CLI redacts a notice key that repeats a bearer credential", async () => {
   }
 });
 
+test("CLI redacts a bearer credential embedded in a notice key", async () => {
+  const token = "synthetic-token-021";
+  const bearer = `Bearer ${token}`;
+  const embeddedKey = `wake.${token}:comment`;
+  const ordinaryKey = "wake.6:comment";
+  const path = "/api/v1/issues/SCRATCH-5/comments";
+  const received: Array<[string | null, string | null]> = [];
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== path)
+        return new Response(null, { status: 400 });
+      received.push([request.headers.get("authorization"), request.headers.get("idempotency-key")]);
+      return Response.json({ id: questionId }, { status: 201 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    for (const key of [ordinaryKey, embeddedKey]) {
+      const response = await fetch(`${run.url}/dispatch${path}`, {
+        method: "POST",
+        headers: { "X-Request-Log-Key": keyA, Authorization: bearer, "Idempotency-Key": key },
+      });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ id: questionId });
+    }
+    expect(received).toEqual([
+      [bearer, ordinaryKey],
+      [bearer, embeddedKey],
+    ]);
+    const evidence = await readFile(run.log, "utf8");
+    const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(responses.map((row) => [row.idempotency_key, row.idempotency_key_redacted])).toEqual([
+      [ordinaryKey, undefined],
+      [undefined, true],
+    ]);
+    expect(evidence.includes(token)).toBe(false);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
 test("CLI redacts a notice key that repeats a Dispatch session cookie", async () => {
   const session = `2.Zml4dHVyZUBleGFtcGxlLmludmFsaWQ.1.0.${"0".repeat(64)}`;
   const principal = `p1.fixture-run.${"1".repeat(64)}`;
   const cookie = `theme=dark; dsession=${session}; dprincipal="${principal}"; locale=en`;
   const noticeKey = "wake.6:comment";
+  const embeddedSession = `wake.${session}:comment`;
+  const embeddedPrincipal = `wake.${principal}:comment`;
   const path = "/api/v1/issues/SCRATCH-5/comments";
   const received: Array<[string | null, string | null]> = [];
   const upstream = Bun.serve({
@@ -938,6 +1119,8 @@ test("CLI redacts a notice key that repeats a Dispatch session cookie", async ()
       [session, "close"],
       [session, "cookie"],
       [principal, "close"],
+      [embeddedSession, "cookie"],
+      [embeddedPrincipal, "close"],
       [noticeKey, "close"],
     ]) {
       const response = await fetch(`${run.url}/dispatch${path}`, {
@@ -956,6 +1139,8 @@ test("CLI redacts a notice key that repeats a Dispatch session cookie", async ()
       [cookie, session],
       [null, session],
       [cookie, principal],
+      [null, embeddedSession],
+      [cookie, embeddedPrincipal],
       [cookie, noticeKey],
     ]);
     const evidence = await readFile(run.log, "utf8");
@@ -963,6 +1148,8 @@ test("CLI redacts a notice key that repeats a Dispatch session cookie", async ()
     expect(evidence.includes(principal)).toBe(false);
     const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
     expect(responses.map((row) => [row.idempotency_key, row.idempotency_key_redacted])).toEqual([
+      [undefined, true],
+      [undefined, true],
       [undefined, true],
       [undefined, true],
       [undefined, true],
@@ -1135,6 +1322,76 @@ test("CLI keeps native v2 Inbox scopes and counts the returned entry types", asy
         reply: { schema: "inbox-counts", counts: {} },
       },
     ]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI distinguishes counts-only Inbox replies containing off-kind items", async () => {
+  const route = "/api/v2/me/inbox";
+  const scope = "?type=question&waiting_on=me&shape=";
+  const counts = {
+    asks_waiting: 3,
+    threads_unread: 0,
+    needs_you: 3,
+    by_type: { question: 2, approval: 1, decision: 0, thread: 0 },
+  };
+  const approval = {
+    kind: "ask",
+    type: "approval",
+    at: "2026-01-01T00:01:00Z",
+    ask: { id: approvalId, question: responsePayload },
+  };
+  let includeApproval = false;
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      if (
+        request.method !== "GET" ||
+        pathname !== route ||
+        (search !== `${scope}counts` && search !== `${scope}list`)
+      )
+        return new Response(null, { status: 400 });
+      return Response.json({ items: includeApproval ? [approval] : [], counts });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const countsPath = `/dispatch${route}${scope}counts`;
+    const empty = await through(run.url, keyA, countsPath);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ items: [], counts });
+    includeApproval = true;
+    const anomalous = await through(run.url, keyA, countsPath);
+    const list = await through(run.url, keyA, `/dispatch${route}${scope}list`);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ items: [approval], counts });
+    const evidence = await readFile(run.log, "utf8");
+    const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(responses.map(({ route, status, params }) => ({ route, status, params }))).toEqual(
+      ["counts", "counts", "list"].map((shape) => ({
+        route,
+        status: 200,
+        params: { type: ["question"], waiting_on: ["me"], shape: [shape] },
+      }))
+    );
+    const kinds = { question: 0, approval: 1, decision: 0, thread: 0, unknown: 0 };
+    expect(evidence).not.toContain(responsePayload);
+    expect(responses[0]?.reply).toEqual({ schema: "inbox-counts", counts });
+    expect(responses[2]?.reply).toMatchObject({ schema: "inbox", count: 1, kinds, counts });
+    expect(responses[1]?.reply).toMatchObject({
+      schema: "inbox-counts",
+      counts,
+      count: 1,
+      kinds,
+      items_mismatch: true,
+    });
+    expect(anomalous.status).toBe(502);
+    expect(anomalous.headers.get("x-request-log-id")).toBe(responses[1]?.id);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;

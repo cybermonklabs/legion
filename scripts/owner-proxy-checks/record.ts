@@ -512,7 +512,11 @@ class Recorder {
           const targets = arrivals.get(key);
           if (targets === undefined) continue;
           arrivals.delete(key);
-          if (event.source_type === "pull_request.review_request_removed") continue;
+          if (
+            event.kind === "code_owner_reviews" &&
+            event.source_type !== "pull_request_review.submitted"
+          )
+            continue;
           controls += 1;
           for (const target of targets) exercisedTargets.add(target);
         }

@@ -381,6 +381,7 @@ export class GitHubRecorder {
     );
     const waits = [...deploymentSnapshots, ...deploymentEvents.filter((event) => !event.unmatched)];
     if (end !== null) {
+      const startSecond = `${start.slice(0, 19)}Z`;
       for (const repo of this.config.deploy_repositories) {
         try {
           const list = await this.pages(
@@ -389,9 +390,17 @@ export class GitHubRecorder {
             "workflow_runs"
           );
           for (const run of list) {
-            if (run.run_started_at == null) continue;
-            const started = time(run.run_started_at, "GitHub workflow run start");
-            if (compareTime(started, start) <= 0 || compareTime(started, end) > 0) continue;
+            if (
+              run.created_at != null &&
+              compareTime(time(run.created_at, "GitHub workflow run creation time"), end) > 0
+            )
+              continue;
+            if (
+              run.status === "completed" &&
+              run.updated_at != null &&
+              compareTime(time(run.updated_at, "GitHub workflow run update time"), startSecond) < 0
+            )
+              continue;
             const candidate = workflowRun(repo, run);
             const key = `${candidate.item}\n${candidate.revision}`;
             if (!runs.has(key)) runs.set(key, candidate);

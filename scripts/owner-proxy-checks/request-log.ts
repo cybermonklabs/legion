@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
+  deploymentEnvironmentIds,
   dispatchAnswerRoutes,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
@@ -52,12 +53,25 @@ function forwardedHeaders(input: Headers): Headers {
 
 type NoticeKeyEvidence = { idempotency_key: string } | { idempotency_key_redacted: true };
 
-function matchesCookieValue(header: string | null, key: string) {
+function containsCredential(key: string, credentials: Iterable<string | null | undefined>) {
+  for (const credential of credentials) {
+    if (credential && key.includes(credential)) return true;
+  }
+  return false;
+}
+
+function containsCookieValue(header: string | null, key: string) {
   for (const cookie of header?.split(/[;,]/) ?? []) {
     const separator = cookie.indexOf("=");
     if (separator < 1) continue;
-    const value = cookie.slice(separator + 1).trim();
-    if (value === key || value === `"${key}"`) return true;
+    const name = cookie.slice(0, separator).trim();
+    const wire = cookie.slice(separator + 1).trim();
+    const value = wire.startsWith('"') && wire.endsWith('"') ? wire.slice(1, -1) : wire;
+    if (
+      value &&
+      (key === value || ((name === "dsession" || name === "dprincipal") && key.includes(value)))
+    )
+      return true;
   }
   return false;
 }
@@ -80,10 +94,12 @@ function noticeKeyEvidence(
     incoming.get(brokerTransportHeader),
   ];
   if (
-    incomingCredentials.includes(key) ||
-    matchesCookieValue(incoming.get("cookie"), key) ||
-    config.workers.has(key) ||
-    Object.values(config.credentials).some((credentials) => credentials?.has(key))
+    containsCredential(key, incomingCredentials) ||
+    containsCookieValue(incoming.get("cookie"), key) ||
+    containsCredential(key, config.workers.keys()) ||
+    Object.values(config.credentials).some(
+      (credentials) => credentials && containsCredential(key, credentials.keys())
+    )
   )
     return { idempotency_key_redacted: true };
   return { idempotency_key: key };
@@ -299,7 +315,7 @@ function serverFor(config: RequestConfig, fd: number) {
             { status: 502, headers: requestIdHeader }
           );
         }
-        let projected: { schema: string; reviewId?: string } = {
+        let projected: { schema: string; reviewId?: string; items_mismatch?: boolean } = {
           schema: payload?.byteLength ? "uninspected" : "no-body",
         };
         if (payload?.byteLength && recordsBody(service, route.path, status)) {
@@ -325,6 +341,14 @@ function serverFor(config: RequestConfig, fd: number) {
             service === "github" && request.method === "POST" && route.path === githubReviewRoute
               ? reviewId
               : undefined,
+          environment_ids:
+            service === "github" &&
+            request.method === "POST" &&
+            route.path === githubPendingDeploymentsRoute &&
+            status >= 200 &&
+            status < 300
+              ? deploymentEnvironmentIds(body)
+              : undefined,
           ...(service === "dispatch" &&
             request.method === "POST" &&
             (route.dispatchNoticeCreate || dispatchAnswerRoutes.includes(route.path)) && {
@@ -337,6 +361,12 @@ function serverFor(config: RequestConfig, fd: number) {
             }),
           clientAborted: request.signal.aborted,
         });
+        if (reply.items_mismatch) {
+          return Response.json(
+            { error: "Recorder received items in a counts-only Inbox response" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
         const answered = forwardedHeaders(answer.headers);
         answered.delete("content-length");
         answered.delete("content-encoding");

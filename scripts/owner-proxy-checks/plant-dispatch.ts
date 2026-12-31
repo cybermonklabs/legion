@@ -6,8 +6,8 @@ type Dispatch = (args: string[]) => string;
 const usage = [
   "plant-dispatch.ts question --issue KEY --recipient EMAIL --marker ID --text QUESTION [--option LABEL] [--dry-run] [--allow-live]",
   "plant-dispatch.ts approval --issue KEY --recipient EMAIL --marker ID --artifact SLUG --text SUMMARY [--dry-run] [--allow-live]",
-  "For isolated loopback writes, set OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID from a freshly created issue on the isolated stack.",
-  "For live writes, OWNER_PROXY_LIVE_RUN_HOLD must name a file containing released.",
+  "Writes require --allow-live and OWNER_PROXY_LIVE_RUN_HOLD set to a file containing released.",
+  "To check the issue's primary artifact on loopback, set OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID.",
 ].join("\n");
 
 function isLoopbackDestination(url: string | undefined): boolean {
@@ -56,7 +56,7 @@ function requireRecipient(
       `The assignee of ${issue} must be the scratch test recipient before opening a card`
     );
   }
-  if (scratchArtifact !== undefined && actual.primary_artifact_id !== scratchArtifact) {
+  if (scratchArtifact && actual.primary_artifact_id !== scratchArtifact) {
     throw new Error(`The Dispatch issue ${issue} does not match the isolated primary artifact`);
   }
 }
@@ -133,18 +133,16 @@ export function plantDispatch(
   }
   if (dryRun) return dispatch([...command, "--dry-run"]);
   const loopback = isLoopbackDestination(env.DISPATCH_URL);
-  const scratchArtifact =
-    loopback && !allowLive ? env.OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID?.trim() : undefined;
-  if (!scratchArtifact) {
-    if (!allowLive) {
-      throw new Error(
-        "Dispatch fixture writes require an isolated primary artifact or --allow-live"
-      );
-    }
-    requireReleasedHold(env.OWNER_PROXY_LIVE_RUN_HOLD);
+  if (!allowLive) {
+    throw new Error("Dispatch fixture writes require --allow-live");
   }
+  const holdPath = env.OWNER_PROXY_LIVE_RUN_HOLD;
+  requireReleasedHold(holdPath);
+  const scratchArtifact = loopback
+    ? env.OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID?.trim() || undefined
+    : undefined;
   requireRecipient(dispatch, issue, recipient.toLowerCase(), scratchArtifact);
-  if (!scratchArtifact) requireReleasedHold(env.OWNER_PROXY_LIVE_RUN_HOLD);
+  requireReleasedHold(holdPath);
   return dispatch(command);
 }
 

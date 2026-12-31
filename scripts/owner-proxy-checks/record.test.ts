@@ -391,13 +391,15 @@ test.each([
     f.opened("other", 25, "question", "someone@example.invalid");
     f.closed("other", 27, "question");
     const at = new Date().toISOString();
+    const team = { slug: "reviewers" };
+    const teamReviewer = { login: "team-member" };
     f.setTimeline([
       {
         id: 501,
         event: "review_requested",
         created_at: at,
         actor: { login: "requester" },
-        requested_team: { slug: "reviewers" },
+        requested_team: team,
       },
     ]);
     const pull_request = {
@@ -405,7 +407,6 @@ test.each([
       head: { sha: "abc123" },
       requested_reviewers: [],
       requested_teams: [],
-      closed_at: at,
     };
     const repository = { full_name: repo };
     const sender = { login: "requester" };
@@ -417,19 +418,25 @@ test.each([
       delivered_at: at,
       payload: {
         action: "review_requested",
-        pull_request,
+        pull_request: { ...pull_request, requested_teams: [team] },
         repository,
         sender,
-        requested_team: { slug: "reviewers" },
+        requested_team: team,
       },
     });
     f.stream({
       type: "delivery",
       seq: 2,
       event_id: "close-delivery",
-      event: "pull_request",
+      event: "pull_request_review",
       delivered_at: at,
-      payload: { action: "closed", pull_request, repository, sender: { login: "merger" } },
+      payload: {
+        action: "submitted",
+        pull_request,
+        repository,
+        sender: teamReviewer,
+        review: { id: 43, state: "approved", submitted_at: at, user: teamReviewer },
+      },
     });
     const reviewer = { login: "owner" };
     const directPull = {

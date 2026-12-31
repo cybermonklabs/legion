@@ -11,6 +11,7 @@ const repository = { full_name: repo };
 const owner = { login: "owner" };
 const requester = { login: "requester" };
 const ownerReviewer = { type: "User", reviewer: owner };
+const dispatchOwner = "owner@example.invalid";
 const knownRun = { id: 92, run_attempt: 1 };
 const missedRun = { id: 93, run_attempt: 2 };
 const tokenEnv = "GITHUB_RECORDER_FIXTURE_TOKEN";
@@ -66,11 +67,14 @@ async function runRecorder({
       const { pathname, searchParams } = url;
       switch (pathname) {
         case "/api/v1/whoami":
-          return Response.json({ kind: "agent", owner: "owner@example.invalid" });
+          return Response.json({ kind: "agent", owner: dispatchOwner });
         case "/api/v1/inbox":
         case "/api/v1/events/log": {
           const cut = searchParams.get("as_of");
-          if (cut === null) return Response.json([]);
+          if (cut === null) {
+            if (pathname === "/api/v1/inbox" || at === undefined) return Response.json([]);
+            return Response.json(reply(pathname, at, url) ?? []);
+          }
           start = Date.parse(cut);
           return Response.json([], { headers: { "Dispatch-As-Of": cut } });
         }
@@ -141,7 +145,7 @@ async function runRecorder({
   await Bun.write(
     config,
     JSON.stringify({
-      dispatch: { url, owner: "owner@example.invalid", token_env: tokenEnv },
+      dispatch: { url, owner: dispatchOwner, token_env: tokenEnv },
       github: {
         url,
         owner: owner.login,
@@ -396,6 +400,110 @@ test("recovers a completed deployment's approval history when both waiting lists
   expect(result).toMatchObject({ code: 2, stderr: "" });
 });
 
+function dispatchCoverageEvents(at: string) {
+  const asks = ["question", "approval"].flatMap((kind, index) => {
+    const id = index * 2 + 1;
+    return [
+      {
+        id,
+        type: "ask.opened",
+        created_at: at,
+        actor: { kind: "session", id: "asker" },
+        payload: {
+          id: kind,
+          kind,
+          state: "open",
+          waiting_on: "human",
+          waiting_on_person: dispatchOwner,
+          opened_event_id: id,
+          created_at: at,
+          revision: 1,
+        },
+      },
+      {
+        id: id + 1,
+        type: "ask.answered",
+        created_at: at,
+        actor: { kind: "human", id: dispatchOwner },
+        payload: { id: kind, kind, state: "answered", revision: 1 },
+      },
+    ];
+  });
+  return [
+    ...asks,
+    { id: 5, type: "issue.created", created_at: new Date(Date.parse(at) + 60_000).toISOString() },
+  ];
+}
+
+test("checks approval history for a run that started before the window", async () => {
+  const approvalPath = `/repos/${repo}/actions/runs/93/approvals`;
+  const coarseRun = { id: 94, run_attempt: 2 };
+  const coarseApprovalPath = `/repos/${repo}/actions/runs/94/approvals`;
+  const approvalReads: string[] = [];
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+    deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
+    runs: (at) => [
+      {
+        ...startedRun(missedRun, new Date(Date.parse(at) - 60_000).toISOString()),
+        updated_at: at,
+        status: "completed",
+        conclusion: "success",
+      },
+      {
+        ...startedRun(coarseRun, new Date(Date.parse(at) - 60_000).toISOString()),
+        updated_at: `${new Date(Date.parse(at) - 1).toISOString().slice(0, 19)}Z`,
+        status: "completed",
+        conclusion: "success",
+      },
+    ],
+    reply: (path, at, url) => {
+      if (path === "/api/v1/events/log") {
+        const after = Number(url.searchParams.get("after"));
+        return dispatchCoverageEvents(at).filter((event) => event.id > after);
+      }
+      if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
+      if (path === approvalPath || path === coarseApprovalPath) {
+        approvalReads.push(path);
+        return approval("production", 10);
+      }
+      return reviewTimeline(path, at);
+    },
+  });
+  expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+  expect(
+    result.rows.filter((row) => row.type === "snapshot" && row.kind === "deployments")
+  ).toMatchObject([
+    { phase: "start", count: 0 },
+    { phase: "end", count: 0 },
+  ]);
+  expect(
+    result.rows.filter((row) => row.type === "coverage" && row.kind !== "deployments")
+  ).toMatchObject([
+    { kind: "approvals", status: "ok" },
+    { kind: "questions", status: "ok" },
+    { kind: "code_owner_reviews", status: "ok" },
+  ]);
+  expect(approvalReads).toContain(approvalPath);
+  expect(deploymentHistory(result.rows, missedRun)).toMatchObject({
+    revision: "93:2",
+    source_ref: approvalPath,
+    status: "unknown",
+    decisions: [
+      { state: "approved", actor: { kind: "github", id: "owner" }, environments: ["production"] },
+    ],
+  });
+  expect(approvalReads).toContain(coarseApprovalPath);
+  expect(deploymentHistory(result.rows, coarseRun)).toMatchObject({
+    revision: "94:2",
+    source_ref: coarseApprovalPath,
+    status: "unknown",
+  });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown", controls: 1 });
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
 test("keeps configured team review coverage unknown after a direct review only", async () => {
   const result = await runRecorder({
     mode: "--finish",
@@ -532,6 +640,79 @@ test.each([
     missing_from_snapshot: removalDeliveryMissing ? [`${repo}#7`] : [],
   });
   if (!teamReviewed) expect(JSON.stringify(coverage?.reasons)).toContain("example/reviewers");
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test("closes the pending team review on merge without crediting a review", async () => {
+  const team = { slug: "reviewers", name: "Reviewers" };
+  const teamName = "example/reviewers";
+  const teamPull = { ...pull, requested_teams: [team] };
+  const merger = { login: "merger" };
+  const result = await runRecorder({
+    mode: "--finish",
+    teams: [teamName],
+    deliveries: (at) => {
+      const [directRequest, directSubmission] = directReview(at);
+      return [
+        directRequest,
+        {
+          event: "pull_request",
+          payload: {
+            action: "review_requested",
+            pull_request: { ...teamPull, requested_reviewers: [owner] },
+            requested_team: team,
+            sender: requester,
+          },
+        },
+        { ...directSubmission, payload: { ...directSubmission.payload, pull_request: teamPull } },
+        {
+          event: "pull_request",
+          deliveredAt: at,
+          payload: {
+            action: "closed",
+            pull_request: {
+              ...teamPull,
+              state: "closed",
+              closed_at: at,
+              merged: true,
+              merged_at: at,
+              merged_by: merger,
+            },
+            sender: merger,
+          },
+        },
+      ];
+    },
+    reply: (path, at) =>
+      reviewTimeline(path, at)?.concat({
+        id: 502,
+        event: "review_requested",
+        created_at: at,
+        actor: requester,
+        requested_team: team,
+      }),
+  });
+  expect(
+    result.rows
+      .filter((row) => row.source_type === "pull_request_review.submitted")
+      .map((row) => [row.review_id, row.target, row.action])
+  ).toEqual([["42", "owner", "close"]]);
+  expect(result.rows.find((row) => row.source_type === "pull_request.closed")).toMatchObject({
+    item: `${repo}#7`,
+    action: "close",
+    target: teamName,
+    actor: { kind: "github", id: "merger" },
+  });
+  const coverage = result.rows.find(
+    (row) => row.type === "coverage" && row.kind === "code_owner_reviews"
+  );
+  expect(coverage).toMatchObject({
+    status: "unknown",
+    controls: 1,
+    missing_from_history: [],
+    missing_from_snapshot: [],
+  });
+  expect(coverage?.reasons).toEqual([expect.stringContaining(teamName)]);
   expect(result).toMatchObject({ code: 2, stderr: "" });
 });
 

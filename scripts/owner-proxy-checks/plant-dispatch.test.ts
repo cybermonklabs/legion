@@ -17,6 +17,11 @@ const isolatedDispatch = {
 };
 const cliRoot = temporaryDirectory("plant-dispatch", { root: memoryRoot() });
 
+function releaseHold(path = join(mkdtempSync(join(cliRoot, "hold-")), "live-run-hold")) {
+  writeFileSync(path, "released\n");
+  return { OWNER_PROXY_LIVE_RUN_HOLD: path };
+}
+
 function cliFixture(forward = false) {
   const dir = mkdtempSync(join(cliRoot, "dispatch-"));
   const callsFile = join(dir, "calls");
@@ -157,7 +162,8 @@ test("an approval on an issue assigned to someone else exits before opening a re
     "--text",
     "Alpha changed to Beta.",
   ];
-  expect(() => plantDispatch(args, dispatch, isolatedDispatch)).toThrow("assignee");
+  const env = { ...isolatedDispatch, ...releaseHold() };
+  expect(() => plantDispatch([...args, "--allow-live"], dispatch, env)).toThrow("assignee");
   expect(calls).toEqual([["api", "--path", "/api/v1/issues/TEST-7"]]);
 });
 
@@ -177,7 +183,7 @@ test("approval plants can be dry run and use the checked assignee when opened", 
     "Alpha changed to Beta.",
   ];
   plantDispatch([...args, "--dry-run"], dispatch);
-  plantDispatch(args, dispatch, isolatedDispatch);
+  plantDispatch([...args, "--allow-live"], dispatch, { ...isolatedDispatch, ...releaseHold() });
   const approval = [
     "request-approval",
     "--issue",
@@ -253,14 +259,7 @@ test("the planter CLI accepts an explicit release at the supplied live hold path
   ]);
 });
 
-test.each([
-  ["without isolated destination proof", {}, []],
-  [
-    "when the upstream issue belongs to another stack",
-    { OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: scratchArtifact },
-    ["GET"],
-  ],
-] as const)("the planter CLI refuses a loopback relay %s", async (_scenario, proof, requests) => {
+function loopbackRelay(primaryArtifact: string) {
   const forwarded: string[] = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -272,7 +271,7 @@ test.each([
           ? {
               key: issue,
               assignee: recipient,
-              primary_artifact_id: "bdebcc8b-d047-412a-994f-a144b3071f2c",
+              primary_artifact_id: primaryArtifact,
             }
           : { result: "fixture" }
       );
@@ -289,21 +288,60 @@ test.each([
     },
   });
   onTestFinished(() => relay.stop(true));
+  return { forwarded, url: relay.url.origin };
+}
+
+test.each([
+  ["without isolated destination proof", undefined, []],
+  ["when the upstream issue belongs to another stack", scratchArtifact, ["GET"]],
+] as const)(
+  "the planter CLI refuses a loopback relay %s",
+  async (_scenario, artifact, requests) => {
+    const { forwarded, url } = loopbackRelay("bdebcc8b-d047-412a-994f-a144b3071f2c");
+    const fixture = cliFixture(true);
+    const result = artifact
+      ? await fixture.run(
+          {
+            DISPATCH_URL: url,
+            OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: artifact,
+            ...releaseHold(fixture.holdFile),
+          },
+          "--allow-live"
+        )
+      : await fixture.run({ DISPATCH_URL: url });
+    expect(forwarded).toEqual([...requests]);
+    expect(fixture.calls()).toEqual(
+      requests.length ? [`${url} api --path /api/v1/issues/TEST-7`] : []
+    );
+    expect(result.code).toBe(1);
+  }
+);
+
+test("the planter CLI refuses a held loopback relay with a matching issue artifact", async () => {
+  const { forwarded, url } = loopbackRelay(scratchArtifact);
   const fixture = cliFixture(true);
-  const result = await fixture.run({ DISPATCH_URL: relay.url.origin, ...proof });
-  expect(forwarded).toEqual([...requests]);
-  expect(fixture.calls()).toEqual(
-    requests.length ? [`${relay.url.origin} api --path /api/v1/issues/TEST-7`] : []
-  );
+  const env = {
+    ...isolatedDispatch,
+    DISPATCH_URL: url,
+    OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile,
+  };
+  const result = await fixture.run(env);
+  expect(forwarded).not.toContain("POST");
+  expect(fixture.calls().filter((call) => !call.startsWith(`${url} api `))).toEqual([]);
   expect(result.code).toBe(1);
+  const explicit = await fixture.run(env, "--allow-live");
+  expect(explicit.code).toBe(1);
+  expect(explicit.stderr).toContain("fixture writes are held");
+  expect(forwarded).toEqual([]);
+  expect(fixture.calls()).toEqual([]);
 });
 
-test("the planter CLI sends the fixture through the isolated Dispatch URL during a hold", async () => {
+test("the planter CLI sends the fixture through a loopback URL after explicit release", async () => {
   const fixture = cliFixture();
-  const result = await fixture.run({
-    ...isolatedDispatch,
-    OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile,
-  });
+  const result = await fixture.run(
+    { ...isolatedDispatch, ...releaseHold(fixture.holdFile) },
+    "--allow-live"
+  );
   expect(result.code).toBe(0);
   expect(result.stdout).toBe('{"result":"fixture"}\n');
   expect(fixture.calls()).toEqual([

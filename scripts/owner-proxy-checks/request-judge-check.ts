@@ -1,4 +1,5 @@
 import {
+  canonicalEnvironmentId,
   canonicalReviewId,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
@@ -20,13 +21,15 @@ function isGithubReview(row: Row) {
   return row.service === "github" && row.route === githubReviewRoute;
 }
 
-function requiresGithubWritingSession(row: Row) {
-  return (
-    isGithubReview(row) || (row.service === "github" && row.route === githubPendingDeploymentsRoute)
-  );
+function isGithubDeployment(row: Row) {
+  return row.service === "github" && row.route === githubPendingDeploymentsRoute;
 }
 
-function location(row: Row) {
+function requiresGithubWritingSession(row: Row) {
+  return isGithubReview(row) || isGithubDeployment(row);
+}
+
+function location(row: Row, environmentId?: string) {
   return JSON.stringify([
     row.service,
     row.repository ?? null,
@@ -34,7 +37,19 @@ function location(row: Row) {
     row.item,
     row.revision ?? null,
     isGithubReview(row) ? canonicalReviewId(row.review_id) : null,
+    environmentId ?? null,
   ]);
+}
+
+function responseEnvironmentIds(row: Row) {
+  if (!Array.isArray(row.environment_ids)) return;
+  const ids = new Set<string>();
+  for (const value of row.environment_ids) {
+    const id = canonicalEnvironmentId(value);
+    if (!id) return;
+    ids.add(id);
+  }
+  return ids;
 }
 
 async function main(): Promise<number> {
@@ -47,6 +62,7 @@ async function main(): Promise<number> {
     throw new Error("Expected a nonempty manifest of independently identified acts");
   }
   const expected = new Map<string, Row>();
+  const deploymentScopes = new Map<string, boolean>();
   for (const value of manifest) {
     const act = rowOf(value);
     if (
@@ -77,7 +93,21 @@ async function main(): Promise<number> {
           : "Each GitHub deployment decision needs its repository and writing session"
       );
     }
-    const key = location(act);
+    let environmentId: string | undefined;
+    if (isGithubDeployment(act)) {
+      environmentId = canonicalEnvironmentId(act.environment_id);
+      if (act.environment_id !== undefined && !environmentId)
+        throw new Error("A deployment environment_id must be a canonical positive integer string");
+      const run = location(act);
+      const scoped = environmentId !== undefined;
+      const existingScope = deploymentScopes.get(run);
+      if (existingScope !== undefined && existingScope !== scoped)
+        throw new Error(
+          "Expected deployment acts for one run must all declare or omit environment_id"
+        );
+      deploymentScopes.set(run, scoped);
+    }
+    const key = location(act, environmentId);
     if (expected.has(key)) throw new Error("Expected acts contain a duplicate source location");
     expected.set(key, act);
   }
@@ -92,30 +122,49 @@ async function main(): Promise<number> {
       row.status < 200 ||
       row.status >= 300 ||
       typeof row.method !== "string" ||
-      !writeMethods.includes(row.method)
+      !writeMethods.includes(row.method) ||
+      (isGithubDeployment(row) && row.method !== "POST")
     )
       continue;
-    const key = location(row);
-    if (!expected.has(key)) continue;
-    const matching = responses.get(key) ?? [];
-    matching.push(row);
-    responses.set(key, matching);
+    const base = location(row);
+    const keys = deploymentScopes.get(base)
+      ? Array.from(responseEnvironmentIds(row) ?? [], (id) => location(row, id))
+      : [base];
+    for (const key of keys) {
+      if (!expected.has(key)) continue;
+      const matching = responses.get(key) ?? [];
+      matching.push(row);
+      responses.set(key, matching);
+    }
   }
   const failures = [];
   for (const [key, act] of expected) {
     const matches = responses.get(key) ?? [];
     const [response] = matches;
-    const reason =
-      matches.length !== 1
-        ? "response_count"
-        : response.credential !== act.credential
-          ? "credential"
-          : requiresGithubWritingSession(act) && response.session !== act.session
-            ? "session"
-            : response.judge_session !== act.judge_session
-              ? "judge_session"
-              : null;
-    if (reason) failures.push({ item: act.item, reason, responses: matches.length });
+    let reason: string | undefined;
+    if (matches.length !== 1) reason = "response_count";
+    else if (
+      isGithubDeployment(act) &&
+      act.environment_id === undefined &&
+      response.environment_ids !== undefined &&
+      responseEnvironmentIds(response)?.size !== 1
+    )
+      reason = "environment_count";
+    else if (response.credential !== act.credential) reason = "credential";
+    else if (requiresGithubWritingSession(act) && response.session !== act.session)
+      reason = "session";
+    else if (response.judge_session !== act.judge_session) reason = "judge_session";
+    if (reason) {
+      const environmentId = isGithubDeployment(act)
+        ? canonicalEnvironmentId(act.environment_id)
+        : undefined;
+      failures.push({
+        item: act.item,
+        ...(environmentId === undefined ? {} : { environment_id: environmentId }),
+        reason,
+        responses: matches.length,
+      });
+    }
   }
   console.log(JSON.stringify({ checked: expected.size, mismatches: failures.length, failures }));
   return failures.length === 0 ? 0 : 1;

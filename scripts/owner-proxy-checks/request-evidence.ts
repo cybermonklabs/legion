@@ -37,6 +37,27 @@ export function canonicalReviewId(value: unknown) {
   return typeof value === "string" && decimal.test(value) ? value : undefined;
 }
 
+export function canonicalEnvironmentId(value: unknown) {
+  if (typeof value === "string" && value !== "0" && decimal.test(value)) return value;
+}
+
+export function deploymentEnvironmentIds(body: ArrayBuffer | undefined): string[] {
+  if (!body?.byteLength) return [];
+  let values: unknown;
+  try {
+    values = object(JSON.parse(new TextDecoder().decode(body)))?.environment_ids;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(values)) return [];
+  const ids = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return [];
+    ids.add(String(value));
+  }
+  return [...ids];
+}
+
 export function idempotencyKey(value: string | null) {
   if (value === null) return;
   const wire = value.trim();
@@ -441,12 +462,15 @@ function inboxV2Reply(root: Record<string, unknown> | undefined, shape: string |
     by_type:
       byType && Object.fromEntries(inboxEntryTypes.map((type) => [type, safeCount(byType[type])])),
   };
-  if (shape === "counts") return { schema: "inbox-counts", counts: projectedCounts };
+  const count = root.items.length;
+  if (shape === "counts" && count === 0) return { schema: "inbox-counts", counts: projectedCounts };
   const kinds = { question: 0, approval: 0, decision: 0, thread: 0, unknown: 0 };
   for (const item of root.items) kinds[inboxEntryType(object(item)?.type)]++;
+  if (shape === "counts")
+    return { schema: "inbox-counts", count, kinds, counts: projectedCounts, items_mismatch: true };
   return {
     schema: "inbox",
-    count: root.items.length,
+    count,
     kinds,
     total: safeCount(root.total),
     counts: projectedCounts,
