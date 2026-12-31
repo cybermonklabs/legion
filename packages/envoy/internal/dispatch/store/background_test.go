@@ -518,7 +518,7 @@ func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
 	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
 	process := newTurnProcess(t, database, "step-no-issue", limits)
 	free, busy := PullRequestHeadLockOf("acme/widgets", 7004), PullRequestHeadLockOf("acme/widgets", 7005)
-	release := holdAdvisoryOutside(t, database, busy)
+	holder := process.granted(process.startLocking(t, busy), "the write that keeps the busy head")
 	var beganAgain atomic.Bool
 	done := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "stored-attribution",
@@ -538,7 +538,7 @@ func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
 		return beganAgain.Load() || slices.ContainsFunc(process.pool.turns.turns, func(turn *turn) bool { return turn.step && turn.waitedRound })
 	})
 	requireTurnCommit(t, process.granted(process.startLocking(t, free), "a write of the free head while the step waits for the busy one"))
-	release()
+	requireTurnCommit(t, holder)
 	requireStep(t, "the step of two heads", done)
 	process.requireNobodyLeft()
 }
