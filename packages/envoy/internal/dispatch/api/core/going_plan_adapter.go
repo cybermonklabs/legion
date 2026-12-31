@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,24 +20,24 @@ import (
 
 var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
 	body, err := WithClaimHolders(ctx, a.S, func(ctx context.Context, holders map[string]PlanHolder) ([]byte, error) {
 		return a.storePlan(ctx, request, holders)
 	}, ErrPlanClaimContended)
 	if err != nil {
-		var refused *agentwire.Error
+		var refused *apirefusal.AgentRefusal
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
 			return agentwire.CallAnswer{}, refused
 		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "%v", err)
 		default:
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+			return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil

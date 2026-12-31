@@ -110,6 +110,13 @@ function harContent(body: Buffer, mimeType: string) {
     : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
 }
 
+interface ReadsInFlight {
+  readonly pending: Set<Promise<void>>;
+  sent: number;
+}
+
+const inFlight = new WeakMap<Har, ReadsInFlight>();
+
 /**
  * Records a row's answers while it runs against the real harness. A request `capturable` takes is
  * sent on, its answer kept in memory, and the page answered with it; every other request goes to
@@ -119,37 +126,67 @@ function harContent(body: Buffer, mimeType: string) {
  */
 export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
   const har: Har = { log: { entries: [], version: "1.2" } };
+  const reads: ReadsInFlight = { pending: new Set(), sent: 0 };
+  inFlight.set(har, reads);
   await page.route(REPLAYED_ROUTES, async (route) => {
     const request = route.request();
     if (!capturable(request.method(), request.url())) {
       return route.continue().catch(() => undefined);
     }
+    reads.sent += 1;
+    const kept = (async () => {
+      try {
+        const response = await route.fetch();
+        const body = await response.body();
+        const posted = request.postDataBuffer();
+        const postType = (await request.headerValue("content-type")) ?? "";
+        har.log.entries.push({
+          request: {
+            headers: await request.headersArray(),
+            method: request.method(),
+            url: request.url(),
+            ...(posted === null ? {} : { postData: harContent(posted, postType) }),
+          },
+          response: {
+            content: harContent(body, response.headers()["content-type"] ?? ""),
+            headers: response.headersArray(),
+            status: response.status(),
+            statusText: response.statusText(),
+          },
+        });
+        await route.fulfill({ body, response });
+      } catch {
+        // The row ended, or the server dropped the request: the page sees it fail.
+        await route.abort().catch(() => undefined);
+      }
+    })();
+    reads.pending.add(kept);
     try {
-      const response = await route.fetch();
-      const body = await response.body();
-      const posted = request.postDataBuffer();
-      const postType = (await request.headerValue("content-type")) ?? "";
-      har.log.entries.push({
-        request: {
-          headers: await request.headersArray(),
-          method: request.method(),
-          url: request.url(),
-          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
-        },
-        response: {
-          content: harContent(body, response.headers()["content-type"] ?? ""),
-          headers: response.headersArray(),
-          status: response.status(),
-          statusText: response.statusText(),
-        },
-      });
-      await route.fulfill({ body, response });
-    } catch {
-      // The row ended, or the server dropped the request: the page sees it fail.
-      await route.abort().catch(() => undefined);
+      await kept;
+    } finally {
+      reads.pending.delete(kept);
     }
   });
   return har;
+}
+
+export async function settleCapturedReads(
+  har: Har,
+  { quietMs, withinMs }: { readonly quietMs: number; readonly withinMs: number }
+): Promise<number> {
+  const reads = inFlight.get(har);
+  if (reads === undefined) return 0;
+  const deadline = Date.now() + withinMs;
+  for (let left = withinMs; left > 0; left = deadline - Date.now()) {
+    const sent = reads.sent;
+    const quiet = reads.pending.size === 0;
+    const { promise: waited, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, quiet ? Math.min(quietMs, left) : left);
+    await Promise.race([waited, ...(quiet ? [] : [Promise.allSettled([...reads.pending])])]);
+    clearTimeout(timer);
+    if (quiet && reads.sent === sent) break;
+  }
+  return reads.pending.size;
 }
 
 function withoutFields<T extends Record<string, unknown>>(

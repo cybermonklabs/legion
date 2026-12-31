@@ -101,7 +101,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("record alice's run: %v", err)
 			}
-			apitest.RunWindowAhead(t, database, run.ID)
+			apitest.RunLeaseAhead(t, database, run.ID)
 			closed := apitest.RequestForRun(t, handler, route.method, route.path(issue.Key), route.body, "alice", run.ID)
 			t.Logf("alice's close of %s under run %s: status=%d body=%s", issue.Key, run.ID, closed.Code, closed.Body.String())
 			if closed.Code != http.StatusOK {

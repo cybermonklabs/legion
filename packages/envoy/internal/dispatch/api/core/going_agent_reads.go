@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
@@ -32,13 +34,13 @@ const (
 
 var goingRepositoryPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	owner, name, target, refusal := goingGitHubPath(request.Path, request.Query)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
 	if a.S.Deps.GitHub == nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "this server holds no GitHub App")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnavailable, "this server holds no GitHub App")
 	}
 	read := make(goingSources)
 	for hop := 0; ; hop++ {
@@ -51,7 +53,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 		token, err := a.S.Deps.GitHub.RepositoryToken(ctx, owner, name)
 		if err != nil {
 			a.S.Log().Warn("dispatch: a GitHub read could not mint an installation token", "repository", repo, "error", err)
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "GitHub did not give the server a token to read %s", repo)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnavailable, "GitHub did not give the server a token to read %s", repo)
 		}
 		body, status, header, err := a.S.Deps.GitHub.ReadOnceWithin(ctx, token, target, agentwire.CallBodyLimit)
 		var tooLarge *githubapp.ResponseTooLargeError
@@ -60,7 +62,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 			return agentwire.CallAnswer{Status: http.StatusOK, Cut: true}, nil
 		case err != nil:
 			a.S.Log().Warn("dispatch: a GitHub read failed", "repository", repo, "error", err)
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "GitHub did not answer the read of %s", repo)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnavailable, "GitHub did not answer the read of %s", repo)
 		case status/100 != 3 || header.Get("Location") == "":
 			answer := agentwire.CallAnswer{Status: status, Body: body, ContentType: header.Get("Content-Type")}
 			if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil && status/100 == 2 {
@@ -69,94 +71,94 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 			}
 			return answer, nil
 		case hop == goingGitHubRedirects:
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "the read of %s stopped after %d redirects", repo, goingGitHubRedirects)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnavailable, "the read of %s stopped after %d redirects", repo, goingGitHubRedirects)
 		}
 		next, inAPI := a.S.Deps.GitHub.APIPath(target, header.Get("Location"))
 		if !inAPI {
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeRepositoryUnmapped, "GitHub sent the read of %s outside its API, so the server does not follow it", repo)
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentRepositoryUnmapped, "GitHub sent the read of %s outside its API, so the server does not follow it", repo)
 		}
 		path, query, _ := strings.Cut(next, "?")
 		owner, name, target, refusal = goingGitHubPath(path, query)
 		if refusal != nil {
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeRepositoryUnmapped,
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentRepositoryUnmapped,
 				"GitHub sent the read of %s to no repository a project maps, so the server does not follow it", repo)
 		}
 	}
 }
 
-func (a *AgentListener) githubMapped(ctx context.Context, caller ResolvedCaller, repo string) (string, *agentwire.Error) {
+func (a *AgentListener) githubMapped(ctx context.Context, caller ResolvedCaller, repo string) (string, *apirefusal.AgentRefusal) {
 	rows, err := a.S.Deps.Store.Pool.Query(ctx, `select key from projects where default_repo = $1 order by key`, repo)
 	if err != nil {
 		a.S.Log().Error("dispatch: read the projects of a repository", "repository", repo, "error", err)
-		return "", goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
+		return "", GoingAgentRefusal(apicode.InternalError, "the server could not read which projects name %s", repo)
 	}
 	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		a.S.Log().Error("dispatch: read the projects of a repository", "repository", repo, "error", err)
-		return "", goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
+		return "", GoingAgentRefusal(apicode.InternalError, "the server could not read which projects name %s", repo)
 	}
 	for _, project := range projects {
 		if a.serveRead(ctx, caller, "/api/v2/projects/"+url.PathEscape(project)+"/architecture-sources").Status == http.StatusOK {
 			return project, nil
 		}
 	}
-	return "", goingAgentRefusal(agentwire.CodeRepositoryUnmapped,
+	return "", GoingAgentRefusal(apicode.AgentRepositoryUnmapped,
 		"%s is the default repository of no project you can read, so the server does not read it", repo)
 }
 
-func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	query := strings.TrimSpace(request.Query)
 	if query == "" {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a web search names what to search for")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a web search names what to search for")
 	}
 	if a.S.Deps.WebSearch == nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchUnavailable, "this server has no web search")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentSearchUnavailable, "this server has no web search")
 	}
 	found, err := a.S.Deps.WebSearch.Search(ctx, query)
 	switch {
 	case errors.Is(err, websearch.ErrUnavailable):
 		a.S.Log().Warn("dispatch: the web search is unavailable", "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchUnavailable, "this server has no web search")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentSearchUnavailable, "this server has no web search")
 	case err != nil:
 		a.S.Log().Warn("dispatch: a web search failed", "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchFailed, "the search did not answer")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentSearchFailed, "the search did not answer")
 	}
 	body, err := json.Marshal(struct {
 		Results []websearch.Result `json:"results"`
 	}{Results: found})
 	if err != nil {
 		a.S.Log().Error("dispatch: encode a web search's answer", "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeInternal, "the server could not encode the search's answer")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.InternalError, "the server could not encode the search's answer")
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func goingGitHubPath(path, query string) (string, string, string, *agentwire.Error) {
+func goingGitHubPath(path, query string) (string, string, string, *apirefusal.AgentRefusal) {
 	path, query = strings.TrimSpace(path), strings.TrimSpace(query)
 	parsed, err := url.Parse(path)
 	if path == "" || err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
-		return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no path of the GitHub API", path)
+		return "", "", "", GoingAgentRefusal(apicode.AgentBadRequest, "%q is no path of the GitHub API", path)
 	}
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest,
+		return "", "", "", GoingAgentRefusal(apicode.AgentBadRequest,
 			"a GitHub read names its query beside its path, and %q carries one of its own", path)
 	}
 	segments := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
 	if !strings.HasPrefix(parsed.Path, goingGitHubAPI) || len(segments) < 3 ||
 		!goingRepositoryPart.MatchString(segments[1]) || !goingRepositoryPart.MatchString(segments[2]) {
-		return "", "", "", goingAgentRefusal(agentwire.CodeCallRefused,
+		return "", "", "", GoingAgentRefusal(apicode.AgentCallRefused,
 			"a GitHub read reads one repository, under /repos/{owner}/{repo}, and %q is no such path", path)
 	}
 	for _, segment := range segments {
 		if segment == ".." || segment == "." {
-			return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q leaves its repository", path)
+			return "", "", "", GoingAgentRefusal(apicode.AgentBadRequest, "%q leaves its repository", path)
 		}
 	}
 	target := parsed.EscapedPath()
 	if query != "" {
 		values, err := url.ParseQuery(strings.TrimPrefix(query, "?"))
 		if err != nil {
-			return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no query of a GitHub read", query)
+			return "", "", "", GoingAgentRefusal(apicode.AgentBadRequest, "%q is no query of a GitHub read", query)
 		}
 		if encoded := values.Encode(); encoded != "" {
 			target += "?" + encoded
@@ -165,10 +167,10 @@ func goingGitHubPath(path, query string) (string, string, string, *agentwire.Err
 	return segments[1], segments[2], target, nil
 }
 
-func (a *AgentListener) webRead(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) webRead(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	address := strings.TrimSpace(request.URL)
 	if address == "" {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a web read names its address")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a web read names its address")
 	}
 	reader := a.Web
 	reader.log = a.S.Log()
@@ -198,10 +200,10 @@ func (w GoingWebReader) logger() *slog.Logger {
 	return w.log
 }
 
-func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.CallAnswer, *agentwire.Error) {
+func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	parsed, err := url.Parse(address)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "%q is no http or https address", address)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "%q is no http or https address", address)
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.limit)
 	defer cancel()
@@ -227,20 +229,20 @@ func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.Cal
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		w.logger().Warn("dispatch: a web read's request could not be built", "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "%q is no address the server can read", address)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "%q is no address the server can read", address)
 	}
 	response, err := client.Do(request)
 	var refused goingAddressRefused
 	switch {
 	case errors.As(err, &refused):
 		w.logger().Warn("dispatch: a web read reached an address that is not public", "address", address, "reached", refused.address)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeAddressRefused,
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentAddressRefused,
 			"the read of %s reached a loopback, private, link-local or metadata address, so it was not read", address)
 	case err != nil && ctx.Err() != nil:
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWebFailed, "%s did not answer within %s", address, w.limit)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s did not answer within %s", address, w.limit)
 	case err != nil:
 		w.logger().Warn("dispatch: a web read failed", "address", address, "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWebFailed, "%s did not answer the read", address)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s did not answer the read", address)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, agentwire.CallBodyLimit+1))
@@ -252,7 +254,7 @@ func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.Cal
 		answer.Cut = true
 	case err != nil:
 		w.logger().Warn("dispatch: a web read's body failed", "address", address, "error", err)
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWebFailed, "%s stopped sending its page", address)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s stopped sending its page", address)
 	}
 	return answer, nil
 }

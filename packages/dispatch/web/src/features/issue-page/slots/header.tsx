@@ -25,7 +25,7 @@ const HeaderContents = memo(function HeaderContents({
   const issueState = stateForIssue(state.data, issue.key);
   const writes = useIssueHeaderWrites(issue, issueState);
   const priorityWrite = useIssuePriority(issue.key, issuePriority(issue));
-  useHeaderKeys(priorityWrite);
+  useHeaderKeys(priorityWrite, writes);
   const openDetailsAt = useOpenDetailsAt();
   return (
     <NoTooltips>

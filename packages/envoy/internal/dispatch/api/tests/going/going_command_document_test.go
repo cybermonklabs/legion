@@ -72,3 +72,29 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 		t.Fatalf("Undo changed a suggestion the run did not make: %+v", other)
 	}
 }
+
+func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	before := f.Document(t)
+	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.EditChange(t), 0)
+	if edited := f.Document(t); edited.Markdown == before.Markdown {
+		t.Fatalf("the approved block edit left the document as it was: %q", edited.Markdown)
+	}
+	path := apitest.CommandBarRuns + "/" + plan.Run
+	f.RequireRunOffersUndo(t, path)
+	res := apitest.ReverseCommand(f.Alice, path)
+	apitest.RequireCommandStatus(t, "Undo the block edit", res, http.StatusOK)
+	undo := apitest.DecodeBody[goingplan.Undo](t, res)
+	if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) == 0 {
+		t.Fatalf("Undo did not account for the block edit's row: %s", res.Body)
+	}
+	for _, field := range undo.Lines[0].Fields {
+		if !field.OK {
+			t.Fatalf("Undo kept the block edit: %s", res.Body)
+		}
+	}
+	if after := f.Document(t); after.Markdown != before.Markdown {
+		t.Fatalf("after Undo the document reads %q, want the text from before the run %q", after.Markdown, before.Markdown)
+	}
+}

@@ -91,7 +91,7 @@ test("the command bar's History lists the conversation, reopens both turns and u
   const row = list.locator("[data-conversation]");
   await expect(row, "one conversation for the two turns").toHaveCount(1);
   await expect(row, "the words the conversation opened with").toContainText(`set ${hull} to P1`);
-  await expect(row.locator("[data-conversation-state]"), "its state").toHaveText("done");
+  await expect(row.locator("[data-conversation-state]"), "its state").toHaveText("Done");
   await expect(row, "where it was asked").toContainText(`on ${hull}`);
   expect(
     await familyOf(list.getByRole("heading", { name: "Command bar" })),

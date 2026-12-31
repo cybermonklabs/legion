@@ -33,11 +33,11 @@ func RequestForRun(t *testing.T, handler http.Handler, method, target string, bo
 	return response
 }
 
-func RunWindowAhead(t *testing.T, database *store.Store, run string) {
+func RunLeaseAhead(t *testing.T, database *store.Store, run string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		`update going_requests set ends_at = now() + interval '1 hour' where id = $1::uuid`, run); err != nil {
-		t.Fatalf("move run %s's window ahead: %v", run, err)
+		t.Fatalf("move run %s's lease ahead, as the server answering it renews it: %v", run, err)
 	}
 }
 

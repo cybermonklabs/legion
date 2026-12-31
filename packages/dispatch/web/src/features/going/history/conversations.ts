@@ -42,12 +42,12 @@ export type ConversationState =
   | "failed";
 
 export const STATE_WORDS: Readonly<Record<ConversationState, string>> = {
-  done: "done",
-  failed: "failed",
-  running: "running",
-  stopped: "stopped",
-  stopped_bound: "stopped at its budget",
-  waits: "waits for you",
+  done: "Done",
+  failed: "Failed",
+  running: "Running",
+  stopped: "Stopped",
+  stopped_bound: "Stopped at its budget",
+  waits: "Waits for you",
 };
 
 export function conversationState(conversation: GoingConversation): ConversationState {

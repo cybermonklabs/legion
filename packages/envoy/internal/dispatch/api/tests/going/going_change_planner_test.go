@@ -54,7 +54,7 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	claiming := make(chan error, 1)
 	go func() { claiming <- agent.Run(ctx) }()
 	logtest.AwaitLogged(t, logs, "the agent to answer a claim that panics",
-		"dispatch: claim a command-bar run", agentwire.CodeCallPanicked)
+		"dispatch: claim a command-bar run", apicode.AgentCallPanicked.FrameName())
 	stop()
 	if err := testwait.Receive(t, "the agent's loop to stop after a claim panicked", claiming); err != nil {
 		t.Fatalf("after a claim panicked the loop ended with %v", err)
@@ -560,13 +560,14 @@ func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 
 func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
 	t.Parallel()
+	server := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}}
 	for want, faults := range map[string][]error{
-		agentwire.CodeWriteNotApproved:  {goingplan.Refusal{Reason: "gone"}, core.GoingGrantEndedForTest{Reason: core.GoingGrantSessionEndedForTest}, core.ErrorfForTest(apicode.GoingPlanChanged, "your sign-in ended")},
-		agentwire.CodeSignInUnavailable: {fmt.Errorf("confirm: %w", identity.ErrSignInUnavailable)},
-		agentwire.CodeCallFailed:        {errors.New("connection reset"), context.DeadlineExceeded},
+		apicode.AgentWriteNotApproved.FrameName():  {goingplan.Refusal{Reason: "gone"}, core.GoingGrantEndedForTest{Reason: core.GoingGrantSessionEndedForTest}, core.ErrorfForTest(apicode.GoingPlanChanged, "your sign-in ended")},
+		apicode.AgentSignInUnavailable.FrameName(): {fmt.Errorf("confirm: %w", identity.ErrSignInUnavailable)},
+		apicode.AgentCallFailed.FrameName():        {errors.New("connection reset"), context.DeadlineExceeded},
 	} {
 		for _, fault := range faults {
-			if refusal := core.GoingRowCheckRefusalForTest("run", "gone", fault); refusal.Code != want {
+			if refusal := core.ServerGoingRowCheckRefusalForTest(server, "run", "gone", fault); refusal.Code != want {
 				t.Errorf("%v is %s, want %s", fault, refusal.Code, want)
 			}
 		}

@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -126,21 +128,21 @@ func goingFilingNoted(ctx context.Context, q Queryer, run, part string) (bool, e
 	return noted, err
 }
 
-func (a *AgentListener) filingNote(ctx context.Context, request agentwire.CallRequest, part, label string) *agentwire.Error {
+func (a *AgentListener) filingNote(ctx context.Context, request agentwire.CallRequest, part, label string) *apirefusal.AgentRefusal {
 	body, err := json.Marshal(map[string]string{goingFilingDone: part})
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	frame, err := json.Marshal(map[string]string{"label": label})
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	var taken int
 	if err := a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce(max(step), 0) from (
 		select step from going_run_steps where run_id = $1::uuid
 		union all select step from going_plans where run_id = $1::uuid
 		union all select step from going_plan_landings where run_id = $1::uuid) taken`, request.Run).Scan(&taken); err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	_, refusal := a.step(ctx, agentwire.StepRequest{Run: request.Run, LeaseToken: request.LeaseToken, Step: taken + 1,
 		Kind: agentwire.StepModel, Body: body, Note: label, Frames: []agentwire.Frame{{Name: "call", Data: frame}}})
@@ -193,10 +195,10 @@ func (a *AgentListener) unroutedFiledRows(ctx context.Context, run string, plan 
 	return rows, nil
 }
 
-func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry, landing goingplan.Landing) *agentwire.Error {
+func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry, landing goingplan.Landing) *apirefusal.AgentRefusal {
 	session, waits, err := a.filedRouteWaits(ctx, a.S.Deps.Store.Pool, request.Run, landing)
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !waits {
 		return nil
@@ -204,16 +206,15 @@ func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRe
 	key := landing.Effect.Item
 	body, err := json.Marshal(map[string]string{"route": "session:" + session})
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer, _ := a.S.ServeGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: goingNewIssuePath + "/" + key, Body: body}, nil)
-	code := GoingAnswerCode(answer)
+	answer, code, _ := a.S.ServeGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: goingNewIssuePath + "/" + key, Body: body}, nil)
 	passes := answer.Cut || answer.Status >= http.StatusInternalServerError || answer.Status == http.StatusTooManyRequests || GoingPassingCodes[code]
 	switch {
 	case answer.Status >= 200 && answer.Status < 300:
 		return a.filingNote(ctx, request, goingFiledRoute, "Routed "+key+" to the session that takes new issues")
 	case passes && !try.final:
-		return &agentwire.Error{Code: agentwire.CodeCallFailed, Message: GoingAnswerMessage(answer), Reason: code}
+		return apirefusal.AgentError(apicode.AgentCallFailed, GoingAnswerMessage(answer), code.Name())
 	case passes:
 		a.S.Log().Warn("dispatch: a filed issue was not routed", "run", request.Run, "issue", key, "status", answer.Status)
 		return a.filingNote(ctx, request, goingFiledRoute, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch could not store")

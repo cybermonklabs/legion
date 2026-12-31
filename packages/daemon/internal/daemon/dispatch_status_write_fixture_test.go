@@ -301,7 +301,7 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		}
 		return payload
 	})
-	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
+	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status, CheckAdmission: write.CheckAdmission})
 	var answer map[string]any
 	if retain || write.CheckAdmission {
 		answer = b.issueBody(key)

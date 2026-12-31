@@ -311,6 +311,16 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_broker_pane_sessions_test",
+    size = "small",
+    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
+    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
@@ -1583,8 +1593,8 @@ bun_script_test(
     data = _BUILT_DATA + [
         "e2e/going-agent-answer.e2e.ts",
         "e2e/going-answer.e2e.ts",
-        "e2e/going-run-controls.e2e.ts",
         "e2e/going-card-ci.sh",
+        "e2e/going-run-controls.e2e.ts",
         ":e2e_harness_data",
         ":layout_postgres_template",
     ],
@@ -1648,12 +1658,30 @@ _GOING_BAR_TARGETS = {
         ],
         "specs": ["e2e/going-history.e2e.ts"],
     },
+    "e2e_going_new_issue": {
+        "projects": [
+            "chromium",
+            "iphone",
+        ],
+        "specs": ["e2e/going-new-issue.e2e.ts"],
+    },
+    "e2e_going_page_context": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-page-context.e2e.ts"],
+    },
     "e2e_going_page_parts": {
         "projects": [
             "chromium",
             "iphone",
         ],
         "specs": ["e2e/going-page-parts.e2e.ts"],
+    },
+    "e2e_going_plan_edits": {
+        "projects": [
+            "chromium",
+            "iphone",
+        ],
+        "specs": ["e2e/going-plan-edits.e2e.ts"],
     },
     "e2e_going_plan_split": {
         "projects": ["chromium"],
@@ -1710,87 +1738,6 @@ _GOING_BAR_TARGETS = {
     )
     for name, target in _GOING_BAR_TARGETS.items()
 ]
-
-bun_script_test(
-    name = "e2e_going_new_issue",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-new-issue-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-new-issue.e2e.ts",
-        "e2e/going-new-issue-ci.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
-
-bun_script_test(
-    name = "e2e_going_plan_edits",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-edits-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-plan-edits.e2e.ts",
-        "e2e/going-edits-ci.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
-
-bun_script_test(
-    name = "e2e_going_page_context",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-page-context-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-page-context.e2e.ts",
-        "e2e/going-page-context-ci.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
 
 _RELEASE_WEB_WALKS = {
     "1_assets": "the visits that load every asset render with their page from Dispatch A",
@@ -2310,7 +2257,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/test-fixtures:srcs",
 ]
 
-_LAYOUT_SHARDS = 24
+_LAYOUT_SHARDS = 30
 
 [
     bun_script_test(

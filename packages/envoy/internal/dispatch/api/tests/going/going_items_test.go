@@ -270,6 +270,52 @@ func TestALeadIssueHitCarriesItsOldestOpenAsksAndItsSubIssues(t *testing.T) {
 	}
 }
 
+func TestEverySubIssueOfAnotherProjectThatAHitShowsIsASource(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice'), ('OTHER', 'Others', 'alice'), ('SECRET', 'Secrets', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'in_progress', null, '{"kind":"user","id":"alice"}', 'A'),
+		       ('ITEM-8', 'ITEM', 8, 'The tern count', 'in_progress', null, '{"kind":"user","id":"alice"}', 'B'),
+		       ('ITEM-9', 'ITEM', 9, 'Count the gulls', 'done', 'ITEM-7', '{"kind":"user","id":"alice"}', 'C'),
+		       ('OTHER-1', 'OTHER', 1, 'Paint the hide', 'done', 'ITEM-7', '{"kind":"user","id":"alice"}', 'D'),
+		       ('OTHER-2', 'OTHER', 2, 'Mend the hide', 'todo', 'ITEM-7', '{"kind":"user","id":"alice"}', 'E'),
+		       ('OTHER-3', 'OTHER', 3, 'Paint the boat', 'done', 'ITEM-8', '{"kind":"user","id":"alice"}', 'F'),
+		       ('OTHER-4', 'OTHER', 4, 'Mend the boat', 'todo', 'ITEM-8', '{"kind":"user","id":"alice"}', 'G'),
+		       ('SECRET-1', 'SECRET', 1, 'The hidden count', 'done', 'ITEM-7', '{"kind":"user","id":"alice"}', 'H')`)
+	viewer := model.Viewer{Person: "ada", Open: true, Sees: []string{"ITEM", "OTHER"}}
+	for name, one := range map[string]struct {
+		hit     going.Hit
+		fields  string
+		sources []string
+	}{
+		"the lead issue lists its finished sub-issues": {
+			hit: going.Hit{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Lead: true},
+			fields: "status: in_progress; priority: none; assignee: none; open children: 1; claimed by: nobody; pull requests: none" +
+				"; sub-issues: OTHER-2 Mend the hide (todo); ITEM-9 Count the gulls (done); OTHER-1 Paint the hide (done)",
+			sources: []string{"OTHER-1", "OTHER-2"},
+		},
+		"another issue counts its open sub-issues alone": {
+			hit:     going.Hit{Kind: "issue", ID: "ITEM-8", Href: "/issues/ITEM-8"},
+			fields:  "status: in_progress; priority: none; assignee: none; open children: 1; claimed by: nobody; pull requests: none",
+			sources: []string{"OTHER-4"},
+		},
+	} {
+		texts, sources, err := api.GoingItemTextForTest(context.Background(), database.Pool, viewer, []going.Hit{one.hit}, 600)
+		if err != nil {
+			t.Fatalf("%s: goingItemText: %v", name, err)
+		}
+		if got := texts[one.hit.Key()].Fields; got != one.fields {
+			t.Errorf("%s: the hit reads\n%s\nwant\n%s", name, got, one.fields)
+		}
+		slices.Sort(sources)
+		if !slices.Equal(sources, one.sources) {
+			t.Errorf("%s: the sources are %v, want %v", name, sources, one.sources)
+		}
+	}
+}
+
 func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

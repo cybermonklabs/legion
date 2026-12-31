@@ -135,15 +135,15 @@ func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.
 
 type RunGrantKey struct{}
 
-func (s *Server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
+func (s *Server) goingGrantCaller(ctx context.Context, run string, leaseEnds time.Time) (ResolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, leaseEnds, false, refreshGoingMembership)
 }
 
-func (s *Server) GoingGrantCallerOn(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool) (ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, CurrentGoingMembership)
+func (s *Server) GoingGrantCallerOn(ctx context.Context, q Queryer, run string, leaseEnds time.Time, hold bool) (ResolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, q, run, leaseEnds, hold, CurrentGoingMembership)
 }
 
-func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (ResolvedCaller, error) {
+func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run string, leaseEnds time.Time, hold bool, check goingMembershipCheck) (ResolvedCaller, error) {
 	grant, err := ReadGoingGrant(ctx, q, run, hold)
 	if err != nil {
 		return ResolvedCaller{}, err
@@ -154,7 +154,7 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 			return ResolvedCaller{}, err
 		}
 	case goingGrantIAP:
-		if !time.Now().Before(budgetEnds) {
+		if !time.Now().Before(leaseEnds) {
 			return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantSignInExpired}
 		}
 		if err := s.goingMembershipStands(ctx, q, grant.Login, check); err != nil {

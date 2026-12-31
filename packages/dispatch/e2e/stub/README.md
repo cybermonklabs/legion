@@ -37,7 +37,11 @@ page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), a
 write that adds an event: the server then holds the mark already, and the page sends none. A row
 about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
-some speeds has no recorded answer. The replay answers two kinds of such reads from the
+some speeds has no recorded answer. After a row's last step, a recording run keeps recording until
+the page has had no read in flight for one second, for at most five seconds (`settleCapturedReads`,
+`e2e/stub/recording.ts`). A replay is faster than the run that recorded it, so it can send before
+its last step a read that the recording run sent just after it, or that was still in flight. The
+replay answers two kinds of such reads from the
 `/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
 than the recorded ones, it builds the batch from the recorded members, if they hold one answer for
 each read. When the page sends alone a read that the recording holds only in batches, it answers
@@ -83,10 +87,12 @@ fetch (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_RECORDINGS` points a run a
 directory other than the committed one. `DISPATCH_E2E_STUB_ONLY=1` tells `globalSetup` not to
 start a real stack; do not set it for a run that includes real-stack projects.
 
-The nightly job re-records `stub` and `stub-phone`. Replace only those project
-directories with the matching directories from its `dispatch-browser-recordings-<attempt>`
-artifact. Do not copy over them: a copy keeps recordings that no row writes. Keep the Firefox and
-WebKit directories in place; use `bun run e2e:stub:record` to refresh their recordings.
+No workflow in this repository records the rows again. To refresh one project's recordings,
+delete its directory under `e2e/__recordings__/`, run `bun run build:contracts` and
+`bun run build:web:test`, then run
+`DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=<project>`
+and commit the directory that run writes. Do not copy new recordings over an old directory: a
+copy keeps recordings that no row writes.
 
 `e2e/stub/recordings-contract.test.ts` wants a display tree for each stored text of a recorded
 answer. Two reads may leave out the `Dispatch-Trees: 1` header, and their answers then hold no

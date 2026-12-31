@@ -16,9 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -310,8 +312,8 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 	refused := func(what string, err error) {
 		t.Helper()
 		var refusal *agentwire.Error
-		if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallRefused {
-			t.Errorf("%s: the plan call answered %v, want %s", what, err, agentwire.CodeCallRefused)
+		if !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallRefused.FrameName() {
+			t.Errorf("%s: the plan call answered %v, want %s", what, err, apicode.AgentCallRefused.FrameName())
 		}
 	}
 	wanted := map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject}
@@ -334,7 +336,7 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 		_, err := client.Call(t.Context(), request)
 		refused(tc.name, err)
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: request.Run, LeaseToken: request.LeaseToken, State: agentwire.StateFailed,
-			Reason: agentwire.CodeCallRefused}); err != nil {
+			Reason: apicode.AgentCallRefused.FrameName()}); err != nil {
 			t.Fatalf("%s: end the run: %v", tc.name, err)
 		}
 	}
@@ -431,21 +433,21 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
-	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, "")
-	api.ServerDepsForTest(w.Server).ChangeWriter = writerFunc(func(_ context.Context, _, input string) (string, int, error) {
+	testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{})
+	api.ServerDepsForTest(w.Server).ChangeWriter = writerFunc(func(input string) string {
 		if !strings.Contains(input, "violet-tide") {
 			t.Errorf("control: the writer was not shown the selected text: %s", input)
 		}
 		revoke(t.Errorf)
-		return `{"title":"Change the launch code","spec":"The launch code is violet-tide."}`, 7, nil
+		return `{"title":"Change the launch code","spec":"The launch code is violet-tide."}`
 	})
-	testserver.RunChangePlanner(t, w.Server)
+	testserver.RunPlanner(t, w.Server)
 	before := w.Issues(t)
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	run := w.Ends(t, path)
-	want, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest)
+	want, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest, "")
 	if run.State != "stopped" || run.StopReason == nil || *run.StopReason != want {
 		t.Fatalf("the run is %s %v, want it stopped with %q", run.State, run.StopReason, want)
 	}
@@ -496,24 +498,24 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 	w.Unchanged(t, before)
 }
 
-type writerFunc func(ctx context.Context, system, input string) (string, int, error)
+type writerFunc func(input string) string
 
-func (f writerFunc) Write(ctx context.Context, system, input string) (string, int, error) {
-	return f(ctx, system, input)
+func (f writerFunc) Write(_ context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
+	return changeplan.Written{Words: f(input), Tokens: apitest.ProseTokens}, nil
 }
 
 func TestAFilingLeavesOutWhatNeitherTheWordsNorTheRecordsSay(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, "")
-	api.ServerDepsForTest(w.Server).ChangeWriter = writerFunc(func(_ context.Context, _, input string) (string, int, error) {
+	testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{})
+	api.ServerDepsForTest(w.Server).ChangeWriter = writerFunc(func(input string) string {
 		if strings.Contains(input, "the lost rota") {
-			return `{"title":"Find the rota that Mallory lost","spec":""}`, 7, nil
+			return `{"title":"Find the rota that Mallory lost","spec":""}`
 		}
-		return `{"title":"` + newIssueTitle + `","spec":"The rota was lost on 2099-01-01, says Mallory."}`, 7, nil
+		return `{"title":"` + newIssueTitle + `","spec":"The rota was lost on 2099-01-01, says Mallory."}`
 	})
-	testserver.RunChangePlanner(t, w.Server)
+	testserver.RunPlanner(t, w.Server)
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Ends(t, path)

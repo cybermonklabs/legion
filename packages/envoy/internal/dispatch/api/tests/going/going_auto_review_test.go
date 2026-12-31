@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -169,7 +170,7 @@ func TestAutoReviewPutsARowBackWhenAnAgentSessionWouldBeToldBeforeItsWrite(t *te
 				t.Fatalf("the plan answer releases %v, want the passed row", got)
 			}
 			apitest.SeedExec(t, w.Db, "route the issue to a role", `update issues set route = 'role:sre' where key = $1`, issue)
-			apitest.RequireAgentCode(t, r.Write(t, 0), agentwire.CodeRowWaits)
+			apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
 			if tc.check(t, w, issue) {
 				t.Fatalf("the %s was written after its issue was routed to a role", tc.name)
 			}
@@ -284,7 +285,7 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 				}
 				return
 			}
-			apitest.RequireAgentCode(t, r.Write(t, 0), agentwire.CodeRowWaits)
+			apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
 			if tc.written(t, w, issue) {
 				t.Fatalf("the %s was written though a session would hear it", tc.name)
 			}
@@ -406,7 +407,7 @@ func TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead(t *testing.T) {
 					t.Fatalf("the plan answer releases %v, want the passed row", got)
 				}
 				route()
-				apitest.RequireAgentCode(t, r.Write(t, 0), agentwire.CodeRowWaits)
+				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
 				var status string
 				if err := w.Db.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, child).Scan(&status); err != nil || status == "in_progress" {
 					t.Fatalf("the child's status is %q (%v); the write that tells a session went ahead", status, err)

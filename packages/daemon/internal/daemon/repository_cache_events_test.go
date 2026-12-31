@@ -311,38 +311,71 @@ func TestRoleHeadReadCrossingEventWindowRechecks(t *testing.T) {
 
 func TestDefaultBranchReadCrossingEventWindowRechecks(t *testing.T) {
 	t.Parallel()
-	github := newRepositoryGitHub(t, "main")
-	origin := time.Now()
-	var seconds atomic.Int64
-	now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
-	publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
-	repo := ghrepo.MustParse("acme/widgets")
+	for _, tc := range []struct {
+		name       string
+		method     string
+		laterFails bool
+	}{
+		{name: "Named", method: "Named"},
+		{name: "Fresh", method: "Fresh"},
+		{name: "Fresh with a later read that fails", method: "Fresh", laterFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			origin := time.Now()
+			var seconds atomic.Int64
+			now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
+			publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+			repo := ghrepo.MustParse("acme/widgets")
+			lookup := branches.Named
+			if tc.method == "Fresh" {
+				lookup = branches.Fresh
+			}
 
-	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
-	seconds.Store(29)
-	started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
-	read := make(chan ghbranch.Repository, 1)
-	go func() {
-		got, err := branches.Named(t.Context(), repo)
-		if err != nil {
-			t.Errorf("first lookup: %v", err)
-		}
-		read <- got
-	}()
-	testwait.Receive(t, "the first default-branch read to reach GitHub", started)
-	seconds.Store(31)
-	publish(repositoryCacheMessage(t, `{"repository":"other/widgets","repository_id":"900"}`))
-	github.mu.Lock()
-	github.defaultBranch = "trunk"
-	github.mu.Unlock()
-	resume()
-	if got := testwait.Receive(t, "the delayed GitHub response", read); got.DefaultBranch != "main" {
-		t.Fatalf("delayed lookup = %+v; want the original main response", got)
-	}
-	seconds.Store(35)
-	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" {
-		t.Fatalf("lookup after the delayed response = %+v, %v; want trunk", got, err)
+			publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+			seconds.Store(29)
+			started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
+			read := make(chan ghbranch.Repository, 1)
+			go func() {
+				got, err := lookup(t.Context(), repo)
+				if err != nil {
+					t.Errorf("first lookup: %v", err)
+				}
+				read <- got
+			}()
+			testwait.Receive(t, "the first default-branch read to reach GitHub", started)
+			resumeLater, failed := func() {}, make(chan error, 1)
+			if tc.laterFails {
+				seconds.Store(30)
+				started, resumeLater = github.pauseNextRead(t, http.StatusBadGateway, "", "")
+				go func() {
+					_, err := branches.Fresh(t.Context(), repo)
+					failed <- err
+				}()
+				testwait.Receive(t, "the later read to reach GitHub", started)
+			}
+			seconds.Store(31)
+			publish(repositoryCacheMessage(t, `{"repository":"other/widgets","repository_id":"900"}`))
+			if tc.laterFails {
+				resumeLater()
+				if err := testwait.Receive(t, "the later read", failed); err == nil {
+					t.Fatal("the later read succeeded; want GitHub's 502")
+				}
+			}
+			github.mu.Lock()
+			github.status, github.defaultBranch = http.StatusOK, "trunk"
+			github.mu.Unlock()
+			resume()
+			if got := testwait.Receive(t, "the delayed GitHub response", read); got.DefaultBranch != "main" {
+				t.Fatalf("delayed lookup = %+v; want the original main response", got)
+			}
+			seconds.Store(35)
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" {
+				t.Fatalf("lookup after the delayed response = %+v, %v; want trunk", got, err)
+			}
+		})
 	}
 }
 
@@ -408,6 +441,51 @@ func TestFreshDefaultBranchSurvivesAnUnrelatedRepositoryEvent(t *testing.T) {
 	}
 	if got := github.reads.Load(); got != 2 {
 		t.Errorf("GitHub answered %d metadata reads, want two", got)
+	}
+}
+
+func TestDefaultBranchesKeepsNoOverlappingReadThatARepositoryEventCrossed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, event string }{
+		{"the event names the repository and its ID", `{"repository":"acme/widgets","repository_id":"541"}`},
+		{"the event names the repository with another ID", `{"repository":"acme/widgets","repository_id":"999"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			clock := time.Now()
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+			publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+			repo := ghrepo.MustParse("acme/widgets")
+			var resumes []func()
+			var answers []chan string
+			for range 2 {
+				started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
+				answered := make(chan string, 1)
+				go func() {
+					got, err := branches.Fresh(t.Context(), repo)
+					if err != nil {
+						t.Errorf("fresh lookup: %v", err)
+					}
+					answered <- got.DefaultBranch
+				}()
+				testwait.Receive(t, "the fresh request to reach GitHub", started)
+				resumes, answers = append(resumes, resume), append(answers, answered)
+			}
+			publish(repositoryCacheMessage(t, tc.event))
+			github.mu.Lock()
+			github.defaultBranch = "trunk"
+			github.mu.Unlock()
+			for i, resume := range resumes {
+				resume()
+				if got := testwait.Receive(t, "the fresh lookup", answers[i]); got != "main" {
+					t.Fatalf("fresh lookup %d returned %q; want the main GitHub gave before the event", i+1, got)
+				}
+			}
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 3 {
+				t.Fatalf("lookup after the event = %+v, %v after %d reads; want GitHub's trunk after three", got, err, github.reads.Load())
+			}
+		})
 	}
 }
 

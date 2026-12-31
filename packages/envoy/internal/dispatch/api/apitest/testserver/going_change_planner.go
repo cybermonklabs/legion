@@ -3,8 +3,11 @@
 package testserver
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -34,33 +37,14 @@ func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentLi
 
 func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
-	current := ScriptChangeModels(t, served, first, titles)
-	RunChangePlanner(t, served, limit...)
+	current := ScriptDecisions(t, served, first)
+	api.ServerDepsForTest(served).ChangeWriter = apitest.ScriptedTitles(titles)
+	RunPlanner(t, served, limit...)
 	return current
 }
 
-func RunChangePlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingagent.Agent, *core.AgentListener)) {
-	t.Helper()
-	ctx, stop := context.WithCancel(t.Context())
-	agent, listener := AgentOf(served, ctx)
-	for _, set := range limit {
-		set(agent, listener)
-	}
-	ran := make(chan error, 1)
-	go func() { ran <- agent.Run(ctx) }()
-	testcleanup.Add(t, func() {
-		stop()
-		if t.Failed() {
-			return
-		}
-		if err := testwait.Receive(t, "the agent to stop", ran); err != nil {
-			t.Errorf("the agent's loop ended with %v", err)
-		}
-		stopInTest(listener)
-	})
-}
-
-func ScriptChangeModels(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string) *atomic.Pointer[apitest.ScriptedDecisions] {
+// scriptDecisions makes served's decision model a stand-in that answers from the current script.
+func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
 	current := new(atomic.Pointer[apitest.ScriptedDecisions])
 	current.Store(first)
@@ -70,7 +54,14 @@ func ScriptChangeModels(t *testing.T, served *api.ServerForTest, first *apitest.
 			State     json.RawMessage
 			Questions map[string]agentloop.Question
 		}
-		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err == nil && script.Seen != nil {
+			script.Seen(body)
+		}
+		if err == nil {
+			err = json.Unmarshal(body, &asked)
+		}
+		if err != nil {
 			t.Errorf("decode the decision request: %v", err)
 		}
 		if script.Shown != nil {
@@ -78,14 +69,17 @@ func ScriptChangeModels(t *testing.T, served *api.ServerForTest, first *apitest.
 			script.Shown.States = append(script.Shown.States, string(asked.State))
 			script.Shown.Unlock()
 		}
-		if script.Held != nil {
+		if script.Held != nil && (script.HoldOn == "" || bytes.Contains(body, []byte(script.HoldOn))) {
 			select {
 			case script.Held <- struct{}{}:
 			case <-r.Context().Done():
 			}
-			<-r.Context().Done()
-			close(script.Left)
-			return
+			select {
+			case <-script.Release:
+			case <-r.Context().Done():
+				close(script.Left)
+				return
+			}
 		}
 		answers := make(map[string]agentloop.Decision)
 		for id, question := range asked.Questions {
@@ -116,15 +110,37 @@ func ScriptChangeModels(t *testing.T, served *api.ServerForTest, first *apitest.
 			answers[id] = answer
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": answers,
-			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
+			"usage": map[string]int{"input_tokens": cmp.Or(script.In, 1), "output_tokens": cmp.Or(script.Out, 1)}})
 	}))
 	testcleanup.Add(t, provider.Close)
 	api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
-	api.ServerDepsForTest(served).ChangeWriter = apitest.ScriptedTitles(titles)
 	return current
+}
+
+// runPlanner starts a planner of served, as a server starts one, and stops it at the test's end.
+func RunPlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingagent.Agent, *core.AgentListener)) *core.AgentListener {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	agent, listener := AgentOf(served, ctx)
+	for _, set := range limit {
+		set(agent, listener)
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- agent.Run(ctx) }()
+	testcleanup.Add(t, func() {
+		stop()
+		if t.Failed() {
+			return
+		}
+		if err := testwait.Receive(t, "the agent to stop", ran); err != nil {
+			t.Errorf("the agent's loop ended with %v", err)
+		}
+		stopInTest(listener)
+	})
+	return listener
 }
 
 func (w CommandWitness) Ask(t *testing.T, input api.GoingRunInputForTest) string {

@@ -45,7 +45,9 @@ const (
 	KindBlock     = "block"
 	KindLine      = "line"
 	KindDecision  = "decision"
-	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
+	// KindGrant asks the server whether the person's grant still holds. A grant call with Prose set
+	// also starts one prose call: the server charges it to the run's model calls and answers the
+	// bound of the run's level in Bound.
 	KindGrant = "grant"
 )
 
@@ -204,35 +206,6 @@ type Answer struct {
 	Body  json.RawMessage `json:"body,omitempty"`
 }
 
-const (
-	CodeUnauthorized       = "UNAUTHORIZED"
-	CodeVersion            = "VERSION_UNSUPPORTED"
-	CodeBadRequest         = "BAD_REQUEST"
-	CodeTooLarge           = "TOO_LARGE"
-	CodeStaleLease         = "STALE_LEASE"
-	CodeUnknownTool        = "UNKNOWN_TOOL"
-	CodeWriteNotApproved   = "WRITE_NOT_APPROVED"
-	CodeRowWaits           = "ROW_WAITS"
-	CodeRowSkipped         = "ROW_SKIPPED"
-	CodeCallRefused        = "CALL_REFUSED"
-	CodeCallChanged        = "CALL_CHANGED"
-	CodeCallUnknown        = "CALL_UNKNOWN"
-	CodeCallPanicked       = "CALL_PANICKED"
-	CodeCallFailed         = "CALL_FAILED"
-	CodeCallBudget         = "CALL_BUDGET"
-	CodeTimeBudget         = "TIME_BUDGET"
-	CodeBlockRefused       = "BLOCK_REFUSED"
-	CodeGrantEnded         = "GRANT_ENDED"
-	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
-	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
-	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
-	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
-	CodeWebFailed          = "WEB_READ_FAILED"
-	CodeSearchUnavailable  = "WEB_SEARCH_UNAVAILABLE"
-	CodeSearchFailed       = "WEB_SEARCH_FAILED"
-	CodeInternal           = "INTERNAL"
-)
-
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -259,6 +232,8 @@ type ClaimAnswer struct {
 	Run *ClaimedRun `json:"run"`
 }
 
+// Budget is what ONE period of work spent, which the server adds to the run's budget_used. A
+// worker reports it when the period ends the run and when it parks the run for its person.
 type Budget struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`
@@ -464,6 +439,7 @@ type CallRequest struct {
 	Read       string           `json:"read,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
+	Prose      bool             `json:"prose,omitempty"`
 	// WithinMS bounds a call of an approved change: the server ends it within so many
 	// milliseconds. The write of a Last call ends early enough in that time for the server to
 	// store its outcome, and the server keeps the change as failed when the call itself failed.
@@ -478,10 +454,14 @@ type DecisionRequest struct {
 	Questions map[string]agentloop.Question `json:"questions"`
 }
 
+// DecisionAnswer carries what the typed decision cost as well as its answers: CallsUsed is the
+// run's count of model calls after this one, and Tokens what the provider reported this call
+// spent, so a worker adds it to the tokens it reports when the run's period ends.
 type DecisionAnswer struct {
 	Answers   map[string]agentloop.Decision `json:"answers,omitempty"`
 	Fault     agentloop.Fault               `json:"fault,omitempty"`
 	CallsUsed int                           `json:"calls_used"`
+	Tokens    int                           `json:"tokens,omitempty"`
 }
 
 type CallAnswer struct {
@@ -493,6 +473,14 @@ type CallAnswer struct {
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
 	Unsaved     bool            `json:"unsaved,omitempty"`
+	Bound       *ProseBound     `json:"bound,omitempty"`
+}
+
+// ProseBound is what one prose call may spend under its run's level: the most output tokens it
+// writes and the reasoning effort it asks for.
+type ProseBound struct {
+	OutputTokens int    `json:"output_tokens"`
+	Effort       string `json:"effort"`
 }
 
 type EndRequest struct {

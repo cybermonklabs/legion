@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -30,6 +31,7 @@ go_test(
     srcs = [
         "ending_test.go",
         "grant_test.go",
+        "levels_test.go",
         "main_test.go",
         "memory_test.go",
         "question_test.go",
@@ -47,6 +49,7 @@ go_test(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/modelpace",
         "@org_uber_go_goleak//:goleak",

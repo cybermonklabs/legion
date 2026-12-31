@@ -15,9 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -54,17 +56,17 @@ type writerThatWaits struct {
 	left    chan error
 }
 
-func (w writerThatWaits) Write(ctx context.Context, _, _ string) (string, int, error) {
+func (w writerThatWaits) Write(ctx context.Context, _ changeplan.Bound, _, _ string) (changeplan.Written, error) {
 	w.entered <- struct{}{}
 	<-ctx.Done()
 	w.left <- context.Cause(ctx)
-	return "", 0, ctx.Err()
+	return changeplan.Written{}, ctx.Err()
 }
 
 type writerThatFails struct{}
 
-func (writerThatFails) Write(context.Context, string, string) (string, int, error) {
-	return "", 1, errors.New("the model is not there")
+func (writerThatFails) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
+	return changeplan.Written{Tokens: 1}, errors.New("the model is not there")
 }
 
 func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *testing.T) {
@@ -263,7 +265,7 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 		apitest.SeedExec(t, w.Db, "save what the run read", `insert into going_run_steps (run_id, step, kind, body, note)
 			values ($1::uuid, 1, 'model', jsonb_build_object('made_from', jsonb_build_object('project', jsonb_build_array($2::text))), 'Read')`, id, run.readFrom)
 		w.Tell(t, path, calledFrame(t, "Read "+run.named), replyFrame(t, "The ferry work waits for "+run.named+"."))
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: apicode.AgentCallFailed.FrameName()}); err != nil {
 			t.Fatalf("end the run that %s: %v", run.name, err)
 		}
 		apitest.SeedExec(t, w.Db, "let the stored reason name the issue", `update going_runs set stop_reason = $2 where id = $1::uuid`, id, reason)
