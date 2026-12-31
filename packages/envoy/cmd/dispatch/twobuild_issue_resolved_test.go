@@ -30,7 +30,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	defer func() { mark("cleanup") }()
 
 	builds := newTwoBuilds(t)
-	mark("process-slots")
+	mark("pair-slot-reservation")
 	dispatchSlots.reserve(t, 2)
 	mark("start-previous")
 	previous := builds.startPrevious(t, nil)
@@ -62,7 +62,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		requireIssueResolvedEqualTheWalk(t, builds, after)
 		mark("listings")
 		requireTheListingsAnswerAsTheWalk(t, builds, current, listings, after)
-		mark("previous-listing")
+		mark("compare-build-listings")
 		requirePreviousListingAnswers(t, builds, previous, current, "/api/v1/issues?project="+project, after)
 	}
 
@@ -129,7 +129,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	requireIssueResolvedEqualTheWalk(t, builds, "the roll forward")
 	mark("roll-forward-listings")
 	requireTheListingsAnswerAsTheWalk(t, builds, rolled, listings, "the roll forward")
-	mark("roll-forward-previous-listing")
+	mark("roll-forward-compare-build-listings")
 	requirePreviousListingAnswers(t, builds, previous, rolled, "/api/v1/issues?project="+project, "the roll forward")
 	t.Logf("c-resolved-rollback: the previous build (%s) restarted alone and made %d writes with no process of the %s running, after each of which issue_resolved was the walk; a new process of the %s then answered the project's listing and its page over issue_resolved as the walk at a cut answers them",
 		shortCommit(builds.build.commit), len(rolledBack), builds.currentName(), builds.currentName())
@@ -216,17 +216,20 @@ func requireTheListingsAnswerAsTheWalk(t *testing.T, builds *twoBuilds, current 
 func listingDifference(t *testing.T, builds *twoBuilds, current *dispatchProcess, path, after string) string {
 	t.Helper()
 	start := time.Now()
-	var historical time.Duration
+	var cutLookup, historicalGET time.Duration
 	attempts := 0
 	defer func() {
-		t.Logf("issue resolved listing path=%q after=%q attempts=%d historical=%s elapsed=%s",
-			path, after, attempts, historical, time.Since(start))
+		t.Logf("issue resolved listing path=%q after=%q attempts=%d cut-lookup=%s historical=%s elapsed=%s",
+			path, after, attempts, cutLookup, historicalGET, time.Since(start))
 	}()
 	walk := func() httpAnswer {
 		t.Helper()
 		started := time.Now()
-		defer func() { historical += time.Since(started) }()
+		total := &cutLookup
+		defer func() { *total += time.Since(started) }()
 		cut := databaseCutNow(t, builds.database)
+		cutLookup += time.Since(started)
+		started, total = time.Now(), &historicalGET
 		answer := current.send(t, http.MethodGet, path+"&as_of="+url.QueryEscape(cut.String()), "", asUser(dispatchTestLogin))
 		if answer.status != http.StatusOK {
 			t.Fatalf("after %s, GET %s at the cut %s answers %s, want 200", after, path, cut, answer)
