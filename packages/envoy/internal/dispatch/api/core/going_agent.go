@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 
 	"slices"
 	"sync"
@@ -122,6 +123,8 @@ func (a *AgentListener) Accept() {
 	}
 }
 
+var c26HeldCalls, c26HeldMost atomic.Int64
+
 func (a *AgentListener) serve(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(goingAgentFrameTime))
 	payload, err := agentwire.ReadFrame(conn, agentwire.MaxRequestLimit)
@@ -162,8 +165,24 @@ func (a *AgentListener) serve(conn net.Conn) {
 		_, _ = conn.Read(probe[:])
 		cancel()
 	}()
+	var held []byte
+	if request.Call == agentwire.CallCall {
+		held = make([]byte, 256<<20)
+		for at := 0; at < len(held); at += 4096 {
+			held[at] = 1
+		}
+		calls := c26HeldCalls.Add(1)
+		defer c26HeldCalls.Add(-1)
+		for most := c26HeldMost.Load(); calls > most; most = c26HeldMost.Load() {
+			if c26HeldMost.CompareAndSwap(most, calls) {
+				a.S.Log().Info("dispatch: c26 control: calls of runs at work that hold 256 MiB at once", "calls", calls)
+				break
+			}
+		}
+	}
 	body, refusal := a.dispatch(ctx, request)
 	a.answer(conn, request.Call, body, refusal)
+	runtime.KeepAlive(held)
 }
 
 func (a *AgentListener) answer(conn net.Conn, call string, body any, refusal *apirefusal.AgentRefusal) {
