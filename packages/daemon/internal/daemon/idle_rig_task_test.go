@@ -565,10 +565,6 @@ func (w *idleRigTaskWork) recordExecution(issue, attempt string, number uint64, 
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if refused := taskFakeExecutionInput(observed); refused != "" {
-		w.refuse(rw, req, http.StatusBadRequest, refused)
-		return
-	}
 	if observed.EndedAt != nil {
 		ended := observed.EndedAt.UTC().Truncate(time.Microsecond)
 		observed.EndedAt = &ended
