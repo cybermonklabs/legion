@@ -1,0 +1,28 @@
+-- pgmigrate:non-transactional
+-- 20261230170058_comments_naming_no_node.up.sql
+--
+-- The index for a walk of the comments that name no node, in batches, by id past the last batch's:
+-- `node_kind is null and node_address is null`, `id > $1`, in id order, 200 at a time.
+-- comments_node_address (20261111043200) serves `node_kind is null` but not the order, so a batch
+-- over it reads every comment naming no node. comments_pkey serves the order but also reads each
+-- comment on the way that names its node. A release that writes a comment for each message leaves
+-- one comment naming no node for each, and walks them so.
+--
+-- This index holds the comments the walk reads and keys them in its order, so each batch reads its
+-- own 200 rows from the cursor on. A row leaves the index when its node is named. Its predicate
+-- names both node columns, which every writer sets together. A read that names node_kind alone does
+-- not prove it, so the planner never reads this index there: refs' backlink count of a comment
+-- naming no node (refs.rowNamesNoNode) keeps the index that read keys on, and this release's
+-- backfill of the comments' nodes (graphcensus.CommentRowsStatement) keeps the one it reads.
+--
+-- It goes out one release before the reads it serves. On a database whose comments are larger than
+-- the run builds in place, the run records the build as owed, and the background job of a process
+-- whose roles include `worker` builds it once the process serves (store/background-index-builds.md).
+-- So the index stands when a release that reads it starts, once that job has built it. Until then no
+-- read depends on it, and no migration may rely on it.
+--
+-- It is built `concurrently`, outside the runner's transaction, because comments is written by
+-- every comment: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write
+-- waits on.
+create index concurrently if not exists comments_naming_no_node
+    on comments (id) where node_kind is null and node_address is null;
