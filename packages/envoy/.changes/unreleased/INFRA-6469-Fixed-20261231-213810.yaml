@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch stamps each block of a long notice with its comment's project. The stamp takes the
+  same parent lock first, then reads the project directly by primary key. Stamp values and lock
+  order are preserved. In the regression benchmark, the median time to insert 65,536 rows fell
+  from 5.34 seconds to 2.48 seconds. In three unloaded paired runs, the median long-notice POST
+  fell from 6.89 seconds to 4.36 seconds.
+time: 2026-12-31T21:38:10Z
+custom:
+    Issue: INFRA-6469

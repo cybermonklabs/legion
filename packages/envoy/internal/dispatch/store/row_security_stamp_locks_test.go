@@ -111,6 +111,46 @@ func TestAChildAndItsParentsKeyMoveAgreeInBothOrders(t *testing.T) {
 	}
 }
 
+func TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits(t *testing.T) {
+	t.Parallel()
+	const (
+		lock   = `select 1 from comments where id = $1 for update`
+		move   = `update comments set issue_key = 'BETA-1' where id = $1`
+		insert = `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1::uuid::text || '#b1', 1, 'paragraph', repeat('0', 64), 'x', now(), 1, now())`
+	)
+	for _, order := range []struct{ name, first, second string }{
+		{"lock then move", lock, move},
+		{"move then lock", move, lock},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			seedRacedChildren(t, database)
+			plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA", "number": 1})
+			holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			for _, step := range []string{order.first, order.second} {
+				if _, err := holder.Exec(ctx, step, racedComment); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			inserted := startRowSecurityStatement(t, ctx, writer, insert, racedComment)
+			if err, early := awaitBlockedBy(t, database, holderPID, writerPID, inserted); early {
+				t.Fatalf("the stamp did not wait for its comment: %v", err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := finishPropagationRequest(t, writer, inserted, "the block after the project move commits"); err != nil {
+				t.Fatal(err)
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, racedComment), `{"project_key":"BETA"}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_blocks t where comment_id = $1`, racedComment), `{"project_key":"BETA"}`)
+		})
+	}
+}
+
 func TestAStampWithoutItsParentLockKeepsAFormerKey(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

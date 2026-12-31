@@ -8,6 +8,10 @@ import (
 )
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
+	return l.renderStampSQL(name, l[name].onePlan)
+}
+
+func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -154,13 +158,21 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
-		body.WriteString(fresh)
-	} else {
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
+	assignment := ""
+	if primaryKeyRead && fresh == "select * into k from ("+keys+") expected;\n" && retained.Len() == 0 {
+		assignment = cache.projectAssignment()
 	}
-	for _, column := range l.KeyColumns(name) {
-		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+	if assignment != "" {
+		body.WriteString(assignment)
+	} else {
+		if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
+			body.WriteString(fresh)
+		} else {
+			fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
+		}
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+		}
 	}
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))
@@ -177,7 +189,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		body.WriteString(unnamedHolderStep)
 	}
 	body.WriteString("return new;\n")
-	reads, err := cache.readSQL(guardParent)
+	reads, err := cache.readSQL(guardParent, primaryKeyRead)
 	if err != nil {
 		return "", err
 	}

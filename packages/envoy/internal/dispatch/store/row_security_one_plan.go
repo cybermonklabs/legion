@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -217,4 +218,47 @@ func onePlanStatements(change func(function string) string) string {
 		sql.WriteString(statement)
 	}
 	return sql.String()
+}
+
+func RowSecurityPrimaryKeyReadSQL() (string, error) {
+	return primaryKeyReadStatements(false)
+}
+
+func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
+	return primaryKeyReadStatements(true)
+}
+
+func primaryKeyReadStatements(down bool) (string, error) {
+	var sql strings.Builder
+	classes := maps.Clone(RowSecurityClasses)
+	for _, function := range firstOnePlanFunctions {
+		name, stamp := strings.CutSuffix(function, "_row_security_stamp()")
+		if !stamp {
+			continue
+		}
+		table := classes[name]
+		table.OneArtifactSearch = contentMigrationRegistry[name].OneArtifactSearch
+		classes[name] = table
+		before, err := classes.renderStampSQL(name, false)
+		if err != nil {
+			return "", err
+		}
+		after, err := classes.renderStampSQL(name, true)
+		if err != nil {
+			return "", err
+		}
+		if before == after {
+			continue
+		}
+		if down {
+			after = before
+		}
+		const end = "\n$$;\n"
+		body, _, found := strings.Cut(after, end)
+		if !found {
+			return "", fmt.Errorf("row security: no function body for %s", function)
+		}
+		sql.WriteString(body + end)
+	}
+	return sql.String(), nil
 }
