@@ -544,6 +544,10 @@ func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 		return failures
 	}
 	e := mergewindow.Evaluate(s, a)
+	if recordEvaluations {
+		recordEvaluation("sh-answers", c.String(), a)
+		recordEvaluation("sh-evaluation", c.String(), e)
+	}
 	conclusions := map[string]string{}
 	verdicts := map[int]mergewindow.PullRequestVerdict{}
 	for _, h := range e.Heads {
@@ -580,7 +584,11 @@ func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 	}
 	if kept && c.queueCap == capNone {
 		rs, ra, _ := c.build(true)
-		got, want := besideMembers(e), besideMembers(mergewindow.Evaluate(rs, ra))
+		apart := mergewindow.Evaluate(rs, ra)
+		if recordEvaluations {
+			recordEvaluation("sh-apart", c.String(), apart)
+		}
+		got, want := besideMembers(e), besideMembers(apart)
 		if !slices.Equal(got, want) {
 			fail("beside the members' heads", "beside the members' heads:\n  %s\nwith each such member at a head of its own:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 		}

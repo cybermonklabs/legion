@@ -75,6 +75,8 @@ go_test(
         "decisions_test.go",
         "dispatch_journal_batch_test.go",
         "display_repair_test.go",
+        "evaluate_benchmark_test.go",
+        "evaluation_digest_test.go",
         "evaluation_hook_test.go",
         "evaluator_neverread_giveway_test.go",
         "evaluator_plan_test.go",
