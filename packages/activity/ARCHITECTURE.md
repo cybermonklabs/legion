@@ -391,7 +391,7 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
    The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
-   `deps` holds `dispatchOrigin`, `spawnSurface` and the issue visibility metadata lookup.
+   `deps` holds `dispatchOrigin`, `spawnSurface`, the issue visibility metadata lookup, the scope hold check and the check of a saved Ask answer's shown sessions against the holds.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
    A main route requests it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild` while the launch runs on a separate thread.
@@ -456,6 +456,10 @@ The separate replay scan over newer archive entries checks copied event origins 
 A saved answer returns 403 `access_denied` during an active hold and 409 `stale_generation` if a relevant withdrawal revision changed, including after restoration.
 An unavailable visibility check returns 503 `access_unverified`.
 A fresh child read fails with `access_denied` when a hold covers what it reads, including a hold recorded after the question started, and with `access_unverified` when it cannot read the holds.
+The child records each session whose title or transcript the answer shows: a model statement's row with a title, every session of a copied table with a title that model-written SQL reads, and each transcript it quotes.
+When the answer arrives and on each later read of the saved answer, the main process checks those sessions against the holds, in every scope; an answer that shows a session a hold now withholds fails, or is refused, with 409 `stale_generation`.
+Past 10,000 such sessions the answer keeps only its first model read's withdrawal revision and generation, and any change to either refuses it.
+The SQL that marks a session withheld reads the holds itself, so a statement built before a hold decides by the holds of the read that runs it.
 Clients tell these refusals from other unknown sources by the code alone, never by the message.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
 The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.

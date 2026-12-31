@@ -149,6 +149,7 @@ An all-projects read with server-parsed issue focus checks the focused issues.
 A filter chosen by the model leaves the all-projects scope in force.
 A fresh all-projects answer can use a certified snapshot of the remaining public projects when its selected issues have no matching active withdrawal.
 After access is restored, a saved answer from before the withdrawal returns 409 `stale_generation`.
+When an answer shows the title or transcript of a session that a withdrawal recorded later withholds, in any scope, the question fails with `stale_generation`, and status, cancel and follow-up of the saved answer return 409 `stale_generation`: ask again.
 If Activity cannot check current access, the request returns 503 `access_unverified` without revealing the saved answer.
 A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
 Ask again without `previous`.
