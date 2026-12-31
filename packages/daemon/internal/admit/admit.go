@@ -1455,7 +1455,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	}
 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
 		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
-			return nil
+			stored.ClosedOnChecksAt = nil // PLANT: a todo without the reopen context erases the verified close
+			return a.engine.WriteIssue(ctx, tx, stored)
 		}
 		if !proven {
 			return a.leaveUnproven(ctx, stored, observation)
