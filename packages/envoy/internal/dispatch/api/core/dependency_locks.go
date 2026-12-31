@@ -46,7 +46,8 @@ func isDependencyWrite(ctx context.Context) bool {
 
 // LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
 // lock more trees than one write may. It notes the write as MarkDependencyWrite does, so that a write
-// without a note of its own is known at least from its trees on.
+// without a note of its own is known at least from its trees on. It counts a write that
+// it refuses; the caller counts each other one (CountTreeLocks).
 func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
 	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)
@@ -60,12 +61,17 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 		s.TreeLocks.Trees.Observe(float64(conflict.Needed))
 		return nil, s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
-	if err != nil {
-		return nil, err
+	return trees, err
+}
+
+// CountTreeLocks counts the trees that a write took. A write calls it once, when its opening has ended,
+// also where the opening refused it: in a turn LockDependencyWrite runs again after each wait.
+func (s *Server) CountTreeLocks(trees *treelocks.Trees) {
+	if trees == nil {
+		return
 	}
 	s.TreeLocks.RoundsRepeated.Add(int64(trees.Rounds - 1))
 	s.TreeLocks.Trees.Observe(float64(trees.Count()))
-	return trees, nil
 }
 
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created
