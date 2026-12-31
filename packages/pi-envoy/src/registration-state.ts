@@ -297,7 +297,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ): Promise<SetRoleResult> => {
       await claimEnded;
       guard();
-      const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+      const sent = deps.client().setRole({ ...claim, clientInstanceID });
       const ended = (): void => undefined;
       claimEnded = sent.then(ended, ended);
       return sent;
