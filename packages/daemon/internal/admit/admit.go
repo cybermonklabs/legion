@@ -1157,6 +1157,13 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		return summaryAwaitingReopen, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
+		if hold {
+			if stored.Behind(summary.Seq) {
+				return summaryHeld, nil
+			}
+			a.QueueRetainedListings(ctx, []intake.DispatchIssue{summary})
+			return summaryApplied, nil
+		}
 		return summaryApplied, fmt.Errorf("the admission listing of %s now needs retained tree settlement", summary.Key)
 	}
 	if stored == nil {

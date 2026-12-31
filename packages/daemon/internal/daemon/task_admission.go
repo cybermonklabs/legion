@@ -36,6 +36,10 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
+	return w.reconcileTaskAdmissionWithBarrier(ctx, listed, boot, false)
+}
+
+func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context, listed []dispatch.IssueSummary, boot, holdRecovery bool) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -239,6 +243,21 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 		}
 	}
+	target := intake.NoBarrier()
+	var position intake.DispatchConsumerPosition
+	if holdRecovery && (len(candidates) > 0 || len(retained) > 0) {
+		// Capture the stream target after the recovery reads so it covers the state they observed.
+		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		target, position, err = w.consumers.ReconcileDispatch(read)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !position.Reached(target) {
+			candidates = append(candidates, retained...)
+			retained = nil
+		}
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -292,7 +311,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			reconcile = w.admission.Reconcile
 		}
-		if _, err := reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := reconcile(ctx, tx, candidates, target, position); err != nil {
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
