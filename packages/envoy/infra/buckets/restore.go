@@ -21,7 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/streams"
+	streamsapi "github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -515,7 +515,7 @@ func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string)
 	}
 	reading, end := context.WithTimeout(ctx, w.request)
 	defer end()
-	names, readErr := streams.ListStreamNames(reading, nc)
+	names, readErr := streamsapi.ListStreamNames(reading, nc)
 	switch {
 	case readErr == nil && !slices.Contains(names, stream):
 		return nil

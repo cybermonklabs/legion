@@ -637,7 +637,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 
 	// Steps 3 to 5: every declared server restarted and proved, one at a time, then the meta
 	// barrier, with the writer census again inside it, since the restart.
-	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, claims, func(ctx context.Context) error {
+	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, claims, MissingAccepted(d.Workflow), func(ctx context.Context) error {
 		return op.wholeCensus(ctx, nc, present, MissingAccepted(d.Workflow))
 	})
 	if err != nil {

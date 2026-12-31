@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -145,4 +147,50 @@ func TestHoldTheRestartWaitsForAListedStreamThatAMemberAnswersNotFound(t *testin
 	require.NoError(t, err)
 	require.Equal(t, []string{sessions}, present, "the protected streams that the restart waits for after each eviction")
 	require.Equal(t, 2, led.count(), "the reads of the listed stream until its group was led")
+}
+
+// A `create-bucket --after-loss` that died during its restore leaves its bucket's assignment, which
+// the hub's names list though no member has the stream, so a wait for its leader ends only at the
+// limit. The hold of the workflow that recovers from it leaves that stream out, and any other hold
+// is UNKNOWN. A member that has the stream puts it back among those that are waited for.
+func TestTheRestartLeavesOutADeadRestoresStreamOnlyInTheWorkflowThatRecoversIt(t *testing.T) {
+	bucket := kvStreamPrefix + bus.SessionConsumersBucket
+	const limit = time.Minute
+	for _, row := range []struct {
+		name     string
+		workflow holdrecord.Workflow
+		info     string
+		present  []string
+		took     time.Duration
+	}{
+		{"the workflow that recovers it", holdrecord.WorkflowSelectionRecovery, streamNotFound, nil, streams.RequestWait},
+		{"control: another workflow", holdrecord.WorkflowStreamsUpdate, streamNotFound, nil, limit},
+		{"control: a member has it", holdrecord.WorkflowSelectionRecovery, ledInfo(t, bucket, "n1"), []string{bucket}, streams.RequestWait},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var present []string
+			var err error
+			var took time.Duration
+			testwait.Bubble(t, func(t testing.TB) {
+				nc, connectErr := nats.Connect(nats.DefaultURL, nats.NoReconnect(), nats.InProcessServer(standIn(func(subject string) string {
+					if subject == natsserver.JSApiStreams {
+						return `{"total":1,"offset":0,"limit":1024,"streams":["` + bucket + `"]}`
+					}
+					return row.info
+				})))
+				require.NoError(t, connectErr)
+				defer nc.Close()
+				start := time.Now()
+				present, err = Restart{Limit: limit, MissingAccepted: MissingAccepted(row.workflow)}.presentStreams(context.Background(), nc)
+				took = time.Since(start)
+			})
+			require.Equal(t, row.took, took, "the reading of the present streams ended with %v", err)
+			if row.took == limit {
+				requireUnknown(t, err, StepRestart, bucket, "stream not found")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, row.present, present)
+		})
+	}
 }

@@ -81,7 +81,7 @@ func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	if err := sameDisks(StepProof, "the disk this prove expects", want, read); err != nil {
 		return stop(err)
 	}
-	reading, err := proveServers(ctx, op, o.holdID, bindings)
+	reading, err := proveServers(ctx, op, o.holdID, bindings, MissingAccepted(d.Workflow))
 	if err != nil {
 		return stop(err)
 	}
@@ -112,7 +112,7 @@ func unclaimedRestored(restored, read map[string]string) []string {
 
 // proveServers runs steps 3 to 6 on the hub's servers, each claim held to bindings, for a prove,
 // and checks that no server reloaded its configuration between its proof and the report.
-func proveServers(ctx context.Context, op *Operator, holdID string, bindings map[string]ClaimBinding) (*ReportReading, error) {
+func proveServers(ctx context.Context, op *Operator, holdID string, bindings map[string]ClaimBinding, missingAccepted []string) (*ReportReading, error) {
 	nc, err := op.Connect(ctx)
 	if err != nil {
 		return nil, unknownf(StepRestart, err, "connect to the hub as the operator")
@@ -126,7 +126,7 @@ func proveServers(ctx context.Context, op *Operator, holdID string, bindings map
 	if err != nil {
 		return nil, err
 	}
-	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, bindings, nil)
+	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, bindings, missingAccepted, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op 
 	if err != nil {
 		return nil, err
 	}
-	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, claims, nil)
+	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, claims, MissingAccepted(d.Workflow), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -199,17 +199,18 @@ func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op 
 }
 
 // restartProveAndBarrier is steps 3 to 5 on nc, each claim held to bindings: the restart of every
-// declared server with its proof, then the meta barrier, which runs listing inside it (`hold set`'s
-// writer census; nil for none). It returns the restarted servers. A declared server whose claim
+// declared server with its proof, waiting for no stream of missingAccepted that no member has, then
+// the meta barrier, which runs listing inside it (`hold set`'s writer census; nil for none). It
+// returns the restarted servers. A declared server whose claim
 // bindings does not hold is UNKNOWN before any server is restarted, since its proof would have no
 // binding to hold its store to.
-func restartProveAndBarrier(ctx context.Context, op *Operator, nc *nats.Conn, render *Render, declared Declared, holdID string, bindings map[string]ClaimBinding, listing func(context.Context) error) ([]Restarted, error) {
+func restartProveAndBarrier(ctx context.Context, op *Operator, nc *nats.Conn, render *Render, declared Declared, holdID string, bindings map[string]ClaimBinding, missingAccepted []string, listing func(context.Context) error) ([]Restarted, error) {
 	for _, server := range declared {
 		if _, ok := bindings[render.Claim(server.Pod)]; !ok {
 			return nil, unknownf(StepRestart, nil, "declared server %s's claim %s has no binding its proof can hold its store to, so no server is restarted", server.Pod, render.Claim(server.Pod))
 		}
 	}
-	restart := Restart{Hub: op.Hub, Declared: declared, Limit: op.RestartLimit, probe: op.Probe,
+	restart := Restart{Hub: op.Hub, Declared: declared, Limit: op.RestartLimit, MissingAccepted: missingAccepted, probe: op.Probe,
 		Bind: func(ctx context.Context, pod string, step1, now Varz) error {
 			if err := CheckReload(StepProof, pod, step1, now); err != nil {
 				return err

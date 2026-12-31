@@ -56,6 +56,9 @@ type Restart struct {
 	Bind func(ctx context.Context, pod string, step1, now Varz) error
 	// Limit is each pod's limit, PodRestartLimit when zero.
 	Limit time.Duration
+	// MissingAccepted are the streams the hold's workflow declares absent (MissingAccepted), which
+	// the names can list with no member that has them.
+	MissingAccepted []string
 }
 
 // Restarted is one declared server step 3 restarted and step 4 proved: its pod, how its old
@@ -148,7 +151,9 @@ func (r Restart) limit() time.Duration { return PlacementBound(r.Limit) }
 // streamset.HoldStreams' order, each read until its group is led with every copy current, within
 // one pod's limit; one that STREAM.NAMES does not list is absent and left out. The names decide,
 // not `stream not found`: while a stream's group has no leader, a member without a copy answers
-// that of a stream that is there (nats-server jetstream_api.go:2165-2178).
+// that of a stream that is there (nats-server jetstream_api.go:2165-2178). A listed stream of
+// MissingAccepted is absent too when each reply to its STREAM.INFO in 10 s is `stream not found`:
+// it is a dead restore's assignment, which never gets a leader to wait for.
 func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()
@@ -160,6 +165,15 @@ func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, e
 	for _, name := range streamset.HoldStreams() {
 		if !slices.Contains(listed, name) {
 			continue
+		}
+		if slices.Contains(r.MissingAccepted, name) {
+			replies, err := streamInfoReplies(ctx, nc, name, streams.RequestWait)
+			if err != nil {
+				return nil, unknownf(StepRestart, err, "whether a member has %s, which the hold's workflow declares absent, before the first eviction; the row stays held", name)
+			}
+			if replies.Found == 0 && replies.Other == nil && replies.NotFound > 0 {
+				continue
+			}
 		}
 		if err := awaitStreamLed(ctx, nc, "before the first eviction", name, streamRead); err != nil {
 			return nil, err

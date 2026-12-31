@@ -229,9 +229,11 @@ again, verify-only, and run the restore again.
 4. The restart of every declared server, one eviction at a time under the disruption budget. Each
    restarted server is proved by its new server id, the pinned image's digest and tag version, its
    revision, and the claim on its recorded disk. The next eviction waits until each present
-   protected stream's group has a leader with every copy current. A read the hub refuses the
-   operator's login ends the restart at once as UNKNOWN, with the row held: a broker copy that does
-   not know the hold may have decided that login.
+   protected stream's group has a leader with every copy current. The hub's stream names say which
+   are present; in a `selection-recovery` hold the dead restore's assignment of step 3 counts as
+   absent, under the same reading of every reply. A read the hub refuses the operator's login ends
+   the restart at once as UNKNOWN, with the row held: a broker copy that does not know the hold may
+   have decided that login.
 5. The meta barrier through `HoldBarrierStream`.
 6. The report: every connection left is the caller's or the auth service's, read through `/connz`
    paged past 1,024.
