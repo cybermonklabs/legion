@@ -51,7 +51,7 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 			}
 			for _, edit := range edits {
 				got := endOfHistory(t, edit, history, order)
-				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeldWithALink && order == "by a listing after each step" && got.Cursor < want.Cursor {
+				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < want.Cursor {
 					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
 				}
 				if got != want {

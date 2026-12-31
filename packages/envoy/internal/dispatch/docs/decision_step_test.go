@@ -50,10 +50,14 @@ func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (strin
 	}
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?')
+		insert into asks (issue_key, author, question, node_kind, node_address)
+		values ($1, '{"kind":"user","id":"alice"}', 'Ship it?', null, null)
 		returning id::text
 	`, issue).Scan(&ask); err != nil {
 		t.Fatalf("seed the ask of %s: %v", issue, err)
+	}
+	if askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has a node before the step ran, want none, as the release before left it", issue)
 	}
 	return ask, issue
 }

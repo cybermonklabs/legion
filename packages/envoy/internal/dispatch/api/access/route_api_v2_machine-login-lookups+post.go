@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -19,8 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).lookupMachineLoginV2,
 		Resource: "machine-login-lookups", Kind: core.KindComputationForAPI,
-		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: wire.MachineLookupRequest{}},
-		Shape:             core.RouteShape{Status: http.StatusOK, Response: wire.RecordResponse{}, Refusals: core.BrokerRefusalAnswers(core.BrokerLookupCall)},
+		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: cipherwire.MachineLookupRequest{}},
+		Shape:             core.RouteShape{Status: http.StatusOK, Response: cipherwire.RecordResponse{}, Refusals: core.BrokerRefusalAnswers(core.BrokerLookupCall)},
 		CreatesCredential: true,
 		ApproveOnly:       true,
 		Scope:             core.ScopeDeploymentForAPI,

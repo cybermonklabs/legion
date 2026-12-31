@@ -47,7 +47,6 @@ import {
   repositoryEvent,
   repositoryTopic,
   republishWithoutDedupe,
-  stackBusConnection,
   storedEnvelope,
   waitForApplied,
   waitForIntakeAck,
@@ -79,6 +78,7 @@ import {
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
+import { stackBusConnection } from "./stack-bus";
 import { expect, test } from "./test";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 
@@ -1232,7 +1232,7 @@ async function disconnectListener(
     locked = true;
     await sql(
       `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
-        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "if current_setting('application_name') !~ '^dispatch-|-github-graphql-' then " +
         "perform set_config('lock_timeout', '30s', true); " +
         `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
         "end if; end $$",

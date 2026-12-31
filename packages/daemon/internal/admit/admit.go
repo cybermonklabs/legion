@@ -1391,9 +1391,17 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 	return true
 }
 
+// applyObservation applies one Dispatch event of a recorded issue. An event the record already
+// passed applies only as the listed resume of a stopped issue (workflow.DispatchResumeAtListedSeq).
+// Where that todo is older than the record, a listing recorded the root after it: the root runs again
+// on the todo's move, and keeps the newer title, parent, ancestry, rank, priority, resolution and
+// sequence the listing recorded.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	passed := stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq)
-	if passed && !(workflow.StopCleared(ctx, stored.Key) && claim.IsTreeRoot(stored.Key, stored.Tree)) {
+	older := observation.Seq > 0 && observation.Seq < stored.LastDispatchSeq
+	listed := workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq)
+	passed := stored.Outdates(record.EventSeq, observation.Seq) && (older || !listed)
+	cleared := workflow.StopCleared(ctx, stored.Key) && claim.IsTreeRoot(stored.Key, stored.Tree)
+	if passed && !cleared && !listed {
 		return nil
 	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
@@ -1414,6 +1422,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,
 			Status: status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: observation.Seq,
 			ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+		}
+		if !cleared {
+			o.Shown, o.Seq = observation.Status, stored.LastDispatchSeq
 		}
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {

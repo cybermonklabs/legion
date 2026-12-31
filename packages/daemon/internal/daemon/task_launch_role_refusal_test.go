@@ -109,9 +109,9 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				t.Fatalf("read the refused launch: found %t, %v", found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+			if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
 				!strings.Contains(failed.Failure, tc.reason) {
-				t.Fatalf("the refused launch left claim %+v (found %t, %v), launch error %v; want it failed as launch_refused naming %q",
+				t.Fatalf("the refused launch left claim %+v (found %t, %v), launch error %v; want it exhausted as launch_refused naming %q",
 					failed, found, err, launchErr, tc.reason)
 			}
 

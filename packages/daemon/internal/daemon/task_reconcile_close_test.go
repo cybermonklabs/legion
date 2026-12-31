@@ -358,7 +358,10 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 	}
 }
 
-func TestARefusedSettledCloseOfATreeWithNoArchitectLeftTellsTheController(t *testing.T) {
+// The controller hears only an issue's creation, its close and a change of its priority, so a
+// refused settled close of a tree with no architect left tells the controller nothing: the
+// close-refused notice goes to the issue's own architect, as close_root's refusal does.
+func TestARefusedSettledCloseOfATreeWithNoArchitectLeftGoesToItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
 	const notJoined = issue + " stays open: the inputs of f1 and f2 are not joined."
@@ -374,15 +377,36 @@ func TestARefusedSettledCloseOfATreeWithNoArchitectLeftTellsTheController(t *tes
 	if err := work.tellSettledCloseRefused(t.Context(), issue, refusal); err != nil {
 		t.Fatalf("tell the refusal: %v", err)
 	}
+	rows, err := pool.Query(t.Context(), `select issue, kind, coalesce(payload->>'kind', ''), coalesce(payload->>'role', ''),
+		coalesce(payload->>'reason', '') from outbox order by id`)
+	if err != nil {
+		t.Fatalf("read the queued rows: %v", err)
+	}
+	var queued []string
+	for rows.Next() {
+		var to, kind, notice, role, reason string
+		if err := rows.Scan(&to, &kind, &notice, &role, &reason); err != nil {
+			t.Fatalf("read a queued row: %v", err)
+		}
+		queued = append(queued, to+" "+kind+" "+notice+" "+role)
+		if to != issue || kind != string(record.OutboxKindNotice) || notice != "close-refused" || role != string(claim.RoleArchitect) ||
+			!strings.Contains(reason, "CLOSE_DELIVERY_MISSING: "+notJoined) {
+			t.Errorf("queued %s %s %s for %s, reason %q; want a close-refused notice for the architect of %s with Dispatch's code and cause",
+				kind, notice, role, to, reason, issue)
+		}
+	}
+	rows.Close()
+	if len(queued) != 1 {
+		t.Fatalf("queued %q, want the one close-refused notice for the architect of %s and none for the controller", queued, issue)
+	}
 	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatalf("publish the notice: %v", err)
+		t.Fatalf("run the outbox: %v", err)
 	}
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic {
-		t.Fatalf("published %+v, want one notice to the controller", delivered)
-	}
-	if told := delivered[0].payload.(record.Notice); !strings.Contains(told.Reason, "CLOSE_DELIVERY_MISSING: "+notJoined) {
-		t.Fatalf("the controller was told %q, want Dispatch's code and cause", told.Reason)
+	for _, published := range delivered {
+		if published.topic == controllerRoleTopic {
+			t.Fatalf("published %+v on the controller's topic, want nothing for the controller", published)
+		}
 	}
 }
 

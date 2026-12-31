@@ -89,7 +89,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			close(serving)
 			startup := &startupState{
 				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
-				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, OutboxLaneWindow: boot.OutboxLaneWindow},
+				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
 				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
 			}

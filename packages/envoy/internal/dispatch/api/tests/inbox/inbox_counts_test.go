@@ -450,14 +450,18 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v2/me/asks/waiting-count")).Count; got != waiting {
+	count := read("/api/v2/me/asks/waiting-count")
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/waiting-count"), count)
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
 	var counted []apiMoveInbox.SessionAskCountForTest
 	if len(want) > 0 {
 		counted = []apiMoveInbox.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
 	}
-	if got := apitest.DecodeBody[apiMoveInbox.SessionAskCountsReadForTest](t, read("/api/v2/me/asks/by-session")).Sessions; !slices.EqualFunc(got, counted, func(a, b apiMoveInbox.SessionAskCountForTest) bool {
+	bySession := read("/api/v2/me/asks/by-session")
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/by-session"), bySession)
+	if got := apitest.DecodeBody[apiMoveInbox.SessionAskCountsReadForTest](t, bySession).Sessions; !slices.EqualFunc(got, counted, func(a, b apiMoveInbox.SessionAskCountForTest) bool {
 		return a.SessionID == b.SessionID && a.WaitingOnYou == b.WaitingOnYou && slices.Equal(a.IssueKeys, b.IssueKeys)
 	}) {
 		t.Errorf("per-session counts: %+v, want %+v", got, counted)

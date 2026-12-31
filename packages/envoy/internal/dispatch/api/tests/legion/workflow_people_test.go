@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -437,6 +438,32 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	}
 	apitest.WantStatus(t, "declare with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, newWaitPath, legacy, declare), http.StatusOK)
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
+}
+
+func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	attempt := rig.Take(t, "work", rig.Team)
+	worker := rig.Worker(t, "session-waiting-worker")
+	proof := report.TaskWaitProof{
+		Task: apitest.TaskAttemptIn(t, rig.Workflow(t), attempt).TaskKey, Attempt: attempt, Launch: 1, Session: worker.Token,
+		TeamRun: rig.Team, BindingID: rig.Confirm(t, attempt, rig.Team, worker),
+	}
+	unknown := proof
+	unknown.Attempt = uuid.NewString()
+	path := "/workflow/waits/" + uuid.NewString()
+	declare := func(proof report.TaskWaitProof) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{"task_wait": report.TaskWaitDeclaration{
+			TaskWaitProof: proof, WaitingOn: "The review of the change", WakeAt: time.Now().Add(time.Hour),
+		}})
+	}
+	acknowledge := func() *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path+"/acknowledgement", rig.Daemon, map[string]any{"task_wait": proof})
+	}
+	apitest.RequireRefused(t, declare(unknown), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.RequireRefused(t, acknowledge(), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.WantStatus(t, "declare the wait of the held attempt", declare(proof), http.StatusOK)
+	apitest.WantStatus(t, "end the declared wait", acknowledge(), http.StatusOK)
 }
 
 func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
