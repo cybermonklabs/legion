@@ -743,3 +743,85 @@ func TestAStopNoticeThatWaitedIsTakenOnceAParkPassesTheMoveItWaitedFor(t *testin
 		})
 	}
 }
+
+func TestAStopNoticeWhoseRetryFailsAfterThePark(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		park string
+	}{
+		{name: "a listing at 7 shows the park", park: "listing"},
+		{name: "the issue worker takes the park at 7, and its hint comes again", park: "worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := listedProofDone()
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
+				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofNotice(6, 9),
+				listedProofMove(7, listedProofPerson, "backlog", false),
+			}, done)
+			r.notice(6)
+			if got := r.child(); got.StoppedBy != "" || got.LastDispatchSeq != 3 || r.taken(6) {
+				t.Fatalf("%s after its notice at 6 = stopped by %q, cursor %d, notice taken %t; want the notice left untaken for the move at 5 its record has not taken",
+					writeChild, got.StoppedBy, got.LastDispatchSeq, r.taken(6))
+			}
+			var failed atomic.Bool
+			t.Cleanup(intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, source, id string, _ intake.Fact) error {
+				if source != "dispatch" || id != intake.DispatchEventID(1006) || failed.Load() {
+					return nil
+				}
+				var cursor int64
+				if err := r.w.pool.QueryRow(ctx, `select last_dispatch_seq from issues where key = $1`, writeChild).Scan(&cursor); err != nil || cursor < 7 {
+					return nil
+				}
+				failed.Store(true)
+				return errors.New("the transaction of the notice at 6 failed after the park at 7 committed")
+			}}))
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 7, "backlog"
+			r.snaps.mu.Unlock()
+			park := func() {
+				if tc.park == "worker" {
+					if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7, Lifecycle: true}, nil) {
+						t.Fatalf("the issue worker took no hint of the park of %s at 7", writeChild)
+					}
+					return
+				}
+				under := writeRoot
+				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "backlog", Rank: "B",
+					Parent: &under, LastSeq: 7}
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("the listing of %s at 7: %v", writeChild, err)
+				}
+				r.settle()
+			}
+			drained := func(what string) {
+				testwait.Eventually(t, what, func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			park()
+			drained("the issue worker runs what the park at 7 hands it")
+			if got := r.child(); !failed.Load() || got.LastDispatchSeq != 7 || r.taken(6) {
+				t.Fatalf("%s after the park at 7 = cursor %d, notice at 6 taken %t, its retry failed %t; want the park taken at cursor 7 and the retry of the notice at 6 failed once",
+					writeChild, got.LastDispatchSeq, r.taken(6), failed.Load())
+			}
+			if tc.park == "worker" {
+				park()
+				drained("the issue worker runs the park at 7 again")
+			}
+			r.queue.retry(t.Context())
+			drained("the issue worker runs the paced retry")
+			got := r.child()
+			if !r.taken(6) || r.receipt() != 9 {
+				t.Fatalf("%s after the paced retry = cursor %d, status %s, Dispatch status %s, stopped by %q at %d, generation %d, notice at 6 taken %t, receipt of %s at %d, a retry owed %t; "+
+					"want the notice at 6 taken at its own event, with its receipt at 9, though its retry failed after the park at 7 passed the move at 5",
+					writeChild, got.LastDispatchSeq, got.Status, got.DispatchStatus, got.StoppedBy, got.StopSeq, got.Generation,
+					r.taken(6), listedProofSource, r.receipt(), r.queue.owesRetry())
+			}
+		})
+	}
+}
