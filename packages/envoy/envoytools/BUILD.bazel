@@ -28,7 +28,6 @@ go_library(
 
 go_test(
     name = "envoytools_test",
-    data = ["//packages/envoy-client:srcs"],  # keep
     srcs = [
         "catalogue_test.go",
         "choices_test.go",
@@ -37,6 +36,7 @@ go_test(
         "slack_test.go",
         "socket_test.go",
     ],
+    data = ["//packages/envoy-client:srcs"],  # keep
     deps = [
         ":envoytools",
         "//packages/envoy/agentsession/agentsessiontest",
