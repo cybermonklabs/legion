@@ -90,10 +90,12 @@ type meInboxCounts struct {
 }
 
 func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
+	reader, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
+	caller := reader
+	caller.Credential = nil
 	ctx := r.Context()
 	query := core.V2Query[meInboxQuery](r)
 	if query.Issue != "" && query.Artifact != "" {
@@ -146,6 +148,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !request.CountsOnly {
+		entries, err := s.readableInboxPlans(ctx, reader, page)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		page.Total -= len(page.Entries) - len(entries)
+		page.Entries = entries
 		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -236,12 +245,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if request.CountsOnly {
 		return body, nil
 	}
-	entries, err := s.readableInboxPlans(ctx, request.Who, page)
-	if err != nil {
-		return meInbox{}, err
-	}
-	total := page.Total - (len(page.Entries) - len(entries))
-	page.Entries = entries
+	total := page.Total
 	body.Total = &total
 	if len(page.Entries) == 0 {
 		return body, nil

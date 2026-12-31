@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -226,7 +227,7 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
 			for _, row := range apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan.Rows {
 				want := "done"
-				if loses && row.Item == "/api/v2/issues" {
+				if call, err := goingapi.ParseCall(row.Arguments); err == nil && loses && call.Method == http.MethodPost && call.Path == "/api/v2/issues" {
 					want = "skipped"
 				}
 				if row.State != want || (row.Reason == "") != (want == "done") {
