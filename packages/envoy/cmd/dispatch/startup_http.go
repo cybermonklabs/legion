@@ -16,9 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -176,7 +176,13 @@ func (state *startupState) prepareServer() {
 			state.exitBoot()
 		}
 	}
+	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+	} else if moved > 0 || refused {
+		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
+	}
 	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
@@ -357,6 +363,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
+	testerWaitsStopped := runner.startTrackedJob(jobTesterWaitNotices, func() {
+		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
+	})
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -377,6 +386,7 @@ func (state *startupState) serve() {
 		waitCancel()
 		state.waitMergeReads()
 		waitForJob(upkeepStopped)
+		waitForJob(testerWaitsStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
 	}

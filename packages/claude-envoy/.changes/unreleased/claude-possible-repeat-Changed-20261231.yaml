@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In Claude Code, a message that comes again after a crash, because nothing shows whether the agent
+  had it, says in its last line that it may be a repeat.
+  In Claude Code and Codex, a side question (BTW) that was asked while the session was away, or whose
+  process ended before its answer, now shows as a card. Before, nobody saw it.
+time: 2026-12-31T01:00:00Z
+custom:
+  Issue: INFRA-8612
