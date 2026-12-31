@@ -228,9 +228,9 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
 	testserver.ActivateTaskTeam(t, rig)
-	read := func(label string) api.IssueWorkflowSnapshotForTest {
+	read := func(label string) core.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	custody := read("read the holder's plan attempt").PlanCustody
