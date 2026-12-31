@@ -3,9 +3,13 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +19,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -299,30 +305,330 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 func TestALateRecordOfARefusalTheFlushReportedAnswersNoRequestSentAfterIt(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	conn := answeringServer(t, subject, "")
+	server := startRefusingServer(t, refusingOnly(subject), false)
+	conn, refusals := server.connect(t)
 	client := &Client{Conn: conn}
-	callbacks := make(chan error, 1)
-	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		select {
-		case callbacks <- err:
-		default:
-		}
-	})
-	ctx, cancel := clock.WithShownDeadline(t.Context())
-	defer cancel()
 
-	earlier := time.Now()
-	_, err := client.requestConfirmed(ctx, subject, nil)
-	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", callbacks)
+	_, err := client.requestConfirmed(testwait.Context(t), subject, nil)
+	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
 	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, first) {
 		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, first)
 	}
 	later := time.Now()
 	client.onAsyncError(conn, first)
+	requireNoLateRecord(t, client, conn, subject, later)
+}
+
+func TestARefusalReportedBeforeTheReconnectCallbackAnswersNoLaterRequest(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	server := startRefusingServer(t, refusingOnly(subject), true)
+	reconnected := make(chan struct{}, 1)
+	conn, refusals := server.connect(t, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond),
+		nats.ReconnectHandler(func(*nats.Conn) {
+			select {
+			case reconnected <- struct{}{}:
+			default:
+			}
+		}))
+	client := &Client{Conn: conn}
+	testwait.Receive(t, "nats.go to reconnect once the server dropped its first connection", reconnected)
+	if reconnects := conn.Stats().Reconnects; reconnects != 1 {
+		t.Fatalf("reconnects = %d, want 1: the request runs on the transport after the reconnect", reconnects)
+	}
+
+	_, err := client.requestConfirmed(testwait.Context(t), subject, nil)
+	own := testwait.Receive(t, "the request's refusal at the connection's error handler", refusals)
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
+		t.Fatalf("the request on the reconnected transport answered %v, want its own refusal %v from its flush", err, own)
+	}
+	later := time.Now()
+	client.countConnectionEvent(conn)
+	client.onAsyncError(conn, own)
+	requireNoLateRecord(t, client, conn, subject, later)
+}
+
+func TestARequestWhoseFlushReportedItsRefusalAnswersWhileTheClientLockIsHeld(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	server := startRefusingServer(t, refusingOnly(subject), false)
+	conn, _ := server.connect(t)
+	client := &Client{Conn: conn}
+	locked := make(chan struct{})
+	unlock := make(chan struct{})
+	t.Cleanup(func() { close(unlock) })
+	var once sync.Once
+	hold := func(context.Context) {
+		once.Do(func() {
+			go func() {
+				client.mu.Lock()
+				defer client.mu.Unlock()
+				close(locked)
+				<-unlock
+			}()
+			<-locked
+		})
+	}
+	client.beforeConfirmedPublish.Store(&hold)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), heldCallWindow)
+	defer cancel()
+
+	answered := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, nil) })
+	select {
+	case <-answered.done:
+	case <-ctx.Done():
+		t.Fatalf("a request whose flush reported its refusal did not answer within its %s deadline while another goroutine held the client's lock, as ResendRefusedCore holds it across a stalled write",
+			heldCallWindow)
+	}
+	if !errors.Is(answered.err, ErrPublishDenied) {
+		t.Fatalf("the request answered %v, want its own refusal from its flush", answered.err)
+	}
+	if client.mu.TryLock() {
+		client.mu.Unlock()
+		t.Fatal("control: the client's lock was free when the request answered, so the request met no held lock and this row holds nothing")
+	}
+}
+
+func TestRefusalsOfManyOtherSubjectsLeaveALateRefusalAnsweringNoLaterRequest(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	others := publishDenialDepth + 44
+	server := startRefusingServer(t, func(string) bool { return true }, false)
+	conn, refusals := server.connect(t)
+	client := &Client{Conn: conn}
+	ctx := testwait.Context(t)
+
+	_, err := client.requestConfirmed(ctx, subject, nil)
+	own := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
+		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, own)
+	}
+	for i := range others {
+		other := fmt.Sprintf("$JS.API.CONSUMER.INFO.envoy.other-%d", i)
+		if _, err := client.requestConfirmed(ctx, other, nil); !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the request to %s answered %v, want its own refusal from its flush", other, err)
+		}
+	}
+	if published := server.published(); published != others+1 {
+		t.Fatalf("the server read %d publishes, want %d: each request on its own subject", published, others+1)
+	}
+	later := time.Now()
+	client.onAsyncError(conn, own)
+	requireNoLateRecord(t, client, conn, subject, later)
+}
+
+func TestTwoConfirmedRequestsOfOneDeniedSubjectEachPublishAndTakeTheirOwnRefusal(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	server := startRefusingServer(t, refusingOnly(subject), false)
+	conn, refusals := server.connect(t)
+	client := &Client{Conn: conn}
+	paused := make(chan context.Context, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSecond := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseSecond)
+	var once sync.Once
+	hold := func(requestCtx context.Context) {
+		once.Do(func() {
+			paused <- requestCtx
+			select {
+			case <-release:
+			case <-requestCtx.Done():
+			}
+		})
+	}
+	client.beforeConfirmedPublish.Store(&hold)
+	ctx := testwait.Context(t)
+
+	second := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, nil) })
+	secondCtx := testwait.Receive(t, "the second request to stop before its publish", paused)
+	_, err := client.requestConfirmed(ctx, subject, nil)
+	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, first) {
+		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, first)
+	}
+	client.onAsyncError(conn, first)
+	testwait.Until(t, "the record of the first request's refusal to be taken, or to have formed none", func() (bool, bool) {
+		return true, secondCtx.Err() != nil || client.recordedDenials(subject, time.Time{}) == 0
+	})
+	releaseSecond()
+	_, err = second.await(t, "the second request's answer")
+
+	if errors.Is(err, first) {
+		t.Fatalf("the second request, stopped before its publish, answered %v, the first request's refusal", err)
+	}
+	if published := server.published(); published != 2 {
+		t.Fatalf("the server read %d publishes of %s, want 2: each request's own", published, subject)
+	}
+	own := testwait.Receive(t, "the second request's refusal at the connection's error handler", refusals)
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
+		t.Fatalf("the second request answered %v, want its own refusal %v", err, own)
+	}
+}
+
+type pausedBeforePublish struct{}
+
+func TestAnAsyncSendKeepsItsRefusalWhileConfirmedRequestsOfItsSubjectWait(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.ACME-11.message.created"
+	const waiting = 8
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>")
+	relay := testnats.StartUnansweredRelayOn(t, grant.URL, subject)
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatalf("connect as the user whose grant denies %s: %v", subject, err)
+	}
+	t.Cleanup(client.Close)
+	paused := make(chan struct{}, waiting)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	hold := func(requestCtx context.Context) {
+		if requestCtx.Value(pausedBeforePublish{}) == nil {
+			return
+		}
+		paused <- struct{}{}
+		select {
+		case <-release:
+		case <-requestCtx.Done():
+		}
+	}
+	client.beforeConfirmedPublish.Store(&hold)
+	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+	ctx := context.WithValue(testwait.Context(t), pausedBeforePublish{}, true)
+
+	requests := make([]*running[*nats.Msg], waiting)
+	for i := range requests {
+		requests[i] = runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, []byte("{}")) })
+	}
+	for range waiting {
+		testwait.Receive(t, "each confirmed request to stop before its publish", paused)
+	}
+	envelope := contracts.Envelope{
+		EventID:       "evt-async-beside-confirmed",
+		Source:        "dispatch",
+		SourceEventID: "source-async-beside-confirmed",
+		Topic:         subject,
+		DedupeKey:     "dedupe-async-beside-confirmed",
+		IssuedAt:      contracts.NowMillis(),
+	}
+	err = testwait.Receive(t, "the async send's answer", client.WindowUntil(nil).PublishAsync(envelope))
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrNotAcknowledged) {
+		t.Fatalf("the async send the server refused answered %v, want its own refusal: a confirmed request waiting to publish took it", err)
+	}
+	releaseAll()
+	for i, request := range requests {
+		if _, err := request.await(t, "each confirmed request's answer"); !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("confirmed request %d answered %v, want its own refusal", i, err)
+		}
+	}
+	if sent := relay.Sent(); sent != waiting+1 {
+		t.Fatalf("the relay carried %d publishes of %s, want %d: the async send's and each confirmed request's own", sent, subject, waiting+1)
+	}
+}
+
+func requireNoLateRecord(t *testing.T, client *Client, conn *nats.Conn, subject string, later time.Time) {
+	t.Helper()
 	if denial := client.deniedPublish(subject, later); denial != nil {
-		t.Fatalf("a request sent after the first request had its refusal took that refusal from its late record: %v", denial)
+		t.Fatalf("a request sent after the refusal of %s was reported took it from its late record: %v", subject, denial)
 	}
-	if denial := client.deniedPublish(subject, earlier); !errors.Is(denial, first) {
-		t.Fatalf("control: a request sent before the refusal was reported took %v, want the late record of %v", denial, first)
+	unsent := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
+	client.onAsyncError(conn, unsent)
+	if denial := client.deniedPublish(subject, later); !errors.Is(denial, unsent) {
+		t.Fatalf("control: a refusal of %s that answers no publish of the client's = %v in the record, want %v, so the record shows no late refusal here", subject, denial, unsent)
 	}
+}
+
+type refusingServer struct {
+	url     string
+	refuses func(subject string) bool
+	mu      sync.Mutex
+	reads   int
+}
+
+func refusingOnly(subject string) func(string) bool {
+	return func(published string) bool { return published == subject }
+}
+
+func startRefusingServer(t *testing.T, refuses func(subject string) bool, dropFirst bool) *refusingServer {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	server := &refusingServer{url: "nats://" + listener.Addr().String(), refuses: refuses}
+	go func() {
+		for first := true; ; first = false {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go server.serve(conn, first && dropFirst)
+		}
+	}()
+	return server
+}
+
+func (s *refusingServer) serve(conn net.Conn, drop bool) {
+	defer conn.Close()
+	fmt.Fprintf(conn, "INFO {\"server_id\":\"fake\",\"version\":\"2.10.29\",\"proto\":1,\"headers\":true,\"max_payload\":1048576}\r\n")
+	lines := bufio.NewReader(conn)
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 1 && fields[0] == "PING":
+			fmt.Fprint(conn, "PONG\r\n")
+			if drop {
+				return
+			}
+		case len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB"):
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil {
+				return
+			}
+			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
+				return
+			}
+			s.mu.Lock()
+			s.reads++
+			s.mu.Unlock()
+			if s.refuses(fields[1]) {
+				fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", fields[1])
+			}
+		}
+	}
+}
+
+func (s *refusingServer) published() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+func (s *refusingServer) connect(t *testing.T, options ...nats.Option) (*nats.Conn, <-chan error) {
+	t.Helper()
+	refusals := make(chan error, 4*publishDenialDepth)
+	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if _, ok := RefusedPublishSubject(err); !ok || !errors.Is(err, nats.ErrPermissionViolation) {
+			return
+		}
+		select {
+		case refusals <- err:
+		default:
+		}
+	})
+	conn, err := nats.Connect(s.url, append([]nats.Option{nats.MaxReconnects(0), handler}, options...)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	return conn, refusals
 }
