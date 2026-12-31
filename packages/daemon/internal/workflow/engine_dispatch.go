@@ -17,10 +17,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !signOffWriteAhead(issue, fact) {
-		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-			return intake.Result{}, err
-		}
+	if err := e.basisIssueCue(ctx, tx, issue, fact); err != nil {
+		return intake.Result{}, err
 	}
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err

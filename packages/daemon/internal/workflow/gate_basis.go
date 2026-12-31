@@ -614,7 +614,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		}
 		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Ask)
 	case intake.DispatchIssue:
-		if ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) == "" {
+		if !AncestorLeaves(fact) {
 			return nil
 		}
 		gates, err = e.store.GatesRestingOn(ctx, tx, fact.Key)
@@ -634,6 +634,25 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return e.eachWaitingRoot(ctx, tx, gates, func(root record.Issue, gate record.DesignGate) error {
 		return e.readBasisLater(ctx, tx, root, gate)
 	})
+}
+
+func AncestorLeaves(fact intake.DispatchIssue) bool {
+	return ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) != ""
+}
+
+func (e *Engine) BasisIssueCue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	recorded, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil {
+		return err
+	}
+	return e.basisIssueCue(ctx, tx, recorded, fact)
+}
+
+func (e *Engine) basisIssueCue(ctx context.Context, tx pgx.Tx, recorded *record.Issue, fact intake.DispatchIssue) error {
+	if signOffWriteAhead(recorded, fact) {
+		return nil
+	}
+	return e.readBasisOnCue(ctx, tx, fact)
 }
 
 func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {

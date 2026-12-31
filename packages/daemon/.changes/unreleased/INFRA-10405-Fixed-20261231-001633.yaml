@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A person's move of an ancestor to retro again ends a step's wait on that ancestor's approval request, as it did before scheduling moved to Dispatch tasks.
+  The issue worker gives the move to the workflow's basis cue only, so no other part of the old issue handling runs.
+time: 2026-12-31T00:16:33Z
+custom:
+  Issue: INFRA-10405

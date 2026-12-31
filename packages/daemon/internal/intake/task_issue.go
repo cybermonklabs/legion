@@ -34,6 +34,7 @@ type IssueHint struct {
 	Reload        bool
 	Labelled      bool
 	Lifecycle     bool
+	Accepted      bool
 	Priority      bool
 	ParentChanged bool
 }
@@ -1013,6 +1014,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		if event.Type == "issue.updated" {
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
+			hint.Accepted = record.AcceptedStatus(payload.Status)
 			hint.Priority = payload.changesPriority()
 		}
 	}
