@@ -1,0 +1,273 @@
+/** @stack real the list's rows are the server's agents, and a document's line is a live document's */
+import { setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject } from "./api";
+import { pressMenuItem } from "./ask-card";
+import { setDefaultFont } from "./default-font";
+import { DOCUMENT_PAGES } from "./document-pages";
+import { openSpec, placeCaret } from "./editor";
+import { asSession } from "./inbox-threads";
+import { hiddenParts, highlightedRow, openFresh, refPicker } from "./ref-picker";
+import { ANCHOR } from "./reference-surfaces";
+import { resetDatabase } from "./reset";
+import { expect, type Locator, type Page, test } from "./test";
+import { signIn } from "./users";
+
+const crew = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"].map((title) => ({
+  session_id: `crew-${title.toLowerCase()}`,
+  title,
+}));
+
+const [ada] = crew;
+
+const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
+
+test.beforeEach(async ({ context }) => {
+  await resetDatabase();
+  await signIn(context, "alice");
+});
+
+async function seedAsk(question = "Which release path?") {
+  await setLiveSessions(crew);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Room for a list" });
+  const ask = await createAsk(issue.key, { question }, asSession(ada));
+  return { ask, issue };
+}
+
+async function answerCard(page: Page, question?: string): Promise<Locator> {
+  const { ask, issue } = await seedAsk(question);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  return page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+}
+
+async function declineNote(page: Page): Promise<Locator> {
+  await pressMenuItem(await answerCard(page), "decline");
+  return page.getByRole("dialog", { name: "Decline to answer" }).getByRole("textbox");
+}
+
+async function newIssueSpec(page: Page): Promise<Locator> {
+  await seedAsk();
+  await page.goto("/projects/CORE");
+  await page
+    .getByRole("complementary", { name: "Navigation" })
+    .getByRole("button", { name: "New issue" })
+    .click();
+  return page
+    .getByRole("dialog", { name: "Create issue" })
+    .getByRole("textbox", { name: "Spec (optional)" });
+}
+
+function seenOfTheField(field: Locator): Promise<{ lastLine: boolean; whole: boolean }> {
+  return field.evaluate((node: HTMLTextAreaElement) => {
+    const { bottom, left, right, top } = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    const lines = node.value.split("\n").length;
+    const line = Number.parseFloat(style.lineHeight);
+    const first = top + node.clientTop + Number.parseFloat(style.paddingTop) - node.scrollTop;
+    const seen = (y: number) => document.elementFromPoint((left + right) / 2, y) === node;
+    return {
+      lastLine: seen(first + (lines - 0.8) * line) && seen(first + (lines - 0.2) * line),
+      whole: seen(top + 1) && seen(bottom - 1),
+    };
+  });
+}
+
+for (const { open, place, sizes } of [
+  {
+    open: declineNote,
+    place: "Decline to answer, which scrolls by itself",
+    sizes: [
+      { font: 16, height: 390, whole: true, width: 844 },
+      { font: 24, height: 700, whole: true, width: 1280 },
+      { font: 32, height: 700, whole: false, width: 1280 },
+      { font: 32, height: 844, whole: false, width: 390 },
+    ],
+  },
+  {
+    open: newIssueSpec,
+    place: "New issue, which scrolls by itself",
+    sizes: [
+      { font: 16, height: 390, whole: true, width: 844 },
+      { font: 32, height: 844, whole: true, width: 390 },
+      { font: 16, height: 380, whole: true, width: 1280 },
+      { font: 32, height: 700, whole: true, width: 1280 },
+    ],
+  },
+  {
+    open: async (page: Page) => (await answerCard(page)).getByLabel("Your answer"),
+    place: "an answer box, over which the Comment form stays at the top of the page",
+    sizes: [
+      { font: 16, height: 390, whole: false, width: 844 },
+      { font: 32, height: 700, whole: false, width: 1280 },
+    ],
+  },
+]) {
+  // SLOW(>=2s): the place is opened once, and its list three times in each of its windows.
+  test(`in ${place}, the list leaves the line being typed in sight, first and last in the box`, async ({
+    page,
+  }) => {
+    const field = await open(page);
+    await expect(field).toBeVisible();
+    for (const { font, height, whole, width } of sizes) {
+      const where = `${width}x${height}, ${font} px`;
+      await page.setViewportSize({ height, width });
+      await setDefaultFont(page, font);
+      for (const text of ["@", "one\ntwo\n@", `${"more\n".repeat(9)}@`]) {
+        const list = await openFresh(field, text);
+        await expect(list.getByRole("option", { name: "Hal" }), where).toBeAttached();
+        await expect
+          .poll(() => seenOfTheField(field), { message: `${where}, ${JSON.stringify(text)}` })
+          .toMatchObject(whole ? { lastLine: true, whole } : { lastLine: true });
+        await expect(highlightedRow(list), where).toBeInViewport();
+        await field.fill("");
+      }
+    }
+  });
+}
+
+// SLOW(>=2s): two pages are drawn with large letters, and the list of each stays open while the window grows.
+test("an open list takes the room that a taller window gives, in an answer box and over an agent's composer", async ({
+  page,
+}) => {
+  const card = await answerCard(page);
+  await setDefaultFont(page, 32);
+  for (const [where, open] of [
+    ["the answer box", async () => card.getByLabel("Your answer")],
+    [
+      "an agent's composer",
+      async () => {
+        await page.goto(`/agents/${ada.session_id}/live`);
+        return page.getByTestId("agent-composer").locator("textarea");
+      },
+    ],
+  ] as const) {
+    await page.setViewportSize({ height: 600, width: 1280 });
+    const list = await openFresh(await open(), "@");
+    await expect(list.getByRole("option", { name: "Hal" }), where).toBeAttached();
+    const most = await list.evaluate((node) => (node.matches(".absolute") ? 18 * 32 : 13 * 32));
+    const tall = () => list.evaluate((node) => Math.round(node.getBoundingClientRect().height));
+    expect(await tall(), where).toBeLessThan(most);
+    await page.setViewportSize({ height: 1100, width: 1280 });
+    await expect.poll(tall, { message: where }).toBe(most);
+    await expect.poll(() => hiddenParts(list), { message: where }).toEqual([]);
+  }
+});
+
+// SLOW(>=2s): the agents are held back, and the list grows after the reader has scrolled.
+test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
+  page,
+}) => {
+  const held: (() => void)[] = [];
+  await page.route(isAgentList, async (route) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    await route.continue().catch(() => undefined);
+  });
+  const release = () => {
+    for (const go of held.splice(0)) go();
+  };
+  const question = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
+  const card = await answerCard(page, question);
+  await page.setViewportSize({ height: 700, width: 1280 });
+  const field = card.getByLabel("Your answer");
+  const top = () => field.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  for (const away of [false, true]) {
+    await page.reload();
+    const list = await openFresh(field, "@");
+    await expect(list.getByRole("option", { name: "Hal" })).toHaveCount(0);
+    const opened = await top();
+    if (away) {
+      await page.mouse.move(640, 200);
+      await page.mouse.wheel(0, -500);
+      await expect.poll(top).toBeGreaterThan(opened + 400);
+      await expect(list).not.toBeInViewport();
+    }
+    let last = await top();
+    await expect
+      .poll(async () => {
+        const before = last;
+        last = await top();
+        return last === before;
+      })
+      .toBe(true);
+    release();
+    await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+    if (away) expect(await top()).toBe(last);
+    else await expect(list).toBeInViewport({ ratio: 0.99 });
+  }
+});
+
+for (const line of ["in the middle", "at the foot"] as const) {
+  // SLOW(>=2s): a live document is opened, and its list three times in one line.
+  test(`in a window of 280 px the list of a document's line ${line} of it is whole in the window at the start, the middle and the end of the line, and so is each row an arrow goes to @webkit @firefox`, async ({
+    page,
+  }) => {
+    const lines = Array.from({ length: 30 }, (_, at) => `Line ${at + 1}.`);
+    const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n\n${lines.join("\n\n")}\n`);
+    await setLiveSessions(crew);
+    await page.setViewportSize({ height: 700, width: 280 });
+    await openSpec(page, document.owner.issue, ANCHOR);
+    const list = refPicker(page);
+    const stand: ScrollLogicalPosition = line === "at the foot" ? "end" : "center";
+    for (const [at, letters] of [
+      ["the start", ""],
+      ["the middle", `${"n".repeat(9)} `],
+      ["the end", `${"n".repeat(18)} `],
+    ]) {
+      await placeCaret(page, "after", line === "at the foot" ? "Line 20." : ANCHOR);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(letters);
+      await page.evaluate((block) => {
+        const { anchorNode } = window.getSelection() ?? {};
+        const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+        box?.scrollIntoView({ block });
+      }, stand);
+      await page.keyboard.type("@");
+      await expect(list.getByRole("option", { name: "Hal" }), at).toBeAttached();
+      await expect(list, at).toBeInViewport({ ratio: 1 });
+      await expect(highlightedRow(list), at).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("ArrowUp");
+      await expect(highlightedRow(list), at).not.toContainText("Ada");
+      await expect(highlightedRow(list), at).toBeInViewport({ ratio: 1 });
+      await expect(list, at).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      await expect(list, at).toHaveCount(0);
+    }
+  });
+}
+
+// SLOW(>=2s): a live document is opened, and its list read at two lengths.
+test("a document's list over its line stays over it as its rows narrow to fit under it", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 30 }, (_, at) => `Line ${at + 1}.`);
+  const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n\n${lines.join("\n\n")}\n`);
+  await setLiveSessions(crew);
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await openSpec(page, document.owner.issue, ANCHOR);
+  await placeCaret(page, "after", "Line 20.");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const { anchorNode } = window.getSelection() ?? {};
+    const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    box?.scrollIntoView({ block: "end" });
+  });
+  await page.setViewportSize({ height: 720, width: 1280 });
+  const list = refPicker(page);
+  const foot = () => list.evaluate((node) => Math.round(node.getBoundingClientRect().bottom));
+  await page.keyboard.type("@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  const line = await page.evaluate(() => {
+    const { anchorNode } = window.getSelection() ?? {};
+    const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    if (!box) throw new Error("no line holds the caret");
+    const { bottom, top } = box.getBoundingClientRect();
+    return { room: window.innerHeight - bottom, top };
+  });
+  const over = await foot();
+  expect(over).toBeLessThanOrEqual(line.top + 4);
+  await page.keyboard.type("Hal");
+  await expect(list.getByRole("option")).toHaveCount(1);
+  const height = await list.evaluate((node) => node.getBoundingClientRect().height);
+  expect(height + 12).toBeLessThan(line.room);
+  expect(await foot()).toBe(over);
+});

@@ -46,7 +46,7 @@ function AtCaret({
     if (box === null || list == null) return;
     const { scrollTop } = list;
     const { style } = box;
-    const fitsAtCaret = () => {
+    const placeUnderCaret = () => {
       style.removeProperty("--available-height");
       style.removeProperty("--available-width");
       style.bottom = "auto";
@@ -55,11 +55,11 @@ function AtCaret({
       const { bottom, right } = box.getBoundingClientRect();
       return bottom <= window.innerHeight && right <= window.innerWidth;
     };
-    const fits = fitsAtCaret();
+    const fits = placeUnderCaret();
     if (!fits || side.current === "above") {
       const line = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
       side.current = placeWaiting(box, line, { gap: LIST_GAP_PX, kept: side.current });
-      if (fits && side.current === "below") fitsAtCaret();
+      if (fits && side.current === "below") placeUnderCaret();
     }
     if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop;
   });
