@@ -214,10 +214,9 @@ func (h *Hub) Message(message Message) {
 	defer h.mu.Unlock()
 	first := h.lines.last() + 1
 	if i := slices.IndexFunc(h.messages, func(m spoken) bool { return m.delivery == message.ID }); i >= 0 {
-		if m := h.messages[i]; i < len(h.messages)-1 {
-			m.line = first - 1
-			h.messages = append(slices.Delete(h.messages, i, i+1), m)
-		}
+		m := h.messages[i]
+		m.line = first - 1
+		h.messages = append(slices.Delete(h.messages, i, i+1), m)
 		return
 	}
 	h.spoke(spoken{line: first, session: h.session, id: message.ID, delivery: message.ID, actor: message.Actor})

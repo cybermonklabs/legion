@@ -35,6 +35,8 @@ func (a asked) Rewind(ctx context.Context, back acphub.Rewind) (legionacp.Rewind
 		return legionacp.RewindResult{}, acp.NewInvalidParams(map[string]string{"error": "no message can be taken back with this cursor"})
 	case point.Newer:
 		return legionacp.RewindResult{Reason: legionacp.ReasonNewerMessage}, nil
+	case a.unsure(point.Message):
+		return legionacp.RewindResult{Reason: reasonBusy}, nil
 	}
 	result, err := a.stopAndRewind(back.Cursor, point)
 	switch {
@@ -131,6 +133,12 @@ func (r *runner) stopTurns() bool {
 			return false
 		}
 	}
+}
+
+func (r *runner) unsure(message string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.unshown[message] != nil && r.turn != nil && r.turn.message != message
 }
 
 func (r *runner) unwritten(message string) bool {

@@ -287,6 +287,66 @@ func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 	})
 }
 
+func TestATakeBackOfAMessageThatMayNotBeInStopsNoOtherTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do m-2." {
+				return turn.Hold()
+			}
+			return holdsOn("m-3")(turn)
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1")
+		writer.prompt("m-2", "Do m-2.")
+		writer.stop(r.running())
+		other.prompt("m-3", "Do m-3.")
+		pass(500 * time.Millisecond)
+		works := r.running()
+		if works == "" {
+			t.Fatal("the turn of m-3 does not run, so this shows nothing")
+		}
+		writer.gets(writer.takesBack("m-2"), `{"rewound":false,"reason":"busy"}`)
+		pass(time.Minute)
+		writer.wantStates("m-2", "dropped")
+		writer.gets(writer.takesBack("m-2"), "-32602")
+		if running := r.running(); running != works {
+			t.Errorf("the turn %q runs, want the one of m-3 still", running)
+		}
+	})
+}
+
+func TestTheAnswerBeforeAMessageThatWentInAgainStaysInView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		var answer int64
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do m-2." {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			<-turn.Steers()
+			turn.Say("The answer to m-2.")
+			time.Sleep(time.Second)
+			watcher.mu.Lock()
+			answer = watcher.head
+			watcher.mu.Unlock()
+			return agentruntest.Outcome{}
+		}
+		writer.sends("m-1")
+		writer.prompt("m-2", "Do m-2.")
+		writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
+		writer.gets(writer.takesBack("m-3"), rewound)
+		var from int64
+		if _, err := fmt.Sscanf(watcher.lines[len(watcher.lines)-1], ana+" took back all from line %d on", &from); err != nil || from <= answer {
+			t.Errorf("the others hide all from line %d on (%v), and the answer that stays is line %d", from, err, answer)
+		}
+	})
+}
+
 func TestWhatTakesNothingBackStopsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
