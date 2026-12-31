@@ -132,7 +132,9 @@ type FormEntry struct{ Key, Value string }
 // and that the caller's cancel and deadline do not end. On the scratch cluster a canceled suspend
 // left an actor in SUSPENDING, and a canceled restore left one in RESUMING, until the same call
 // came again; gRPC passes a client's cancel on to the server, so a call the caller gives up on
-// would leave the actor half done.
+// would leave the actor half done. The server ends each call after 10 minutes, whatever the client
+// allows (maxRPCDeadline, cmd/ateapi/internal/server/server.go:56), so the server's limit comes
+// first.
 //
 // When Agent Substrate refuses one of them with NOT_FOUND or ABORTED, the client reads the actor
 // again before it answers ErrGone or ErrChanged, because neither code always means the actor. At
@@ -142,11 +144,14 @@ type FormEntry struct{ Key, Value string }
 // NOT_FOUND (controlapi/actor_template.go:172). When the actor is still the one named, the call's
 // own error stands.
 //
-// SuspendActor asks for a synchronous snapshot, so it returns once the snapshot is in durable
-// storage and a restore from it cannot lose what the actor did before the suspend. RevertActor
-// returns the actor to SUSPENDED at its durable snapshot. UpdateActor moves the actor to another
-// template while its version is still version. Each of these and ResumeActor returns the actor as
-// Agent Substrate answers it, and refuses an answer that holds no actor with ErrNoActor.
+// SuspendActor asks for a synchronous snapshot. For a running actor it returns once the snapshot
+// is in durable storage, so a restore from it cannot lose what the actor did before the suspend.
+// An actor that is already SUSPENDED, for example after another client's asynchronous suspend,
+// comes back with the snapshot it holds, which may still be only on its node
+// (api/ateapi/v1/ateapi.proto:2631-2634). RevertActor returns the actor to SUSPENDED at its durable
+// snapshot. UpdateActor moves the actor to another template while its version is still version.
+// Each of these and ResumeActor returns the actor as Agent Substrate answers it, and refuses an
+// answer that holds no actor with ErrNoActor.
 //
 // GetActor reads an actor; when ref.UID is set, an actor with another UID is ErrChanged.
 // ListActors reads every actor of one atespace, page by page. EgressPolicy reads the actor's
@@ -154,14 +159,11 @@ type FormEntry struct{ Key, Value string }
 // policy is the named actor's. PutEgressPolicy creates the actor's egress policy, or replaces all
 // of its rules. The reads and PutEgressPolicy take the caller's context.
 //
-// PutEgressPolicy has a precondition: no other actor ever takes ref's name in ref's atespace. The
-// fork's policy requests name the actor by atespace and name alone, with no field for its UID or
-// version, so the client reads the actor before and after the write. A replacement that took the
-// name between the two reads could get the policy, and the final read would then answer
-// ErrChanged, after the write. Legion never reuses an actor name in an atespace: the daemon's owner
-// table, actor_owners, keys each actor by its atespace and name and keeps the row after the actor
-// is deleted, so the daemon never creates a second actor under one name. The precondition also
-// needs that only the daemon creates actors in the daemon's atespaces.
+// PutEgressPolicy names the actor by atespace and name alone: the fork's policy requests have no
+// field for the actor's UID or version, so the client reads the actor before and after the write.
+// The caller must make sure that no other actor ever takes ref's name in ref's atespace. If one
+// took it between the two reads, the write could reach that actor, and the final read would then
+// answer ErrChanged, after the write.
 type Client interface {
 	CreateActor(ctx context.Context, atespace, name, template string) (Actor, error)
 	GetActor(ctx context.Context, ref Ref) (Actor, error)

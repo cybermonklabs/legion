@@ -264,9 +264,9 @@ func (c *grpcClient) EgressPolicy(ctx context.Context, ref Ref) ([]Rule, bool, e
 
 // PutEgressPolicy reads the actor before and after its write, and the write is the named actor's
 // when the actor has ref.UID at both reads. The fork's policy requests name the actor by atespace
-// and name alone, with no guard on its UID, so the write relies on the Client contract's
-// precondition that no other actor ever takes the name. If one took it between the two reads, the
-// write could land on that actor, and PutEgressPolicy would then return ErrChanged.
+// and name alone, with no guard on its UID, so the caller must make sure that no other actor ever
+// takes the name, as the Client contract says. If one took it between the two reads, the write
+// could reach that actor, and PutEgressPolicy would then return ErrChanged.
 func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error {
 	if err := needUID("PutEgressPolicy", ref); err != nil {
 		return err
