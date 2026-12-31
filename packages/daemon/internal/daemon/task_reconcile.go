@@ -2092,7 +2092,7 @@ func (q *taskIssueQueue) offerListedStatusReplay(ctx context.Context, replay lis
 func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *listedReplay) error {
 	for len(replay.events) > 0 {
 		hint := replay.events[0]
-		if err := q.reconcileWithStopLimit(ctx, hint, hint.Revision); err != nil {
+		if err := q.reconcileWithStopLimit(ctx, hint, 0); err != nil {
 			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
 		}
 		replay.events = replay.events[1:]
