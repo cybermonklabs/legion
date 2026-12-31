@@ -255,6 +255,90 @@ func TestCommandTurnOver(t *testing.T) {
 	expectNothingSent(t, r)
 }
 
+func TestCommandGoHarnessLocalWrites(t *testing.T) {
+	message := envoyopstest.SocketSession(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"r-1","delivery":"d-1","route":"envoy.send","destination":"`+sessionB+`"}`)
+	over := agentsockettest.Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`}
+	assigned := envoyopstest.SocketSession(sessionA, `,"turn_mode":"assigned"`)
+	for _, route := range agentsockettest.LocalWrites {
+		for _, tc := range []struct {
+			name, code string
+			answers    []agentsockettest.Answer
+			writes     int
+		}{
+			{"a message turn", "refused", []agentsockettest.Answer{message}, 0},
+			{"the turn ends after the first read", "turn_over", []agentsockettest.Answer{assigned, over}, 0},
+			{"an assigned turn", "", []agentsockettest.Answer{assigned}, 1},
+		} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				r := envoyopstest.New(t).WithSocket(t, "go-harness", tc.answers...)
+				r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"added":[],"already":[],"refused":[],"warnings":[],"removed":[],"kept":[],"role":"example-lead"}`})
+				c := rigEnvoy(t, r, "omp", "", localWriteCalls[route]...)
+				if tc.code != "" {
+					expectFailure(t, c, 1, tc.code)
+				} else if c.exit != 0 {
+					t.Fatalf("exit %d, %q", c.exit, c.stderr)
+				}
+				if got := r.SocketRequests(route); len(got) != tc.writes {
+					t.Errorf("%d writes to %s; want %d", len(got), route, tc.writes)
+				}
+				expectNothingSent(t, r)
+			})
+		}
+	}
+}
+
+func TestCommandGoHarnessWrites(t *testing.T) {
+	sendGrant := `,"turn_mode":"message","reply_grant":{"recipient":"r-1","delivery":"d-1","route":"envoy.send","destination":"` + sessionB + `"}`
+	topicGrant := `,"turn_mode":"message","reply_grant":{"recipient":"r-2","delivery":"d-2","route":"envoy.publish","destination":"` + topic + `"}`
+	assigned := envoyopstest.SocketSession(sessionA, `,"turn_mode":"assigned"`)
+	over := agentsockettest.Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`}
+	publish := []string{"topic", "publish", topic, "--message-file", "-", "--json"}
+	topicKey := commandGrantKey(t, "r-2", "d-2", "envoy.publish", topic)
+	for _, tc := range []struct {
+		name      string
+		answers   []agentsockettest.Answer
+		args      []string
+		noBroker  bool
+		code, key string
+		posts     int
+	}{
+		{"a publish under a topic grant", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, publish, false, "", topicKey, 1},
+		{"a publish with another key", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, append(publish, "--idempotency-key", "other-key"), false, "refused", "", 0},
+		{"a broadcast in a message turn", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, sendGrant)}, []string{"session", "broadcast", "--message-file", "-", "--json"}, false, "BROADCAST_INCOMPLETE", "", 0},
+		{"a send whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, []string{"session", "send", sessionB, "--message-file", "-", "--json"}, false, "turn_over", "", 0},
+		{"a publish whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, publish, false, "turn_over", "", 0},
+		{"a publish that ended", []agentsockettest.Answer{over}, publish, false, "turn_over", "", 0},
+		{"a send with no credential", []agentsockettest.Answer{assigned}, []string{"session", "send", sessionB, "--message-file", "-", "--json"}, true, "NOT_SIGNED_IN", "", 0},
+		{"a read with no credential", []agentsockettest.Answer{assigned}, []string{"role", "view", "example-lead", "--json"}, true, "NOT_SIGNED_IN", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "go-harness", tc.answers...)
+			scriptMessages(r)
+			r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}, {SessionID: sessionC}})
+			if tc.noBroker {
+				for _, name := range envoyopstest.BrokerVariables {
+					delete(r.Env, name)
+				}
+			}
+			c := rigEnvoy(t, r, "omp", "hello", tc.args...)
+			if tc.code != "" {
+				expectFailure(t, c, 1, tc.code)
+			} else if c.exit != 0 {
+				t.Fatalf("exit %d, %q", c.exit, c.stderr)
+			}
+			posts := len(r.Requests("/v1/messages/send")) + len(r.Requests("/v1/messages/publish"))
+			if posts != tc.posts {
+				t.Errorf("%d messages posted; want %d", posts, tc.posts)
+			}
+			if tc.key != "" {
+				if body := requestBody(t, r.Requests("/v1/messages/publish")[0].Body); body["idempotency_key"] != tc.key || body["topic"] != topic {
+					t.Errorf("publish body %v; want the topic grant's key %s", body, tc.key)
+				}
+			}
+		})
+	}
+}
+
 func commandGrantKey(t *testing.T, parts ...string) string {
 	t.Helper()
 	data, err := json.Marshal(append([]string{"answer/v1"}, parts...))

@@ -1,5 +1,38 @@
 package main
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
 
-func runTopicPublish(*cobra.Command, []string) error { return notBuilt() }
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/envoyops"
+	"github.com/spf13/cobra"
+)
+
+func runTopicPublish(cmd *cobra.Command, args []string) error {
+	key, err := idempotencyKey(cmd)
+	if err != nil {
+		return err
+	}
+	ops, err := newOps(cmd)
+	if err != nil {
+		return err
+	}
+	text, err := messageText(cmd, ops)
+	if err != nil {
+		return err
+	}
+	in := envoyops.PublishInput{Topic: args[0], Message: envoyops.Message{Text: text, IdempotencyKey: key}}
+	if cmd.Flags().Changed("keep") {
+		keep, _ := cmd.Flags().GetBool("keep")
+		in.Keep = &keep
+	}
+	if cmd.Flags().Changed("payload-json") {
+		payload, _ := cmd.Flags().GetString("payload-json")
+		in.Payload = &payload
+	}
+	result, err := ops.Publish(cmd.Context(), in)
+	if err != nil {
+		return opsFailure(err)
+	}
+	return emit(cmd, clikit.Resource, result.Raw, fmt.Sprintf("Published %s to %s: %d recipients\n", result.Value.EventID, args[0], result.Value.Recipients))
+}
