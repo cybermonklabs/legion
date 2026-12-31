@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,16 +182,6 @@ func (r *Runtime) knewNoConversation(loc runtime.Locator) bool {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	return r.conversationUnknown[loc.LauncherID()]
-}
-
-// orderStop has the launcher of a pane end its agent and prove that nothing of the run is left.
-func (r *Runtime) orderStop(ctx context.Context, loc runtime.Locator) error {
-	ctx, cancel := context.WithTimeout(ctx, r.stopGrace)
-	defer cancel()
-	return r.paneLaunchers.Stop(ctx, loc.Claim, loc.LauncherID(), shimwire.LauncherStop{
-		ID: "stop-" + strconv.FormatUint(loc.Tmux.Generation, 10), Generation: loc.Tmux.Generation,
-		GraceMs: int(math.Ceil(r.stopGrace.Seconds() * 1000)), ProveScope: true,
-	})
 }
 
 // stopLauncherPane closes a pane. Its launcher gets the hangup and ends all that runs below it before

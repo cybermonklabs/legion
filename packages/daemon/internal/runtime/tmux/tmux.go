@@ -519,10 +519,7 @@ func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, 
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
 	if loc.LauncherID() != "" {
-		if err := r.orderStop(ctx, loc); err != nil {
-			return err
-		}
-		return r.stop(ctx, loc)
+		return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
 	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
