@@ -5598,6 +5598,13 @@ func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room strin
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *failingOnceVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.loads.Add(1) == 1 {
+		return LoadedDocument{}, errors.New("transient load failure")
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 type failingVersionedStore struct {
 	VersionedStore
 	loadErr        error
@@ -5679,6 +5686,20 @@ func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (L
 		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, nil
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s failingVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.respectContext && ctx.Err() != nil {
+		return LoadedDocument{}, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return LoadedDocument{}, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		doc, err := editDocument(ctx, memoryUpdates([][]byte{s.loadUpdate}), client, maxUpdateItems)
+		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }
 
 func (s failingVersionedStore) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
@@ -5817,7 +5838,10 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 }
 
 func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+	return joinedWriteContext(context.Background(), service, write)
+}
+
+func joinedWriteContext(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)

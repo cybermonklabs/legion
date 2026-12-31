@@ -110,12 +110,6 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	delete(s.combiners, key)
 }
 
-func (s *Store) queueChanged(key string) {
-	if s.queueHook != nil {
-		s.queueHook(key)
-	}
-}
-
 func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, mayHaveCreated bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}

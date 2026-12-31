@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -12,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-func evidenceHead(h head) contracts.CIHead {
-	return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-}
 
 func TestHeadEvidenceDoesNotCountRefusedSuiteAsChanged(t *testing.T) {
 	t.Parallel()

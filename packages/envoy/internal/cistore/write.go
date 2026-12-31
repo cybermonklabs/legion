@@ -138,9 +138,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				return err
 			}
 		}
-		if s.casHook != nil {
-			s.casHook(key)
-		}
+		s.beforeSwap(key)
 		sent := ctx.Err() == nil
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {

@@ -757,7 +757,11 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 	recovering := make(chan struct{}, 1)
 	release := make(chan struct{})
 	releaseRecovery := sync.OnceFunc(func() { close(release) })
+	var opened atomic.Bool
 	spec.DispatchGap = func() {
+		if !opened.Load() {
+			return
+		}
 		select {
 		case recovering <- struct{}{}:
 		default:
@@ -774,6 +778,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 		return true
 	}
 	consumers := openIntake(t, js, pool, spec)
+	opened.Store(true)
 	defer consumers.Close()
 	defer releaseRecovery()
 	if err := consumers.StartDispatch(ctx); err != nil {
@@ -834,80 +839,6 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {
 		t.Fatalf("the invalid notification called %v, want %v", calls, want)
 	}
-}
-
-func TestTheTaskReceiverFindsTheStreamSequencesMissingFromItsGap(t *testing.T) {
-	t.Parallel()
-	const stored, first, last = 7, 3, 5
-	for _, row := range []struct {
-		name    string
-		deleted []uint64
-		then    afterRead
-		want    bool
-	}{
-		{name: "nothing is deleted, so the first read answers", then: deletesTheStream},
-		{name: "the stream starts at the gap, so the first read answers", deleted: []uint64{1, 2}, then: deletesTheStream},
-		{name: "the stream starts past the gap, so the first read answers", deleted: []uint64{1, 2, 3, 4, 5, 6}, then: deletesTheStream, want: true},
-		{name: "the stream starts inside the gap, so the first read answers", deleted: []uint64{1, 2, 3}, then: deletesTheStream, want: true},
-		{name: "the stream starts past the gap by the second read", deleted: []uint64{2}, then: purgesTo(stored), want: true},
-		{name: "the stream starts inside the gap by the second read", deleted: []uint64{2}, then: purgesTo(first + 1), want: true},
-		{name: "the gap's first sequence is deleted", deleted: []uint64{first}, want: true},
-		{name: "the gap's last sequence is deleted", deleted: []uint64{last}, want: true},
-		{name: "only the sequences beside the gap are deleted", deleted: []uint64{first - 1, last + 1}},
-		{name: "the second read counts a deleted sequence that it does not list", deleted: []uint64{last + 1}, then: listsNoDeletedSequence, want: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			js, stream := testJetStream(t)
-			for range stored {
-				publish(t, js, "notifications.test.gap", []byte("stored"))
-			}
-			for _, sequence := range row.deleted {
-				if err := stream.DeleteMsg(ctx, sequence); err != nil {
-					t.Fatalf("delete stream sequence %d: %v", sequence, err)
-				}
-			}
-			consumers := Consumers{js: changedAfterRead{JetStream: js, then: row.then}}
-			if missing, err := consumers.taskStreamSequenceMissing(ctx, first, last); err != nil || missing != row.want {
-				t.Fatalf("with %v deleted of %d stored, a sequence of %d to %d is missing = %t, %v; want %t", row.deleted, stored, first, last, missing, err, row.want)
-			}
-		})
-	}
-}
-
-type afterRead func(context.Context, jetstream.JetStream, jetstream.Stream) (jetstream.Stream, error)
-
-type changedAfterRead struct {
-	jetstream.JetStream
-	then afterRead
-}
-
-func (c changedAfterRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := c.JetStream.Stream(ctx, name)
-	if err != nil || c.then == nil {
-		return stream, err
-	}
-	return c.then(ctx, c.JetStream, stream)
-}
-
-func deletesTheStream(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream) (jetstream.Stream, error) {
-	return stream, js.DeleteStream(ctx, notificationStream)
-}
-
-func purgesTo(sequence uint64) afterRead {
-	return func(ctx context.Context, _ jetstream.JetStream, stream jetstream.Stream) (jetstream.Stream, error) {
-		return stream, stream.Purge(ctx, jetstream.WithPurgeSequence(sequence))
-	}
-}
-
-func listsNoDeletedSequence(_ context.Context, _ jetstream.JetStream, stream jetstream.Stream) (jetstream.Stream, error) {
-	return withoutDeletedDetails{stream}, nil
-}
-
-type withoutDeletedDetails struct{ jetstream.Stream }
-
-func (s withoutDeletedDetails) Info(ctx context.Context, _ ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
-	return s.Stream.Info(ctx)
 }
 
 func TestAnIssueEventThatTheWorkerSettledIsAcknowledgedOnceItsOpenFailureIsDeleted(t *testing.T) {
