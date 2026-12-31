@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -164,7 +166,23 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		takeMergeOf(t, pool, engine, awaiting, 5, "merge-5")
+		recordMerged(t, pool, 5, "merge-5")
+		ctx := engine.OpenFact(t.Context())
+		if err := store.TransactScoped(ctx, testpg.ForProject(pool), "settle the member's merge", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			member, err := record.NewStore().Issue(ctx, tx, awaiting)
+			if err != nil {
+				return err
+			}
+			if member == nil {
+				return fmt.Errorf("the merge member %s is missing", awaiting)
+			}
+			if err := engine.TakeMerge(ctx, tx, *member, "default", "acme/widgets", 5, true); err != nil {
+				return err
+			}
+			return engine.SettleFact(ctx, tx)
+		}); err != nil {
+			t.Fatalf("settle the merge of %s: %v", awaiting, err)
+		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 			Status: "backlog", StatusChanged: true, PersonActor: "smoke", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)

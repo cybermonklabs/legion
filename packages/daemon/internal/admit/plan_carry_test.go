@@ -80,11 +80,38 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
 				t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
 			}
-			if plans := planRecordsOf(t, pool, root); len(plans) != 1 || !reflect.DeepEqual(plans[0], tc.want) {
-				t.Fatalf("the carry queued the plans %+v, want the one plan of its new run %+v", plans, tc.want)
+			carried := storedPlanAt(t, pool, root, 2)
+			if carried == nil {
+				t.Fatalf("the handover of %s left generation 2 without its plan", root)
+			}
+			if carried.TaskAttestations {
+				t.Fatalf("the handover enabled task attestations for %s's carried positional plan", root)
+			}
+			if got := carriedPlanRecord(carried); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the handover kept plan %+v, want the plan for its new run %+v", got, tc.want)
+			}
+			if plans := planRecordsOf(t, pool, root); len(plans) != 0 {
+				t.Fatalf("the handover queued positional plans %+v, want Dispatch to keep its native plan", plans)
 			}
 		})
 	}
+}
+
+func carriedPlanRecord(stored *record.StoredPlan) record.PlanRecord {
+	version := stored.Version
+	node := record.PlanRecord{
+		ID: workflow.PlanID(version.Issue, version.Generation), Generation: version.Generation, Source: version.Source,
+	}
+	if version.Source == record.PlanSourceOwner {
+		node.PlanDocument = &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
+	}
+	for _, task := range stored.Tasks {
+		node.Tasks = append(node.Tasks, record.PlanRecordTask{
+			ID: task.Task, BlockID: task.BlockID, Steps: plan.Words(record.NamedSteps(stored.Steps[task.Task])),
+			Needs: new(append([]string{}, task.Needs...)),
+		})
+	}
+	return node
 }
 
 func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy claim.Token) {
