@@ -195,7 +195,7 @@ server_starts() {
     argv=()
     while IFS= read -r word; do argv+=("$(base64 -d <<<"$word")"); done < <(jq -r '(.command + .args)[] | @base64' <<<"$container")
     FAKE_GETENT=$reading PATH=$tmp/getent-bin:$real_path "${argv[@]}" >"$tmp/init" 2>&1 || return 1
-  done < <(jq -c '.initContainers[]? | select(.restartPolicy != "Always")' <<<"$pod")
+  done < <(jq -c '.initContainers[]? | select(.name == "embedder-host")' <<<"$pod")
 }
 
 part_embedder_host() {
@@ -393,7 +393,7 @@ grep -qF 'rollout.json phase.json background-before.json background-drain.json b
   grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
   fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
-! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
+! grep -qF -- ' server-log-read -dir /var/run/server-log -timestamps -since-time=' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window run exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's drive holding the reading its binary carries on the copy's documents, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step"
@@ -423,8 +423,8 @@ FAKE_RC_FAIL_JOB=background-drain-pf run_cluster replay-mix --namespace "$ns" pf
 ! awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -q 'scale deployment dispatch-worker --replicas 0' || fail "the run stopped the worker after a failed step 1"
 got=$(awk -v b="$mark" 'NR > b' "$fake/kubectl.log")
 for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
-  grep -qE -- "^-n $ns logs $pod -c envoy-dispatch --timestamps --since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
-    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " logs $pod " "$fake/kubectl.log")"
+  grep -qE -- "^-n $ns exec $pod -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log -timestamps -since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
+    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " exec $pod " "$fake/kubectl.log")"
 done
 grep -qE "^cluster.sh: replay-mix pf: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: 3 failed reads of a head's CI record and 1 other lines\$" "$tmp/out" ||
   fail "the failed count did not say it found 3 failed CI reads and 1 other line of the check states settler since the phase began: $(cat "$tmp/out")"

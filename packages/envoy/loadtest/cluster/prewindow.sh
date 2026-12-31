@@ -140,7 +140,7 @@ replay_settler_log() {
     return 0
   }
   for pod in $pods; do
-    if got=$(kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$PREWINDOW_SINCE" | { grep -E -- "$SETTLER_LOG_RE" || true; }); then
+    if got=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -timestamps -since-time="$PREWINDOW_SINCE" | { grep -E -- "$SETTLER_LOG_RE" || true; }); then
       [ -z "$got" ] || lines+=$(awk -v pod="$pod" '{ i = index($0, " "); print substr($0, 1, i) pod substr($0, i) }' <<<"$got")$'\n'
     else
       note "replay-mix $name: kubectl could not read $pod's log, so its check states settler's failures are not printed"

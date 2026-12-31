@@ -1102,7 +1102,7 @@ prepare_search_build_wait() {
       restore_delete
       die "prepare: reading whether a search index build runs on dispatch (pg_locks and pg_stat_progress_create_index) ended with $rc ('$reading'); $sql_log says why"
     }
-    kube_read logs "deployment/${P}dispatch-fill" -c envoy-dispatch >"$log" 2>&1 || {
+    kube_read exec "deployment/${P}dispatch-fill" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log" 2>&1 || {
       restore_delete
       die "prepare: reading dispatch-fill's log for its search index build failed; $log holds what kubectl said"
     }
@@ -1474,7 +1474,7 @@ prepare_largest_graph() {
     pods=$(replay_dispatch_pods) || die "prepare: listing the copy's Dispatch pods to read their meaning graphs' build lines failed"
     for pod in $pods; do
       log=$RUN_DIR/logs/graph-builds-$pod.log
-      kube_read logs "$pod" -c envoy-dispatch >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
+      kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
       grep -F -e "$PREPARE_GRAPH_BUILT_LINE" -e "$PREPARE_GRAPH_BUILT_LINE_PER_KIND" "$log.all" >"$log" || :
       rm -f -- "$log.all"
       took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }
