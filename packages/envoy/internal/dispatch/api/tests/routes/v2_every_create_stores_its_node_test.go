@@ -181,6 +181,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":                                {postCall: noObject},
 	"POST /api/v2/me/agent-tokens":                                     {postCall: noObject},
+	"POST /api/v2/me/inbox/mute":                                       {postCall: noObject},
 	"POST /api/v2/me/push-subscriptions":                               {postCall: noObject},
 	"POST /api/v2/messages/{id}/deliveries":                            {postCall: noObject},
 	"POST /api/v2/priorities":                                          {postCall: noObject},
