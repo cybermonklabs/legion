@@ -363,7 +363,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	caller := testserver.NewBrokerCaller(t)
 	for _, project := range []string{apitest.BrokerTestProject, "OTH"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}

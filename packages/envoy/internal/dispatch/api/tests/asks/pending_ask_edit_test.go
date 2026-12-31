@@ -167,7 +167,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Fatalf("the stored ask before PATCH has %q, want %q", initialQuestion, original)
 			}
 			priorUpdates := apitest.StoredUpdateCount(t, database, artifact)
-			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 			beforeRelease, version := stored()
 			updates := apitest.StoredUpdateCount(t, database, artifact)
 			if response.Code != row.status {
@@ -230,7 +230,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Errorf("stored ask after release = %q at %q, want %q at %q", after, afterEdit, row.stored, savedEdit)
 			}
 			if !row.refuse {
-				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 				if repeated.Code != http.StatusOK {
 					t.Fatalf("an edit of the already saved wording: %d %s", repeated.Code, repeated.Body.String())
 				}
