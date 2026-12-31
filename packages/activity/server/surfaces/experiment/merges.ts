@@ -3,7 +3,8 @@ import { Buffer } from "node:buffer";
 import { experimentScopeOf } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { floorMillis, utcNanos } from "../../../shared/experiment-window";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
+import { type SurfacePreparation, type SurfaceStepContext, surfacePreparation } from "../../model";
+import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
 import {
@@ -58,6 +59,13 @@ function labelKeyOf(id: string) {
 }
 
 /**
+ * The experiment membership rows a refresh step reads at prepare time: the generation's own, so an
+ * experiment new in this refresh is read in it, or the published rows where the caller gives none.
+ */
+export const generationMembers = (generation: SurfaceStepContext["generation"]) =>
+  generation.experimentMemberships?.() ?? publishedExperimentMembers;
+
+/**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
  * place that chooses it. A launch gives its ID, unchanged, when every member session carries the
  * launcher's evidence `experiment_path` and the ID matches the launcher's rule
@@ -66,8 +74,14 @@ function labelKeyOf(id: string) {
  * evidence `issue_label`. Any other experiment, such as one named by a repository path, a trial
  * folder or mixed evidence, has none, and `reason` says why: it has no launcher or project label,
  * or its ID does not match the rule. The read resolves the run key; nothing here computes one.
+ * `members` selects the membership rows it judges: the published ones unless a refresh step gives
+ * the generation's own (`SurfaceStepContext.generation.experimentMemberships`).
  */
-export function experimentIdOf(db: Database, id: string): ExperimentId {
+export function experimentIdOf(
+  db: Database,
+  id: string,
+  members: ExperimentMembers = publishedExperimentMembers
+): ExperimentId {
   const label = labelKeyOf(id);
   const sessions = db
     .query<{ sessions: number; labelled: number | null }, [string, string]>(
@@ -77,7 +91,7 @@ export function experimentIdOf(db: Database, id: string): ExperimentId {
              SELECT 1 FROM json_each(evidence) WHERE value IS NOT ?2
            ) THEN 1 ELSE 0 END
          ELSE 0 END) AS labelled
-       FROM experiment_memberships WHERE experiment_id = ?1`
+       FROM (${members}) WHERE experiment_id = ?1`
     )
     .get(id, label === null ? "experiment_path" : "issue_label");
   if (!sessions || sessions.sessions === 0 || sessions.labelled !== sessions.sessions)
@@ -101,16 +115,20 @@ export function experimentIdOf(db: Database, id: string): ExperimentId {
  * The experiment IDs that `project`'s scoped merge facts and grade reads are asked for, as
  * `experimentIdOf` gives them, each once: a launch and its project's label of the same ID are one
  * experiment, and each read keeps one answer for an ID and piece. Another project's label is not
- * read for `project`.
+ * read for `project`. `members` selects the membership rows, as for `experimentIdOf`.
  */
-export function experimentIdsOf(db: Database, project: string): string[] {
+export function experimentIdsOf(
+  db: Database,
+  project: string,
+  members: ExperimentMembers = publishedExperimentMembers
+): string[] {
   const ids = new Set<string>();
   for (const { id } of db
-    .query<{ id: string }, []>("SELECT DISTINCT experiment_id AS id FROM experiment_memberships")
+    .query<{ id: string }, []>(`SELECT DISTINCT experiment_id AS id FROM (${members})`)
     .all()) {
     const label = labelKeyOf(id);
     if (label !== null && label.project !== project) continue;
-    const { experimentId } = experimentIdOf(db, id);
+    const { experimentId } = experimentIdOf(db, id, members);
     if (experimentId !== null) ids.add(experimentId);
   }
   return [...ids].sort();

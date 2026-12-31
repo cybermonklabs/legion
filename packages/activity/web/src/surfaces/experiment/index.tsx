@@ -22,7 +22,9 @@ import { hours } from "../../../../shared/timeline";
 import { readActivityResponse, untilWarm } from "../../api";
 import { receiptTime as clock, LoadError, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { TableScroll } from "../../table-scroll";
 import { answerInstant, windowTime } from "./answer-time";
+import { RecordPanel, recordHeading } from "./record";
 import { sourceAge } from "./source-age";
 
 export type ExperimentItem = z.output<typeof experimentItemSchema>;
@@ -161,7 +163,7 @@ const sourceLabels: Record<SourceName, string> = {
   calls: "Tool and model calls",
   merges: "Merges",
   grades: "Grades",
-  record: "Record",
+  record: recordHeading,
 };
 
 const kindLabels: Record<Kind, string> = {
@@ -352,48 +354,50 @@ function ToolTable({ tools, roles }: { tools: Tools; roles: readonly Role[] }) {
   const incomplete = roles.filter((role) => role.tools_unknown !== null);
   const cell = "px-2 py-1 text-end tabular-nums";
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[40rem] text-sm">
-        <thead>
-          <tr className={`text-xs ${textMutedOnSurface}`}>
-            <th className="px-2 py-1 text-start font-medium">Kind of call</th>
-            <th className={`${cell} font-medium`}>Hours</th>
-            <th className={`${cell} font-medium`}>Calls started</th>
-            {roles.map(({ role }) => (
-              <th key={role} className={`${cell} font-medium capitalize`}>
-                {role}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ label, classes }) => (
-            <tr key={label} className="border-t border-line">
-              <td className="px-2 py-1">{label}</td>
-              <td className={`${cell} font-medium`}>
-                {hours(classes.reduce((sum, tool) => sum + tool.ms, 0))}
-              </td>
-              <td className={`${cell} ${textSecondaryOnSurface}`}>
-                {count.format(classes.reduce((sum, tool) => sum + tool.starts, 0))}
-              </td>
-              {roles.map((role) => {
-                const ms = roleTime(role, classes);
-                return (
-                  <td key={role.role} className={`${cell} ${textSecondaryOnSurface}`}>
-                    {ms === null ? "Unknown" : hours(ms)}
-                  </td>
-                );
-              })}
+    <>
+      <TableScroll label="Table of tool time by kind of call">
+        <table className="w-full min-w-[40rem] text-sm">
+          <thead>
+            <tr className={`text-xs ${textMutedOnSurface}`}>
+              <th className="px-2 py-1 text-start font-medium">Kind of call</th>
+              <th className={`${cell} font-medium`}>Hours</th>
+              <th className={`${cell} font-medium`}>Calls started</th>
+              {roles.map(({ role }) => (
+                <th key={role} className={`${cell} font-medium capitalize`}>
+                  {role}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map(({ label, classes }) => (
+              <tr key={label} className="border-t border-line">
+                <td className="px-2 py-1">{label}</td>
+                <td className={`${cell} font-medium`}>
+                  {hours(classes.reduce((sum, tool) => sum + tool.ms, 0))}
+                </td>
+                <td className={`${cell} ${textSecondaryOnSurface}`}>
+                  {count.format(classes.reduce((sum, tool) => sum + tool.starts, 0))}
+                </td>
+                {roles.map((role) => {
+                  const ms = roleTime(role, classes);
+                  return (
+                    <td key={role.role} className={`${cell} ${textSecondaryOnSurface}`}>
+                      {ms === null ? "Unknown" : hours(ms)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableScroll>
       {incomplete.map(({ role, tools_unknown }) => (
         <p key={role} className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
           {sentence(`The ${role} column misses some calls: ${tools_unknown}`)}
         </p>
       ))}
-    </div>
+    </>
   );
 }
 
@@ -439,7 +443,14 @@ function runRepository(run: GradeRun) {
   return run.repo ?? (run.repository_id === null ? "Not given" : `Repository ${run.repository_id}`);
 }
 
-function GradeTable({ runs }: { runs: readonly GradeRun[] }) {
+function GradeTable({
+  runs,
+  label,
+}: {
+  runs: readonly GradeRun[];
+  /** The name of the table's box while it scrolls sideways. */
+  label: string;
+}) {
   const first = runs[0];
   if (first === undefined) return null;
   const firstRepository = runRepository(first);
@@ -447,7 +458,7 @@ function GradeTable({ runs }: { runs: readonly GradeRun[] }) {
     ? firstRepository
     : null;
   return (
-    <div className="mt-3 overflow-x-auto">
+    <TableScroll label={label} className="mt-3">
       <table className="w-full min-w-[32rem] text-sm tabular-nums">
         {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
         <thead>
@@ -499,7 +510,7 @@ function GradeTable({ runs }: { runs: readonly GradeRun[] }) {
           })}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -617,7 +628,7 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
             </span>
           ))}
         </div>
-        <div className="overflow-x-auto">
+        <TableScroll label="Agents' time by role">
           <table className="w-full min-w-[48rem] text-sm">
             <thead>
               <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -647,7 +658,7 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
               <RoleRows key={role.role} role={role} timelineWindow={window} />
             ))}
           </table>
-        </div>
+        </TableScroll>
       </section>
 
       <section className={panel} aria-labelledby="experiment-tools">
@@ -690,26 +701,28 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
           </p>
         )}
         {delivered.days.length > 0 ? (
-          <table className="w-full text-sm tabular-nums">
-            <thead>
-              <tr className={`text-xs ${textMutedOnSurface}`}>
-                <th className="text-start font-medium">Day (UTC)</th>
-                <th className="text-end font-medium">Merges</th>
-                <th className="text-end font-medium">Delivered proofs</th>
-                <th className="text-end font-medium">Change a proof</th>
-              </tr>
-            </thead>
-            <tbody>
-              {delivered.days.map((row) => (
-                <tr key={row.day}>
-                  <td>{day.format(answerInstant(row.day))}</td>
-                  <td className="text-end">{countOrUnknown(row.merges)}</td>
-                  <td className="text-end">{countOrUnknown(row.proofs)}</td>
-                  <td className="text-end">{countOrUnknown(row.proof_changes)}</td>
+          <TableScroll label="Table of merges by day">
+            <table className="w-full text-sm tabular-nums">
+              <thead>
+                <tr className={`text-xs ${textMutedOnSurface}`}>
+                  <th className="text-start font-medium">Day (UTC)</th>
+                  <th className="text-end font-medium">Merges</th>
+                  <th className="text-end font-medium">Delivered proofs</th>
+                  <th className="text-end font-medium">Change a proof</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {delivered.days.map((row) => (
+                  <tr key={row.day}>
+                    <td>{day.format(answerInstant(row.day))}</td>
+                    <td className="text-end">{countOrUnknown(row.merges)}</td>
+                    <td className="text-end">{countOrUnknown(row.proofs)}</td>
+                    <td className="text-end">{countOrUnknown(row.proof_changes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableScroll>
         ) : (
           delivered.merges !== null && (
             <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
@@ -785,6 +798,15 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
         )}
       </section>
 
+      <RecordPanel
+        record={experiment.record}
+        source={experiment.sources.record}
+        experiment={experiment.experiment}
+        now={now}
+        className={panel}
+        headingClassName={heading}
+      />
+
       <section className={panel} aria-labelledby="experiment-graded">
         <h3 id="experiment-graded" className={heading}>
           Graded output
@@ -796,11 +818,17 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
         {grades.measures.length === 0 && grades.reason === null && (
           <p className={textSecondaryOnSurface}>No grade measure is listed for this window.</p>
         )}
-        {grades.measures.map(({ measure, runs, reason }) => (
+        {grades.measures.map(({ measure, before, runs, reason }) => (
           <div key={measure}>
             <h4 className="mt-3 font-medium">{measure}</h4>
             {reason !== null && <p className={textSecondaryOnSurface}>{sentence(reason)}</p>}
-            {runs !== null && <GradeTable runs={runs} />}
+            {before !== null && (
+              <>
+                <p className={textSecondaryOnSurface}>Baseline</p>
+                <GradeTable runs={[before]} label={`${measure}: baseline`} />
+              </>
+            )}
+            {runs !== null && <GradeTable runs={runs} label={`${measure}: graded runs`} />}
           </div>
         ))}
       </section>

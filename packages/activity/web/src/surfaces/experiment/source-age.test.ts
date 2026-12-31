@@ -66,3 +66,11 @@ test("a publication time later than the clock reads as 0 minutes old, never a ne
     "Calls as of 27 Dec, 05:40 UTC, 0 min old."
   );
 });
+
+test("a source that keeps its last good read after a failed one shows that read's time with the failure's reason, however recent", () => {
+  const reason = "MLflow refused the read: HTTP 503";
+  const text = sourceAge(published("2026-12-27T05:23:00.000Z", reason), now, "Record");
+  expect(text).toBe(
+    "Record as of 27 Dec, 05:23 UTC, 3 min old: MLflow refused the read: HTTP 503."
+  );
+});

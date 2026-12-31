@@ -1,3 +1,4 @@
+import { createMlflowReaders } from "../../sources/mlflow";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies, SurfaceProcess } from "../../surface-modules";
 import { warmComparisons } from "./comparison-warm";
@@ -6,6 +7,7 @@ import { experimentIssueTimeMigrations, experimentIssueTimeRefresh } from "./iss
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import type { ExperimentConfiguration } from "./read";
+import { recordMigrations, recordRefresh } from "./record";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
 import { experimentTimeSplitRefresh } from "./time-split-refresh";
 import { experimentTimeSplitMigrations } from "./time-split-store";
@@ -18,13 +20,17 @@ export const migrations = [
   ...experimentMessageMigrations,
   ...experimentIssueTimeMigrations,
   ...experimentTimeSplitMigrations,
+  ...recordMigrations,
 ];
 
 const configuration = (): ExperimentConfiguration => ({
   project: process.env.ACTIVITY_EXPERIMENT_PROJECT || undefined,
 });
 
-/** Tool time, model cost, message presence and project-scoped merge and grade facts. */
+/**
+ * Tool time, model cost, message presence, project-scoped merge and grade facts, and the record
+ * each experiment keeps of itself.
+ */
 export function refresh(store: StoreReader) {
   const { project } = configuration();
   return [
@@ -32,6 +38,7 @@ export function refresh(store: StoreReader) {
     experimentMessageRefresh(store),
     experimentIssueTimeRefresh(store),
     experimentTimeSplitRefresh(store),
+    recordRefresh(createMlflowReaders()),
     ...(project === undefined
       ? []
       : [mergeFactsRefresh(store, project), gradesRefresh(store, project)]),

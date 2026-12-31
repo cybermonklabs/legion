@@ -59,6 +59,7 @@ import {
   messagesUnprovenSql,
   proofTablesPresent,
 } from "./message-presence";
+import { readExperimentRecord } from "./record";
 import { experimentSurface, hourMs, readToolWindow, timedCallsThrough } from "./storage";
 import type { ExperimentRead } from "./window";
 
@@ -1341,6 +1342,12 @@ export function readExperimentWithCost(
       : totalParts === null
         ? { value: null, reason: staleWork ?? "no work of the window's sessions is recorded" }
         : { value: Math.round(totalParts.work), reason: null };
+  const record = readExperimentRecord(
+    db,
+    facts.experiments,
+    read.from + Number(trims.fromTrimNs > 0),
+    read.to
+  );
   const showsCallValues =
     tools.state === "costed" || (callsRead.state === "costed" && unread.size < selectedHosts.size);
   const item: Experiment = {
@@ -1389,6 +1396,7 @@ export function readExperimentWithCost(
       ],
     },
     graded,
+    record: record.record,
     delivered: merges.delivered,
     roles: roleList,
     total: {
@@ -1421,6 +1429,7 @@ export function readExperimentWithCost(
       calls: surfaceSource(preparation, read.receipt.generation),
       merges: merges.source,
       grades: gradeSource,
+      record: record.source,
     },
     notes,
   };

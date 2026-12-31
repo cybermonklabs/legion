@@ -162,6 +162,7 @@ export function pageAnswer(): Experiment {
       tools: [{ class: "shell", ms: 1_000, calls: 2 }],
       toolsReason: null,
     },
+    record: { metrics: [], runs: [], reason: "the record of grove-run is not read yet" },
     sources: {
       sessions: { observedAt: observed, reason: null },
       calls: { observedAt: observed, reason: null },
@@ -171,6 +172,11 @@ export function pageAnswer(): Experiment {
         reason: "no grade run of the experiment is registered",
         version: null,
         publishedAt: null,
+      },
+      record: {
+        observedAt: null,
+        version: null,
+        reason: "the record of grove-run is not read yet",
       },
     },
     notes: ["the window's edges are read from timed rows"],

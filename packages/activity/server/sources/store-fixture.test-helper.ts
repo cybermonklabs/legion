@@ -1,10 +1,33 @@
 import { test } from "bun:test";
 import { createReader, type Params } from "./store";
 
-const hasStore = Boolean(
-  process.env.TRANSCRIPT_STORE_URL && process.env.TRANSCRIPT_STORE_TOKEN_FILE
-);
-export const storeTest = test.skipIf(!hasStore);
+const loopback = (host: string) =>
+  host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
+
+/**
+ * The reader settings for the ClickHouse that the store-fixture cases send their SQL to, or
+ * undefined when `ACTIVITY_TEST_STORE_URL` names none. The cases never read the deployment's
+ * `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store, or
+ * a token file. A store on another host also needs `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1`.
+ */
+export function testStore(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined {
+  const setting = env.ACTIVITY_TEST_STORE_URL;
+  if (!setting) return undefined;
+  let url: URL;
+  try {
+    url = new URL(setting);
+  } catch {
+    throw new Error("ACTIVITY_TEST_STORE_URL is not a URL.");
+  }
+  if (!loopback(url.hostname) && env.ACTIVITY_TEST_STORE_ALLOW_REMOTE !== "1")
+    throw new Error(
+      `ACTIVITY_TEST_STORE_URL names ${url.hostname}, which is not a loopback host. Set ACTIVITY_TEST_STORE_ALLOW_REMOTE=1 to send the store-fixture cases to a test store on another host.`
+    );
+  return { ACTIVITY_TRANSCRIPT_STORE_URL: url.href };
+}
+
+const settings = testStore(process.env);
+export const storeTest = test.skipIf(settings === undefined);
 
 export const quote = (v: string) =>
   `'${v
@@ -76,8 +99,8 @@ export async function runOn(
   const production = /\b(?:events|transcripts|system)\s*\./i;
   if (production.test(names) || production.test(withoutComments))
     throw new Error("literal SQL fixture still names a production relation");
-  if (!hasStore) throw new Error("the stand-in runs need the store");
-  const store = createReader(process.env);
+  if (!settings) throw new Error("the stand-in runs need ACTIVITY_TEST_STORE_URL");
+  const store = createReader(settings);
   const decode = (raw: unknown) => raw as Record<string, unknown>;
   return Array.fromAsync(store(local, params, decode, AbortSignal.timeout(25_000)));
 }

@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parentPort } from "node:worker_threads";
 import { selfCommand } from "./self-command";
 import type { SurfaceChild } from "./surface-modules";
-
-export const surfaceLauncherMode = "--launch-surface";
 
 type Launch = {
   type: "launch";
@@ -29,14 +28,39 @@ export function residentBytes(pid: number): number | undefined {
   }
 }
 
-/** Keeps the blocking process launch and its IPC off the service's request thread. */
+/**
+ * The script of the launcher's worker thread, beside this module: `surface-launcher.ts` beside the
+ * source, and `surface-launcher.js` beside a build's `activity-server.js` (`server/build.ts`) or
+ * inside an executable compiled from both. Bun's build leaves this URL as it is.
+ */
+const launcherScript = new URL(
+  `./surface-launcher.${import.meta.path.endsWith(".ts") ? "ts" : "js"}`,
+  import.meta.url
+);
+
+/**
+ * Throws when the launcher's worker script is not where the worker will load it, so that the
+ * service refuses to start instead of failing each surface child with an error that names no file.
+ */
+export function checkSurfaceLauncher() {
+  if (!existsSync(launcherScript))
+    throw new Error(
+      `The surface launcher's script ${fileURLToPath(launcherScript)} is missing. Keep it beside the server's script: the service runs it in a worker thread to start each surface child.`
+    );
+}
+
+/**
+ * Keeps the blocking process launch and its IPC off the service's request thread. The launch runs
+ * in a worker thread whose script loads only this file's launcher, not the service's modules. The
+ * child runs `entry`.
+ */
 export function spawnSurfaceChild(
   entry: string,
   env: NodeJS.ProcessEnv,
   name: string,
   receive: (message: unknown) => void
 ): SurfaceChild {
-  const worker = new Worker(entry, { argv: [surfaceLauncherMode], smol: true, ref: true });
+  const worker = new Worker(launcherScript, { smol: true, ref: true });
   const started = Promise.withResolvers<number>();
   const exited = Promise.withResolvers<number>();
   const stopped = new Int32Array(new SharedArrayBuffer(4));
@@ -71,7 +95,11 @@ export function spawnSurfaceChild(
   });
   worker.addEventListener("error", (event) => {
     event.preventDefault();
-    started.reject(event.error);
+    // Bun gives a worker's error event no error object, only its message, both when the script
+    // does not load and when the launcher throws.
+    const script = fileURLToPath(launcherScript);
+    console.error("The surface launcher's worker failed", script, event.message);
+    started.reject(new Error(`The surface launcher's worker failed in ${script}.`));
     if (pid === undefined) {
       done = true;
       worker.terminate();

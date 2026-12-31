@@ -3,7 +3,7 @@ import { z } from "zod";
 import { nanosPerMs, utcNanos } from "../../../shared/experiment-window";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentIdsOf, mergeFactsSurface } from "./merges";
+import { experimentIdsOf, generationMembers, mergeFactsSurface } from "./merges";
 import {
   classifyDeclarations,
   type DeclarationVerdict,
@@ -647,8 +647,8 @@ export function mergeFactsWriter(db: Database) {
 export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
     surface: mergeFactsSurface(project),
-    async prepare(cut, signal, { db }): Promise<WriteGeneration> {
-      const ids = experimentIdsOf(db, project);
+    async prepare(cut, signal, { db, generation }): Promise<WriteGeneration> {
+      const ids = experimentIdsOf(db, project, generationMembers(generation));
       const pieces = [...scopedHourPieces(cut.from, cut.to)];
       const reads = ids.flatMap((experimentId) =>
         pieces.map((piece) => ({ experimentId, ...piece }))

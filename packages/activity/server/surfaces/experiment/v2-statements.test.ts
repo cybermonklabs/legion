@@ -103,8 +103,11 @@ test("an item read sends the same statements for 20 sessions as for 2", async ()
   // tools and the cost, and 22 for the missing calls, which are their read and 7 table checks for
   // each of their 3 message proofs. The reader's missing calls check those 7 tables in one
   // statement for all 3 proofs, 20 fewer than 21.
+  // The read of the experiment's MLflow record adds 4 to those 64 for the one selected
+  // experiment, whatever its sessions: the record step's preparation, the experiment's record
+  // status, its run, and the label proof that names the record it keeps. So 68.
   expect([await itemStatements(two), await itemStatements(twenty)]).toEqual([
-    { status: 200, statements: 64 },
-    { status: 200, statements: 64 },
+    { status: 200, statements: 68 },
+    { status: 200, statements: 68 },
   ]);
 });

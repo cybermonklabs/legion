@@ -1,3 +1,4 @@
+import caseFile from "../../../../server/sources/mlflow-record-cases.json";
 import { experimentItemSchema } from "../../../../shared/experiment-api";
 import type { ExperimentItem } from "./index";
 
@@ -30,6 +31,18 @@ export const project = "WREN";
 export const label = "experiment:wren-one";
 export const experimentId = "wren-one";
 export const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
+export const recordRunId = "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84";
+export const recordRunName = "Wren one";
+export const recordRepository = "fixture-orchard/pear-lab";
+export const recordNoReading = "the fixture's run holds no reading in this window";
+/** The record source's reason while the answer sends no record, as this fixture gives it. */
+export const recordNotSent = "this fixture reads no record";
+/** The record's six metrics, from the shared cases' expected record, not from the page's code. */
+export const recordMetricKeys = experimentItemSchema.shape.record
+  .unwrap()
+  .shape.metrics.parse(caseFile.cases[0]?.record.metrics);
+/** The time of the fixture record's newest reading, which is its version and publication. */
+export const recordNewest = "2026-12-21T12:00:00.000Z";
 
 export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 export const sha = (digit: string) => digit.repeat(40);
@@ -98,6 +111,7 @@ export function fixture({
   noProofs = false,
   unmeasured = 0,
   commits = [],
+  record = "none",
 }: {
   /** A source whose newest publication is 185 minutes old, with its reason. */
   old?: SourceName | null;
@@ -108,6 +122,11 @@ export function fixture({
   noProofs?: boolean;
   unmeasured?: number;
   commits?: Item["delivered"]["commits"];
+  /**
+   * The record the answer sends: none (null, as a server with no record read sends it), one run
+   * with readings, or one run with no reading in the window, unknown with its reason.
+   */
+  record?: "none" | "readings" | "unknown";
 } = {}): Item {
   const proofs = noProofs ? 0 : 9;
   const totalWork = 22.5 * hour;
@@ -246,7 +265,31 @@ export function fixture({
     delivered,
     per_proof: perProof,
     grades: { measures: [], reason: "the scoped grade read is not available to this fixture" },
-    record: null,
+    record:
+      record === "none"
+        ? null
+        : {
+            metrics: recordMetricKeys,
+            run_id: recordRunId,
+            run_name: recordRunName,
+            repository: recordRepository,
+            readings:
+              record === "unknown"
+                ? []
+                : [
+                    {
+                      at: "2026-12-21T09:00:00.000Z",
+                      step: 11,
+                      values: { "checked.points": 0, "total.points": 12 },
+                    },
+                    {
+                      at: recordNewest,
+                      step: 17,
+                      values: { "checked.built.proofs": 31, "total.functions": 480 },
+                    },
+                  ],
+            reason: record === "unknown" ? recordNoReading : null,
+          },
     sources: {
       sessions: known(published, published),
       calls: known(published, published),
@@ -257,12 +300,15 @@ export function fixture({
         reason: null,
       },
       grades: known(published, published),
-      record: {
-        observed_at: published,
-        version: null,
-        published_at: null,
-        reason: "this fixture reads no record",
-      },
+      record:
+        record === "readings"
+          ? known(published, recordNewest)
+          : {
+              observed_at: published,
+              version: null,
+              published_at: null,
+              reason: record === "unknown" ? recordNoReading : recordNotSent,
+            },
     },
     notes: ["The grades of this experiment are unknown: its grader did not run."],
   };

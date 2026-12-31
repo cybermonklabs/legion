@@ -17,7 +17,9 @@ import {
   experimentItemSchema,
 } from "../../../../shared/experiment-api";
 import { registerDom } from "../../../test/dom";
+import { withBoxWidth } from "../../../test/layout";
 import { subscribeWarming, warmingNotice } from "../../api";
+import { scrollLine } from "../../table-scroll";
 import type { ExperimentItem } from "./index";
 import {
   ago,
@@ -29,6 +31,13 @@ import {
   mergesNotRead,
   project,
   reasons,
+  recordMetricKeys,
+  recordNewest,
+  recordNoReading,
+  recordNotSent,
+  recordRepository,
+  recordRunId,
+  recordRunName,
   repo,
   type SourceName,
   session,
@@ -401,6 +410,89 @@ test("every null member the page shows says why beside it, in the server's words
   expect(shown.graded).toContain(`${cause(16)}.`);
 });
 
+test("the model cost card and the cost per delivered proof card each show unknown with their own cause beside them, for missing records and for unpriced calls alike", () => {
+  const cases = [
+    {
+      cost: { usd: null, usd_unknown: "fixture cause: member s-7 has no tool or model record" },
+      counts: { unpriced: 0, uncosted: 1 },
+      perProof: "fixture cause: the window's cost is unknown, see member s-7",
+    },
+    {
+      cost: { usd: null, usd_unknown: "fixture cause: 3 calls of the window carry no price" },
+      counts: { unpriced: 3, uncosted: 0 },
+      perProof: "fixture cause: the window's cost is unknown, see its unpriced calls",
+    },
+  ];
+  const every = cases.flatMap(({ cost, perProof }) => [cost.usd_unknown, perProof]);
+  const shown = cases.map(({ cost, counts, perProof }) => {
+    const experiment = fixture();
+    Object.assign(experiment.cost, cost, counts);
+    Object.assign(experiment.per_proof, { usd: null, usd_reason: perProof });
+    const { figures } = page(experiment);
+    const card = (name: string) => ({
+      value: figures.get(name)?.value,
+      reasons: every.filter((reason) => figures.get(name)?.text.includes(reason)),
+      dollars: figures.get(name)?.text.includes("$"),
+    });
+    return { total: card("Model cost"), perProof: card("Cost per delivered proof") };
+  });
+  expect(shown).toEqual(
+    cases.map(({ cost, perProof }) => ({
+      total: { value: "Unknown", reasons: [cost.usd_unknown], dollars: false },
+      perProof: { value: "Unknown", reasons: [perProof], dollars: false },
+    }))
+  );
+});
+
+test("unknown agent work, role work and session work each show unknown with their own cause at the value, and a known role beside them keeps its hours", () => {
+  const causes = {
+    total: "fixture cause: session s-3 is certified for 1 h of its 2 h in the window",
+    perProof: "fixture cause: the work per proof waits for the window's work",
+    role: "fixture cause: a prover session is certified for part of its time",
+    session: "fixture cause: session s-1 is certified for part of its time",
+  };
+  const noWork = { stalled: 0, interrupted: 0, outside_classifier: 0, residual_gap: 0, unknown: 0 };
+  const experiment = fixture();
+  const [prover] = experiment.roles;
+  if (!prover) throw new Error("The fixture has no role.");
+  experiment.roles.push({
+    ...prover,
+    role: "planner",
+    ...split({ ...noWork, work: 2 * hour, waiting: 0 }),
+    top: [],
+  });
+  Object.assign(experiment.total, split({ ...noWork, waiting: 1_800_000 }, causes.total));
+  Object.assign(experiment.per_proof, { work_ms: null, work_ms_reason: causes.perProof });
+  Object.assign(prover, split({ ...noWork, waiting: 1_800_000 }, causes.role));
+  prover.top = prover.top.map((row) => ({
+    ...row,
+    ...split({ ...noWork, waiting: 600_000 }, causes.session),
+  }));
+  const { figures } = page(experiment);
+  const rows = roleRows(experiment);
+  const named = (text = "") => Object.values(causes).filter((cause) => text.includes(cause));
+  const work = (name: string) => {
+    const cell = rows.find(({ Role }) => Role === name || Role?.endsWith(`\n${name}`))?.Work;
+    return { value: cell?.split("\n")[0], causes: named(cell) };
+  };
+  expect({
+    total: {
+      value: figures.get("Agent work")?.value,
+      causes: named(figures.get("Agent work")?.text),
+    },
+    perProof: named(figures.get("Work per delivered proof")?.text),
+    role: work("prover"),
+    session: work("s-1"),
+    knownRole: work("planner"),
+  }).toEqual({
+    total: { value: "Unknown", causes: [causes.total] },
+    perProof: [causes.perProof],
+    role: { value: "Unknown", causes: [causes.role] },
+    session: { value: "Unknown", causes: [causes.session] },
+    knownRole: { value: "2 h", causes: [] },
+  });
+});
+
 test("a known part of the time split shows its hours with what it may include, and is not called unknown", () => {
   const cause = "fixture cause: may include refused model calls (lost intervals: not read)";
   const experiment = fixture();
@@ -484,6 +576,20 @@ test("the grade panel shows the server's reason once, also when the grade source
   view.unmount();
   expect(text.split(reason)).toHaveLength(2);
   expect(text).toContain("Grades not read.");
+});
+
+test("the grade panel shows the grade read's own reason beside a different reason of the grade source, each once", () => {
+  const reason = "the selected repository has no grade configuration";
+  const sourceReason = "fixture cause: the grade replica's status is not known";
+  const experiment = fixture();
+  experiment.grades.reason = reason;
+  experiment.sources.grades = { ...experiment.sources.grades, reason: sourceReason };
+  const view = show(experiment);
+  const text = linesOf(
+    view.container.querySelector("[aria-labelledby='experiment-graded']") as Element
+  );
+  view.unmount();
+  expect([reason, sourceReason].map((each) => text.split(each).length - 1)).toEqual([1, 1]);
 });
 
 const gradeRun = {
@@ -721,6 +827,35 @@ test("the roles table shows each role's sessions, work, waiting and cost, and ea
   ]);
 });
 
+test("sub-dollar costs retain their precision in the summary, roles, sessions and outside costs", () => {
+  const experiment = fixture();
+  const [prover] = experiment.roles;
+  const top = prover?.top[0];
+  if (!prover || !top) throw new Error("The fixture has no role with a session.");
+  experiment.cost.usd = 0.4;
+  experiment.per_proof.usd = 0.2;
+  prover.usd = 0.004;
+  top.usd = 0;
+  experiment.others.usd = 0.4;
+  const rows = roleRows(experiment);
+  const { figures } = page(experiment);
+  const view = show(experiment);
+  const tools = linesOf(
+    view.container.querySelector("[aria-labelledby='experiment-tools']") as Element
+  );
+  view.unmount();
+  expect(figures.get("Model cost")?.value).toBe("$0.40");
+  expect(figures.get("Cost per delivered proof")?.value).toBe("$0.20");
+  expect(rows.find(({ Role }) => Role === "prover")?.Cost).toBe("<$0.01");
+  expect(rows.find(({ Role }) => Role?.endsWith("\ns-1"))?.Cost).toBe("$0");
+  expect(tools).toContain("cost $0.40 in the window");
+  experiment.cost.usd = 17;
+  experiment.per_proof.usd = 6;
+  const whole = page(experiment).figures;
+  expect(whole.get("Model cost")?.value).toBe("$17");
+  expect(whole.get("Cost per delivered proof")?.value).toBe("$6");
+});
+
 test("a role's time bar names each unknown part with its reason, once for a reason the parts share", () => {
   const reason = "fixture cause: the classified rows of box-3 were refused";
   const experiment = fixture();
@@ -793,6 +928,31 @@ test("a tool list that misses some calls shows its reason beside the known hours
   const none = shown([]);
   expect(none.table).toBe(false);
   expect(none.text).toContain(`Unknown: ${reason}.`);
+});
+
+test("a top session's and the other sessions' tool lists that miss some calls each show their own reason beside their known tool time", () => {
+  const causes = {
+    session: "fixture cause: the calls of session s-1 after the cut are not read",
+    others: "fixture cause: the calls of box-1 after the cut are not read",
+  };
+  const experiment = fixture();
+  const top = experiment.roles[0]?.top[0];
+  if (!top) throw new Error("The fixture has no top session.");
+  top.tools_unknown = causes.session;
+  experiment.others.tools_unknown = causes.others;
+  const sessionTools = roleRows(experiment).find(({ Role }) => Role?.endsWith("\ns-1"))?.[
+    "Most tool time"
+  ];
+  const view = show(experiment);
+  const tools =
+    view.container.querySelector("[aria-labelledby='experiment-tools']")?.textContent ?? "";
+  view.unmount();
+  expect(sessionTools).toContain("bash 0.2 h");
+  expect(sessionTools).toContain(`${causes.session}.`);
+  expect(sessionTools).not.toContain(causes.others);
+  expect(tools).toContain("Their most tool time: bash <0.1 h.");
+  expect(tools).toContain(`${causes.others}.`);
+  expect(tools).not.toContain(causes.session);
 });
 
 test("the sessions of the project's other issues show their hosts, count, cost and most tool time", () => {
@@ -1512,4 +1672,292 @@ test("membership proved, a label with no tie in the day shows 0 sessions in its 
   ]);
   expect(chooser.page).not.toContain("Sessions unknown");
   expect(served.asked).toHaveLength(1);
+});
+
+test("the record panel of the server's own v2 answer shows the record source's reason and no run, while the server sends no record", async () => {
+  using model = provedExperimentModel();
+  const id = launched(model);
+  using served = serveModel(model);
+  const window = { from: iso(day.from), to: iso(day.to) };
+  const answer = experimentItemSchema.parse(
+    await (await fetch(`/api/v2/activity/experiments/${id}?${new URLSearchParams(window)}`)).json()
+  );
+  const view = showSurface({ scope: { kind: "experiments", ids: [id] }, window });
+  await waitFor(() => expect(summaryOf(view.container)).not.toBeNull());
+  const panel = view.container.querySelector("[aria-labelledby='experiment-record']");
+  const shown = {
+    heading: panel?.querySelector("h3")?.textContent ?? null,
+    lines: [...(panel?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? ""),
+    runs: panel?.querySelectorAll("section").length ?? null,
+    tables: panel?.querySelectorAll("table").length ?? null,
+  };
+  view.unmount();
+  const reason = answer.sources.record.reason;
+  expect({ record: answer.record, reason: typeof reason }).toEqual({
+    record: null,
+    reason: "string",
+  });
+  expect(shown).toEqual({
+    heading: "The experiment's own record",
+    lines: [expect.stringContaining(`: ${reason}`), expect.stringContaining("writes this record")],
+    runs: 0,
+    tables: 0,
+  });
+  expect(new Set(served.asked.map(({ pathname }) => pathname))).toEqual(
+    new Set([`/api/v2/activity/experiments/${id}`])
+  );
+});
+
+/** The record panel's headers, their markup, its reading rows, its lines and its text. */
+function recordPanel(experiment: ExperimentItem) {
+  const view = show(experiment);
+  const panel = view.container.querySelector("[aria-labelledby='experiment-record']");
+  const headers = [...(panel?.querySelectorAll("thead th") ?? [])];
+  const shown = {
+    headers: headers.map((th) => th.textContent ?? ""),
+    markup: headers.map((th) => th.innerHTML),
+    rows: [...(panel?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
+      [...tr.children].map((cell) => cell.textContent ?? "")
+    ),
+    runs: panel?.querySelectorAll("section").length ?? 0,
+    lines: [...(panel?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? ""),
+    text: panel?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("while the answer sends no record, the record panel shows the record source's reason and no run", () => {
+  const { runs, rows, lines } = recordPanel(fixture());
+  expect({ runs, rows, first: lines[0] }).toEqual({
+    runs: 0,
+    rows: [],
+    first: `The experiment's own record, age unknown: ${recordNotSent}.`,
+  });
+});
+
+test("the record shows each reading as recorded, a 0 as 0 and a value it does not hold as absent", () => {
+  const { headers, rows, text } = recordPanel(fixture({ record: "readings" }));
+  // The time and the step, then one column for each metric of the shared cases, in their order.
+  expect(headers.slice(2)).toEqual(recordMetricKeys);
+  expect(headers).toHaveLength(2 + recordMetricKeys.length);
+  expect(rows).toEqual([
+    ["21 Dec, 09:00:00.000", "11", "0", "12", "—", "—", "—", "—"],
+    ["21 Dec, 12:00:00.000", "17", "—", "—", "—", "31", "—", "480"],
+  ]);
+  expect(text).toContain(recordRunName);
+  expect(text).toContain(recordRunId);
+  expect(text).toContain(recordRepository);
+});
+
+test("a metric's column header can break after each dot of its name, so a narrow table wraps it", () => {
+  const { markup } = recordPanel(fixture({ record: "readings" }));
+  // Each shared case key, with a break opportunity right after each of its dots and nowhere else.
+  expect(markup.slice(2)).toEqual(recordMetricKeys.map((key) => key.replaceAll(".", ".<wbr>")));
+});
+
+test("an unknown record that names its run shows its reason and the run, and no reading value", () => {
+  const { rows, text } = recordPanel(fixture({ record: "unknown" }));
+  expect(rows).toEqual([]);
+  expect(text).toContain(recordNoReading);
+  expect(text).toContain(recordRunId);
+  expect(text.replaceAll(recordRunId, "").replaceAll(recordRunName, "")).not.toMatch(/\d/);
+});
+
+test("a record that names no run, such as one not read yet, shows only its experiment and its reason", () => {
+  const reason = "the fixture's record is not read yet";
+  const experiment = fixture({ record: "unknown" });
+  if (experiment.record === null) throw new Error("The fixture sends no record.");
+  Object.assign(experiment.record, { run_id: null, run_name: null, repository: null, reason });
+  const view = show(experiment);
+  const section = view.container.querySelector(
+    `section[aria-label='Record of ${experiment.experiment}']`
+  );
+  const lines = [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? "");
+  const heading = section?.querySelector("h4")?.textContent;
+  view.unmount();
+  expect(heading).toBe(experiment.experiment);
+  expect(lines).toEqual([expect.stringContaining(reason)]);
+});
+
+/** The lines, the number of reading rows and columns, and the boxes of the record's run. */
+function recordRun(experiment: ExperimentItem) {
+  const view = show(experiment);
+  const section = view.container.querySelector(
+    `section[aria-label='Record of ${experiment.experiment}']`
+  );
+  const table = section?.querySelector("table");
+  const shown = {
+    lines: [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? ""),
+    rows: section?.querySelectorAll("tbody tr").length ?? 0,
+    columns: section?.querySelectorAll("thead th").length ?? 0,
+    sectionClasses: section?.className.split(" ") ?? [],
+    boxClasses: table?.parentElement?.className.split(" ") ?? [],
+    text: section?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("the record's table scrolls sideways in its own box, under a line that says so while it does not fit", () => {
+  const narrow = withBoxWidth(390, () => recordRun(fixture({ record: "readings" })));
+  expect(narrow.boxClasses).toContain("overflow-x-auto");
+  // The run's heading and lines wrap with the page; only the table scrolls.
+  expect(narrow.sectionClasses).not.toContain("overflow-x-auto");
+  expect(narrow.columns).toBe(2 + recordMetricKeys.length);
+  expect(narrow.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([
+    `The table scrolls sideways: it has ${narrow.columns} columns.`,
+  ]);
+  expect(narrow.text.indexOf("scrolls sideways")).toBeLessThan(narrow.text.indexOf("Time (UTC)"));
+  const wide = withBoxWidth(4000, () => recordRun(fixture({ record: "readings" })));
+  expect(wide.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([]);
+});
+
+/** A grade measure with one graded run, named for the measure, and no baseline. */
+const measureWithRun = (measure: string) => ({
+  measure,
+  coverage: [],
+  before: null,
+  runs: [{ ...gradeRun, run_id: measure.length }],
+  added: null,
+  reason: "fixture cause: the baseline listing was refused",
+});
+
+test("each table on the page scrolls sideways in its own box, under a line that gives its columns while it does not fit", () => {
+  // The fixture with a record and one graded run, so the page shows each of its kinds of table.
+  const experiment = fixture({ record: "readings" });
+  experiment.grades = { reason: null, measures: [measureWithRun("boot")] };
+  const parsed = experimentItemSchema.parse(experiment);
+  const shownAt = (width: number) =>
+    withBoxWidth(width, () => {
+      const view = show(parsed);
+      const tables = [...view.container.querySelectorAll("table")].map((table) => {
+        const head = [...table.querySelectorAll("thead tr")].at(-1);
+        const cells = [...(head?.querySelectorAll("th, td") ?? [])] as HTMLTableCellElement[];
+        const box = table.parentElement;
+        return {
+          heading: cells[0]?.textContent ?? "",
+          columns: cells.reduce((sum, cell) => sum + cell.colSpan, 0),
+          boxClasses: box?.className.split(" ") ?? [],
+          lineAbove: box?.previousElementSibling?.textContent ?? null,
+          region: [
+            box?.getAttribute("role") ?? null,
+            box?.getAttribute("aria-label") ?? null,
+            box?.getAttribute("tabindex") ?? null,
+          ],
+        };
+      });
+      const scrolling = view.container.querySelectorAll(".overflow-x-auto").length;
+      const lines = [...view.container.querySelectorAll("p")].filter((p) =>
+        p.textContent?.includes("scrolls sideways")
+      ).length;
+      view.unmount();
+      return { tables, scrolling, lines };
+    });
+  const narrow = shownAt(390);
+  // Roles, tools, merges by day, the record and the grades.
+  expect(narrow.tables.map((table) => table.heading)).toEqual([
+    "Role",
+    "Kind of call",
+    "Day (UTC)",
+    "Time (UTC)",
+    "Commit",
+  ]);
+  // While it scrolls, each box is a region named for its table that the keyboard reaches.
+  expect(narrow.tables.map((table) => table.region)).toEqual([
+    ["region", "Agents' time by role", "0"],
+    ["region", "Table of tool time by kind of call", "0"],
+    ["region", "Table of merges by day", "0"],
+    ["region", `Readings of ${experiment.experiment}`, "0"],
+    ["region", "boot: graded runs", "0"],
+  ]);
+  for (const table of narrow.tables) {
+    expect(table.boxClasses).toContain("overflow-x-auto");
+    expect(table.lineAbove).toBe(scrollLine(table.columns));
+  }
+  // Only the tables' own boxes scroll sideways; each has one line.
+  expect(narrow.scrolling).toBe(narrow.tables.length);
+  expect(narrow.lines).toBe(narrow.tables.length);
+  const wide = shownAt(4000);
+  expect(wide.lines).toBe(0);
+  for (const table of wide.tables) expect(table.region).toEqual([null, null, null]);
+});
+
+test("each scrolling table's region has a name of its own, apart from every other region's and its section's, and each grade measure names its baseline and its graded runs", () => {
+  const experiment = fixture({ record: "readings" });
+  const withBaseline = (measure: string) => ({
+    ...measureWithRun(measure),
+    before: { ...gradeRun, run_id: 26, pushed_at: "2026-12-19T10:00:00.000Z" },
+    reason: "fixture cause: the change is not counted",
+  });
+  experiment.grades = {
+    reason: null,
+    measures: [withBaseline("boot"), withBaseline("safety"), measureWithRun("liveness")],
+  };
+  const parsed = experimentItemSchema.parse(experiment);
+  const regions = withBoxWidth(390, () => {
+    const view = show(parsed);
+    const found = [...view.container.querySelectorAll("table")].map((table) => {
+      const box = table.parentElement;
+      const section = box?.parentElement?.closest("section");
+      const labelledBy = section?.getAttribute("aria-labelledby");
+      return {
+        role: box?.getAttribute("role") ?? null,
+        name: box?.getAttribute("aria-label") ?? null,
+        section:
+          section?.getAttribute("aria-label") ??
+          (labelledBy ? view.container.querySelector(`#${labelledBy}`)?.textContent?.trim() : null),
+        runs: [...table.querySelectorAll("tbody tr")].map(
+          (row) => row.textContent?.match(/Run (\d+)/)?.[1]
+        ),
+      };
+    });
+    view.unmount();
+    return found;
+  });
+  // Roles, tools, merges by day, the record, two grade baselines and three graded run tables.
+  expect(regions).toHaveLength(9);
+  for (const region of regions) {
+    expect(region.role).toBe("region");
+    expect(region.name?.trim()).toBeTruthy();
+    expect(region.section?.trim()).toBeTruthy();
+    expect(region.name?.toLowerCase()).not.toBe(region.section?.toLowerCase());
+  }
+  expect(new Set(regions.map((region) => region.name)).size).toBe(regions.length);
+  // Each grade measure's tables are named for its measure: its baseline holds the run before the
+  // window, and its graded runs the measure's own run.
+  expect(
+    regions
+      .filter((region) => region.section === "Graded output")
+      .map(({ name, runs }) => [name, runs])
+  ).toEqual([
+    ["boot: baseline", ["26"]],
+    ["boot: graded runs", ["4"]],
+    ["safety: baseline", ["26"]],
+    ["safety: graded runs", ["6"]],
+    ["liveness: graded runs", ["8"]],
+  ]);
+  // The word Baseline stands above each baseline table, apart from the graded runs.
+  const view = show(parsed);
+  const boot = within(view.container).getByRole("heading", { name: "boot" }).parentElement;
+  const lines = boot ? linesOf(boot).split("\n") : [];
+  view.unmount();
+  expect(lines.indexOf("Baseline")).toBeGreaterThan(-1);
+  expect(lines.indexOf("Baseline")).toBeLessThan(lines.indexOf("Run 26, attempt 2"));
+  expect(lines.indexOf("Run 26, attempt 2")).toBeLessThan(lines.indexOf("Run 4, attempt 2"));
+});
+
+test("the record source's reason shows beside the record only, with the time of its publication, also while it is recent", () => {
+  const reason = "the fixture's MLflow read was refused";
+  const experiment = fixture({ record: "readings" });
+  experiment.sources.record = { ...experiment.sources.record, reason };
+  const shown = besides(experiment);
+  expect([...shown].filter(([, text]) => text.includes(reason)).map(([part]) => part)).toEqual([
+    "section The experiment's own record",
+  ]);
+  const note = shown
+    .get("section The experiment's own record")
+    ?.split("\n")
+    .find((line) => line.includes(reason));
+  expect(note).toContain(`as of ${recordNewest.slice(8, 10)} Dec, ${recordNewest.slice(11, 16)}`);
 });

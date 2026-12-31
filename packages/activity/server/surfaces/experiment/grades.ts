@@ -8,7 +8,7 @@ import {
   StoreResponseError,
   StoreUnavailableError,
 } from "../../sources/store";
-import { experimentIdsOf } from "./merges";
+import { experimentIdsOf, generationMembers } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
@@ -299,8 +299,8 @@ export function gradesRefresh(store: StoreReader, project: string): RefreshStep 
     surface: gradesSurfaceOf(project),
     timeoutReceipt: (reason) =>
       gradeFailure(`the scoped grade refresh timed out: ${reason}`, { kind: "timeout" }),
-    async prepare(cut, signal, { db }) {
-      const ids = experimentIdsOf(db, project);
+    async prepare(cut, signal, { db, generation }) {
+      const ids = experimentIdsOf(db, project, generationMembers(generation));
       const startHour = Math.floor(cut.from / hourMs) * hourMs;
       const pieces = [
         ...scopedHourPieces(startHour - gradeBaselineMs, startHour),
