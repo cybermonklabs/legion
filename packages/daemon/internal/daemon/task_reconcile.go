@@ -2473,11 +2473,22 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	defer w.issueLocks.Lock(snapshot.Issue)()
+	queued, err := store.ReadOnly(ctx, w.pool, "read the queued close request of "+snapshot.Issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := w.records.Issue(ctx, tx, snapshot.Issue)
+		if err != nil || issue == nil {
+			return false, err
+		}
+		return w.records.CloseRequestQueued(ctx, tx, issue.Key, issue.Generation)
+	})
+	if err != nil || queued {
+		return err
+	}
 	request := dispatch.CloseRequest{
 		RequestID:        uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String(),
 		ExpectedRevision: snapshot.Revision,
 	}
-	_, err := w.requestClose(ctx, snapshot.Issue, request)
+	_, err = w.requestClose(ctx, snapshot.Issue, request)
 	if err == nil {
 		return nil
 	}

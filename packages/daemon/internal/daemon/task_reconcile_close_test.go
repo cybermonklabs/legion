@@ -98,7 +98,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: project,
-		log: quietLogger(), requestClose: client.RequestClose}
+		log: quietLogger(), records: record.NewStore(), requestClose: client.RequestClose}
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return work.applyTaskSnapshot(ctx, current, client, nil)
 	})
