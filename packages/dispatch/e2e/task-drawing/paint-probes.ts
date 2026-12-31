@@ -73,7 +73,7 @@ const TARGETS: readonly ProbeTarget[] = [
     document: 0,
     form: "function",
     name: "plainLines",
-    parameters: 3,
+    parameters: 4,
     scope: 2,
     source: `${refs}/markdown-engine.ts`,
   },
