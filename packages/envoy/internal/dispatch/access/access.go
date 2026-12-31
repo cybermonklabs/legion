@@ -23,6 +23,7 @@
 package access
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"cmp"
 	"context"
 	"encoding/json"
