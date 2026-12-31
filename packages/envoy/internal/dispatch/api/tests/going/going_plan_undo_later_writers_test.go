@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -104,7 +104,7 @@ func TestEveryEventKindInAnIssueTheRunMadeIsALaterWriteUnlessUndoListsItAsNoWrit
 	const run = "6f4fa5fd-1783-4b4c-a62d-3448718864ab"
 	w := testserver.NewCommandWitness(t)
 	made := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour survey")
-	unwritten := api.GoingUnwrittenKindsForTest()
+	unwritten := apiMoveGoing.GoingUnwrittenKindsForTest()
 	if len(unwritten) == 0 {
 		t.Fatal("Undo lists no kind as no write, so no control can show the list at work")
 	}
@@ -134,7 +134,7 @@ func TestEveryEventKindInAnIssueTheRunMadeIsALaterWriteUnlessUndoListsItAsNoWrit
 			made, after+1, kind, actor); err != nil {
 			t.Fatalf("write a %s in the issue: %v", kind, err)
 		}
-		writer, newer, err := api.GoingLaterWriterAmongForTest(ctx, tx, made, run, "status", after, true, among)
+		writer, newer, err := apiMoveGoing.GoingLaterWriterAmongForTest(ctx, tx, made, run, "status", after, true, among)
 		if err != nil {
 			t.Fatalf("read the later writer after a %s: %v", kind, err)
 		}

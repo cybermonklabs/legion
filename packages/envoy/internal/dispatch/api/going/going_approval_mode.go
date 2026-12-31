@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"net/http"
@@ -17,7 +17,7 @@ type goingApprovalModeInput struct {
 	Mode string `json:"mode" required:"true" enum:"ask,auto_review"`
 }
 
-func (s *server) getGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) getGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -30,7 +30,7 @@ func (s *server) getGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, goingApprovalMode{Mode: mode})
 }
 
-func (s *server) putGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) putGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.ActingPerson(w, r)
 	if !ok {
 		return

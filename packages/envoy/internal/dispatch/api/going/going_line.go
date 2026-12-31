@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"context"
@@ -30,7 +30,7 @@ type goingLine struct {
 	Decided bool   `json:"decided"`
 }
 
-func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
+func (s *Server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
@@ -60,7 +60,7 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person.ID, words, chip))
 }
 
-func (s *server) goingLine(ctx context.Context, login, words string, chip *goingrun.Context) goingLine {
+func (s *Server) goingLine(ctx context.Context, login, words string, chip *goingrun.Context) goingLine {
 	if text.IsIssueKey(words) {
 		return goingLine{Line: question.LineSearch, Decided: true}
 	}
@@ -87,7 +87,7 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	return s.readFirstLine(ctx, decide, request)
 }
 
-func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
+func (s *Server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
 	line, decided := question.FirstLine(changeplan.ReadLine(ctx, decide, request, s.SurviveChange))
 	return goingLine{Line: line, Decided: decided}
 }

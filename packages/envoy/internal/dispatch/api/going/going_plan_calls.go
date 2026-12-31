@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"context"
@@ -25,7 +25,7 @@ func goingCallEffect(effect *goingplan.Effect) bool {
 	return effect != nil && (effect.Kind == "call" || effect.Kind == "made")
 }
 
-func (s *server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
+func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	effect := l.Effect
 	if l.Reversal != nil {
@@ -116,7 +116,7 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
 }
 
-func (s *server) refusedGoingCall(ctx context.Context, id, login string, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
+func (s *Server) refusedGoingCall(ctx context.Context, id, login string, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
 	stands, _, err := goingplan.UndoStands(ctx, reader.Lookups, l.Effect)
 	var hidden goingplan.Refusal
 	switch {
@@ -137,7 +137,7 @@ func (s *server) refusedGoingCall(ctx context.Context, id, login string, signIn 
 	return line, true, nil
 }
 
-func (s *server) keepCallReversal(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+func (s *Server) keepCallReversal(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err

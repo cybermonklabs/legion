@@ -12,10 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -115,7 +115,7 @@ func TestTheAgentActsAsThePerson(t *testing.T) {
 		t.Errorf("the run that read acme/ferry is made from %v, want the project that maps it", made)
 	}
 	run.Finishes(t, "Pull request 1 moves the timetable.")
-	testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "file an issue for that", Line: "do", Continues: run.RunField.ID})
+	testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "file an issue for that", Line: "do", Continues: run.RunField.ID})
 	_, listener := testserver.AgentOf(w.Server, ctx)
 	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "continuing-witness"})
 	if refusal != nil || claim.Run == nil {

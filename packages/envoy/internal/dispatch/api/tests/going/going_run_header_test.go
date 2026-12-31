@@ -367,11 +367,11 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 		t.Fatalf("let the run's lease lapse: %v", err)
 	}
 	answered := record("alice")
-	if _, err := api.EndGoingRunForTest(ctx, database.Pool, answered.ID, going.End(1, 0)); err != nil {
+	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, answered.ID, going.End(1, 0)); err != nil {
 		t.Fatalf("store the run's answer as its end: %v", err)
 	}
 	stopped := record("alice")
-	if _, err := api.ServerCancelGoingRunForTest(server, ctx, stopped.ID, api.GoingCancelEndingsForTest[api.GoingCancelStoppedForTest]); err != nil {
+	if _, err := api.ServerCancelGoingRunForTest(server, ctx, stopped.ID, apiMoveGoing.GoingCancelEndingsForTest[apiMoveGoing.GoingCancelStoppedForTest]); err != nil {
 		t.Fatalf("stop the run as its author does: %v", err)
 	}
 	comments := func() int {

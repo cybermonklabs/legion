@@ -197,7 +197,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 	})
 	t.Run("the change planner starts once the comparison ended", func(t *testing.T) {
 		t.Parallel()
-		const plannerLine = `msg="dispatch: the agent process started"`
+		plannerLine := logLine("dispatch: the agent process started")
 		restored := newRestoredStart(t, "ONE")
 		restored.env = decisionEnvironment(anthropicGroup(commandBarModel, nil))
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
@@ -208,13 +208,13 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		case early := <-first.answered:
 			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
 		}
-		if early := process.logLines(plannerLine); len(early) != 0 {
-			t.Fatalf("the change planner started before the list of private projects was compared: %q", early)
+		if early := process.linesMatching(plannerLine); len(early) != 0 {
+			t.Fatalf("the change planner started before the list of private projects was compared: %s", rawLines(early))
 		}
 		relay.release()
 		first.require(t, process, http.StatusNotFound)
-		testwait.Eventually(t, "the change planner to start", func() bool { return len(process.logLines(plannerLine)) != 0 })
-		if planner, compared := process.loggedAt(t, plannerLine), process.loggedLineAt(t, comparedLine); planner.Before(compared) {
+		testwait.Eventually(t, "the change planner to start", func() bool { return process.loggedLine(plannerLine) })
+		if planner, compared := process.loggedLineAt(t, plannerLine), process.loggedLineAt(t, comparedLine); planner.Before(compared) {
 			t.Errorf("the change planner started at %s, before the comparison ended at %s", planner, compared)
 		}
 	})

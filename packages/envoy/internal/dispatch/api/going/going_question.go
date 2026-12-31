@@ -1,5 +1,5 @@
-package api
+package going
 
-func (s *server) answersQuestions() bool {
+func (s *Server) answersQuestions() bool {
 	return s.PlansChanges() && s.AgentReads != nil
 }

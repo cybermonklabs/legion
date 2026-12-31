@@ -4,21 +4,19 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	apiMoveHttp "net/http"
 	"slices"
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -41,18 +39,6 @@ var GoingAPIArmMemberForTest = goingAPIArmMember
 
 var GoingAPIServedForTest = goingAPIServed
 
-var GoingCancelEndingsForTest = goingCancelEndings
-
-const GoingCancelStoppedForTest = goingCancelStopped
-
-type GoingCapabilityForTest = goingCapability
-
-var GoingLaterWriterAmongForTest = goingLaterWriterAmong
-
-type GoingLineForTest = goingLine
-
-type GoingLineInputForTest = goingLineInput
-
 var GoingReadSourcesForTest = goingReadSources
 
 type GoingRunRefusedFieldsForTest struct {
@@ -62,18 +48,12 @@ type GoingRunRefusedFieldsForTest struct {
 
 type GoingRunRefusedKeyForTest = goingRunRefusedKey
 
-const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
-
 type GoingToolRouteForTest = goingToolRoute
 
 func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
 	p, facts := mountedPolicy(route), routeFactsOf(route)
 	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
 }
-
-func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
-
-var KeptGoingFieldForTest = keptGoingField
 
 var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
 
@@ -91,7 +71,9 @@ func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
 
-var ServerCancelGoingRunForTest = (*server).cancelGoingRun
+var ServerCancelGoingRunForTest = func(apiMoveServer *server, arg0 context.Context, arg1, arg2 string) (time.Time, error) {
+	return apigoing.ServerCancelGoingRunForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
+}
 
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
@@ -119,7 +101,9 @@ func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSetti
 	return &v.Hooks.NewIssueOverride
 }
 
-var ServerReadFirstLineForTest = (*server).readFirstLine
+var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
+	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
+}
 
 var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string) (apigoing.GoingRequest, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1)

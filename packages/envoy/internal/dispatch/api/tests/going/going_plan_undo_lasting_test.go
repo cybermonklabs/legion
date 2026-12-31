@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -262,11 +263,11 @@ func TestAnUndoWhoseSignInEndsKeepsNoChangeAndRunsAgainAfterASignIn(t *testing.T
 	}
 }
 
-func readCommandRun(t *testing.T, w testserver.CommandWitness, path string) api.GoingRunWithPlanForTest {
+func readCommandRun(t *testing.T, w testserver.CommandWitness, path string) apiMoveGoing.GoingRunWithPlanForTest {
 	t.Helper()
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-	return apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+	return apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 }
 
 func TestTheReadOfARunGivesWhatItsUndoReversedAndOffersUndoWhileAChangeIsNotReversed(t *testing.T) {

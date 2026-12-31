@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"net/http"
@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"conversations whose newest run waits for the caller on its plan, one for each command-bar plan of the " +
 			"caller's Inbox. Another person's conversations are never listed. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset}.",
-		Handler:  (&server{Server: s}).listGoingConversations,
+		Handler:  (&Server{Server: s}).listGoingConversations,
 		Resource: "going-conversations", Kind: core.KindCollectionForAPI,
 		Query:    goingConversationsQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[goingConversation]{}},

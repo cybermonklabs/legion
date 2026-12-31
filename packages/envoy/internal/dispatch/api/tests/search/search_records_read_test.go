@@ -650,7 +650,7 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 			}
 		}
 	}
-	newest := oneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
+	newest := testserver.OneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
 	afterNewest := url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + hidden[len(hidden)-1]}}.Encode()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -699,7 +699,7 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	naming, _ := searchPageAs(t, rig, ofVault, "/api/v1/search?q=fernhollow&project=OPEN")
 	others, hits := searchPageAs(t, rig, ofVault, "/api/v1/search?q="+overEvery)
 	for id, session := range map[string]string{own: openSession, naming: vaultSession, others: vaultSession} {
-		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+		record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id)
 		if record.CallerKind != accesslog.KindBrokerToken || record.CallerID != "alice" || record.ActingSession != session {
 			t.Fatalf("the search %s is stored under %s %q with the session %q, want broker-token alice and %s",
 				record.Words, record.CallerKind, record.CallerID, record.ActingSession, session)
@@ -718,7 +718,7 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	}
 	now := time.Now().UTC()
 	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	newest := oneSearchRecord(t, rig.Database, "id = $1::uuid", others)
+	newest := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", others)
 	afterNewest := "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + others}}.Encode()
 	all := []string{own, naming, others}
 	for version, code := range map[string]apicode.Code{"/api/v1": apicode.InvalidQuery, "/api/v2": apicode.PositionInvalid} {

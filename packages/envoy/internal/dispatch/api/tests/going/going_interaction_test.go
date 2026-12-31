@@ -281,7 +281,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
 		        now() + make_interval(secs => $1))
 		returning id::text
-	`, api.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
+	`, apiMoveGoing.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
 		t.Fatalf("record the run as a pod of the release before: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

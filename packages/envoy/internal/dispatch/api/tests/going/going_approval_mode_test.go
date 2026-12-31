@@ -3,14 +3,13 @@
 package going_test
 
 import (
-	"net/http"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"net/http"
+	"testing"
 )
 
 // TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations: a person's approval mode is ask
@@ -25,7 +24,7 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, who, http.MethodGet, apitest.GoingApprovalModePath, nil, "")
 		apitest.RequireCommandStatus(t, what, answer, http.StatusOK)
-		return apitest.DecodeBody[api.GoingApprovalModeForTest](t, answer).Mode
+		return apitest.DecodeBody[apiMoveGoing.GoingApprovalModeForTest](t, answer).Mode
 	}
 	if mode := readMode(w.Alice, "read a mode never saved"); mode != goingrun.ModeAsk {
 		t.Fatalf("a mode never saved reads %q, want ask", mode)
@@ -35,9 +34,9 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 	if mode := readMode(w.Alice, "read the mode after a refused write"); mode != goingrun.ModeAsk {
 		t.Fatalf("a refused write left the mode %q, want ask", mode)
 	}
-	saved := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.GoingApprovalModePath, api.GoingApprovalModeForTest{Mode: goingrun.ModeAutoReview}, "")
+	saved := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.GoingApprovalModePath, apiMoveGoing.GoingApprovalModeForTest{Mode: goingrun.ModeAutoReview}, "")
 	apitest.RequireCommandStatus(t, "save auto_review", saved, http.StatusOK)
-	if mode := apitest.DecodeBody[api.GoingApprovalModeForTest](t, saved).Mode; mode != goingrun.ModeAutoReview {
+	if mode := apitest.DecodeBody[apiMoveGoing.GoingApprovalModeForTest](t, saved).Mode; mode != goingrun.ModeAutoReview {
 		t.Fatalf("the saved mode answered %q, want auto_review", mode)
 	}
 	if mode := readMode(w.Alice, "read the saved mode"); mode != goingrun.ModeAutoReview {
@@ -47,17 +46,17 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 		t.Fatalf("alice's mode reached bob: %q, want ask", mode)
 	}
 
-	start := func(who http.Handler, what string, input api.GoingRunInputForTest) goingrun.Run {
+	start := func(who http.Handler, what string, input apiMoveGoing.GoingRunInputForTest) goingrun.Run {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, who, http.MethodPost, apitest.CommandBarRuns, input, "")
 		apitest.RequireCommandStatus(t, what, answer, http.StatusCreated)
 		return apitest.DecodeBody[goingrun.Run](t, answer)
 	}
-	first := start(w.Alice, "start with no mode", api.GoingRunInputForTest{Words: "rename FERRY-1"})
+	first := start(w.Alice, "start with no mode", apiMoveGoing.GoingRunInputForTest{Words: "rename FERRY-1"})
 	if first.Mode != goingrun.ModeAutoReview {
 		t.Fatalf("a run started with no mode took %q, want the saved auto_review", first.Mode)
 	}
-	bobs := start(w.Bob, "start bob's run with no mode", api.GoingRunInputForTest{Words: "rename FERRY-1"})
+	bobs := start(w.Bob, "start bob's run with no mode", apiMoveGoing.GoingRunInputForTest{Words: "rename FERRY-1"})
 	if bobs.Mode != goingrun.ModeAsk {
 		t.Fatalf("bob's run took %q, want his own ask", bobs.Mode)
 	}
@@ -75,15 +74,15 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 		}
 	}
 	apitest.SeedExec(t, w.Db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
-	again := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.GoingApprovalModePath, api.GoingApprovalModeForTest{Mode: goingrun.ModeAsk}, "")
+	again := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.GoingApprovalModePath, apiMoveGoing.GoingApprovalModeForTest{Mode: goingrun.ModeAsk}, "")
 	apitest.RequireCommandStatus(t, "save ask", again, http.StatusOK)
-	if follow := start(w.Alice, "continue with no mode", api.GoingRunInputForTest{Words: "and FERRY-2", Continues: first.ID}); follow.Mode != goingrun.ModeAutoReview {
+	if follow := start(w.Alice, "continue with no mode", apiMoveGoing.GoingRunInputForTest{Words: "and FERRY-2", Continues: first.ID}); follow.Mode != goingrun.ModeAutoReview {
 		t.Fatalf("a follow-up with no mode took %q, want its conversation's auto_review", follow.Mode)
 	}
-	if fresh := start(w.Alice, "start a new conversation with no mode", api.GoingRunInputForTest{Words: "rename FERRY-3"}); fresh.Mode != goingrun.ModeAsk {
+	if fresh := start(w.Alice, "start a new conversation with no mode", apiMoveGoing.GoingRunInputForTest{Words: "rename FERRY-3"}); fresh.Mode != goingrun.ModeAsk {
 		t.Fatalf("a new conversation took %q, want the newly saved ask", fresh.Mode)
 	}
-	if named := start(w.Alice, "start with a named mode", api.GoingRunInputForTest{Words: "rename FERRY-4", Mode: goingrun.ModeAutoReview}); named.Mode != goingrun.ModeAutoReview {
+	if named := start(w.Alice, "start with a named mode", apiMoveGoing.GoingRunInputForTest{Words: "rename FERRY-4", Mode: goingrun.ModeAutoReview}); named.Mode != goingrun.ModeAutoReview {
 		t.Fatalf("a run that names auto_review took %q", named.Mode)
 	}
 }

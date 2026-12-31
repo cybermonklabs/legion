@@ -201,7 +201,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 			insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, 'TEST', 'What did the older pod record?', now() + make_interval(secs => $1))
 			returning id::text
-		`, api.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
+		`, apiMoveGoing.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
 			t.Fatalf("record a run as a pod of the release before: %v", err)
 		}
 		return id

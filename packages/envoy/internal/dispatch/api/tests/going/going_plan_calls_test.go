@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -171,7 +171,7 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
 	}
 	edits = undone.EditBeforeTheWrite(t, comment, "Bob's words, which Alice copied in.")
-	if line := undone.Undo(t); line.Fields[0].OK || line.Fields[0].Message != api.KeptGoingFieldForTest("", nil).Message {
+	if line := undone.Undo(t); line.Fields[0].OK || line.Fields[0].Message != apiMoveGoing.KeptGoingFieldForTest("", nil).Message {
 		t.Fatalf("an Undo whose comment changed after its check answered %+v, want the field kept", line)
 	}
 	if body := undone.CommentBody(t, comment); edits.Load() != 1 || body != "Bob's words, which Alice copied in." {

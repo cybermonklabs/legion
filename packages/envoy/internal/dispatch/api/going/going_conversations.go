@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"context"
@@ -62,7 +62,7 @@ type goingConversationsQuery struct {
 	State          string `query:"state" enum:"waiting"`
 }
 
-func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation {
+func (s *Server) goingConversationOf(c goingrun.Conversation) goingConversation {
 	title, _ := refs.FirstLine(c.Words, s.Deps.Origins)
 	latestTitle, _ := refs.FirstLine(c.Latest.Words, s.Deps.Origins)
 	state := c.Latest.State
@@ -74,7 +74,7 @@ func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation 
 		TurnCount: c.Turns, StopReason: c.Latest.StopReason, Offers: c.Offers, Plan: c.Plan}
 }
 
-func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listGoingConversations(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
@@ -105,7 +105,7 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
-func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
+func (s *Server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
@@ -143,7 +143,7 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) goingTurnFor(ctx context.Context, caller model.Actor, turn goingrun.Turn) (goingConversationTurn, error) {
+func (s *Server) goingTurnFor(ctx context.Context, caller model.Actor, turn goingrun.Turn) (goingConversationTurn, error) {
 	answer, err := s.goingRunFor(ctx, turn.Run, caller)
 	if err != nil {
 		return goingConversationTurn{}, err
@@ -185,7 +185,7 @@ func (s *server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 	return shown, nil
 }
 
-func (s *server) hideLostConversationPlaces(ctx context.Context, caller model.Actor, listed []goingrun.Conversation, turns []goingrun.Turn) error {
+func (s *Server) hideLostConversationPlaces(ctx context.Context, caller model.Actor, listed []goingrun.Conversation, turns []goingrun.Turn) error {
 	places := make([]**goingrun.Context, 0, 2*len(listed)+len(turns))
 	for index := range listed {
 		places = append(places, &listed[index].Context, &listed[index].LatestContext)
@@ -196,7 +196,7 @@ func (s *server) hideLostConversationPlaces(ctx context.Context, caller model.Ac
 	return s.HideLostPlaces(ctx, caller, places...)
 }
 
-func (s *server) readableGoingPlanCounts(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
+func (s *Server) readableGoingPlanCounts(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
 	var runs []string
 	for _, c := range listed {
 		if c.Plan != nil {
@@ -218,7 +218,7 @@ func (s *server) readableGoingPlanCounts(ctx context.Context, caller model.Actor
 	return nil
 }
 
-func (s *server) readableGoingStops(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
+func (s *Server) readableGoingStops(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
 	var at []int
 	var reasons []string
 	for index := range listed {

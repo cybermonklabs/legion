@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -431,7 +432,7 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 			c := w.Converse(t, w.Bob)
 			c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 			c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: words, Line: line, Continues: first.RunField.ID})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line, Continues: first.RunField.ID})
 			ended := testwait.Until(t, "the run to stop or to make something", func() (string, bool) {
 				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
 				apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)

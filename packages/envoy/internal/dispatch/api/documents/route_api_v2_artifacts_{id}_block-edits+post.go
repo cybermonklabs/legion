@@ -1,4 +1,4 @@
-package api
+package documents
 
 import (
 	"net/http"
@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the document does not hold, 400 INVALID_OP for an edit that leaves the document with no text, changes no block, " +
 			"names a block twice or inside another block, or would also change the blocks beside it, " +
 			"400 INVALID_ASK_BLOCK for an ask block in the markdown, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
-		Handler:  (&server{Server: s}).editBlocks,
+		Handler:  (&Server{Server: s}).editBlocks,
 		Resource: "block-edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: blockEditsInput{}},
 		Shape: core.RouteShape{
@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		WritesContent: true,
-		IDs:           v2DocumentIDs(),
+		IDs:           core.V2DocumentIDs(),
 		Going:         goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}, Row: "Edit", Words: map[string]string{"edits": "change"}, Edits: goingapi.EditBlocks},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,

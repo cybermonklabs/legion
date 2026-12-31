@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"net/http"
@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the frames it sent (replies, blocks and its end, as GET /api/v2/going-runs/{id}/events streams them), its " +
 			"latest plan with each change's result, and whether its changes can still be undone. A missing or expired " +
 			"conversation, the ID of a later run and another person's conversation all return 404.",
-		Handler: (&server{Server: s}).getGoingConversation, Resource: "going-conversations", Kind: core.KindItemForAPI, Key: "{id}",
+		Handler: (&Server{Server: s}).getGoingConversation, Resource: "going-conversations", Kind: core.KindItemForAPI, Key: "{id}",
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingConversationRead{}},
 		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the conversation's owner only"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},

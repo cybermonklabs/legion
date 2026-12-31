@@ -1,4 +1,4 @@
-package api
+package documents
 
 import (
 	"context"
@@ -54,7 +54,7 @@ type writtenBlockRun struct {
 	nextBlock     string
 }
 
-func (s *server) editBlocks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[blockEditsInput](r)
 	r, ok := s.WithDocumentWriter(w, r)
 	if !ok {

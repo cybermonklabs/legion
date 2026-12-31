@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"net/http"
@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a question from a search. The server keeps no cache and no budget for them, so a page asks only after a pause " +
 			"in typing, and never twice for the same words. When the decisions give no answer within 500 ms the line is " +
 			"ask and decided is false. context is the page, as a command-bar run takes it. It writes nothing.",
-		Handler: (&server{Server: s}).postGoingLine,
+		Handler: (&Server{Server: s}).postGoingLine,
 		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingLineInput{}},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: goingLine{}},
 		Scope:   core.ScopeDeploymentForAPI,

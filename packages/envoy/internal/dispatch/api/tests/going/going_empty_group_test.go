@@ -3,14 +3,13 @@
 package going_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheBarSaysAnIssueHasNoSubIssuesAlikeWhenTheOnlyOnesAreHidden(t *testing.T) {
@@ -31,11 +30,11 @@ func TestTheBarSaysAnIssueHasNoSubIssuesAlikeWhenTheOnlyOnesAreHidden(t *testing
 	}, "")
 	replies := map[string]string{}
 	for _, parent := range []string{bare, veiled} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "make " + parent + "'s sub-issues P1", Line: "do"})
-		run := testwait.Until(t, "the run to settle", func() (api.GoingRunWithPlanForTest, bool) {
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "make " + parent + "'s sub-issues P1", Line: "do"})
+		run := testwait.Until(t, "the run to settle", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 			res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 			apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-			run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+			run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 			return run, run.State == "done" || run.State == "waiting" || run.State == "failed"
 		})
 		if run.State != "done" || run.Plan != nil {

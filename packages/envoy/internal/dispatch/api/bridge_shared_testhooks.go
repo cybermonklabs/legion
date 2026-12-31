@@ -112,22 +112,6 @@ func GateReaderSForTest(v *apidelivery.GateReader) *server {
 	}(v.S)
 }
 
-type GoingContextInputForTest = goingContextInput
-
-type GoingConversationForTest = goingConversation
-
-type GoingConversationReadForTest = goingConversationRead
-
-func GoingConversationReadGoingConversationForTest(v *goingConversationRead) goingConversation {
-	return v.goingConversation
-}
-
-type GoingApprovalModeForTest = goingApprovalMode
-
-const GoingPlannerDecisionTimeForTest = goingPlannerDecisionTime
-
-const GoingRunLeaseForTest = goingRunLease
-
 var GoingStepsForTest = goingSteps
 
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
@@ -434,8 +418,8 @@ var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
 
 var ServerJudgeStepForTest = (*server).judgeStep
 
-var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 string, arg3 apiMoveModel.Actor, arg4 apiMoveCore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 string, arg3 apiMoveModel.Actor, arg4 apiMoveCore.GoingGrant, arg5 apigoing.GoingReviewInput, arg6 bool) (*goingplan.Plan, error) {
+	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
 var ServerKeyedWritesForTest = (*server).keyedWrites

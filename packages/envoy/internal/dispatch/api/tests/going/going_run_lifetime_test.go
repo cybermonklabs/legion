@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -52,7 +53,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	}}})
 	start := func(words string) string {
 		t.Helper()
-		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words, Level: "fast"}, "alice")
+		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Level: "fast"}, "alice")
 		apitest.RequireCommandStatus(t, "start a Fast run", res, http.StatusCreated)
 		return apitest.DecodeBody[struct{ ID string }](t, res).ID
 	}
@@ -128,7 +129,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
 
-	follow := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
+	follow := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
 	apitest.RequireCommandStatus(t, "continue A's conversation after the stop", follow, http.StatusCreated)
 	runC := claim(apitest.DecodeBody[struct{ ID string }](t, follow).ID)
 	for call := 1; call <= 6; call++ {
@@ -158,7 +159,7 @@ func TestPanelFollowUpReadsSavedTurns(t *testing.T) {
 			t.Errorf("the first server's planner ended with %v", err)
 		}
 	}()
-	first := before.Ask(t, api.GoingRunInputForTest{Words: "close " + unknown + " beside the " + marker, Line: "do"})
+	first := before.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + unknown + " beside the " + marker, Line: "do"})
 	before.Reaches(t, first, "done")
 	restart()
 	testwait.Receive(t, "the first server's planner to stop", stopped)
@@ -178,7 +179,7 @@ func TestPanelFollowUpReadsSavedTurns(t *testing.T) {
 		defer told.Unlock()
 		bodies = append(bodies, string(body))
 	}}, "")
-	followUp := after.Ask(t, api.GoingRunInputForTest{Words: "I meant the ferry work", Line: "do", Continues: apitest.RunIDOf(first)})
+	followUp := after.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "I meant the ferry work", Line: "do", Continues: apitest.RunIDOf(first)})
 	if followUp == first {
 		t.Fatal("the follow-up has the first run's ID")
 	}
@@ -194,7 +195,7 @@ func TestPanelFollowUpReadsSavedTurns(t *testing.T) {
 	if len(asked) == 0 || !strings.Contains(strings.Join(asked, "\n"), marker) {
 		t.Fatalf("after the restart, the follow-up's %d model calls do not hold the earlier turn's %q", len(asked), marker)
 	}
-	other := after.Ask(t, api.GoingRunInputForTest{Words: "close " + apitest.CommandWitnessProject + "-998", Line: "do"})
+	other := after.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + apitest.CommandWitnessProject + "-998", Line: "do"})
 	waitEnded(other)
 	if asked := seen(); len(asked) == 0 || strings.Contains(strings.Join(asked, "\n"), marker) {
 		t.Fatalf("a run in another conversation made %d model calls, and they hold %q: %t; want calls without it",
@@ -213,10 +214,10 @@ func TestThePlannerTakesNoRunWithoutADecisionModel(t *testing.T) {
 	}
 	can := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
 	apitest.RequireCommandStatus(t, "read the capability", can, http.StatusOK)
-	if apitest.DecodeBody[api.GoingCapabilityForTest](t, can).CanChange {
+	if apitest.DecodeBody[apiMoveGoing.GoingCapabilityForTest](t, can).CanChange {
 		t.Fatalf("a server with the command-bar model and no decision model says it plans changes: %s", can.Body)
 	}
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 	testwait.Span(t, 3*time.Second, "a planner that takes no run sends no signal, so only a span shows it took none")
 	if lease := testserver.ReadRunLease(t, w, apitest.RunIDOf(path)); lease.State != "queued" || lease.Owner != "" || lease.Kills != 0 {
 		t.Fatalf("with no decision model the run is %+v; want it queued and never claimed", lease)

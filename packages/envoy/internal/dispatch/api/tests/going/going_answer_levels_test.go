@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +58,7 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 			prose := &answerProse{bounds: make(chan going.Bound, 8)}
 			api.ServerDepsForTest(w.Server).Answerer, api.ServerDepsForTest(w.Server).ChangeWriter = prose, apitest.ScriptedTitles("")
 			testserver.RunPlanner(t, w.Server)
-			run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: level}))
+			run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: level}))
 			if got := testwait.Receive(t, "the answer's prose call", prose.bounds); got != want {
 				t.Fatalf("a %s answer's prose call may write %d tokens at %q effort; want %d at %q", level, got.OutputTokens, got.Effort, want.OutputTokens, want.Effort)
 			}
@@ -77,7 +78,7 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 		api.ServerDepsForTest(w.Server).Answerer = &answerProse{fault: agentloop.FaultLength, bounds: make(chan going.Bound, 8)}
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		testserver.RunPlanner(t, w.Server)
-		run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
+		run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
 		testserver.RequireStoppedAtBound(t, w, run, "OUTPUT_TOKEN_BUDGET")
 	})
 }
@@ -119,7 +120,7 @@ func TestAnAnswerThatKeepsWritingHasNoTimeLimit(t *testing.T) {
 	prose := &slowProse{pieces: []string{"The winter ferry ", "leaves at noon ", "and again ", "at four."}, apart: 100 * time.Millisecond}
 	api.ServerDepsForTest(w.Server).Answerer, api.ServerDepsForTest(w.Server).ChangeWriter = prose, apitest.ScriptedTitles("")
 	testserver.RunPlanner(t, w.Server)
-	run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
+	run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
 	if run.State != "done" {
 		t.Fatalf("an answer that kept writing for %v ended %s %q; want it done",
 			time.Duration(len(prose.pieces))*prose.apart, run.State, testserver.StopReason(run))
