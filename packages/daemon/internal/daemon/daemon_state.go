@@ -164,7 +164,10 @@ func (s *source) claimsVisibleAt(published record.StatePublication, now time.Tim
 	return published.ClaimsVisibleAt, nil
 }
 
+type blockerStateQueryMeasureKey struct{}
+
 func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	ctx = context.WithValue(ctx, blockerStateQueryMeasureKey{}, true)
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {
 		return api.State{}, nil, err

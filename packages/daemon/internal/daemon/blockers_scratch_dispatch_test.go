@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +78,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = github
 	o.controllerFirstWake = time.Hour
+	stateSQL := &blockerStateSQLProfile{queries: make(map[string]blockerQueryTiming)}
+	o.storeTracer = stateSQL
+	t.Cleanup(func() { stateSQL.report(t) })
 	d := startDaemon(t, cfg, o)
 	mark("daemon-ready") // timing-only
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
@@ -1164,4 +1169,65 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 		t.Fatalf("Dispatch shows no primary document for %s", key)
 	}
 	return read.PrimaryArtifactID
+}
+
+type blockerQueryTiming struct {
+	elapsed time.Duration
+	count   int
+}
+
+type blockerStateSQLProfile struct {
+	mu      sync.Mutex
+	queries map[string]blockerQueryTiming
+}
+
+type blockerStateQueryStart struct {
+	query string
+	at    time.Time
+}
+
+type blockerStateQueryStartKey struct{}
+
+func (*blockerStateSQLProfile) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(blockerStateQueryMeasureKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, blockerStateQueryStartKey{}, blockerStateQueryStart{query: data.SQL, at: time.Now()})
+}
+
+func (p *blockerStateSQLProfile) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	start, traced := ctx.Value(blockerStateQueryStartKey{}).(blockerStateQueryStart)
+	if !traced {
+		return
+	}
+	elapsed := time.Since(start.at)
+	p.mu.Lock()
+	row := p.queries[start.query]
+	row.elapsed += elapsed
+	row.count++
+	p.queries[start.query] = row
+	p.mu.Unlock()
+}
+
+func (p *blockerStateSQLProfile) report(t *testing.T) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	queries := make([]string, 0, len(p.queries))
+	var sum blockerQueryTiming
+	for query, row := range p.queries {
+		queries = append(queries, query)
+		sum.count += row.count
+		sum.elapsed += row.elapsed
+	}
+	if sum.count == 0 {
+		t.Errorf("UNKNOWN: the full state route yielded no query timings")
+		return
+	}
+	sort.Slice(queries, func(i, j int) bool { return p.queries[queries[i]].elapsed > p.queries[queries[j]].elapsed })
+	t.Logf("blocker-state-sql total statements=%d elapsed=%s unique=%d", sum.count, sum.elapsed, len(queries))
+	for _, query := range queries {
+		row := p.queries[query]
+		clean := strings.Join(strings.Fields(query), " ")
+		t.Logf("blocker-state-sql statements=%d elapsed=%s sql=%s", row.count, row.elapsed, clean)
+	}
 }
