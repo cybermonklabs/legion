@@ -101,10 +101,22 @@ No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the
 `chromium` lists the driver's row only where `DOC_LINKS_MODE` is set, so a run of the whole suite leaves it out, and a run that names `e2e/doc-links.e2e.ts` without the mode finds no test and fails.
 With `DOC_LINKS_MODE` set to anything but `base` or `head`, without an absolute `DOC_LINKS_OUT`, or in head mode without `DOC_LINKS_BASE`, its row fails.
 
+### The main-bundle rows
+
+`e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
+No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them; `e2e/main-bundle.config.ts` lists them.
+Build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this from `packages/dispatch`:
+
+```bash
+DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- --config=e2e/main-bundle.config.ts e2e/referenced-by-as-main.main-bundle.ts --project=chromium --project=iphone
+```
+
+`bun run e2e` passes `--config e2e/playwright.config.ts` before these arguments, and Playwright reads the last `--config` a command names.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs, and the c-doc-links driver unless `DOC_LINKS_MODE` is set. The `stub` and `stub-phone` projects use recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs, and the c-doc-links driver unless `DOC_LINKS_MODE` is set. The `stub` and `stub-phone` projects use scenario fixtures or recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the

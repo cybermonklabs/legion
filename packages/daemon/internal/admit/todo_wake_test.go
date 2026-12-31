@@ -151,7 +151,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 						if err := testpg.TakeExclusive(ctx, tx); err != nil {
 							return err
 						}
-						_, err := booted.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+						_, err := booted.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 						return err
 					}); err != nil {
 						t.Fatal(err)

@@ -249,6 +249,55 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(deadline=180, shards=1)], row(), base=(rule(deadline=180, shards=0),)
         )
 
+    def test_a_moved_row_keeps_the_shard_count_of_its_source(self):
+        sharded = (rule(deadline=180, shards=4),)
+        self.check([rule(MOVED, deadline=180, shards=4)], row(MOVED, moved_from=LABEL), base=sharded)
+        self.check(
+            [rule(MOVED, deadline=180, shards=5)],
+            row(MOVED, moved_from=LABEL),
+            base=sharded,
+            errors=(f"{MOVED}: shard_count rose from 4 to 5",),
+        )
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        replacement = "//pkg:replacement_test"
+        old_test = rule(deadline=180, shards=4)
+        replacement_test = rule(replacement, deadline=180, shards=4)
+        new_test = rule(MOVED, size="small", shards=4)
+        historical_row = row(MOVED, size="small", timeout="short", deadline=None, moved_from=LABEL)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+
+        self.base_list.write_text(row() + row(replacement))
+        first_move = historical_row + row(replacement)
+        self.check([new_test, replacement_test], first_move, base=[old_test, replacement_test])
+
+        self.base_list.write_text(first_move)
+        second_move = historical_row + row(moved_from=replacement)
+        self.check([old_test], second_move, base=[new_test, replacement_test])
+
+        self.base_list.write_text(second_move)
+        errors = (f"{MOVED}: shard_count rose from 1 to 4",)
+        with self.subTest(source="kept"):
+            self.check([old_test, new_test], second_move, base=[old_test], errors=errors)
+        with self.subTest(source="moved again"):
+            self.check(
+                [new_test, rule(SHARDED, deadline=180, shards=4)],
+                historical_row + row(SHARDED, moved_from=LABEL),
+                base=[old_test],
+                errors=errors,
+            )
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        self.check(
+            [rule(MOVED, deadline=180, shards=4), rule(SHARDED, deadline=180, shards=4)],
+            row(MOVED, moved_from=LABEL) + row(SHARDED, moved_from=LABEL),
+            base=[rule(deadline=180, shards=4)],
+            errors=(
+                f"{SHARDED}: from {LABEL}: source already moved to {MOVED}",
+                f"{SHARDED}: shard_count rose from 1 to 4",
+            ),
+        )
+
     def test_rows_must_match_head(self):
         self.check(
             [rule(deadline=180)],
