@@ -198,12 +198,11 @@ func SearchAnswerOf(t *testing.T, target string, response *httptest.ResponseReco
 	for _, result := range results {
 		answer.Hits = append(answer.Hits, result.Kind+" "+result.ID)
 		answer.Named = append(answer.Named, result.Owner.Project, result.Owner.Key, result.Href)
-		rank := fmt.Sprintf("%s %s %.9f", result.Kind, cmp.Or(result.Owner.Key, result.Owner.Project), result.Rank)
-		answer.Ranks = append(answer.Ranks, rank)
-		answer.Placed = append(answer.Placed, fmt.Sprintf("%s %q", rank, result.Snippet))
+		owner := cmp.Or(result.Owner.Key, result.Owner.Project)
+		answer.Ranks = append(answer.Ranks, fmt.Sprintf("%s %s %.9f", result.Kind, owner, result.Rank))
+		answer.Placed = append(answer.Placed, fmt.Sprintf("%.9f %s %s %q", result.Rank, result.Kind, owner, result.Snippet))
 	}
 	slices.Sort(answer.Ranks)
-	slices.Sort(answer.Placed)
 	return answer
 }
 
