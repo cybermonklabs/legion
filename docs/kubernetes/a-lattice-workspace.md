@@ -72,6 +72,9 @@ Scratch already on the issue volume stays in place.
 
 The line names any files the save reports it skipped.
 It names `/legion/scratch` if the issue save skipped scratch or the launcher could not confirm the issue save.
+A save carries the provisioned Jujutsu repository config, not a role's own copy of it.
+When a role's copy differs from the provisioned config, or the launcher cannot read it, the line names that role's `jj` repository config.
+The launcher does not copy a role's config into the save, so one role's config cannot reach another role.
 On a failure or a two-second wait expiry, it says which workspace changes it could not confirm.
 The two-second wait ends the tool's wait while the launcher continues the save.
 The launcher logs saves that fail or stop at `local` or `stored`.
