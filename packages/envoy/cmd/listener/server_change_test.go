@@ -121,11 +121,13 @@ type serverChangeSoak struct {
 	client  *http.Client
 	stopped chan struct{}
 
-	dropped     chan time.Time
-	reconnected chan string
-	calls       sync.WaitGroup
-	marker      contracts.Envelope
-	markerDone  chan uint64
+	dropped       chan time.Time
+	reconnected   chan string
+	calls         sync.WaitGroup
+	marker        contracts.Envelope
+	markerDone    chan uint64
+	plantFrame    chan *natsgo.Msg
+	plantReleased bool
 
 	registration []byte
 
@@ -213,6 +215,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		marker:      newEnvelope("agent", contracts.LegacyAgentSubject(serverChangeSession), "server-change final relay marker"),
 		markerDone:  make(chan uint64, 1),
 	}
+	s.plantFrame = make(chan *natsgo.Msg, 1)
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
 	t.Cleanup(func() {
@@ -370,6 +373,20 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		s.mu.Unlock()
 		return
 	}
+	if envelope.PayloadSummary == "server-change late-frame plant" {
+		s.mu.Lock()
+		released := s.plantReleased
+		s.mu.Unlock()
+		if !released {
+			if err := msg.Respond([]byte(bus.RelayReplyReceived)); err == nil {
+				select {
+				case s.plantFrame <- msg:
+				default:
+				}
+			}
+			return
+		}
+	}
 	sequence, _ := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	marker := envelope.EventID == s.marker.EventID && envelope.Topic == s.marker.Topic &&
 		envelope.PayloadSummary == s.marker.PayloadSummary && subject == s.marker.Topic
@@ -500,6 +517,10 @@ func (s *serverChangeSoak) awaitFinalRelay(t *testing.T) {
 		t.Logf("observing unconfirmed publishes for %s before the final relay marker", serverChangeUnconfirmedTail)
 		time.Sleep(serverChangeUnconfirmedTail)
 	}
+	plant := newEnvelope("agent", s.marker.Topic, "server-change late-frame plant")
+	if _, err := s.js.Publish(plant.Topic, marshalListenerEnvelope(t, plant), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the late-frame plant: %v", err)
+	}
 	ack, err := s.js.Publish(s.marker.Topic, marshalListenerEnvelope(t, s.marker), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("store the final relay marker: %v", err)
@@ -508,6 +529,14 @@ func (s *serverChangeSoak) awaitFinalRelay(t *testing.T) {
 	if sequence != ack.Sequence {
 		t.Fatalf("the final relay marker arrived at sequence %d, want %d", sequence, ack.Sequence)
 	}
+	held := testwait.Receive(t, "the first send of the late-frame plant", s.plantFrame)
+	s.mu.Lock()
+	s.plantReleased = true
+	s.mu.Unlock()
+	if err := held.Respond([]byte(bus.RelayReplyNak)); err != nil {
+		t.Fatalf("request a late redelivery after the final marker: %v", err)
+	}
+	t.Logf("late-frame plant requested redelivery after the final marker at stream sequence %d", sequence)
 	s.awaitConsumerDrained(t, sequence)
 	t.Logf("final relay and receive barrier took %s through stream sequence %d", time.Since(started).Round(time.Millisecond), sequence)
 }
