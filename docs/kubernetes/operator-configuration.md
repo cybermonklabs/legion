@@ -77,8 +77,6 @@ each issue's pod (every role of it alike) and the image probe's.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
   A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
-  A launch of an issue's role carries `legion.repository` after its role: the repository the issue works in, as `owner/name` (`legion.repository=acme/widgets` once decoded).
-  The value is the launch's repository as the issue names it now, so a launch in a kept pod whose checkout is of the repository's old name after a configured rename names the new one.
   A spend row names an arm (`legion.arms`, below), an issue, a role or a repository where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
   The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
@@ -537,6 +535,10 @@ each issue's pod (every role of it alike) and the image probe's.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
   the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, and a word other than those three.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
+
+- **Which repository each model call worked in.**
+  A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository the issue works in, as `owner/name` (`legion.repository=acme/widgets` once decoded).
+  The value is the launch's repository as the issue names it now, so a launch in a kept pod whose checkout is of the repository's old name after a configured rename names the new one.
 
 - **Which arm each model call ran in.**
   A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue`, `legion.role` and `legion.repository`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).
