@@ -1,8 +1,8 @@
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { reportUnknownDispatchCreate } from "./failure-report-journal.ts";
 import type { Ledger } from "./ledger.ts";
 import { DispatchLedgerCreateUnknown, unconfirmedProjectDayCreates } from "./ledger-day-create.ts";
+import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { appendRunReportOnce } from "./run-report-file.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 

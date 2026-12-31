@@ -92,9 +92,11 @@ export async function startJudge(
   };
   const prepare = async () => {
     job.work.packetDir ??= await preparePackets?.();
-    await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
+    await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session), {
+      boundArrival: standalone && job.work.revision_arrived !== undefined,
+    });
     if (work.kind === "questions" || work.kind === "approvals") {
-      const { item } = await readJudgeFacts(job, true);
+      const { item } = await readJudgeFacts(job, "newer");
       if (item.kind === "questions" || item.kind === "approvals") {
         job.work.revision_arrived = item.arrived;
         job.work.request_seq = item.request_seq;

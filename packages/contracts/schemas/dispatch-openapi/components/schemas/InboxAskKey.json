@@ -3,6 +3,13 @@
     "approval": {
       "$ref": "#/components/schemas/InboxApprovalKey"
     },
+    "approval_request_seq": {
+      "type": "integer"
+    },
+    "approval_requested_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "artifact_id": {
       "type": [
         "null",

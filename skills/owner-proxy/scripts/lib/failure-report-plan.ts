@@ -6,14 +6,12 @@ import type {
   ReportDelivery,
   ReportProgress,
 } from "./failure-report.ts";
-import { ownerInboxRoute, REPORT_ISSUE } from "./report-destination.ts";
+import { REPORT_ISSUE } from "./report-destination.ts";
 
 export function reportDeliveryTo(
   destination: string,
   content: { key: string; body: string; notice?: ReportDelivery["notice"] }
 ): ReportDelivery | undefined {
-  const inbox = ownerInboxRoute(destination);
-  if (inbox) return { ...content, channel: "ask", ...inbox };
   if (REPORT_ISSUE.test(destination)) return { ...content, channel: "comment", issue: destination };
 }
 
@@ -24,7 +22,7 @@ export function planDelivery(
   previous: ReportProgress | undefined
 ): ReportDelivery | undefined {
   if (
-    destination === "file" ||
+    !REPORT_ISSUE.test(destination) ||
     (previous &&
       (previous.ownerDelivered || previous.refusalCode || !previous.pending.includes("owner")))
   ) {

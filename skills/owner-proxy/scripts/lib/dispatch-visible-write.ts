@@ -1,6 +1,5 @@
 import { basename } from "node:path";
-import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
-import { claimReportPost } from "./report-post-budget.ts";
+import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -96,7 +95,6 @@ export class DispatchDestinationRefused extends Error {
     super(refusal.reason);
   }
 }
-export class DispatchPostOmitted extends Error {}
 
 export async function refuseDispatchDestination(
   destination: string,
@@ -125,57 +123,4 @@ export async function withVisibleDispatchWrite<T>(
     );
   }
   return run();
-}
-
-export function withDispatchPostBudget<T>(
-  destination: string,
-  env: Environment,
-  body: string | undefined,
-  post: () => Promise<T>,
-  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>,
-  summarizeOmissions = true
-): Promise<T | undefined> {
-  return withVisibleDispatchWrite(
-    destination,
-    async () => {
-      const origin = isolatedReportOrigin(env);
-      const issue = /^(?:dispatch:\/\/|\/api\/v[12]\/issues\/)?([A-Z][A-Z0-9]*-\d+)(?:\/|$)/.exec(
-        destination
-      )?.[1];
-      const { sent, settled } = await claimReportPost(
-        { destination, body },
-        issue && origin ? { issue, origin } : undefined,
-        summarizeOmissions
-      );
-      if (!sent) return undefined;
-      return withVisibleDispatchWrite(
-        destination,
-        async () => {
-          const result = post();
-          if (settled?.target && settled.target.origin === isolatedReportOrigin(env)) {
-            const { target, count, window } = settled;
-            const record = { destination: `dispatch://${target.issue}`, count, window };
-            try {
-              const response = await summarize(
-                target.issue,
-                `${count} additional owner proxy Dispatch posts were omitted in the previous reporting window.`
-              );
-              if (response.code !== 0)
-                throw new Error(response.stderr || `Dispatch exited ${response.code}`);
-              await appendRunReport({ type: "report_omission_posted", ...record });
-            } catch (error) {
-              await appendRunReport({
-                type: "report_omission_post_failed",
-                ...record,
-                error: String(error),
-              }).catch((journalError: unknown) => console.error(String(journalError)));
-            }
-          }
-          return result;
-        },
-        env
-      );
-    },
-    env
-  );
 }

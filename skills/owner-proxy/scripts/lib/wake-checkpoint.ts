@@ -24,6 +24,7 @@ export interface SourceObservation {
   item: SourceItem;
   at: string;
   startedAt?: string;
+  sourceFailure?: string;
 }
 
 export function observationKey(kind: string, item: SourceItem): string {
@@ -65,14 +66,14 @@ export async function discoverObservations(state: WakeState, observations: Sourc
       latestObservation.set(key, timestamp);
     }
   }
-  for (const { scope, path, item, at, startedAt } of observations.sort(
+  for (const { scope, path, item, at, startedAt, sourceFailure } of observations.sort(
     (a, b) => (a.startedAt ?? a.at).localeCompare(b.startedAt ?? b.at) || a.at.localeCompare(b.at)
   )) {
     checkWakeDeadline();
     const key = itemKey(scope.kind, item.item);
     const observedAt = Date.parse(startedAt ?? at);
     if (observedAt < (latestObservation.get(key) ?? -Infinity)) continue;
-    await state.discover(scope, item, path, undefined, at);
+    await state.discover(scope, item, path, undefined, at, sourceFailure);
     latestObservation.set(key, observedAt);
   }
 }

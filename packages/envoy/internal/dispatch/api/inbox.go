@@ -33,6 +33,7 @@ type inboxAskKey struct {
 	EditedAt     *string           `json:"edited_at" format:"date-time"`
 	Revision     int               `json:"revision"`
 	Approval     *inboxApprovalKey `json:"approval,omitempty"`
+	core.ApprovalRequestKey
 }
 
 type inboxEmpty struct {
@@ -57,6 +58,44 @@ var inboxApprovalKeysSQL = `case when a.approval is not null then jsonb_build_ob
 	'documents', ` + approvalDocumentSlugsSQL("a.approval", inboxsql.AskOwnerProject, `jsonb_build_object(
 		'artifact_id', requested.document->'artifact_id', 'version', requested.document->'version')`) + `
 ) end`
+
+const approvalRequestColumns = `approval_request.created_at, approval_request.seq`
+
+const approvalRequestKeyDescription = " When an approval request event matches the document versions, approval_requested_at gives its time and approval_request_seq gives its sequence in the issue or project document."
+
+var approvalRequestJoin = `
+	left join lateral (
+		select e.created_at, e.seq
+		from events e
+		cross join lateral (
+			select coalesce(e.payload->'approval'->'documents', jsonb_build_array(e.payload->'approval')) as event_documents,
+			       coalesce(a.approval->'documents', jsonb_build_array(a.approval)) as current_documents
+		) versions
+		where a.kind = 'approval'
+		  and e.payload->>'id' = a.id::text
+		  and e.payload->>'kind' = 'approval'
+		  and e.issue_key is not distinct from a.issue_key
+		  and e.artifact_id is not distinct from a.artifact_id
+		  and e.type in ('` + strings.Join(asof.AskStateTypes(), `', '`) + `')
+		  and e.created_at > '-infinity'
+		  and e.type in ('ask.opened', 'ask.handed_back', 'ask.edited', 'ask.asked_of')
+		  and case jsonb_typeof(versions.event_documents)
+			when 'array' then
+				jsonb_array_length(versions.event_documents) = jsonb_array_length(versions.current_documents)
+				and not exists (
+					select from jsonb_array_elements(versions.current_documents) as current_document(doc)
+					where not exists (
+						select from jsonb_array_elements(versions.event_documents) as event_document(doc)
+						where event_document.doc->'artifact_id' = current_document.doc->'artifact_id'
+						  and event_document.doc->'version' = current_document.doc->'version'
+						  and (event_document.doc->'requested_version' = current_document.doc->'version'
+						       or (e.payload->'approval'->'documents' is null and not (event_document.doc ? 'requested_version')))
+					)
+				)
+			else false end
+		order by e.id desc
+		limit 1
+	) approval_request on true`
 
 func approvalDocumentSlugsSQL(approval, project, document string) string {
 	return `(select coalesce(jsonb_agg(` + document + ` || jsonb_strip_nulls(jsonb_build_object('slug', d.slug))
@@ -180,7 +219,7 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 	if keys {
 		orderTurn = inboxsql.WaitingOnExpression
 		revision := "0"
-		from = inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin
+		from = inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin + approvalRequestJoin
 		if atCut {
 			waitingFilter += ` and ($2 = '' or ` + inboxsql.AskedOfPersonExpression + ` is not null)`
 		} else {
@@ -189,7 +228,7 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 		}
 		columns = `a.id::text, a.issue_key, a.artifact_id::text,
 			case when a.kind = 'question' then coalesce(ar.slug, ba.slug, aa.slug, '') else '' end,
-			coalesce(` + inboxsql.AskOwnerProject + `, ''), a.kind, a.created_at, a.edited_at, ` + revision + `, ` + inboxApprovalKeysSQL
+			coalesce(` + inboxsql.AskOwnerProject + `, ''), a.kind, a.created_at, a.edited_at, ` + revision + `, ` + inboxApprovalKeysSQL + `, ` + approvalRequestColumns
 	}
 	return `
 		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), subjects as (
@@ -296,15 +335,16 @@ func (s *server) readInboxKeys(ctx context.Context, caller model.Actor, credenti
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (inboxAskKey, error) {
 		var ask inboxAskKey
-		var editedAt *time.Time
+		var editedAt, requestedAt *time.Time
 		if err := row.Scan(&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.ArtifactSlug, &ask.Project, &ask.Kind,
-			&ask.CreatedAt, &editedAt, &ask.Revision, &ask.Approval); err != nil {
+			&ask.CreatedAt, &editedAt, &ask.Revision, &ask.Approval, &requestedAt, &ask.ApprovalRequestSeq); err != nil {
 			return inboxAskKey{}, err
 		}
 		ask.CreatedAt = ask.CreatedAt.UTC()
 		if editedAt != nil {
 			ask.EditedAt = new(core.TimestampValue(*editedAt))
 		}
+		ask.ApprovalRequestedAt = core.TimestampPtr(requestedAt)
 		return ask, nil
 	})
 }

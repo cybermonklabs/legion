@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { readDispatchInbox } from "../../../skills/owner-proxy/scripts/kinds/dispatch/inbox-source.ts";
 import type {
   SourceItem,
   SourceResult,
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
-import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
+import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import {
   runWake,
   type WakeEntry,
   type WakeResult,
   type WakeRuntime,
+  type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { corruptReceipt, savedReceipt, withReceiptConfig } from "./fixtures/t2-source-inputs.ts";
 
@@ -29,6 +29,7 @@ const receipt = "dispatch://PROBE-2/comment/synthetic-receipt";
 
 interface ReceiptWake {
   records: WakeEntry[];
+  plannedNotices: boolean;
   delivered: ProxyFailure[];
   execute(now: string, overrides?: Partial<WakeRuntime>): Promise<WakeResult>;
 }
@@ -59,15 +60,80 @@ function fixture(config?: ProxyConfig): ReceiptWake {
         records.push(entry);
         return entry;
       },
-      report: async (failure) => {
+      report: async (failure, previous) => {
         delivered.push(failure);
-        return { ownerDelivered: true, ownerReceipt: receipt, pending: [], errors: [] };
+        return {
+          ...previous,
+          ownerDelivered: true,
+          ownerReceipt: receipt,
+          pending: [],
+          errors: [],
+        };
       },
       alwaysAsk: [],
       ...overrides,
     });
-  return { delivered, records, execute };
+  return { delivered, records, execute, plannedNotices: config !== undefined };
 }
+
+test("records 18 recovered items under the open source outage without another notice", async () => {
+  await withReceiptConfig(async (config) => {
+    const wake = fixture({ ...config, report_ceiling: 20 });
+    const restoredAt = "2026-12-30T09:15:00.000Z";
+    const recovered: SourceItem[] = Array.from({ length: 18 }, (_, index) => ({
+      item: `dispatch://PROBE-${index + 1}/ask/${id}`,
+      project: "PROBE",
+      revision: 1,
+      arrived: received,
+    }));
+    const error = "The question source credential was rejected";
+    const sources = (result: SourceResult): WakeRuntime["sources"] => [
+      {
+        kind: "questions",
+        mode: () => "shadow",
+        waiting: async () => result,
+        full: async () => empty,
+        fromEvent: async () => null,
+      },
+    ];
+    for (const [index, time] of [at, next, later].entries()) {
+      await wake.execute(time, { sources: sources({ ok: false, error }) });
+      expect(wake.delivered.map(({ type }) => type)).toEqual(
+        index === 0 ? ["source_unreadable"] : ["source_unreadable", "source_unreadable_twice"]
+      );
+    }
+    await wake.execute(restoredAt, {
+      sources: sources({ ok: true, count: recovered.length, items: recovered }),
+    });
+    const outage = wake.records.find(
+      ({ failure_type, state }) => failure_type === "source_unreadable" && state === "observed"
+    );
+    expect(outage?.report_cause).toBeString();
+    expect(outage?.report_notice_key).toBeString();
+    const misses = wake.records.filter(
+      ({ failure_type, state }) => failure_type === "missed_event" && state === "observed"
+    );
+    expect(
+      misses.map(({ failure_item, failure_at, report_cause, report_notice_key }) => ({
+        item: failure_item,
+        at: failure_at,
+        cause: report_cause,
+        notice: report_notice_key,
+      }))
+    ).toEqual(
+      recovered.map(({ item }) => ({
+        item,
+        at: restoredAt,
+        cause: outage?.report_cause,
+        notice: outage?.report_notice_key,
+      }))
+    );
+    expect(wake.delivered.map(({ type }) => type)).toEqual([
+      "source_unreadable",
+      "source_unreadable_twice",
+    ]);
+  });
+});
 
 test.each([
   { name: "503", cause: "HTTP 503 from the first Inbox read", partial: false },
@@ -75,19 +141,7 @@ test.each([
 ])(
   "keeps the original $name notice and any valid sibling across a replay cut",
   async ({ cause, partial }) => {
-    const directory = mkdtempSync(join(tmpdir(), "owner-proxy-source-receipt-"));
-    const path = join(directory, "owner-proxy.yaml");
-    try {
-      writeFileSync(
-        path,
-        `owner: {email: owner@example.org, github: owner}
-ledger: dispatch://PROBE
-report_to: dispatch://PROBE-2
-model: fixture
-kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments: off}
-`
-      );
-      const config = loadConfig(path);
+    await withReceiptConfig(async (config) => {
       const wake = fixture(config);
       let elapsed = 0;
       let clock = at;
@@ -156,7 +210,7 @@ kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments:
         type: "source_unreadable",
         kind: "questions",
         at: received,
-        key: `source_unreadable:${at}:${cause}`,
+        sourceFailure: cause,
         message: `The questions waiting_read read failed: ${cause}`,
       };
       const otherLedger = fixture({ ...config, ledger: "dispatch://OTHER" });
@@ -164,7 +218,9 @@ kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments:
       expect(otherLedger.delivered).toEqual([]);
       expect(isolated.work).toEqual([]);
 
-      let beforeReplay: ProxyFailure[] = [];
+      const originalKey = `source_unreadable:${at}:${cause}`;
+      let beforeReplay: Array<{ failure?: ProxyFailure }> = [];
+      let deliveredBeforeReplay = -1;
       const recovered = await wake.execute(next, {
         sources: [
           {
@@ -178,24 +234,39 @@ kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments:
         dispatch: {
           head: async () => 10,
           events: async () => {
-            beforeReplay = [...wake.delivered];
+            deliveredBeforeReplay = wake.delivered.length;
+            beforeReplay = readFileSync(runReportPath(), "utf8")
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line));
             return [];
           },
         },
       });
-      expect(beforeReplay).toMatchObject([notice]);
+      expect(deliveredBeforeReplay).toBe(0);
+      expect(
+        beforeReplay.filter(({ failure }) => failure?.type === "source_unreadable")
+      ).toMatchObject([{ failure: { ...notice, key: originalKey }, delivery_queued_at: next }]);
       expect(recovered.sources.questions).toMatchObject({ ok: true, count: 0 });
-      expect(wake.delivered.filter(({ type }) => type === "source_unreadable")).toMatchObject([
-        notice,
-      ]);
+      const sent = wake.delivered.filter(({ type }) => type === "source_unreadable");
+      expect(sent).toMatchObject([notice]);
+      const deliveryKey = sent[0]?.key;
+      expect(deliveryKey).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
       expect(
         wake.records.filter(({ failure_type }) => failure_type === "source_unreadable")
       ).toMatchObject([
         {
+          state: "observed",
           failure_at: received,
-          failure_key: notice.key,
+          failure_key: originalKey,
           failure_kind: "questions",
           message: notice.message,
+          report_notice_key: deliveryKey,
+        },
+        {
+          state: "reported",
+          failure_at: received,
+          delivery_key: deliveryKey,
           owner_receipt: receipt,
         },
       ]);
@@ -210,12 +281,8 @@ kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments:
         ]);
       }
       await wake.execute(later);
-      expect(wake.delivered.filter(({ type }) => type === "source_unreadable")).toMatchObject([
-        notice,
-      ]);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+      expect(wake.delivered.filter(({ type }) => type === "source_unreadable")).toEqual(sent);
+    });
   }
 );
 
@@ -277,19 +344,15 @@ test("a late waiting response cannot reopen a revision superseded and closed dur
 const privateText = "fixture-private-malformed-row";
 const valid: SourceItem = { item, project: "PROBE", revision: 1, arrived: start };
 const offProject = { ...valid, item: `${item}-off`, project: "OTHER", arrived: privateText };
-const scopedSources: WakeRuntime["sources"] = [
-  {
-    kind: "questions",
-    mode: (project) => (project === "OTHER" ? "off" : "shadow"),
-    waiting: async () => empty,
-    full: async () => empty,
-  },
-];
+const questionSource: WakeScope = {
+  kind: "questions",
+  mode: (project) => (project === "OTHER" ? "off" : "shadow"),
+  waiting: async () => empty,
+  full: async () => empty,
+};
+const scopedSources = [questionSource];
 
-async function expectDurableSourceRecovery(
-  wake: ReceiptWake,
-  expectedKind?: string
-) {
+async function expectDurableSourceRecovery(wake: ReceiptWake, expectedKind?: string) {
   const inputCount = wake.records.length;
   let blocked: unknown;
   const resumed = await wake.execute(next, { sources: scopedSources }).catch((error: unknown) => {
@@ -305,9 +368,27 @@ async function expectDurableSourceRecovery(
   expect(notices, "durable source diagnostic is missing").toHaveLength(1);
   expect(notices[0]?.kind).toBe(expectedKind);
   expect(notices[0]?.key).toBeTruthy();
-  expect(
-    wake.records.filter(({ failure_type }) => failure_type === "source_checkpoint_unreadable")
-  ).toMatchObject([{ failure_key: notices[0]?.key, owner_receipt: receipt }]);
+  const reports = wake.records.filter(
+    ({ failure_type }) => failure_type === "source_checkpoint_unreadable"
+  );
+  if (wake.plannedNotices) {
+    expect(notices[0]?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+    expect(reports).toMatchObject([
+      {
+        state: "observed",
+        report_notice_key: notices[0]?.key,
+        report_occurrence: expect.any(String),
+      },
+      {
+        state: "reported",
+        delivery_key: notices[0]?.key,
+        owner_receipt: receipt,
+        report_batch_members: [reports[0]?.report_occurrence],
+      },
+    ]);
+  } else {
+    expect(reports).toMatchObject([{ failure_key: notices[0]?.key, owner_receipt: receipt }]);
+  }
   const writes = wake.records.slice(inputCount);
   expect(JSON.stringify(writes)).not.toContain(privateText);
   expect(writes.filter(({ type }) => type === "found")).toMatchObject([
@@ -384,7 +465,14 @@ test("recovers a durable source observation when a deployment has no arrival tim
     observations: { path: "waiting_read", at, items: [deployment] },
   });
   const resumed = await wake.execute(next, {
-    sources: [{ kind: "deployments", mode: () => "shadow", waiting: async () => empty, full: async () => empty }],
+    sources: [
+      {
+        kind: "deployments",
+        mode: () => "shadow",
+        waiting: async () => empty,
+        full: async () => empty,
+      },
+    ],
   });
   expect(resumed.work).toMatchObject([deployment]);
   expect(wake.delivered).toEqual([]);
@@ -394,7 +482,13 @@ test("recovers a usable durable source receipt before a malformed receipt of the
   await withReceiptConfig(async (config) => {
     const wake = fixture(config);
     savedReceipt(config, "questions", at, [valid]);
-    const contents = savedReceipt(config, "questions", received, [{ ...valid, item: privateText }], at);
+    const contents = savedReceipt(
+      config,
+      "questions",
+      received,
+      [{ ...valid, item: privateText }],
+      at
+    );
     const original = contents();
     await expectDurableSourceRecovery(wake, "questions");
     expect(contents()).toBe(original);
@@ -405,22 +499,26 @@ test("isolates a freshly captured malformed source observation", async () => {
   await withReceiptConfig(async (config) => {
     const wake = fixture(config);
     const invalid = { ...valid, item: `${item}-invalid`, arrived: privateText };
-    const firstWake = await wake.execute(at, {
-      sources: [
-        {
-          ...scopedSources[0]!,
-          waiting: async () => ({ ok: true, count: 3, items: [invalid, offProject, valid] }),
-        },
-      ],
-    }).catch(() => undefined);
+    const firstWake = await wake
+      .execute(at, {
+        sources: [
+          {
+            ...questionSource,
+            waiting: async () => ({ ok: true, count: 3, items: [invalid, offProject, valid] }),
+          },
+        ],
+      })
+      .catch(() => undefined);
     expect(firstWake?.work.map((work) => work.item)).toEqual([valid.item]);
     expect(firstWake?.sources.questions).toMatchObject({ ok: false, count: 1 });
-    expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
-      .toMatchObject([{ kind: "questions", at }]);
+    expect(
+      wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable")
+    ).toMatchObject([{ kind: "questions", at }]);
     const recovered = await wake.execute(next, { sources: scopedSources });
     expect(recovered.work.map((work) => work.item)).toEqual([valid.item]);
-    expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
-      .toHaveLength(1);
+    expect(
+      wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable")
+    ).toHaveLength(1);
     expect(JSON.stringify(wake.records)).not.toContain(privateText);
   });
 });
@@ -428,7 +526,11 @@ test("isolates a freshly captured malformed source observation", async () => {
 test("isolates a malformed GitHub review event before discovering a saved sibling", async () => {
   const wake = fixture();
   const good = { ...valid, item: "https://github.com/example/project/pull/12" };
-  const bad = { ...valid, item: "https://github.com/example/project/pull/13", arrived: privateText };
+  const bad = {
+    ...valid,
+    item: "https://github.com/example/project/pull/13",
+    arrived: privateText,
+  };
   wake.records.push({
     type: "source_read",
     kind: "code_owner_reviews",
@@ -436,18 +538,28 @@ test("isolates a malformed GitHub review event before discovering a saved siblin
     at,
     observations: { path: "event", at, items: [good] },
   });
-  const result = await wake.execute(next, {
-    githubDelivery: { repository: "example/project", number: 13, at: next, action: "review_requested" },
-    sources: [{
-      kind: "code_owner_reviews",
-      mode: () => "shadow",
-      waiting: async () => empty,
-      full: async () => empty,
-      readGitHubEvent: async () => bad,
-    }],
-  }).catch(() => undefined);
+  const result = await wake
+    .execute(next, {
+      githubDelivery: {
+        repository: "example/project",
+        number: 13,
+        at: next,
+        action: "review_requested",
+      },
+      sources: [
+        {
+          kind: "code_owner_reviews",
+          mode: () => "shadow",
+          waiting: async () => empty,
+          full: async () => empty,
+          readGitHubEvent: async () => bad,
+        },
+      ],
+    })
+    .catch(() => undefined);
   expect(result?.work.map((work) => work.item)).toEqual([good.item]);
-  expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
-    .toMatchObject([{ kind: "code_owner_reviews", at: next }]);
+  expect(
+    wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable")
+  ).toMatchObject([{ kind: "code_owner_reviews", at: next }]);
   expect(JSON.stringify(wake.records)).not.toContain(privateText);
 });

@@ -218,6 +218,7 @@ async function architectureFixture(directory: string) {
     JSON.stringify({
       owner: { email: owner, github: "fixture" },
       ledger: join(directory, "ledger.md"),
+      report_to: `file:${join(directory, "reports.jsonl")}`,
       model: "test-model",
       kinds: {
         approvals: "shadow",

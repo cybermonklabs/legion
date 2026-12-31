@@ -14,6 +14,7 @@ import { scopedRead } from "./wake-source-inputs.ts";
 import type { SourceRead, SourceReadPath } from "./wake-source-receipts.ts";
 import {
   type CompletedReads,
+  collectRecoveredObservations,
   type SourceHistory,
   type SourceStatus,
   summarizeSource,
@@ -74,11 +75,6 @@ function recoverReads(
   const wakes = new Map<string, Map<string, CompletedReads>>();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   for (const receipt of checkpoints.resumedReads.sort((a, b) => a.at.localeCompare(b.at))) {
-    const scope = scopes.get(receipt.kind);
-    if (scope && receipt.result.ok) {
-      const { path, at, startedAt } = receipt;
-      for (const item of receipt.result.items) observations.push({ scope, path, item, at, startedAt });
-    }
     const sources = wakes.get(receipt.wakeAt) ?? new Map<string, CompletedReads>();
     const reads = sources.get(receipt.kind) ?? {};
     reads[receipt.path] = receipt;
@@ -99,6 +95,12 @@ function recoverReads(
     history.push({ at, sources });
     history.sort((a, b) => a.at.localeCompare(b.at));
     notices.push(...failures.notices(at));
+  }
+  for (const receipt of checkpoints.resumedReads) {
+    const scope = scopes.get(receipt.kind);
+    if (!scope) continue;
+    const previous = history.filter(({ at }) => at < receipt.wakeAt);
+    collectRecoveredObservations(scope, receipt.path, receipt, previous, observations);
   }
   return notices;
 }

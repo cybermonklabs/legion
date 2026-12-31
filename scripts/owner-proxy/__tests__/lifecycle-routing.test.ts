@@ -12,6 +12,7 @@ const baseConfig: ProxyConfig = {
   changed_at: "2026-01-01T00:00:00.000Z",
   owner: { email: "owner@example.com", github: "example-owner" },
   ledger: "dispatch://RECORDS",
+  report_to: "file:/example/reports.jsonl",
   model: "example-model",
   kinds: {
     approvals: "shadow",

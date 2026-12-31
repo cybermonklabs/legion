@@ -647,9 +647,11 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	var first pgx.Batch
 	var ask model.Ask
 	var scope *string
+	var read core.AskRead
+	var requestedAt *time.Time
 	first.Queue(askRowStatement(ctx), id, refs.VisibilityArg(who)).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRowRead(row, &scope)
+		ask, err = scanAskRowRead(row, &scope, &requestedAt, &read.ApprovalRequestSeq)
 		return err
 	})
 	applyFields := queueOneAskCountsAndParts(ctx, &first, who, id)
@@ -679,7 +681,8 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
-	read := core.AskRead{AskThread: thread.shape(ask.ID, reader)}
+	read.ApprovalRequestedAt = core.TimestampPtr(requestedAt)
+	read.AskThread = thread.shape(ask.ID, reader)
 	read.Ask.Ask = ask
 	read.Ask.Shape(reader)
 	reader.Resolve()
@@ -687,16 +690,15 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	askRowSelect = `
-		select ` + inboxsql.AskReadColumns + `, `
-	askRowWhere = `
-		` + inboxsql.AskReadFrom + `
-		where a.id = $1
-	`
+	askRowSelect = `select ` + inboxsql.AskReadColumns + `, `
+	askRowFrom   = "\n" + inboxsql.AskReadFrom
 )
 
+const askRowByID = ` where a.id = $1`
+
 func askRowStatement(ctx context.Context) string {
-	return askRowSelect + events.AskOpenedEventIDSQL(ctx) + `, ` + core.AskReaderScopeColumn(2) + askRowWhere
+	return askRowSelect + events.AskOpenedEventIDSQL(ctx) + `, ` + core.AskReaderScopeColumn(2) + `, ` +
+		approvalRequestColumns + askRowFrom + approvalRequestJoin + askRowByID
 }
 
 func scanAskRowRead(row pgx.Row, extra ...any) (model.Ask, error) {
@@ -716,7 +718,7 @@ func (s *server) loadAsk(ctx context.Context, q core.Queryer, id string) (model.
 	if core.HidesID(ctx, id) {
 		return model.Ask{}, pgx.ErrNoRows
 	}
-	return scanAskRowRead(q.QueryRow(ctx, askRowSelect+events.AskOpenedEventIDSQL(ctx)+askRowWhere, id))
+	return scanAskRowRead(q.QueryRow(ctx, askRowSelect+events.AskOpenedEventIDSQL(ctx)+askRowFrom+askRowByID, id))
 }
 
 func (s *server) readAskForTransition(ctx context.Context, q core.Queryer, id string) (model.Ask, *core.AskDocument, string, error) {

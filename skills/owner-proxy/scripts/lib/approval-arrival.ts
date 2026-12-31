@@ -1,6 +1,6 @@
 import type { dispatchGet } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
-import { requestMicros } from "./judge-request.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 type DocumentVersions = readonly { artifact_id: string; version: number }[];
 
@@ -51,11 +51,11 @@ export async function approvalArrival(
       if (field(ask, "id") !== id || field(ask, "kind") !== "approval") continue;
       if (!requestsDocuments(field(ask, "approval"), documents)) continue;
       const arrived = stringField(event, "created_at");
-      const seq = field(event, "seq");
-      if (requestMicros(arrived) === undefined) throw new Error("The arrival time is unreadable");
-      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1)
+      if (timestampMicros(arrived) === undefined) throw new Error("The arrival time is unreadable");
+      const request_seq = field(event, "seq");
+      if (typeof request_seq !== "number" || !Number.isSafeInteger(request_seq) || request_seq < 1)
         throw new Error("The approval request event sequence is unreadable");
-      return { arrived, request_seq: seq };
+      return { arrived, request_seq };
     }
     if (events.length === total) break;
     const cursor = field(events.at(-1), "seq");

@@ -32,7 +32,7 @@ export async function runCommand(argv: string[]): Promise<void> {
     if (!command) throw new Error(`Unknown owner-proxy command: ${name}`);
     const execute = () => command(commandArgs, configPath);
     const result =
-      name === "wake"
+      name === "wake" || name === "start"
         ? await execute()
         : await withLedgerLocationLock(configPath, name === "switch-ledger", execute);
     if (result === null || typeof result !== "object" || Array.isArray(result)) {

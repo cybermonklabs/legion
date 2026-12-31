@@ -20,6 +20,7 @@ import {
   requireCurrentLedger,
   requireReportDestination,
   savedReportRoute,
+  withLedgerLocationLock,
   writeLedgerLocation,
 } from "./lifecycle-location.ts";
 import { readGrantProjectRepositories } from "./lifecycle-projects.ts";
@@ -51,6 +52,10 @@ function stopLedger(ledger: Ledger) {
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
+  return withLedgerLocationLock(config.path, false, () => startWithConfig(config));
+}
+
+async function startWithConfig(config: ProxyConfig) {
   await requireReportDestination(config);
   const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
@@ -81,7 +86,7 @@ export async function runStart(args: string[], configPath?: string) {
       : hasDispatchHistory
         ? {}
         : { event_cursor: await readDispatchEventHead(config) };
-    const { owner, report_to, report_project, report_inbox_artifact } = config;
+    const { owner, report_to, report_project } = config;
     start = await ledger.append(
       newEntry({
         type: "start",
@@ -98,9 +103,8 @@ export async function runStart(args: string[], configPath?: string) {
           : undefined,
         report_route: {
           owner,
-          ...(report_to && { report_to }),
+          report_to,
           ...(report_project && { report_project }),
-          ...(report_inbox_artifact && { report_inbox_artifact }),
         },
       })
     );

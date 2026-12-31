@@ -150,27 +150,23 @@ console.log(JSON.stringify((await Bun.file(path).text()).trim().split("\\n").map
   ]);
 });
 
-test("a restarted Inbox create keeps the original recipient, question, key, and session", async () => {
+test("a restarted report comment keeps the original body, key, and session", async () => {
   const result = await probe(`
 ${fileSetup}
 import { dispatchCreateAttempt } from ${JSON.stringify(join(lib, "dispatch-create-attempt.ts"))};
-const route = "/api/v1/artifacts/99999999-9999-4999-8999-999999999999/asks";
-const original = { kind: "question", question: "Review this wake failure.", asked_of: "owner@example.com" };
-const first = await dispatchCreateAttempt(route, "fixture-owner-inbox", original);
+const route = "/api/v1/issues/FIXTURE-9/comments";
+const original = { body: "Review this wake failure." };
+const first = await dispatchCreateAttempt(route, "fixture-comment", original);
 await first.beforeSpawn();
 process.env.OMP_SESSION_ID = "00000000-0000-4000-8000-000000000002";
 const replay = await dispatchCreateAttempt(route, first.key, {
-  kind: "question", question: "Changed configuration.", asked_of: "different@example.com",
+  body: "Changed configuration.",
 });
 console.log(JSON.stringify({ body: replay.body, key: replay.key, actor: replay.actor }));
 `);
   expect(result).toEqual({
-    body: {
-      kind: "question",
-      question: "Review this wake failure.",
-      asked_of: "owner@example.com",
-    },
-    key: "fixture-owner-inbox",
+    body: { body: "Review this wake failure." },
+    key: "fixture-comment",
     actor: { kind: "session", id: ownerSession },
   });
 });

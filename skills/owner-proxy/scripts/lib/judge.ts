@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { field } from "./json.ts";
+import { DispatchRevisionMoved } from "./judge-files.ts";
 import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
@@ -17,6 +18,22 @@ interface JudgeCommandDependencies<WorkItem> {
   ) =>
     | ((work: WorkItem, config: ProxyConfig) => Promise<{ session: string; pid: number }>)
     | undefined;
+}
+
+async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: string) {
+  for (let attempt = 1; ; attempt++) {
+    const item = await describeDispatchItem(ref);
+    try {
+      return await startJudge(
+        { ...item, revision_arrived: item.arrived, entry_id: null, free_at: null, mode: "shadow" },
+        config,
+        undefined,
+        ledger
+      );
+    } catch (error) {
+      if (!(error instanceof DispatchRevisionMoved) || attempt === 3) throw error;
+    }
+  }
 }
 
 export async function judgeCommand<WorkItem>(
@@ -72,14 +89,8 @@ export async function judgeCommand<WorkItem>(
   ) {
     throw new Error("This project has no live Dispatch kind");
   }
-  const item = await describeDispatchItem(values.item);
   const ref = values.ledger;
-  const result = await startJudge(
-    { ...item, entry_id: null, free_at: null, mode: "shadow" },
-    config,
-    undefined,
-    ref
-  );
+  const result = await startStandaloneJudge(values.item, config, ref);
   await result.completion;
   const entry = (await openLedger(ref).readDays()).findLast(
     (record) => record.judge_session === result.session

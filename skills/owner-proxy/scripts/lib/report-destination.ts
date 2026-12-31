@@ -3,7 +3,6 @@ import { isAbsolute } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 
 export const REPORT_ISSUE = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/;
-export const REPORT_ARTIFACT = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function loopbackOrigin(input: string | undefined): string | undefined {
   const url = input ? URL.parse(input) : null;
@@ -52,7 +51,7 @@ export function isolatedReportOrigin(
 }
 
 export function assertReportDestination(
-  config: Pick<ProxyConfig, "report_to" | "report_project">,
+  config: Partial<Pick<ProxyConfig, "report_to" | "report_project">>,
   env: Readonly<Record<string, string | undefined>> = process.env
 ): void {
   const destination =
@@ -65,26 +64,15 @@ export function assertReportDestination(
 }
 
 export function assertFailureReportDestination(destination: string): void {
-  if (destination === "file") return;
-  if (!destination.startsWith("inbox:") && !REPORT_ISSUE.test(destination)) {
-    throw new Error("report_to must name a Dispatch issue or use file");
+  if (reportFilePath(destination)) return;
+  if (!REPORT_ISSUE.test(destination)) {
+    throw new Error("report_to must name a Dispatch issue or use file:<path>");
   }
   assertReportDestination({ report_to: destination });
 }
 
-export function reportDestination(
-  config: Pick<ProxyConfig, "owner" | "report_to" | "report_inbox_artifact">,
-  pinned?: string
-): string {
-  const inbox = `inbox:${encodeURIComponent(config.owner.email.toLowerCase())}`;
-  if (pinned && pinned !== inbox) return pinned;
-  const artifact = config.report_inbox_artifact;
-  if (pinned || config.report_to === undefined) return artifact ? `${inbox}/${artifact}` : inbox;
-  return config.report_to;
-}
-
-export function ownerInboxRoute(destination: string) {
-  const inbox = /^inbox:([^/]+)(?:\/([^/]+))?$/.exec(destination);
-  if (!inbox?.[1] || (inbox[2] && !REPORT_ARTIFACT.test(inbox[2]))) return undefined;
-  return { askedOf: decodeURIComponent(inbox[1]), artifact: inbox[2] };
+export function reportFilePath(destination: string | undefined): string | undefined {
+  if (destination?.startsWith("file:") && isAbsolute(destination.slice(5))) {
+    return destination.slice(5);
+  }
 }

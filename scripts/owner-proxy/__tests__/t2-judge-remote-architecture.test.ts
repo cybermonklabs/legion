@@ -93,6 +93,7 @@ async function fixture(directory: string, wrongCheckout = false) {
   await writeFile(configPath, JSON.stringify({
     owner: { email: "owner@example.test", github: "fixture" },
     ledger: join(directory, "ledger.md"),
+    report_to: `file:${join(directory, "reports.jsonl")}`,
     model: "fixture-model",
     kinds: { approvals: "shadow", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
   }));

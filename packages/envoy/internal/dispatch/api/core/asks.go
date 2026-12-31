@@ -498,9 +498,15 @@ func ParseAskListState(r *http.Request) (string, error) {
 	return state, nil
 }
 
+type ApprovalRequestKey struct {
+	ApprovalRequestedAt *string `json:"approval_requested_at,omitempty" format:"date-time"`
+	ApprovalRequestSeq  *int    `json:"approval_request_seq,omitempty"`
+}
+
 type AskRead struct {
 	Ask       ShapedAsk `json:"ask"`
 	AskThread `dispatch:"private"`
+	ApprovalRequestKey
 }
 
 const (

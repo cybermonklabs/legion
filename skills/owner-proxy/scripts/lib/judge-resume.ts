@@ -103,7 +103,7 @@ export async function resumeJudge(
       }
     }
     if (dispatch && work.packetDir && (!expiredAfterFirstVerdict || refreshed)) {
-      const { item } = await readJudgeFacts(job, true);
+      const { item } = await readJudgeFacts(job, "newer");
       if (item.kind === "questions" || item.kind === "approvals") {
         const request = { revision_arrived: item.arrived, request_seq: item.request_seq };
         const previous = { ...work, arrived: revisionArrival(work) };
@@ -117,11 +117,16 @@ export async function resumeJudge(
             work: { ...work, ...request, entry_id: latest.id },
             session: randomUUID(),
           };
-          await prepareJudgePacket(renewed, current.owner.email, judgeDirectory(renewed.session));
+          await prepareJudgePacket(renewed, current.owner.email, judgeDirectory(renewed.session), {
+            boundArrival: true,
+          });
           return claimAndLaunchJudge(renewed, ledger, latest.id);
         }
         Object.assign(work, request);
-        if (refreshed) await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+        if (refreshed)
+          await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
+            boundArrival: true,
+          });
       }
     }
   }

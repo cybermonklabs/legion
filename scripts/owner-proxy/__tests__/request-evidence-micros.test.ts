@@ -8,7 +8,10 @@ import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/script
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
 import { startJudge } from "../../../skills/owner-proxy/scripts/lib/judge-runtime.ts";
 import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
-import { remainingWakeMs, withWakeDeadline } from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
+import {
+  remainingWakeMs,
+  withWakeDeadline,
+} from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 
 const askId = "01222222-1111-4222-8333-444444444444";
 const artifactId = "01222222-1111-4222-8333-555555555555";
@@ -29,7 +32,7 @@ const row = {
   approval: { documents: [document] },
 };
 const work = {
-  kind: "approvals",
+  kind: "approvals" as const,
   item: `dispatch://${issue}/ask/${askId}`,
   project: "LAB",
   revision: { documents: [{ artifact_id: artifactId, version: 2 }] },
@@ -64,7 +67,12 @@ test("the owner-authenticated hand-back packet retains the last eligible microse
       case `/api/v1/issues/${issue}/comments`:
         if (cut !== undefined) actualCut = cut;
         return [
-          { id: "eligible", created_at: eligible, author: { id: owner }, body: "One microsecond before." },
+          {
+            id: "eligible",
+            created_at: eligible,
+            author: { id: owner },
+            body: "One microsecond before.",
+          },
           { id: "renewal", created_at: renewed, author: { id: owner }, body: "At renewal." },
           { id: "later", created_at: later, author: { id: owner }, body: "One microsecond after." },
         ].filter((comment) => cut === undefined || comment.created_at <= cut);
@@ -74,12 +82,18 @@ test("the owner-authenticated hand-back packet retains the last eligible microse
         throw new Error(`Unexpected fixture route ${path}`);
     }
   };
-  const packet = await prepareDispatchPackets(work, { owner: { email: owner } } as ProxyConfig, read);
+  const packet = await prepareDispatchPackets(
+    work,
+    { owner: { email: owner } } as ProxyConfig,
+    read
+  );
   try {
     const { facts } = await Bun.file(join(packet, "facts.json")).json();
     expect(facts.cannotRead).toBeUndefined();
     expect(actualCut).toBe(eligible);
-    expect(facts.evidence.map(({ text }: { text: string }) => text)).toContain("One microsecond before.");
+    expect(facts.evidence.map(({ text }: { text: string }) => text)).toContain(
+      "One microsecond before."
+    );
     expect(JSON.stringify(facts)).not.toContain("At renewal.");
     expect(JSON.stringify(facts)).not.toContain("One microsecond after.");
   } finally {
@@ -91,20 +105,25 @@ test("a saved approval request cannot move the evidence cutoff before the origin
   const packetDir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-stale-packet-"));
   try {
     const earlier = "2026-04-01T00:59:59.999999Z";
-    await writeFile(join(packetDir, "facts.json"), JSON.stringify({
-      item: { ...work, arrived: earlier, evidence_at: "2026-04-01T00:59:59.998Z" },
-      facts: { subject: "Approve the plan?", evidence: [] },
-      withheld: [],
-    }));
-    await expect(readJudgeFacts({
-      work: { ...work, packetDir, revision_arrived: earlier },
-      session: askId,
-      configPath: join(packetDir, "config.yaml"),
-      ledger: join(packetDir, "ledger.md"),
-      checkout: packetDir,
-      started: initial,
-      standalone: false,
-    })).rejects.toThrow("The Dispatch packet arrival predates the queued revision");
+    await writeFile(
+      join(packetDir, "facts.json"),
+      JSON.stringify({
+        item: { ...work, arrived: earlier, evidence_at: "2026-04-01T00:59:59.998Z" },
+        facts: { subject: "Approve the plan?", evidence: [] },
+        withheld: [],
+      })
+    );
+    await expect(
+      readJudgeFacts({
+        work: { ...work, packetDir, revision_arrived: earlier },
+        session: askId,
+        configPath: join(packetDir, "config.yaml"),
+        ledger: join(packetDir, "ledger.md"),
+        checkout: packetDir,
+        started: initial,
+        standalone: false,
+      })
+    ).rejects.toThrow("The Dispatch packet arrival predates the queued revision");
   } finally {
     await rm(packetDir, { recursive: true, force: true });
   }
@@ -114,19 +133,30 @@ test("standalone judge packet preparation gets its own twenty-minute scope", asy
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-judge-deadline-"));
   try {
     const path = join(directory, "config.json");
-    await writeFile(path, JSON.stringify({
-      owner: { email: owner, github: "example-owner" },
-      model: "fixture/model",
-      ledger: join(directory, "ledger.md"),
-      kinds: { approvals: "shadow", questions: "off", code_owner_reviews: "off", deployments: "off" },
-    }));
+    await writeFile(
+      path,
+      JSON.stringify({
+        owner: { email: owner, github: "example-owner" },
+        model: "fixture/model",
+        ledger: join(directory, "ledger.md"),
+        report_to: `file:${join(directory, "reports.jsonl")}`,
+        kinds: {
+          approvals: "shadow",
+          questions: "off",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
     const config = loadConfig(path);
     let budget = 0;
     await withWakeDeadline({ deadlineMs: 100_000 }, async () => {
-      await expect(startJudge({ ...work, entry_id: null }, config, async () => {
-        budget = remainingWakeMs();
-        throw new Error("fixture packet read failed");
-      })).rejects.toThrow("fixture packet read failed");
+      await expect(
+        startJudge({ ...work, entry_id: null }, config, async () => {
+          budget = remainingWakeMs();
+          throw new Error("fixture packet read failed");
+        })
+      ).rejects.toThrow("fixture packet read failed");
       expect(remainingWakeMs()).toBeLessThanOrEqual(100_000);
     });
     expect(budget).toBeGreaterThan(1_100_000);

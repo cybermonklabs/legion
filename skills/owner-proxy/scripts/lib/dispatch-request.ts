@@ -1,0 +1,139 @@
+import { isDeepStrictEqual } from "node:util";
+import { approvalArrival } from "./approval-arrival.ts";
+import type { Kind } from "./config.ts";
+import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
+import { field, stringField } from "./json.ts";
+import { latestQuestionRequest } from "./judge-request.ts";
+import { formatTimestampMicros, timestampMicros } from "./timestamp.ts";
+
+export type Revision = string | number | null | Record<string, unknown>;
+
+export interface DispatchItem extends DispatchAskTarget {
+  kind: Extract<Kind, "approvals" | "questions">;
+  item: string;
+  arrived: string;
+  revision: Revision;
+  request_seq?: number;
+  evidence_at?: string;
+  documents: { artifact_id: string; name: string; version: number }[];
+}
+
+export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
+  const arrived = timestampMicros(item.arrived);
+  const evidence = timestampMicros(item.evidence_at ?? item.arrived);
+  if (arrived === undefined || evidence === undefined)
+    throw new Error("The decision evidence cutoff is unreadable");
+  const lastEligible = arrived - 1n;
+  return formatTimestampMicros(evidence < lastEligible ? evidence : lastEligible);
+}
+
+type DispatchRevision = Pick<DispatchItem, "item" | "project" | "revision" | "request_seq"> & {
+  kind: string;
+  arrived: string | null;
+};
+
+export function sameDispatchRevision(expected: DispatchRevision, actual: DispatchItem): boolean {
+  const arrival = timestampMicros(expected.arrived);
+  return (
+    expected.item === actual.item &&
+    expected.kind === actual.kind &&
+    expected.project === actual.project &&
+    isDeepStrictEqual(expected.revision, actual.revision) &&
+    arrival !== undefined &&
+    arrival === timestampMicros(actual.arrived) &&
+    (expected.request_seq === undefined || expected.request_seq === actual.request_seq)
+  );
+}
+
+function listedDocuments(approval: unknown, historical = false): DispatchItem["documents"] {
+  const listed = field(approval, "documents");
+  const documents = historical && listed == null ? [approval] : listed;
+  if (!Array.isArray(documents) || documents.length === 0) {
+    throw new Error("The approval request names no documents");
+  }
+  return documents.map((document) => {
+    const artifact_id = stringField(document, "artifact_id");
+    const name = stringField(document, "name");
+    const version = field(document, "version");
+    if (
+      !/^[0-9a-f-]{36}$/.test(artifact_id) ||
+      !name ||
+      typeof version !== "number" ||
+      !Number.isInteger(version) ||
+      version < 1
+    ) {
+      throw new Error("The approval request has an unreadable document binding");
+    }
+    return { artifact_id, name, version };
+  });
+}
+
+function approvalRevision(documents: DispatchItem["documents"]) {
+  return {
+    documents: documents
+      .map(({ artifact_id, version }) => ({ artifact_id, version }))
+      .sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)),
+  };
+}
+
+function questionRevision(ask: Record<string, unknown>) {
+  const revision = typeof ask.edited_at === "string" ? ask.edited_at : null;
+  const arrived = latestQuestionRequest(stringField(ask, "created_at"), revision, ask.asked_of_at);
+  return { revision, arrived };
+}
+
+export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
+  const target = dispatchAskTarget(item);
+  const { ask, document, approvalRequest } = await readAsk(target, get);
+  const identity = document ? { ...target, artifact: stringField(document, "id") } : target;
+  if (ask.kind === "approval") {
+    const documents = listedDocuments(ask.approval);
+    const scope = target.issue ? `/issues/${target.issue}` : `/artifacts/${identity.artifact}`;
+    const { arrived, request_seq } =
+      approvalRequest ??
+      (await approvalArrival(`/api/v2${scope}/events`, target.id, documents, get));
+    return {
+      ...identity,
+      item,
+      kind: "approvals",
+      arrived,
+      revision: approvalRevision(documents),
+      request_seq,
+      documents,
+      evidence_at: arrived,
+    };
+  }
+  if (ask.kind !== "question")
+    throw new Error("Dispatch did not return a question or approval request");
+  const { arrived, revision } = questionRevision(ask);
+  return {
+    ...identity,
+    item,
+    kind: "questions",
+    arrived,
+    revision,
+    documents: [],
+    evidence_at: ask.state === "answered" ? arrived : undefined,
+  };
+}
+
+export async function readDispatchAskAtArrival(
+  work: DispatchItem,
+  get = dispatchGet
+): Promise<Record<string, unknown>> {
+  const documentCut = work.kind === "approvals" ? work.arrived : undefined;
+  const { ask, approvalRequest } = await readAsk(work, get, documentCut, work.arrived);
+  const matches =
+    work.kind === "approvals"
+      ? ask.kind === "approval" &&
+        isDeepStrictEqual(work.revision, approvalRevision(listedDocuments(ask.approval, true))) &&
+        (!approvalRequest || sameDispatchRevision(work, { ...work, ...approvalRequest }))
+      : ask.kind === "question" &&
+        sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
+  if (!matches) throw new Error("The dated Dispatch ask does not bind to the judgement revision");
+  if (!stringField(ask, "question").trim()) {
+    const kind = work.kind === "approvals" ? "approval" : "question";
+    throw new Error(`The dated Dispatch ${kind} has no readable wording`);
+  }
+  return ask;
+}

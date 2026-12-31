@@ -1,4 +1,4 @@
-import { latestQuestionRequest } from "../../lib/judge-request.ts";
+import { latestQuestionRequest, projectedApprovalRequest } from "../../lib/judge-request.ts";
 import type { JsonValue, SourceItem, SourceScope } from "../registry.ts";
 
 export type WireKind = "approval" | "question";
@@ -97,11 +97,13 @@ export function askItem(value: unknown, kind: WireKind): SourceItem {
         ? null
         : timestamp(row.edited_at, "ask edited_at");
   const arrived = timestamp(row.created_at, "ask arrival");
+  const request = kind === "approval" ? projectedApprovalRequest(row, arrived) : undefined;
   return {
     item,
     project,
     revision,
     arrived,
+    ...(request && { revision_arrived: request.arrived, request_seq: request.request_seq }),
     ...(kind === "question" && {
       revision_arrived: latestQuestionRequest(arrived, row.edited_at, row.asked_of_at),
     }),

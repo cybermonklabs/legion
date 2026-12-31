@@ -1,58 +1,20 @@
-import type { ShadowDispatchFallback } from "../kinds/dispatch/shadow-compat.ts";
-import {
-  registeredKind,
-  type Source,
-  sourceScopeForMode,
-  type WorkItem,
-} from "../kinds/registry.ts";
-import { effectiveMode, KINDS, type ProxyConfig } from "./config.ts";
-import type { ProxyEntry } from "./entry.ts";
+import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
+import { flushWakeReports } from "./report-planned-delivery.ts";
 import { discoverObservations, WakeSourceCheckpoints } from "./wake-checkpoint.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded, withWakeDeadline } from "./wake-deadline.ts";
 import { initializeDispatchCursor, prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
-import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
+import { reportJudgmentFailures } from "./wake-judgment-failures.ts";
+import { reportDeadlines } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
-import { beginWakeReports, flushWakeReports, retryWakeReports } from "./wake-reports.ts";
+import { prepareWakeReports, retryWakeReports } from "./wake-reports.ts";
 import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
-import { lastOf, type WakeRuntime, type WakeScope, WakeState } from "./wake-state.ts";
+import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
 
+export { scopeSource } from "./wake-source-scope.ts";
 export type { WakeEntry, WakeRuntime, WakeScope } from "./wake-state.ts";
-
-export function scopeSource(
-  source: Source,
-  config: ProxyConfig,
-  records: () => readonly ProxyEntry[],
-  claimedGraphAsks: () => Promise<ReadonlySet<string>>,
-  dispatchFallback: ShadowDispatchFallback | undefined
-): WakeScope | undefined {
-  const kind = KINDS.find((candidate) => candidate === source.kind);
-  const registration = registeredKind(source.kind);
-  const mode: WakeScope["mode"] = kind
-    ? (project) => effectiveMode(config, records(), kind, project)
-    : () => (source.kind === "graph_items" ? config.graph.mode : "off");
-  const scope = sourceScopeForMode(config, mode);
-  if (source.kind === "approvals" || source.kind === "questions")
-    scope.dispatchFallback = dispatchFallback;
-  if (source.kind === "questions") scope.claimedGraphAsks = claimedGraphAsks;
-  if (scope.projects?.length === 0) return undefined;
-  const fromEvent = source.fromEvents;
-  const readGitHubEvent = source.readGitHubEvent;
-  const due = registration?.verdictDueMs;
-  return {
-    kind: source.kind,
-    mode,
-    cap: registration?.cap,
-    verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: () => source.readWaiting(scope),
-    full: () => source.readFull(scope),
-    fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
-    readGitHubEvent: readGitHubEvent ? (delivery) => readGitHubEvent(scope, delivery) : undefined,
-    allowsWork: source.scopeWork?.(scope),
-  };
-}
 
 export interface WakeResult {
   wake: string | null;
@@ -84,10 +46,35 @@ export function expiredWake(state?: WakeState): WakeResult {
 export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   let state: WakeState | undefined;
   try {
-    return await withWakeDeadline(runtime, () => {
-      state = new WakeState(runtime);
-      beginWakeReports(state);
-      return runWakePhases(state);
+    return await withWakeDeadline(runtime, async () => {
+      const current = new WakeState(runtime);
+      state = current;
+      prepareWakeReports(current.at);
+      let result: WakeResult;
+      try {
+        result = await runWakePhases(current);
+      } catch (error) {
+        if (!(error instanceof WakeDeadlineExceeded)) {
+          await flushWakeReports(current).catch((failed: unknown) => console.error(String(failed)));
+        }
+        throw error;
+      }
+      const healthy = new Set<string>();
+      if (result.wake && !runtime.githubDelivery) {
+        for (const [kind, source] of Object.entries(result.sources)) {
+          if (
+            source.ok &&
+            !Object.values(source).some(
+              (read) =>
+                read !== null && typeof read === "object" && "ok" in read && read.ok === false
+            )
+          )
+            healthy.add(kind);
+        }
+        if (healthy.size === runtime.sources.length) healthy.add("proxy");
+      }
+      await flushWakeReports(current, healthy);
+      return result;
     });
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) return expiredWake(state);
@@ -177,7 +164,6 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
   const work = await listWork(state, eligibleOverdue, remainsWithOwner);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
-  await flushWakeReports(state);
   const wake = await state.append({
     kind: "proxy",
     type: "wake",

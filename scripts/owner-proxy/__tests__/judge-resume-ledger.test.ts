@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   hashVerdict,
   newEntry,
@@ -9,7 +9,12 @@ import {
   renderEntry,
 } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
-import type { JudgeJob, JudgeWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
+import { prepareJudgePacket } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import {
+  type JudgeJob,
+  type JudgeWork,
+  readWork,
+} from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const scripts = join(import.meta.dir, "../../../skills/owner-proxy/scripts");
@@ -47,6 +52,7 @@ function writeConfig(
       owner: { email: "owner@example.org", github: "example-owner" },
       model: "fixture/model",
       ledger,
+      report_to: `file:${join(dirname(path), "reports.jsonl")}`,
       kinds: {
         approvals: "off",
         questions: kind === "questions" ? "shadow" : "off",
@@ -184,6 +190,81 @@ async function withSavedJudge(
     await rm(directory, { recursive: true });
   }
 }
+
+test("an approval resume binds a replacement packet to the saved request instance", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-resume-packet-"));
+  try {
+    const supplied = join(directory, "supplied");
+    const destination = join(directory, "resume");
+    await mkdir(supplied);
+    const scheduled = "2026-04-01T00:00:00.000000Z";
+    const arrived = "2026-04-01T01:00:00.123456Z";
+    const documents = [{ artifact_id: "843b4aec-2804-42a5-9459-c60603000003", version: 6 }];
+    const work = readWork({
+      kind: "approvals",
+      item: "dispatch://EXAMPLE-42/ask/843b4aec-2804-42a5-9459-c60603000001",
+      project: "EXAMPLE",
+      entry_id: null,
+      revision: { documents },
+      arrived: scheduled,
+      revision_arrived: arrived,
+      request_seq: 42,
+      free_at: null,
+      mode: "shadow",
+      packetDir: supplied,
+    });
+    expect(work.request_seq).toBe(42);
+    expect(() => readWork({ ...work, request_seq: "42" })).toThrow(
+      "invalid Dispatch request binding"
+    );
+    const job: JudgeJob = {
+      work,
+      session: "fixture-session",
+      configPath: join(directory, "config.yaml"),
+      ledger: join(directory, "ledger.md"),
+      checkout: directory,
+      started: arrived,
+      standalone: false,
+    };
+    const factsPath = join(supplied, "facts.json");
+    const argument = { argument: "Keep the queue.", entries: [] };
+    await writeFile(join(supplied, "argument.json"), JSON.stringify(argument));
+    const bind = () => prepareJudgePacket(job, "owner", destination, { boundArrival: true });
+    const request = {
+      arrived,
+      request_seq: 42,
+      evidence_at: "2026-04-01T01:00:00.123455Z",
+    };
+    const writeFacts = (binding: typeof request) =>
+      writeFile(
+        factsPath,
+        JSON.stringify({ item: { ...work, ...binding }, facts: { evidence: [] }, withheld: [] })
+      );
+
+    await writeFacts({ ...request, request_seq: 44 });
+    await expect(bind()).rejects.toThrow(
+      "The replacement packet does not match the claimed arrival"
+    );
+    await writeFacts({
+      ...request,
+      arrived: "2026-04-01T01:00:00.123457Z",
+      evidence_at: arrived,
+    });
+    await expect(bind()).rejects.toThrow(
+      "The replacement packet does not match the claimed arrival"
+    );
+    expect(await Bun.file(join(destination, "packet/argument.json")).exists()).toBe(false);
+
+    await writeFacts({ ...request, arrived: "2026-04-01T01:00:00.123456+00:00" });
+    await bind();
+    expect(job.work.request_seq).toBe(42);
+    expect(job.work.arrived).toBe(scheduled);
+    expect(job.work.revision_arrived).toBe(arrived);
+    expect(await Bun.file(join(destination, "packet/argument.json")).json()).toEqual(argument);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
 
 test.each(["valid", "malformed"] as const)(
   "resume refuses a claim found only in the previous %s ledger",

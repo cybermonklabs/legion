@@ -1,5 +1,6 @@
 import { captureCommand } from "./commands.ts";
 import { asObject, field, stringField } from "./json.ts";
+import { type ApprovalRequestBinding, projectedApprovalRequest } from "./judge-request.ts";
 
 const ASK_REF =
   /^dispatch:\/\/([A-Z][A-Z0-9]*)(?:-(\d+))?(?:\/artifact\/([a-zA-Z0-9._-]+))?\/ask\/([0-9a-f-]{36})$/;
@@ -49,15 +50,23 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
 export async function readAsk(
   target: DispatchAskTarget,
   get = dispatchGet,
-  documentCut?: string
-): Promise<{ ask: Record<string, unknown>; document?: Record<string, unknown> }> {
-  const envelope = await get(`/api/v1/asks/${target.id}`);
+  documentCut?: string,
+  askCut?: string
+): Promise<{
+  ask: Record<string, unknown>;
+  document?: Record<string, unknown>;
+  approvalRequest?: ApprovalRequestBinding;
+}> {
+  const envelope = await get(`/api/v1/asks/${target.id}`, askCut);
   const ask = asObject(field(envelope, "ask"));
   const mismatch = "Dispatch returned an ask other than the requested item";
   if (!ask || ask.id !== target.id || ask.issue_key !== (target.issue ?? null)) {
     throw new Error(mismatch);
   }
-  if (target.issue) return { ask };
+  const approvalRequest =
+    ask.kind === "approval" ? projectedApprovalRequest(envelope, ask.created_at) : undefined;
+  const read = { ask, ...(approvalRequest && { approvalRequest }) };
+  if (target.issue) return read;
   const artifact = stringField(ask, "artifact_id");
   if (!/^[0-9a-f-]{36}$/.test(artifact)) throw new Error(mismatch);
   const document = asObject(await get(`/api/v1/artifacts/${artifact}`, documentCut));
@@ -70,5 +79,5 @@ export async function readAsk(
   ) {
     throw new Error(mismatch);
   }
-  return { ask, document };
+  return { ...read, document };
 }

@@ -21,6 +21,7 @@ const base = `owner:
   github: example-owner
 model: provider/model
 ledger: dispatch://RECORDS
+report_to: file:reports.jsonl
 kinds:
   approvals: decide
   questions: shadow
@@ -133,6 +134,8 @@ test("reads the file and its modification time with per-kind timing defaults", (
     owner: { email: "owner@example.org", github: "example-owner" },
     model: "provider/model",
     ledger: "dispatch://RECORDS",
+    report_to: `file:${join(folder, "reports.jsonl")}`,
+    report_ceiling: 3,
     kinds: {
       approvals: "decide",
       questions: "shadow",
@@ -163,9 +166,8 @@ test("reads the file and its modification time with per-kind timing defaults", (
 test("normalizes owner and project YAML settings without losing instructions or principles", () => {
   expect(
     config(
-      base +
-        `report_to: dispatch://REPORTS-1
-report_project: REPORTS
+      base.replace("file:reports.jsonl", "dispatch://REPORTS-1") +
+        `report_project: REPORTS
 instructions: |-
   Preserve the recorded option.
   Link the evidence.

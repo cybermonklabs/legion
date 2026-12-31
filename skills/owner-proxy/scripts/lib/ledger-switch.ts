@@ -45,12 +45,11 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     priorGraph ?? (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(from) ? from : undefined);
   if (config.graph.mode !== "off" && graphRecords !== graph)
     throw new Error("Keep the previous Dispatch graph records project while switching the ledger");
-  const { owner, report_to, report_project, report_inbox_artifact } = config;
+  const { owner, report_to, report_project } = config;
   const report_route = {
     owner,
-    ...(report_to && { report_to }),
+    report_to,
     ...(report_project && { report_project }),
-    ...(report_inbox_artifact && { report_inbox_artifact }),
   };
   const transfer = {
     from,

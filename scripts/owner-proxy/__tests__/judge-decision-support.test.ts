@@ -145,6 +145,7 @@ if (Bun.argv[2] === "whoami") {
   process.exit(0);
 }
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
+const asOf = url.searchParams.get("as_of");
 const routes = ${JSON.stringify(paths)};
 if (url.pathname === "/api/v1/search") {
   appendFileSync(${JSON.stringify(join(directory, "queries.jsonl"))}, JSON.stringify(url.searchParams.get("q")) + "\\n");
@@ -156,9 +157,10 @@ if (url.pathname === "/api/v1/search") {
 } else if (url.pathname === "/api/v1/me/reviews") {
   console.log(JSON.stringify({reviews:[]}));
 } else if (Object.hasOwn(routes, url.pathname) &&
-    (!url.pathname.startsWith("/api/v1/asks/") || !url.searchParams.has("as_of"))) {
+    (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
+      asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
   const value = routes[url.pathname];
-  if (url.searchParams.get("as_of") !== "2026-01-01T23:59:59.999999Z") {
+  if (asOf !== "2026-01-01T23:59:59.999999Z") {
     if (value.title) value.title = ${JSON.stringify(marker)};
     if (value.name) value.name = ${JSON.stringify(marker)};
   }

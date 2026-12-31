@@ -8,9 +8,14 @@ import {
   dispatchArgument,
   dispatchFacts,
   type JudgeFacts,
+  sameDispatchRevision,
 } from "./judge-packet.ts";
 import { requestMicros } from "./judge-request.ts";
-import { hasDecisionEvidenceCut, revisionArrival, validateQuestionFacts } from "./judge-saved-facts.ts";
+import {
+  hasDecisionEvidenceCut,
+  revisionArrival,
+  validateQuestionFacts,
+} from "./judge-saved-facts.ts";
 import type { JudgeJob } from "./judge-work.ts";
 
 export { requireSavedQuestionFacts } from "./judge-saved-facts.ts";
@@ -46,14 +51,20 @@ interface ArgumentFile {
   entries: (WithheldField & { text: string })[];
 }
 
+export class DispatchRevisionMoved extends Error {}
+
 export async function prepareJudgePacket(
   job: JudgeJob,
   owner: string,
-  directory: string
+  directory: string,
+  { boundArrival = false } = {}
 ): Promise<void> {
+  const { work } = job;
   let packetDir = join(directory, "packet");
-  if (job.work.packetDir) {
-    const source = resolve(job.work.packetDir);
+  if (work.packetDir) {
+    if (boundArrival && (work.kind === "questions" || work.kind === "approvals"))
+      await readJudgeFacts(job, "replacement");
+    const source = resolve(work.packetDir);
     if (source !== packetDir) {
       if (await Bun.file(join(packetDir, "facts.json")).exists())
         packetDir = await mkdtemp(join(directory, "packet-"));
@@ -66,26 +77,33 @@ export async function prepareJudgePacket(
         })
       );
     }
-    job.work.packetDir = packetDir;
+    work.packetDir = packetDir;
     return;
   }
-  if (job.work.kind === "code_owner_reviews" || job.work.kind === "deployments") {
+  if (work.kind === "code_owner_reviews" || work.kind === "deployments") {
     throw new Error("A GitHub judge needs version-bound packets from its parent");
   }
-  const current = await describeDispatchItem(job.work.item);
-  if (
-    current.kind !== job.work.kind ||
-    current.project !== job.work.project ||
-    !isDeepStrictEqual(current.revision, job.work.revision)
-  ) {
-    throw new Error("The Dispatch item revision moved before judgement");
+  const current = await describeDispatchItem(work.item);
+  const expected = boundArrival
+    ? { ...work, arrived: work.revision_arrived ?? revisionArrival(work) }
+    : { ...work, arrived: current.arrived, request_seq: current.request_seq };
+  if (!sameDispatchRevision(expected, current)) {
+    throw new DispatchRevisionMoved("The Dispatch item revision moved before judgement");
   }
   const item = { ...current, evidence_at: decisionEvidenceCut(current) };
   const facts = await dispatchFacts(item, owner);
-  const argument = await dispatchArgument(item);
-  const latest = await describeDispatchItem(job.work.item);
-  if (!isDeepStrictEqual(current, latest))
-    throw new Error("The Dispatch item revision moved while preparing judgement packets");
+  const lateRead = await dispatchArgument(item).then(
+    (argument) => ({ argument }),
+    (error: unknown) => ({ error })
+  );
+  const latest = await describeDispatchItem(work.item);
+  if (!sameDispatchRevision(current, latest)) {
+    throw new DispatchRevisionMoved(
+      "The Dispatch item revision moved while preparing judgement packets"
+    );
+  }
+  if ("error" in lateRead) throw lateRead.error;
+  const { argument } = lateRead;
   const binding = { source: item.item, id: item.id, field: "argument" };
   const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
   const late: ArgumentFile = {
@@ -97,55 +115,60 @@ export async function prepareJudgePacket(
     writeFile(join(packetDir, "facts.json"), JSON.stringify(packet), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(late), { mode: 0o600 }),
   ]);
-  job.work.packetDir = packetDir;
+  work.packetDir = packetDir;
 }
 
-export async function readJudgeFacts(job: JudgeJob, allowRenewal = false): Promise<FactsFile> {
-  if (!job.work.packetDir) throw new Error("No private facts packet was supplied");
-  const packet: FactsFile = JSON.parse(
-    await readFile(join(job.work.packetDir, "facts.json"), "utf8")
-  );
+export async function readJudgeFacts(
+  job: JudgeJob,
+  binding: "claim" | "newer" | "replacement" = "claim"
+): Promise<FactsFile> {
+  const { work } = job;
+  if (!work.packetDir) throw new Error("No private facts packet was supplied");
+  const packet: FactsFile = JSON.parse(await readFile(join(work.packetDir, "facts.json"), "utf8"));
+  const { item } = packet;
   if (
-    packet.item?.item !== job.work.item ||
-    packet.item.kind !== job.work.kind ||
-    packet.item.project !== job.work.project ||
-    !isDeepStrictEqual(packet.item.revision, job.work.revision) ||
+    item?.item !== work.item ||
+    item.kind !== work.kind ||
+    item.project !== work.project ||
+    !isDeepStrictEqual(item.revision, work.revision) ||
     !Array.isArray(packet.facts?.evidence) ||
     !Array.isArray(packet.withheld)
   ) {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
-  if (packet.item.kind === "questions" || packet.item.kind === "approvals") {
-    const arrived = packet.item.arrived;
-    const at = requestMicros(arrived);
-    const original = revisionArrival(job.work);
+  if (item.kind === "questions" || item.kind === "approvals") {
+    const at = requestMicros(item.arrived);
+    const original = revisionArrival(work);
     const earliest = requestMicros(original);
-    const queued = requestMicros(job.work.revision_arrived ?? original);
+    const expected = { ...work, arrived: work.revision_arrived ?? original };
+    const queued = requestMicros(expected.arrived);
+    if (binding === "replacement" && !sameDispatchRevision(expected, item)) {
+      throw new DispatchRevisionMoved("The replacement packet does not match the claimed arrival");
+    }
     if (
       at === undefined ||
       earliest === undefined ||
       queued === undefined ||
       at < earliest ||
       at < queued ||
-      (job.work.request_seq !== undefined &&
-        (packet.item.request_seq === undefined || packet.item.request_seq < job.work.request_seq))
+      (work.request_seq !== undefined &&
+        (item.request_seq === undefined || item.request_seq < work.request_seq))
     ) {
       throw new Error("The Dispatch packet arrival predates the queued revision");
     }
-    const sequence = packet.item.request_seq;
+    const sequence = item.request_seq;
+    const hasClaim = work.revision_arrived !== undefined || work.request_seq !== undefined;
     if (
       (sequence !== undefined &&
-        (packet.item.kind !== "approvals" || !Number.isSafeInteger(sequence) || sequence < 1)) ||
-      (!allowRenewal &&
-        ((job.work.revision_arrived !== undefined && at !== queued) ||
-          (job.work.request_seq !== undefined && sequence !== job.work.request_seq))) ||
-      (job.work.request_seq !== undefined && sequence === job.work.request_seq && at !== queued)
+        (item.kind !== "approvals" || !Number.isSafeInteger(sequence) || sequence < 1)) ||
+      (binding === "claim" && hasClaim && !sameDispatchRevision(expected, item)) ||
+      (work.request_seq !== undefined && sequence === work.request_seq && at !== queued)
     ) {
       throw new Error("The Dispatch packet does not match the queued request");
     }
-    if (packet.item.kind === "questions") {
-      validateQuestionFacts(packet.facts, arrived, packet.item.evidence_at);
-    } else if (!hasDecisionEvidenceCut(arrived, packet.item.evidence_at)) {
+    if (item.kind === "questions") {
+      validateQuestionFacts(packet.facts, item.arrived, item.evidence_at);
+    } else if (!hasDecisionEvidenceCut(item.arrived, item.evidence_at)) {
       throw new Error("The approval facts packet does not use the decision evidence cutoff");
     }
   }

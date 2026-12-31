@@ -1,48 +1,70 @@
-import { type ProxyFailure, writeFailureCheckpoint } from "./failure-report.ts";
-import type { PendingReport } from "./failure-report-journal.ts";
+import { dispatchCreateKey } from "./commands.ts";
+import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
+import { type PendingReport, reportDeliveryScope } from "./failure-report-journal.ts";
 import { planDelivery } from "./failure-report-plan.ts";
-import { reportDestination } from "./report-destination.ts";
+import { reportFilePath } from "./report-destination.ts";
+import { writeFailureCheckpoint } from "./report-records.ts";
+import { wakeDeadlineSignal } from "./wake-deadline.ts";
 import type { WakeState } from "./wake-state.ts";
 
-const queues = new WeakMap<WakeState, Map<string, PendingReport>>();
-
-export function beginWakeReports(state: WakeState): void {
-  queues.set(state, new Map());
+interface ReportQueue {
+  at: string;
+  reports: Map<string, PendingReport>;
+  flushed: boolean;
 }
 
-export function queuedWakeReports(state: WakeState): ReadonlyMap<string, PendingReport> | undefined {
-  return queues.get(state);
+const queues = new WeakMap<AbortSignal, ReportQueue>();
+
+export function prepareWakeReports(at: string): void {
+  const scope = wakeDeadlineSignal();
+  if (scope && !queues.has(scope)) queues.set(scope, { at, reports: new Map(), flushed: false });
+}
+
+export function wakeReportQueue(): ReportQueue | undefined {
+  const scope = wakeDeadlineSignal();
+  return scope ? queues.get(scope) : undefined;
+}
+
+async function saveWakeFailure(
+  config: ReportConfig,
+  failure: ProxyFailure,
+  queue: ReportQueue | undefined
+): Promise<boolean> {
+  const destination = config.report_to;
+  if (!destination) return false;
+  const delivery = reportFilePath(destination)
+    ? {
+        key: dispatchCreateKey(
+          "file-failure", reportDeliveryScope(config, destination), failure.key ?? JSON.stringify(failure)
+        ),
+        body: failure.message,
+      }
+    : planDelivery(config, failure, destination, undefined);
+  if (!delivery) return false;
+  if (queue?.reports.has(delivery.key)) return true;
+  const queuedAt = queue?.at ?? failure.at;
+  await writeFailureCheckpoint(config, failure, destination, delivery, queuedAt);
+  queue?.reports.set(delivery.key, {
+    retryOf: delivery.key,
+    queuedAt,
+    failure,
+    previous: { ownerDelivered: false, deliveryKey: delivery.key, pending: ["owner"] },
+  });
+  return true;
+}
+
+export function queueFailureForWake(config: ReportConfig, failure: ProxyFailure): Promise<boolean> {
+  return saveWakeFailure(config, failure, wakeReportQueue());
+}
+
+export function stageWakeFailure(config: ReportConfig, failure: ProxyFailure): Promise<boolean> {
+  const queue = wakeReportQueue();
+  return queue ? saveWakeFailure(config, failure, queue) : Promise.resolve(false);
 }
 
 export async function queueWakeReport(state: WakeState, failure: ProxyFailure): Promise<boolean> {
-  const queue = queues.get(state);
   const config = state.runtime.config;
-  if (!queue || !config || !failure.item) return false;
-  const destination = reportDestination(config);
-  const delivery = planDelivery(config, failure, destination, undefined);
-  if (!delivery) return false;
-  if (
-    queue.has(delivery.key) ||
-    state.records.some(({ report_batch_members }) =>
-      Array.isArray(report_batch_members) && report_batch_members.includes(delivery.key)
-    )
-  ) return true;
-  const queuedAt = JSON.stringify([state.at, state.runtime.session]);
-  await writeFailureCheckpoint(config, failure, destination, delivery, queuedAt);
-  queue.set(delivery.key, {
-    retryOf: delivery.key,
-    omitted: false,
-    queuedAt,
-    failure,
-    previous: {
-      ownerDelivered: false,
-      destination,
-      deliveryKey: delivery.key,
-      deliveryBody: delivery.body,
-      locallyRecorded: true,
-      pending: ["owner"],
-    },
-  });
+  if (!config || !(await stageWakeFailure(config, failure))) return false;
   state.reports.push(failure);
   return true;
 }

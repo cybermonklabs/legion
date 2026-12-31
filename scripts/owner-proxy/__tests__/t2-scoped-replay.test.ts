@@ -152,6 +152,91 @@ function replayFixture(read: DispatchRead, mode: (project?: string) => Mode = ()
   return { execute, records };
 }
 
+test.each([
+  { issue: "LIVE-2", document: null, item: `dispatch://LIVE-2/ask/${ask12}` },
+  { issue: null, document: artifact, item: `dispatch://LIVE/artifact/${artifact}/ask/${ask12}` },
+])(
+  "a quiet wake queues the same-version approval hand-back for $item from Inbox keys",
+  async ({ issue, document, item }) => {
+    const config = fixtureConfig("shadow", "off");
+    const original = "2026-12-29T09:45:00.000001Z";
+    const renewed = "2026-12-29T09:59:00.000042Z";
+    const completed = "2026-12-29T09:50:00.000Z";
+    const documents = [{ artifact_id: artifact, version: 2 }];
+    const inbox =
+      "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&view=keys&confirm_empty=true";
+    const requests: string[] = [];
+    const [approvals] = createDispatchKindSources(async (_config, path) => {
+      requests.push(path);
+      if (path !== inbox) throw new Error(`Unexpected request ${path}`);
+      return [
+        {
+          id: ask12,
+          kind: "approval",
+          project: "LIVE",
+          issue_key: issue,
+          artifact_id: document,
+          created_at: original,
+          edited_at: null,
+          revision: 0,
+          approval: { artifact_id: artifact, version: 2, documents },
+          approval_requested_at: renewed,
+          approval_request_seq: 42,
+        },
+      ];
+    });
+    const scope = { config };
+    const records: WakeEntry[] = [
+      { type: "start", kind: "proxy", id: "start", at: original, event_cursor: 220 },
+      { type: "wake", kind: "proxy", id: "previous", at: completed, full: true },
+      {
+        type: "verdict",
+        kind: "approvals",
+        id: "completed",
+        at: completed,
+        item,
+        project: "LIVE",
+        revision: { documents },
+        arrived: original,
+        revision_arrived: original,
+        request_seq: 41,
+      },
+    ];
+    const result = await runWake({
+      now: new Date(at),
+      records: [...records],
+      sources: [
+        {
+          kind: "approvals",
+          mode: () => "shadow",
+          waiting: () => approvals.readWaiting(scope),
+          full: () => approvals.readFull(scope),
+          fromEvent: (row) => approvals.fromEvents?.(row, scope) ?? Promise.resolve(null),
+        },
+      ],
+      dispatch: { pageSize: 2, head: async () => 220, events: async () => [] },
+      append: async (fields) => {
+        const entry = { ...fields, id: String(records.length), at };
+        records.push(entry);
+        return entry;
+      },
+      report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
+      alwaysAsk: [],
+    });
+    expect(requests).toEqual([inbox]);
+    expect(records.filter((entry) => entry.type === "found")).toHaveLength(1);
+    expect(result.work).toMatchObject([
+      {
+        item,
+        arrived: original,
+        revision: { documents },
+        revision_arrived: renewed,
+        request_seq: 42,
+      },
+    ]);
+  }
+);
+
 test("a malformed Inbox row is reported with its valid sibling still queued", async () => {
   const { execute } = replayFixture(async (_config, path) => {
     if (path.startsWith("/api/v1/events/log?view=ids&")) return [];

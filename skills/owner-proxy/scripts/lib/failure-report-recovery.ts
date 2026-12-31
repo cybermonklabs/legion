@@ -3,7 +3,6 @@ import { dispatchCreateKey } from "./commands.ts";
 import type { ReportConfig } from "./failure-report.ts";
 import { type PendingReport, reportDeliveryScope } from "./failure-report-journal.ts";
 import { asObject } from "./json.ts";
-import { reportDestination } from "./report-destination.ts";
 import { readRunReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
 import type { WakeEntry } from "./wake-state.ts";
 
@@ -67,14 +66,15 @@ export async function recoverReportJournal(
     checkpoints: new Map(),
     legacyMessages: new Map(),
   };
-  const destination = reportDestination(config);
+  const destination = config.report_to;
   const path = runReportPath();
-  if (destination === "file" || !existsSync(path)) return recovery;
+  if (!destination || !existsSync(path)) return recovery;
   const scope = reportDeliveryScope(config, destination);
   const recorded = new Set<unknown>();
-  for (const { type, delivery_key, report_batch_members } of records) {
+  for (const { type, delivery_key, report_batch_members, report_occurrence } of records) {
     if (type !== "report") continue;
     recorded.add(delivery_key);
+    recorded.add(report_occurrence);
     if (Array.isArray(report_batch_members)) {
       for (const member of report_batch_members) recorded.add(member);
     }
@@ -110,14 +110,13 @@ export async function recoverReportJournal(
     }
     if (
       savedDestination !== destination &&
-      !(savedDestination.startsWith("inbox:") && destination.startsWith("inbox:")) &&
+      typeof row.delivery_queued_at !== "string" &&
       !recorded.has(deliveryKey)
     ) continue;
     recovery.checkpoints.set(deliveryKey, { destination: savedDestination, deliveryBody });
     if (recorded.has(deliveryKey)) continue;
     recovered.set(deliveryKey, {
       retryOf: deliveryKey,
-      omitted: false,
       queuedAt: text(row.delivery_queued_at),
       failure: {
         type,
@@ -127,6 +126,9 @@ export async function recoverReportJournal(
         kind: text(failure?.kind),
         item: text(failure?.item),
         session: text(failure?.session),
+        recoveredReport: text(failure?.recoveredReport),
+        recoveredFrom: failure?.recoveredFrom === "source_unreadable" ? "source_unreadable" : undefined,
+        sourceFailure: text(failure?.sourceFailure),
         batchMembers: Array.isArray(failure?.batchMembers)
           ? failure.batchMembers.filter((id): id is string => typeof id === "string")
           : undefined,
@@ -163,7 +165,6 @@ export async function recoverReportJournal(
     recorded.add(deliveryKey);
     recovery.reports.push({
       retryOf: deliveryKey,
-      omitted: false,
       failure: {
         type: "report_row_unreadable",
         at,

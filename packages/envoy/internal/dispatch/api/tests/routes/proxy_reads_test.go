@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +85,7 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	read("alice", "?assignee=me&kind=ask&waiting_on=agent&project=LIVE&view=keys", agentTurn)
 	for _, row := range read("alice", "?assignee=me&kind=approval&waiting_on=human&project=OFF&project=LIVE&view=keys", request.ID) {
 		const version = `1`
-		checkInboxKeys(t, row, "approval")
+		checkInboxKeys(t, row, "approval", "approval_requested_at", "approval_request_seq")
 		if string(row["kind"]) != `"approval"` {
 			t.Errorf("approval keys are not a body-free projection: %v", row)
 		}
@@ -184,6 +187,133 @@ func TestInboxKeysIdentifyProjectDocumentWithoutOpeningIt(t *testing.T) {
 	}
 	apitest.RequireTaken(t, "exclude the new project default from the earlier turn",
 		apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusNotFound)
+}
+
+func TestInboxKeysBindTheSameVersionApprovalHandBack(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Clock: clock.Real(), EnvoyURL: apitest.NewAsOfListener(t), Relay: true,
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "LIVE", "Ready for release", "A release spec")
+	apitest.CreateInteractionIssue(t, handler, "DOCS", "Set up the project", "Issue content")
+	document := testserver.CreateProjectDocument(t, handler, "DOCS", "Release notes", "Unpublished notes")
+	testserver.SettlePendingDocuments(t, database, served)
+
+	for _, scope := range []struct {
+		project, artifact, owner, issueKey, artifactID, slug, text string
+	}{
+		{"LIVE", issue.PrimaryArtifactID, "/issues/" + issue.Key, strconv.Quote(issue.Key), "null", "spec", "A release spec"},
+		{"DOCS", document.ID, "/artifacts/" + document.ID, "null", strconv.Quote(document.ID), "release-notes", "Unpublished notes"},
+	} {
+		t.Run(scope.project, func(t *testing.T) {
+			ask := apitest.RequestApproval(t, handler, scope.artifact)
+			path := "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=" + scope.project + "&view=keys"
+			readKeys := func(path, cut string) map[string]json.RawMessage {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+				apitest.RequireTaken(t, "read approval keys", response, http.StatusOK)
+				if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut {
+					t.Fatalf("Inbox cut = %q, want %q", got, cut)
+				}
+				rows := apitest.DecodeBody[[]map[string]json.RawMessage](t, response)
+				if len(rows) != 1 {
+					t.Fatalf("keys = %s, want the one waiting approval", response.Body)
+				}
+				row := rows[0]
+				if string(row["id"]) != strconv.Quote(ask.ID) || string(row["project"]) != strconv.Quote(scope.project) ||
+					string(row["issue_key"]) != scope.issueKey || string(row["artifact_id"]) != scope.artifactID {
+					t.Fatalf("keys changed the approval or its scope: %s", response.Body)
+				}
+				return row
+			}
+			readAsk := func(path, cut string) map[string]json.RawMessage {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+				apitest.RequireTaken(t, "read the approval ask", response, http.StatusOK)
+				if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut {
+					t.Fatalf("direct ask cut = %q, want %q", got, cut)
+				}
+				return apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			}
+			readEvent := func(kind string) model.Event {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2"+scope.owner+"/events?sort=-seq", nil, "alice")
+				apitest.RequireTaken(t, "read the scoped event log", response, http.StatusOK)
+				events := apitest.DecodeBody[struct {
+					Items []model.Event `json:"items"`
+				}](t, response).Items
+				for _, event := range events {
+					if payload, ok := event.Payload.(map[string]any); ok && event.Type == kind && payload["id"] == ask.ID {
+						return event
+					}
+				}
+				t.Fatalf("the scoped log has no %s for %s: %s", kind, ask.ID, response.Body)
+				return model.Event{}
+			}
+			before := readKeys(path, "")
+			opened := readEvent("ask.opened")
+			cut := apitest.DatabaseCut(t, database)
+			apitest.AwaitDatabasePast(t, database, cut.Time())
+			apitest.RequireTaken(t, "give the request back to the agent",
+				apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+scope.owner+"/comments",
+					map[string]any{"ask_id": ask.ID, "body": "Please explain the rollout."}, "alice"), http.StatusCreated)
+			if renewed := apitest.RequestApproval(t, handler, scope.artifact); renewed.ID != ask.ID {
+				t.Fatalf("expected a hand-back of %s, got a new ask %s", ask.ID, renewed.ID)
+			}
+			after := readKeys(path, "")
+			handedBack := readEvent("ask.handed_back")
+			if opened.Seq >= handedBack.Seq || !opened.CreatedAt.Before(handedBack.CreatedAt) ||
+				!handedBack.CreatedAt.After(cut.Time()) || int64(handedBack.Seq) == handedBack.ID {
+				t.Fatalf("fixture needs distinct scoped sequence and event ID and a hand-back after the cut: opened = %#v, handed back = %#v, cut = %s",
+					opened, handedBack, cut.String())
+			}
+			testserver.AwaitBackgroundWrites(t, served)
+			testserver.SafeHorizon(t, served)
+			historical := readKeys(testserver.WithAsOf(t, path, cut), cut.String())
+			detail := "/api/v1/asks/" + ask.ID
+			for _, check := range []struct {
+				name  string
+				row   map[string]json.RawMessage
+				event model.Event
+				keys  bool
+			}{
+				{"initial approval", before, opened, true},
+				{"current hand-back", after, handedBack, true},
+				{"before the hand-back at the cut", historical, opened, true},
+				{"direct ask after the hand-back", readAsk(detail, ""), handedBack, false},
+				{"direct ask before the hand-back at the cut", readAsk(testserver.WithAsOf(t, detail, cut), cut.String()), opened, false},
+			} {
+				if check.keys {
+					checkInboxKeys(t, check.row, "approval", "approval_requested_at", "approval_request_seq")
+					want := `{"artifact_id":` + strconv.Quote(scope.artifact) + `,"version":1,"documents":[{"artifact_id":` +
+						strconv.Quote(scope.artifact) + `,"version":1,"slug":` + strconv.Quote(scope.slug) + `}]}`
+					if got := string(check.row["approval"]); got != want {
+						t.Errorf("%s approval keys = %s, want %s", check.name, got, want)
+					}
+				}
+				var requestedAt time.Time
+				if err := json.Unmarshal(check.row["approval_requested_at"], &requestedAt); err != nil ||
+					!requestedAt.Equal(check.event.CreatedAt) || string(check.row["approval_request_seq"]) != strconv.Itoa(check.event.Seq) {
+					t.Errorf("%s has request time %s and sequence %s, want %s and %d from %s", check.name,
+						check.row["approval_requested_at"], check.row["approval_request_seq"], check.event.CreatedAt.Format(time.RFC3339Nano),
+						check.event.Seq, check.event.Type)
+				}
+			}
+
+			apitest.ReviseDocument(t, handler, scope.artifact, scope.text, "The second version", 2)
+			moved := readKeys(strings.Replace(path, "waiting_on=human", "waiting_on=agent", 1), "")
+			checkInboxKeys(t, moved, "approval")
+			if !strings.Contains(string(moved["approval"]), `"version":2`) {
+				t.Errorf("expected pending version 2 in the Inbox, got %s", moved["approval"])
+			}
+			movedDetail := readAsk(detail, "")
+			for _, field := range []string{"approval_requested_at", "approval_request_seq"} {
+				if got := movedDetail[field]; got != nil {
+					t.Errorf("the ask requests no approval of version 2, but %s = %s", field, got)
+				}
+			}
+		})
+	}
 }
 
 func TestEventLogMetadataAndScopedDetailPreserveAskRouting(t *testing.T) {

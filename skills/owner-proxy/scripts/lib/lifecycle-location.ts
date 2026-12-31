@@ -15,7 +15,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import type { ReportConfig } from "./failure-report.ts";
 import { asObject, field } from "./json.ts";
-import { assertFailureReportDestination, reportDestination } from "./report-destination.ts";
+import { assertFailureReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
@@ -31,7 +31,7 @@ export function ledgerRef(ref: string): string {
 }
 
 export async function requireReportDestination(config: ProxyConfig): Promise<void> {
-  const destination = reportDestination(config);
+  const destination = config.report_to;
   try {
     assertFailureReportDestination(destination);
   } catch (error) {
@@ -145,7 +145,5 @@ export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): 
     owner: { email, github },
     report_to: typeof route?.report_to === "string" ? route.report_to : undefined,
     report_project: typeof route?.report_project === "string" ? route.report_project : undefined,
-    report_inbox_artifact:
-      typeof route?.report_inbox_artifact === "string" ? route.report_inbox_artifact : undefined,
   };
 }

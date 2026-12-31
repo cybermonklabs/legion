@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dispatchItemRoot } from "./dispatch-ask.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 interface WithheldEntry {
   source: string;
@@ -41,16 +42,18 @@ function collectArgument(
     }
   }
   const author = object(ask.author);
-  const opened = Date.parse(item.arrived);
+  const opened = timestampMicros(item.arrived);
+  if (opened === undefined) return entries;
   for (const value of comments) {
     const comment = object(value);
     const by = object(comment.author);
     const at = comment.created_at ?? comment.at;
+    const posted = typeof at === "string" ? timestampMicros(at) : undefined;
     if (
       typeof comment.id !== "string" ||
       typeof comment.body !== "string" ||
-      typeof at !== "string" ||
-      !(Date.parse(at) > opened) ||
+      posted === undefined ||
+      posted <= opened ||
       comment.ask_id !== item.id ||
       typeof author.id !== "string" ||
       author.id !== by.id ||

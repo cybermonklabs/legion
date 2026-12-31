@@ -299,13 +299,29 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     expect(edits).toBe(0);
     expect(unexpected).toEqual([]);
     expect(server.errors).toEqual([]);
+    const stoppedReports = stopped.records.filter(({ type }) => type === "report");
+    const [observation, delivery] = stoppedReports;
+    if (comment) {
+      expect(observation).toMatchObject({
+        state: "observed",
+        failure_type: failure.type,
+        failure_at: at,
+        failure_session: owner,
+        failure_item: failure.item,
+        failure_key: failure.key,
+        message: failure.message,
+        report_notice_key: post?.key,
+        report_occurrence: expect.any(String),
+      });
+      expect(observation?.owner_receipt).toBeUndefined();
+    }
     if (!comment) {
       expect(post?.body).toMatchObject({ name: dayName, content: dayText });
       expect(docs.markdown("PROBE", daySlug)).toBe(fault === "503" ? undefined : dayText);
     }
     if (fault === "at deadline") {
       expect(stopped.result).toMatchObject({ deadline_exceeded: true, wake: null, work: [] });
-      expect(stopped.records.filter(({ type }) => type === "report")).toEqual([]);
+      expect(stoppedReports).toEqual(comment ? [observation] : []);
       expect(lateRequests).toEqual([]);
       expect(historyReads).toBe(0);
     } else if (comment) {
@@ -314,16 +330,17 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
         reports: [{ ...failure, at, session: owner }],
       });
       expect(stopped.pending).toHaveLength(1);
-      const pending = stopped.records.filter(({ type }) => type === "report");
-      expect(pending).toMatchObject([{
+      expect(stoppedReports).toHaveLength(2);
+      expect(delivery).toMatchObject({
         owner_delivered: false,
         delivery_key: post?.key,
+        report_batch_members: [observation?.report_occurrence],
         delivery_pending: ["owner"],
         failure_at: at,
         failure_session: owner,
         failure_item: failure.item,
-      }]);
-      expect(pending[0]?.owner_receipt).toBeUndefined();
+      });
+      expect(delivery?.owner_receipt).toBeUndefined();
       expect(historyReads).toBe(1);
     } else {
       expect(stopped.result).toBeUndefined();
@@ -334,7 +351,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       expect(post?.body.body).toContain(`<!-- owner-proxy-report:${post?.key} -->`);
       expect(stopped.journal).toMatchObject([{
         type: "report",
-        delivery_key: post?.key,
+        delivery_key: observation?.report_occurrence,
         failure: { ...failure, at, session: owner },
       }]);
     }
@@ -356,18 +373,18 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       expect(historyReads).toBe(fault === "at deadline" ? 0 : 1);
       expect(resumed.journal).toEqual(stopped.journal);
       expect(resumed.pending).toEqual([]);
-      expect(resumed.result?.reports).toMatchObject([{ ...failure, session: owner, at }]);
+      expect(resumed.result?.reports).toEqual([]);
       const reports = resumed.records.filter(({ type }) => type === "report");
-      const retryOf = fault === "at deadline" ? post?.key
-        : stopped.records.find(({ type }) => type === "report")?.id;
-      expect(reports).toHaveLength(fault === "at deadline" ? 1 : 2);
+      expect(reports).toHaveLength(stoppedReports.length + 1);
+      expect(reports.slice(0, -1)).toEqual(stoppedReports);
       expect(reports.at(-1)).toMatchObject({
         failure_at: at,
         failure_item: failure.item,
         failure_session: owner,
         session: replacement,
         actor: replacement,
-        report_retry_of: retryOf,
+        report_retry_of: post?.key,
+        report_batch_members: [observation?.report_occurrence],
         delivery_destination: "dispatch://PROBE-1",
         delivery_key: post?.key,
         owner_delivered: true,

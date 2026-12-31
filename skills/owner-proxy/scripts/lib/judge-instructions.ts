@@ -9,6 +9,7 @@ import type { ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { type RepositoryPrinciplesScope, readRepositoryPrinciples } from "./judge-architecture.ts";
 import type { JudgeJob } from "./judge-work.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const DOCUMENT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
@@ -121,9 +122,17 @@ export async function readJudgeInstructions(
 ) {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
-  const cut = asOf === undefined ? Infinity : Date.parse(asOf);
-  if (Number.isNaN(cut)) throw new Error("The instructions need a valid evidence cut");
-  const learned = activePrincipleLines(records, cut).filter(
+  const cut = timestampMicros(asOf);
+  if (asOf !== undefined && cut === undefined)
+    throw new Error("The instructions need a valid evidence cut");
+  const visible =
+    cut === undefined
+      ? records
+      : records.filter((entry) => {
+          const at = timestampMicros(entry.at);
+          return at !== undefined && at <= cut;
+        });
+  const learned = activePrincipleLines(visible).filter(
     (entry) => entry.project === undefined || entry.project === project
   );
   const skill = await bundledInstructions("SKILL.md");

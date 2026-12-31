@@ -32,7 +32,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         model: "fixture",
         ledger: to,
         records: "dispatch://GRAPH",
-        ...(report && { report_to: reportTo }),
+        report_to: report ? reportTo : `file:${join(dir, "reports.jsonl")}`,
         kinds: {
           approvals: "off",
           questions: mode,

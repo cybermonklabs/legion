@@ -64,7 +64,7 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
             session: request.session,
             firstPostAt,
             replayable: replayable(firstPostAt),
-            committed,
+            committed: committed ?? false,
           });
         }
       }

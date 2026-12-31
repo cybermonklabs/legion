@@ -19,6 +19,7 @@ test("judging records the instruction revision and retirement changes the curren
       JSON.stringify({
         owner: { email: "fixture@example.test", github: "fixture" },
         ledger: join(directory, "ledger.md"),
+        report_to: `file:${join(directory, "reports.jsonl")}`,
         model: "fixture-model",
         instructions: "Keep the review small.",
         kinds: {

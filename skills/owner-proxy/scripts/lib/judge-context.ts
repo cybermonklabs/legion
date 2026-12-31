@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { exactDecisions } from "./decision-read-evidence.ts";
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { utcTime } from "./entry.ts";
-import { field, stringField } from "./json.ts";
+import { stringField } from "./json.ts";
 import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
@@ -45,7 +45,8 @@ async function questionLookup(work: DispatchItem, cut: string) {
     const issue = await dispatchGet(`/api/v1/issues/${work.issue}`, cut).catch(() => null);
     return { question: stringField(issue, "title").trim() || work.issue, issue: work.issue };
   }
-  const document = (await readAsk(work, dispatchGet, cut).catch(() => null))?.document;
+  const document = (await readAsk(work, dispatchGet, cut, work.arrived).catch(() => null))
+    ?.document;
   return {
     question: stringField(document, "name").trim() || work.project,
     project: work.project,

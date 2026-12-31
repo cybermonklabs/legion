@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
@@ -9,19 +9,11 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const scripts = new URL("../../../skills/owner-proxy/scripts/", import.meta.url).pathname;
 const session = "00000000-0000-4000-8000-000000000011";
-const owner = { email: "signed-in-owner@example.org", github: "unrelated-github-login" };
 const time = "2026-12-30T09:00:00.000Z";
 const commentPath = "/api/v1/issues/REPORTS-8/comments";
-const artifact = "133ccfef-752b-4498-9652-ee4454482234";
-const otherArtifact = "c1e7555f-62dd-4a11-acc3-3d9ea23b07d1";
-const askPath = `/api/v1/artifacts/${artifact}/asks`;
-const askId = "133ccfef-752b-4498-9652-ee4454480001";
-const nextSession = "00000000-0000-4000-8000-000000000012";
-
-interface FixtureOptions {
-  artifact?: string;
-  fault?: "known commit" | "ask lost" | "ask refusal";
-}
+const nextPath = "/api/v1/issues/REPORTS-9/comments";
+const fixtureFile = "file:owner-reports.jsonl";
+const sourceFailure = "The Dispatch question grant could not read the source.";
 
 const transport = `#!${process.execPath}
 const args = Bun.argv.slice(2);
@@ -44,50 +36,96 @@ import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
 import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
 import { sendFailure } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
 import { deliverFailure } from ${JSON.stringify(`${scripts}lib/failure-report.ts`)};
+import { reportUnknownDispatchCreate } from ${JSON.stringify(`${scripts}lib/report-unknown-create.ts`)};
 import { openLedger } from ${JSON.stringify(`${scripts}lib/ledger.ts`)};
+import { checkWakeDeadline } from ${JSON.stringify(`${scripts}lib/wake-deadline.ts`)};
 import { runWake } from ${JSON.stringify(`${scripts}lib/wake-engine.ts`)};
 const config = loadConfig(process.env.FIXTURE_CONFIG);
 const now = new Date(process.env.FIXTURE_AT);
 Date.now = () => now.getTime();
 const session = process.env.OMP_SESSION_ID;
+const deadlineMs = 90_000;
 let deadline = 0;
 const ledger = openLedger(config.ledger);
 const append = (fields) => ledger.append(newEntry({ ...fields, at: now.toISOString(), session, actor: session }));
-const data = await ledger.readDays();
-if (!data.some(({ type }) => type === "start")) {
-  data.push(await append({ type: "start", kind: "proxy", state: "running", dispatch_events_off: true }));
+const records = await ledger.readDays();
+if (!records.some(({ type }) => type === "start")) {
+  records.push(await append({ type: "start", kind: "proxy", state: "running", dispatch_events_off: true }));
 }
 const empty = { ok: true, items: [], count: 0, emptyConfirmed: true };
+async function reportDueCommit() {
+  return reportUnknownDispatchCreate(config, {
+    key: "unattributed-project-day",
+    target: "dispatch://LEDGER-19/artifact/unattributed-day",
+    committed: true,
+  });
+}
+if (process.env.FIXTURE_SEED_NOTICE) {
+  try {
+    await reportDueCommit();
+  } catch (error) {
+    console.log(String(error));
+    process.exit(0);
+  }
+  throw new Error("Expected the seeded notice to lose its response");
+}
+if (process.env.FIXTURE_STANDALONE_FAILURE) {
+  const { queueFailureForWake } = await import(${JSON.stringify(`${scripts}lib/report-wake-queue.ts`)});
+  const failure = { ...JSON.parse(process.env.FIXTURE_STANDALONE_FAILURE), at: now.toISOString(), session };
+  const queued = typeof queueFailureForWake === "function" &&
+    await queueFailureForWake(config, failure);
+  console.log(JSON.stringify(queued));
+  process.exit(0);
+}
 console.log(JSON.stringify(await runWake({
-  config, session, now, records: data, append, alwaysAsk: [],
-  deadlineMs: 30_000, monotonicNow: () => deadline,
+  config, session, now, records, append, alwaysAsk: [],
+  deadlineMs, monotonicNow: () => deadline,
   sources: [{ kind: "questions", mode: () => "shadow", waiting: async () => empty, full: async () => empty }],
   beforeWork: async (state) => {
     for (const failure of JSON.parse(process.env.FIXTURE_FAILURES)) await state.report(failure);
-    if (process.env.FIXTURE_CUT) deadline = 30_000;
+    for (const { item, resolved } of JSON.parse(process.env.FIXTURE_JUDGMENTS)) {
+      await state.append({
+        type: "verdict", kind: "questions", item, project: "FIXTURE", revision: "fixture", mode: "shadow",
+        verdict: resolved ? "hold" : "cannot_judge",
+        cannot_judge_reason: resolved ? undefined : "The answer still requires an owner decision.",
+      });
+    }
+    if (process.env.FIXTURE_DUE_COMMIT) await reportDueCommit();
+    if (process.env.FIXTURE_CUT === "before-plan") deadline = deadlineMs;
   },
-  report: (failure, previous) => deliverFailure(config, failure, undefined, sendFailure, previous),
+  report: (failure, previous) => {
+    if (process.env.FIXTURE_CUT === "before-first-post") {
+      deadline = deadlineMs;
+      checkWakeDeadline();
+    }
+    return deliverFailure(config, failure, undefined, sendFailure, previous);
+  },
 })));
 `;
 
+type Failure = Omit<ProxyFailure, "at">;
+interface Result { code: number; stdout: string; stderr: string }
+interface Call { method: string; path: string; key: string | null; body: Record<string, unknown> }
+interface FixtureOptions {
+  ceiling?: number;
+  fault?: "known commit" | "lost notice response";
+  ledger?: string;
+  dueCommit?: boolean;
+}
+interface Judgment { item: string; resolved?: boolean }
+type Cut = boolean | "before-first-post";
+
 interface Fixture {
-  calls: {
-    method: string;
-    path: string;
-    key: string | null;
-    body: Record<string, unknown>;
-  }[];
+  calls: Call[];
+  directory: string;
   ledger: Ledger;
-  configureArtifact(artifact: string): Promise<void>;
+  configureReportTo(destination?: string): Promise<void>;
   journal(): Promise<unknown[]>;
   stop(): void;
-  start(attested?: boolean): Promise<{ code: number; stdout: string; stderr: string }>;
-  wake(
-    failures: readonly Omit<ProxyFailure, "at">[],
-    at?: string,
-    cut?: boolean,
-    sessionId?: string
-  ): Promise<WakeResult>;
+  cli(action: "start" | "wake", attested?: boolean): Promise<Result>;
+  seedNotice(): Promise<Result>;
+  stageStandalone(failure: Failure): Promise<Result>;
+  wake(failures: readonly Failure[], minute?: number, cut?: Cut, judgments?: readonly Judgment[]): Promise<WakeResult>;
 }
 
 async function withFixture(
@@ -104,53 +142,45 @@ async function withFixture(
 }
 
 async function fixture(reportTo: string | undefined, options: FixtureOptions): Promise<Fixture> {
-  const { fault } = options;
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-r13-"));
-  const calls: Fixture["calls"] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const { pathname, search } = new URL(request.url);
-    const path = `${pathname}${search}`;
-    const body = request.method === "POST" ? await request.json() as Record<string, unknown> : {};
-    calls.push({ method: request.method, path, key: request.headers.get("Idempotency-Key"), body });
-    const original = calls.find(({ method }) => method === "POST");
-    if (fault === "known commit" && request.method === "GET" && path === commentPath && original) {
-      return Response.json([{
-        id: "wrong-token-receipt",
-        issue_key: "REPORTS-8",
-        artifact_id: null,
-        body: original.body.body,
-        author: { kind: "session", id: session, proven: true, act: { token_id: "other-token" } },
-      }]);
-    }
-    if (request.method === "POST" && path === commentPath) {
-      if (fault === "known commit" && original === calls.at(-1)) {
-        return Response.json({ status: "committed_no_receipt" });
+  const calls: Call[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const body = request.method === "POST" ? await request.json() as Record<string, unknown> : {};
+      calls.push({ method: request.method, path, key: request.headers.get("Idempotency-Key"), body });
+      const original = calls.find(({ method }) => method === "POST");
+      if (options.fault === "known commit" && request.method === "GET" && path === commentPath && original) {
+        return Response.json([{
+          id: "wrong-token-receipt",
+          issue_key: "REPORTS-8",
+          artifact_id: null,
+          body: original.body.body,
+          author: { kind: "session", id: session, proven: true, act: { token_id: "other-token" } },
+        }]);
       }
-      return Response.json({ status: "created", receipt: { id: `receipt-${calls.length}`, body: body.body } });
-    }
-    if (request.method === "POST" && path === askPath) {
-      if (fault === "ask refusal")
-        return Response.json({ status: "refused", code: "FORBIDDEN" }, { status: 403 });
-      if (fault === "ask lost" && original === calls.at(-1))
-        return new Response(null, { status: 502 });
-      return Response.json({
-        status: fault === "ask lost" ? "replayed" : "created",
-        receipt: {
-          id: askId, kind: "question", question: body.question, asked_of: body.asked_of,
-          artifact_id: artifact, issue_key: null, author: { ...body.actor as object, proven: true },
-        },
-      });
-    }
-    if (request.method === "GET" && path === `${askPath}?state=all`) return Response.json([]);
-    return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
-  } });
+      if (request.method === "POST" && [commentPath, nextPath].includes(path)) {
+        if (options.fault === "known commit" && original === calls.at(-1)) {
+          return Response.json({ status: "committed_no_receipt" });
+        }
+        if (options.fault === "lost notice response" && original === calls.at(-1)) {
+          return Response.json({ error: "Lost response" }, { status: 502 });
+        }
+        return Response.json({ status: "created", receipt: { id: `receipt-${calls.length}`, body: body.body } });
+      }
+      if (request.method === "GET" && path === commentPath) return Response.json([]);
+      return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
+    },
+  });
   const config = join(directory, "config.yaml");
-  const ledgerPath = join(directory, "ledger.md");
+  const ledgerPath = options.ledger ?? join(directory, "ledger.md");
   const state = join(directory, "state");
   const probe = join(directory, "wake.ts");
   const configuration = {
-    owner, ledger: ledgerPath, model: "fixture", report_to: reportTo, report_project: "NEVER",
-    report_inbox_artifact: options.artifact,
+    owner: { email: "owner@example.org", github: "example-owner" }, ledger: ledgerPath,
+    model: "fixture", report_to: reportTo, report_project: "NEVER", report_ceiling: options.ceiling,
     kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
     projects: { WRONG: { kinds: { questions: "off" } } },
   };
@@ -162,7 +192,7 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
     OMP_SESSION_ID: session, FIXTURE_CONFIG: config,
     ...attestDispatchFixture(directory, server.url.origin),
   };
-  async function run(args: string[], extra = {}) {
+  async function run(args: string[], extra: Record<string, string | undefined> = {}) {
     const child = Bun.spawn([process.execPath, ...args], { env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
@@ -170,105 +200,279 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
     return { code, stdout, stderr };
   }
   return {
-    calls, ledger: openLedger(ledgerPath), stop: () => server.stop(true),
-    async configureArtifact(id) {
-      configuration.report_inbox_artifact = id;
+    calls, directory, ledger: openLedger(ledgerPath), stop: () => server.stop(true),
+    async configureReportTo(destination) {
+      configuration.report_to = destination;
       await writeFile(config, JSON.stringify(configuration));
     },
     async journal() {
       const text = await readFile(join(state, "legion", "owner-proxy", "reports.jsonl"), "utf8");
       return text.trimEnd().split("\n").map((line) => JSON.parse(line));
     },
-    start: (attested = true) => run([`${scripts}owner-proxy.ts`, "start", "--config", config], attested ? {} : {
+    cli: (action, attested = true) => run([`${scripts}owner-proxy.ts`, action, "--config", config], attested ? {} : {
       OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined,
     }),
-    async wake(failures: readonly Omit<ProxyFailure, "at">[], at = time, cut = false, sessionId = session) {
+    seedNotice: () => run([probe], { FIXTURE_AT: time, FIXTURE_SEED_NOTICE: "1" }),
+    stageStandalone: (failure) => run([probe], {
+      FIXTURE_AT: time, FIXTURE_STANDALONE_FAILURE: JSON.stringify(failure),
+    }),
+    async wake(failures, minute = 0, cut = false, judgments = []) {
+      const at = new Date(Date.parse(time) + minute * 60_000).toISOString();
       const result = await run([probe], {
-        FIXTURE_FAILURES: JSON.stringify(failures), FIXTURE_AT: at, FIXTURE_CUT: cut ? "1" : undefined,
-        OMP_SESSION_ID: sessionId,
+        FIXTURE_FAILURES: JSON.stringify(failures), FIXTURE_AT: at,
+        FIXTURE_CUT: cut === true ? "before-plan" : cut || undefined,
+        FIXTURE_JUDGMENTS: JSON.stringify(judgments),
+        FIXTURE_DUE_COMMIT: options.dueCommit ? "1" : undefined,
       });
-      expect(result.code, result.stderr).toBe(0);
-      return JSON.parse(result.stdout);
+      expect(result.code, result.stderr || result.stdout).toBe(0);
+      const wakeResult: WakeResult = JSON.parse(result.stdout);
+      if (!cut) expect(wakeResult.deadline_exceeded).toBeUndefined();
+      return wakeResult;
     },
   };
 }
 
-function failures(count: number, sameCause: boolean) {
-  return Array.from({ length: count }, (_, i) => ({
-    type: "cannot_judge", kind: "questions", item: `dispatch://ITEM-${100 + i}/ask/fixture`,
-    key: `verdict-${i}`, message: sameCause ? "Dispatch credential unavailable (503)." : `Unavailable fact ${i}.`,
-  }));
+function incidents(count: number, distinct: boolean, start = 0): Failure[] {
+  const types = ["cannot_judge", "source_unreadable", "judge_failed", "queue_wait", "missed_event"];
+  return Array.from({ length: count }, (_, index) => {
+    const number = start + index;
+    const type = distinct ? types[index % types.length] : "missed_event";
+    if (!type) throw new Error("The incident fixture requires a failure type");
+    return {
+      type,
+      ...(distinct ? {} : { sourceFailure, recoveredFrom: "source_unreadable" as const }),
+      kind: "questions", item: `dispatch://ITEM-${100 + number}/ask/fixture`,
+      key: `report-${number}`, message: `Diagnostic for item ${number}.`,
+    };
+  });
 }
 
-test("R13 starts with an omitted report_to on the attested fixture", async () => {
+test.each(["start", "wake"] as const)("R13 refuses missing report_to before %s creates any file or request", async (action) => {
   await withFixture(undefined, async (rig) => {
-    const result = await rig.start();
-    expect(result.code, result.stderr || result.stdout).toBe(0);
-    expect(rig.calls).toEqual([]);
-  });
-});
-
-test("R13 blocks an omitted report_to when the Inbox origin is unattested", async () => {
-  await withFixture(undefined, async (rig) => {
-    const result = await rig.start(false);
+    const before = (await readdir(rig.directory)).sort();
+    const result = await rig.cli(action);
     expect(result.code).not.toBe(0);
-    expect(result.stderr + result.stdout).toContain("attested isolated Dispatch origin");
+    expect(result.stdout + result.stderr).toContain("report_to");
     expect(rig.calls).toEqual([]);
+    expect((await readdir(rig.directory)).sort()).toEqual(before);
+  }, { ledger: "dispatch://LEDGER-19/artifact/ledger" });
+});
+
+test("R13 writes to the named file without invoking a Dispatch sender", async () => {
+  await withFixture(fixtureFile, async (rig) => {
+    const result = await rig.cli("start", false);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    await rig.wake(incidents(1, false));
+    expect(rig.calls).toEqual([]);
+    expect(await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8")).toContain("Diagnostic for item 0.");
   });
 });
 
-test("R13 explicit file mode starts and makes zero Dispatch calls for a failure", async () => {
-  await withFixture("file", async (rig) => {
-    const result = await rig.start(false);
-    expect(result.code, result.stderr || result.stdout).toBe(0);
-    await rig.wake(failures(1, true));
+test("a standalone failure joins the next cold wake only once under the named-file ceiling", async () => {
+  await withFixture(fixtureFile, async (rig) => {
+    const failure = {
+      type: "follow_failed",
+      kind: "questions",
+      key: "the worker's durable failure",
+      item: "dispatch://ITEM-100/ask/fixture",
+      message: "The standalone worker could not finish this act.",
+    };
+    const destination = join(rig.directory, "owner-reports.jsonl");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const staged = await rig.stageStandalone(failure);
+      expect(staged.code, staged.stderr).toBe(0);
+      expect(JSON.parse(staged.stdout)).toBe(true);
+      expect(await Bun.file(destination).exists()).toBe(false);
+    }
+    await rig.wake(incidents(1, true, 1), 5);
+    await rig.wake([], 10);
+    const reports = (await readFile(destination, "utf8")).trim().split("\n").map((row) => JSON.parse(row));
+    expect(reports).toMatchObject([{ failure: { type: "failure_summary" } }]);
+    expect(reports[0].failure.message).toContain(failure.message);
+    expect(reports[0].failure.message).toContain("Diagnostic for item 1.");
+    const observations = (await rig.ledger.readDays()).filter(({ failure_type }) => failure_type === failure.type);
+    expect(observations).toMatchObject([{
+      failure_key: failure.key, failure_item: failure.item, failure_at: time,
+      report_notice_key: reports[0].notice_key,
+    }]);
     expect(rig.calls).toEqual([]);
-    const records = (await rig.ledger.readDays()).filter(({ type }) => type === "report");
-    expect(records).toMatchObject([{ failure_item: "dispatch://ITEM-100/ask/fixture", owner_delivered: false }]);
-  });
-});
+  }, { ceiling: 1 });
+}, 90_000);
 
-test("R13 sends one explicit issue comment listing all 18 items with one cause", async () => {
+test("R13 uses the same final summary ceiling at the named file", async () => {
+  await withFixture(fixtureFile, async (rig) => {
+    await rig.wake(incidents(3, true));
+    const output = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
+    expect(output.trimEnd().split("\n")).toHaveLength(1);
+    for (const { message } of incidents(3, true)) expect(output).toContain(message);
+    expect(rig.calls).toEqual([]);
+  }, { ceiling: 1 });
+}, 45_000);
+
+test("R13 groups 18 reports of one source and failure class under a ceiling of 19", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    const batch = failures(18, true);
+    const batch = incidents(18, false);
     await rig.wake(batch);
     expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
     for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
     expect(rig.calls[0]?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
-  });
-}, 20_000);
+  }, { ceiling: 19 });
+}, 120_000);
 
-test("R13 sends three of five distinct causes and sends both counted omissions on the next wake", async () => {
+test("R13 varies only the ceiling and includes every overflow cause before destination cutover", async () => {
+  const batch = incidents(5, true);
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    await rig.wake(failures(5, false));
-    expect(rig.calls.map(({ body }) => body.body)).toEqual([0, 1, 2].map((i) => expect.stringContaining(`Unavailable fact ${i}.`)));
-    const records = await rig.ledger.readDays();
-    expect(records.filter(({ delivery_omitted }) => delivery_omitted === true)).toHaveLength(2);
-    await rig.wake([], "2026-12-30T09:05:00.000Z");
-    expect(rig.calls.slice(3).map(({ body }) => body.body)).toEqual([3, 4].map((i) => expect.stringContaining(`Unavailable fact ${i}.`)));
-    expect(rig.calls.every(({ method, path }) => method === "POST" && path === commentPath)).toBe(true);
+    await rig.wake(batch);
+    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(Array.from({ length: 5 }, () => ["POST", commentPath]));
+    expect(rig.calls.map(({ body }) => body.body)).toEqual(batch.map(({ message }) => expect.stringContaining(message)));
+  }, { ceiling: 5 });
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake(batch);
+    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(Array.from({ length: 3 }, () => ["POST", commentPath]));
+    expect(rig.calls[0]?.body.body).toContain(batch[0]?.message);
+    expect(rig.calls[1]?.body.body).toContain(batch[1]?.message);
+    for (const { message } of batch.slice(2)) expect(rig.calls[2]?.body.body).toContain(message);
+    await rig.configureReportTo("dispatch://REPORTS-9");
+    await rig.wake([], 5);
+    expect(rig.calls).toHaveLength(3);
+  }, { ceiling: 3 });
+}, 120_000);
+
+test("R13 records continuing failure details, keeps an open cause over an incomplete wake, then reopens after clear", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake(incidents(1, false));
+    await rig.wake(incidents(1, false, 1), 5);
+    expect(await rig.wake([], 10, true)).toHaveProperty("deadline_exceeded", true);
+    await rig.wake(incidents(1, false, 2), 15);
+    expect(rig.calls).toHaveLength(1);
+    expect(JSON.stringify(await rig.ledger.readDays())).toContain("Diagnostic for item 2.");
+    await rig.wake([], 20);
+    await rig.wake(incidents(1, false, 3), 25);
+    expect(rig.calls).toHaveLength(2);
+    expect(rig.calls[1]?.body.body).toContain("Diagnostic for item 3.");
+    expect(rig.calls[1]?.key).not.toBe(rig.calls[0]?.key);
   });
-}, 20_000);
+}, 60_000);
+
+test("R13 records recovered items under the open source cause and clears it on the healthy wake", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const outage = {
+      type: "source_unreadable", sourceFailure, key: "source-outage",
+      message: "The source credential was refused.",
+    };
+    await rig.wake([outage]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    const original = rig.calls[0];
+    const missed = incidents(18, false, 100);
+    expect(await rig.wake(missed, 5, true)).toHaveProperty("deadline_exceeded", true);
+    expect(await rig.wake([], 10)).toMatchObject({ sources: { questions: { ok: true } } });
+    expect(rig.calls).toEqual([original]);
+    const recovered = (await rig.ledger.readDays()).filter((row) => row.failure_type === "missed_event");
+    expect(recovered.map((row) => ({
+      item: row.failure_item, cause: row.report_cause, notice: row.report_notice_key,
+    }))).toEqual(missed.map(({ item }) => ({
+      item, cause: JSON.stringify(["source_unreadable", sourceFailure]), notice: original?.key,
+    })));
+    await rig.wake([{ ...outage, key: "outage-again", message: "The source failed again." }], 15);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
+    expect(rig.calls[1]?.body.body).toContain("The source failed again.");
+  }, { ceiling: 20 });
+}, 90_000);
+
+test("R13 delivers a recovered item when no durable source failure is open", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const [missed] = incidents(1, false);
+    if (!missed?.item) throw new Error("The fixture requires a recovered item");
+    await rig.wake([missed]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(rig.calls[0]?.body.body).toContain("reported missed_event");
+    expect(rig.calls[0]?.body.body).toContain(missed.item);
+  });
+});
+
+test("R13 keeps a persistent judgment failure open across a healthy source read", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const first = { item: "dispatch://FIXTURE-1/ask/first" };
+    await rig.wake([], 0, false, [first]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(rig.calls[0]?.body.body).toContain(first.item);
+    expect(await rig.wake([], 5)).toMatchObject({ sources: { questions: { ok: true } } });
+    await rig.wake([], 10, false, [first]);
+    expect(rig.calls).toHaveLength(1);
+    const occurrences = (await rig.ledger.readDays()).filter((row) => row.state === "observed");
+    expect(occurrences.map(({ failure_item }) => failure_item)).toEqual([first.item, first.item]);
+    await rig.wake([], 15, false, [{ ...first, resolved: true }]);
+    await rig.wake([], 20, false, [first]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
+    expect(rig.calls[1]?.body.body).toContain(first.item);
+  });
+}, 90_000);
+
+test("R13 keeps different items and expiring grants in separate causes", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const items = incidents(2, true).map((failure) => ({ ...failure, type: "cannot_judge" }));
+    const grants = ["example-one", "example-two"].map((id) => ({
+      type: "grant_expiring", key: `grant_expiring:${id}`, message: `Grant ${id} is expiring.`,
+    }));
+    await rig.wake([...items, ...grants]);
+    expect(rig.calls.map(({ method, path }) => [method, path]))
+      .toEqual(Array.from({ length: 4 }, () => ["POST", commentPath]));
+    expect(rig.calls.map(({ body }) => body.body)).toEqual(
+      [...items, ...grants].map(({ message }) => expect.stringContaining(message))
+    );
+  }, { ceiling: 4 });
+}, 90_000);
 
 test("R13 recovers grouped failures saved before a wake expires without posting", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    const batch = failures(2, true);
-    expect(await rig.wake(batch, time, true)).toHaveProperty("deadline_exceeded", true);
+    const batch = incidents(2, false);
+    expect(await rig.wake(batch, 0, true)).toHaveProperty("deadline_exceeded", true);
     expect(rig.calls).toEqual([]);
-    await rig.wake([], "2026-12-30T09:05:00.000Z");
+    await rig.wake([], 5);
     expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
     for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
   });
-}, 20_000);
+}, 30_000);
 
-test("R13 records a known commit with the wrong-token receipt once and sends one keyed notice", async () => {
+test("R13 shares the current ceiling between unstarted saved slots and new causes", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    await rig.wake(failures(1, true));
+    const batch = incidents(5, true);
+    expect(await rig.wake(batch.slice(0, 3), 0, "before-first-post")).toHaveProperty("deadline_exceeded", true);
+    expect(rig.calls).toEqual([]);
+    const state = join(rig.directory, "state", "legion", "owner-proxy");
+    const saved = (await readFile(join(state, "reports.jsonl.failure-causes.jsonl"), "utf8"))
+      .trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(saved.flatMap(({ notices }) => notices)).toHaveLength(3);
+    await rig.wake(batch.slice(3), 1);
+    expect(rig.calls.map(({ method, path }) => [method, path]))
+      .toEqual(Array.from({ length: 3 }, () => ["POST", commentPath]));
+    expect(new Set(rig.calls.map(({ key }) => key)).size).toBe(3);
+    expect(rig.calls[0]?.body.body).toContain(batch[0]?.message);
+    expect(rig.calls[1]?.body.body).toContain(batch[1]?.message);
+    for (const { message } of batch.slice(2)) expect(rig.calls[2]?.body.body).toContain(message);
+  });
+}, 60_000);
+
+test("R13 uses one summary for an ordinary failure and a known commit already due at ceiling one", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake(incidents(1, false));
+    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
+    expect(rig.calls[0]?.body.body).toContain("Diagnostic for item 0.");
+    expect(rig.calls[0]?.body.body).toContain("Dispatch committed");
+    expect(rig.calls[0]?.body.body).toContain("dispatch://LEDGER-19/artifact/unattributed-day");
+  }, { ceiling: 1, dueCommit: true });
+}, 30_000);
+
+test("R13 queues a known commit found during delivery for the next wake", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake(incidents(1, false));
+    expect(rig.calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+    await rig.wake([], 5);
     const writes = rig.calls.filter(({ method }) => method === "POST");
     expect(writes).toHaveLength(2);
     expect(writes[1]?.key).not.toBe(writes[0]?.key);
     expect(writes[1]?.body.body).toContain("Dispatch committed");
-    await rig.wake([], "2026-12-30T09:05:00.000Z");
+    await rig.wake([], 10);
     expect(rig.calls.filter(({ method }) => method === "POST")).toEqual(writes);
     expect((await rig.journal()).filter((row) =>
       typeof row === "object" && row !== null && "state" in row && row.state === "committed_unattributed"
@@ -280,63 +484,17 @@ test("R13 records a known commit with the wrong-token receipt once and sends one
     const records = await rig.ledger.readDays();
     expect(records.some(({ owner_receipt }) => owner_receipt === "wrong-token-receipt")).toBe(false);
   }, { fault: "known commit" });
-}, 20_000);
+}, 60_000);
 
-test("R13 opens one explicitly anchored Inbox ask for the owner's Dispatch email", async () => {
-  await withFixture(undefined, async (rig) => {
-    await rig.wake(failures(1, true));
-    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", askPath]]);
-    expect(rig.calls[0]).toMatchObject({
-      key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
-      body: {
-        asked_of: "signed-in-owner@example.org",
-        kind: "question",
-        question: expect.stringContaining("dispatch://ITEM-100/ask/fixture"),
-        actor: { kind: "session", id: session },
-      },
-    });
-    expect((await rig.ledger.readDays()).findLast(({ type }) => type === "report")).toMatchObject({
-      owner_delivered: true, owner_receipt: askId, ask_id: askId,
-    });
-  }, { artifact });
-}, 25_000);
-
-test("R13 restarts a lost Inbox create on the same key, artifact, body and author", async () => {
-  await withFixture(undefined, async (rig) => {
-    await rig.wake(failures(1, true));
-    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
-      ["POST", askPath], ["GET", `${askPath}?state=all`],
-    ]);
-    const original = rig.calls[0];
-    await rig.configureArtifact(otherArtifact);
-    await rig.wake([], "2026-12-30T09:05:00.000Z", false, nextSession);
-    expect(rig.calls.filter(({ method }) => method === "POST")).toEqual([original, original]);
-    expect((await rig.ledger.readDays()).findLast(({ type }) => type === "report")).toMatchObject({
-      owner_delivered: true, ask_id: askId,
-    });
-  }, { artifact, fault: "ask lost" });
-}, 25_000);
-
-test("R13 records a definite Inbox refusal without replaying or reading back", async () => {
-  await withFixture(undefined, async (rig) => {
-    await rig.wake(failures(1, true));
-    await rig.wake([], "2026-12-31T09:05:00.000Z");
-    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", askPath]]);
-    expect((await rig.ledger.readDays()).findLast(({ type }) => type === "report")).toMatchObject({
-      state: "refused", delivery_refusal_code: "FORBIDDEN", delivery_pending: [],
-    });
-  }, { artifact, fault: "ask refusal" });
-}, 25_000);
-
-test("R13 leaves the Inbox failure pending without an explicit anchor", async () => {
-  await withFixture(undefined, async (rig) => {
-    await rig.wake(failures(1, true));
-    expect(rig.calls).toEqual([]);
-    expect((await rig.ledger.readDays()).findLast(({ type }) => type === "report")).toMatchObject({
-      owner_delivered: false, delivery_pending: ["owner"],
-    });
-    await rig.configureArtifact(artifact);
-    await rig.wake([], "2026-12-30T09:05:00.000Z");
-    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", askPath]]);
-  });
-}, 25_000);
+test("R13 resumes an already started uncertainty notice under its saved key", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const seeded = await rig.seedNotice();
+    expect(seeded.code, seeded.stderr).toBe(0);
+    expect(seeded.stdout).toContain("no confirmed receipt");
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "GET"]);
+    const [saved] = rig.calls;
+    await rig.configureReportTo("dispatch://REPORTS-9");
+    await rig.wake([], 1);
+    expect(rig.calls).toEqual([saved, { method: "GET", path: commentPath, key: null, body: {} }, saved]);
+  }, { dueCommit: true, fault: "lost notice response" });
+}, 60_000);

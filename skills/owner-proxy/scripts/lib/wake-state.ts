@@ -5,9 +5,21 @@ import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
-import type { Discovery, WakeEntry, WakeFields, WakeRuntime, WakeScope } from "./wake-state-types.ts";
+import type {
+  Discovery,
+  WakeEntry,
+  WakeFields,
+  WakeRuntime,
+  WakeScope,
+} from "./wake-state-types.ts";
 
-export type { Discovery, WakeEntry, WakeFields, WakeRuntime, WakeScope } from "./wake-state-types.ts";
+export type {
+  Discovery,
+  WakeEntry,
+  WakeFields,
+  WakeRuntime,
+  WakeScope,
+} from "./wake-state-types.ts";
 
 export function stableRevision(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(stableRevision).join(",")}]`;
@@ -133,7 +145,8 @@ export class WakeState {
     item: SourceItem,
     foundBy: Discovery,
     eventId?: number,
-    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
+    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString(),
+    sourceFailure?: string
   ): Promise<void> {
     checkWakeDeadline();
     const mode = scope.mode(item.project);
@@ -178,6 +191,7 @@ export class WakeState {
         kind: scope.kind,
         item: item.item,
         at,
+        ...(sourceFailure && { recoveredFrom: "source_unreadable", sourceFailure }),
         message: `The ${path} read found ${item.item} without a delivered event.`,
       });
     }
@@ -188,7 +202,8 @@ export class WakeState {
       revision: item.revision,
       mode,
       arrived,
-      revision_arrived: item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
+      revision_arrived:
+        item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
       request_seq: item.request_seq ?? (alreadyFound ? existing?.request_seq : undefined),
       observed_at,
       observation_source,

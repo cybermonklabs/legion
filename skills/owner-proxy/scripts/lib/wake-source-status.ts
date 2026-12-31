@@ -8,6 +8,41 @@ export type SourceStatus = Record<string, unknown> & { ok: boolean; count: numbe
 export type CompletedReads = Partial<Record<SourceReadPath, SourceRead>>;
 export type SourceHistory = Pick<WakeEntry, "at"> & { sources?: unknown };
 
+function readStatus(status: Record<string, unknown> | null | undefined, path: SourceReadPath) {
+  if (path === "waiting_read") return asObject(status?.waiting_read) ?? status;
+  return asObject(status?.[path === "gap" ? "gap_read" : path]);
+}
+
+export function collectRecoveredObservations(
+  scope: WakeScope,
+  path: SourceReadPath,
+  read: SourceRead,
+  history: readonly SourceHistory[],
+  observations: SourceObservation[]
+): void {
+  const last = history
+    .map(({ sources }) => asObject(asObject(sources)?.[scope.kind]))
+    .findLast((status) => status !== null);
+  observe(scope, path, read, readStatus(last, path), observations);
+}
+
+function observe(
+  scope: WakeScope,
+  path: SourceReadPath,
+  { result, at, startedAt }: SourceRead,
+  previous: Record<string, unknown> | undefined | null,
+  observations: SourceObservation[]
+): void {
+  if (!result.ok) return;
+  const sourceFailure =
+    previous?.ok === false && typeof previous.error === "string" ? previous.error : undefined;
+  for (const item of result.items) {
+    if (scope.mode(item.project) !== "off") {
+      observations.push({ scope, path, item, at, startedAt, sourceFailure });
+    }
+  }
+}
+
 function unavailable(
   failures: SourceReadFailures,
   scope: WakeScope,
@@ -26,12 +61,14 @@ function unavailable(
 function accept(
   failures: SourceReadFailures,
   scope: WakeScope,
-  path: Discovery,
-  { result, at, startedAt, invalidItems }: SourceRead,
-  previousFailed: boolean,
+  path: SourceReadPath,
+  read: SourceRead,
+  previous: Record<string, unknown> | undefined | null,
   lastGood: Record<string, unknown> | undefined,
   observations?: SourceObservation[]
 ): SourceStatus {
+  const { result, at, invalidItems } = read;
+  const previousFailed = previous?.ok === false;
   if (!result.ok) return unavailable(failures, scope, path, result.error, previousFailed, at);
   const { items, ...metadata } = result;
   if (
@@ -50,11 +87,7 @@ function accept(
       at
     );
   }
-  if (observations) {
-    for (const item of items) {
-      if (scope.mode(item.project) !== "off") observations.push({ scope, path, item, at, startedAt });
-    }
-  }
+  if (observations) observe(scope, path, read, previous, observations);
   if (typeof result.partialError === "string") {
     const failure = unavailable(failures, scope, path, result.partialError, previousFailed, at);
     return { ...metadata, ...failure, count: result.count };
@@ -82,7 +115,7 @@ export function summarizeSource(
       scope,
       "waiting_read",
       waiting_read,
-      (asObject(last?.waiting_read) ?? last)?.ok === false,
+      readStatus(last, "waiting_read"),
       lastGood,
       observations
     );
@@ -92,7 +125,7 @@ export function summarizeSource(
       scope,
       "gap",
       gap,
-      asObject(last?.gap_read)?.ok === false,
+      readStatus(last, "gap"),
       status?.ok ? status : lastGood,
       observations
     );
@@ -104,7 +137,7 @@ export function summarizeSource(
       scope,
       "reconcile",
       reconcile,
-      asObject(last?.reconcile)?.ok === false,
+      readStatus(last, "reconcile"),
       status?.ok ? status : lastGood,
       observations
     );
