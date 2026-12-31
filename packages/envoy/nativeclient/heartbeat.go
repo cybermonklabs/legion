@@ -26,16 +26,32 @@ func (s *Session) capabilities() []string {
 	return nil
 }
 
-func (s *Session) heartbeat(end bool) (request native.HeartbeatRequest, body []byte, err error) {
+func (s *Session) heartbeat(end bool) (request native.HeartbeatRequest, body []byte, was mailBeat, err error) {
 	request.RequestID = newRequestID()
 	if end {
 		request.End = s.cfg.ClientInstanceID
 	} else {
 		presence := s.presence()
 		request.Presence = &presence
+		if s.mail != nil {
+			s.shows(&presence)
+			request.Mail, was = s.mail.beat()
+		}
 	}
 	body, err = native.EncodeHeartbeatRequest(request)
-	return request, body, err
+	return request, body, was, err
+}
+
+func (s *Session) shows(p *native.Presence) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastShown = p
+}
+
+func (s *Session) shownPresence() *native.Presence {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastShown
 }
 
 func (s *Session) presence() native.Presence {
@@ -100,10 +116,7 @@ func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending,
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	over := !end && (l.s.saidEnd || l.change != l.s.changes)
-	if !over {
-		l.s.saidEnd = end
-	}
+	over := !end && (l.s.saidEnd || l.s.leaving || l.change != l.s.changes)
 	if end {
 		l.s.openAtEnd = l.s.openBeat
 	}
@@ -118,7 +131,9 @@ func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending,
 		}
 		l.s.mu.Lock()
 		l.s.shown = true
-		if !end {
+		if end {
+			l.s.saidEnd = true
+		} else {
 			l.s.openBeat = make(chan struct{})
 		}
 		l.s.mu.Unlock()
@@ -139,11 +154,17 @@ func beaten(ctx context.Context, pending Pending, id string) (answer native.Hear
 }
 
 func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
-	tries := 0
+	tries, regular := 0, time.Time{}
 	for ctx.Err() == nil {
 		at := s.clock.Now()
+		if !at.Before(regular) {
+			regular = at.Add(s.times.Heartbeat)
+			if s.mail != nil {
+				s.mail.beatGoes()
+			}
+		}
 		var pending Pending
-		request, body, err := s.heartbeat(false)
+		request, body, was, err := s.heartbeat(false)
 		if err == nil {
 			pending, err = l.heartbeat(request, body)
 		}
@@ -190,7 +211,17 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		} else {
 			s.refused("", "")
 		}
-		_ = s.clock.Sleep(ctx, at.Add(s.times.Heartbeat).Sub(s.clock.Now()))
+		next := at.Add(s.times.Heartbeat)
+		if s.mail != nil && answer.Refusal == nil {
+			s.mail.beaten(l, at, was, answer.Mail)
+			if mail := answer.Mail; mail != nil && mail.State == native.HeartbeatMailStateUnknown {
+				again := s.clock.Now().Add(max(s.times.PauseLeast, namedWait(waitOf(mail.RetryAfterMs).wait, s.spread)))
+				if again.Before(next) {
+					next = again
+				}
+			}
+		}
+		_ = s.clock.Sleep(ctx, next.Sub(s.clock.Now()))
 	}
 	if sent != nil {
 		close(sent)
@@ -268,13 +299,24 @@ type goodbye struct {
 	open    <-chan struct{}
 }
 
+const endPauseLeast = 250 * time.Millisecond
+
+func endPause(left time.Duration) time.Duration {
+	return min(endPauseMost, max(endPauseLeast, left/4))
+}
+
 func (s *Session) farewell(ctx context.Context, share time.Duration) {
 	s.mu.Lock()
-	now := s.clock.Now()
+	now, least := s.clock.Now(), time.Duration(0)
+	pause := endPause(s.endsBy.Sub(s.rolesUntil))
 	if by := now.Add(share); by.Before(s.endsBy) {
 		s.endsBy = by
 	}
-	d := s.endsBy.Sub(now)
+	if s.mail != nil {
+		least = endPauseLeast
+	} else {
+		pause = min(time.Second, s.endsBy.Sub(now)/2)
+	}
 	s.mu.Unlock()
 	var tries sync.WaitGroup
 	defer tries.Wait()
@@ -285,41 +327,56 @@ func (s *Session) farewell(ctx context.Context, share time.Duration) {
 		cancel()
 	})
 	answers := make(chan goodbye)
+	var newest <-chan struct{}
 	for {
 		s.sending.Lock()
 		s.mu.Lock()
 		l, shown := s.link, s.shown
 		s.openAtEnd = nil
 		s.saidEnd = s.saidEnd || !shown
+		hasMore := !s.saidEnd
 		s.mu.Unlock()
 		s.sending.Unlock()
 		if !shown {
 			return
 		}
+		isOut := false
 		if l != nil {
-			l.sayGoodbye(bound, &tries, answers)
+			var open <-chan struct{}
+			if open, isOut = l.sayGoodbye(bound, &tries, answers); isOut {
+				newest = open
+			}
 		}
-		next := s.clock.NewTimer(min(time.Second, d/2))
-		over := hearsGoodbye(bound, answers, next.C())
+		var linked <-chan struct{}
+		if s.mail != nil && !isOut && !hasMore {
+			linked = s.linked
+		}
+		next, soonest := s.clock.NewTimer(pause), s.clock.NewTimer(least)
+		over := s.hearsGoodbye(bound, answers, newest, next.C(), soonest.C(), linked)
 		next.Stop()
+		soonest.Stop()
 		if over {
 			return
 		}
 	}
 }
 
-func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan time.Time) (over bool) {
-	var written <-chan struct{}
+func (s *Session) hearsGoodbye(bound context.Context, answers <-chan goodbye, newest <-chan struct{}, again, soonest <-chan time.Time, linked <-chan struct{}) (over bool) {
+	var open <-chan struct{}
 	for {
 		select {
 		case a := <-answers:
-			if a.refused || a.open == nil {
+			switch {
+			case a.refused || a.open == nil:
 				return true
+			case s.mail == nil || a.open == newest:
+				again, linked, open = nil, nil, a.open
 			}
-			again, written = nil, a.open
+		case <-open:
+			again, open = soonest, nil
 		case <-again:
 			return false
-		case <-written:
+		case <-linked:
 			return false
 		case <-bound.Done():
 			return true
@@ -327,14 +384,14 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 	}
 }
 
-func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
-	request, body, err := l.s.heartbeat(true)
+func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) (open <-chan struct{}, isOut bool) {
+	request, body, _, err := l.s.heartbeat(true)
 	if err != nil {
-		return
+		return nil, false
 	}
 	pending, err := l.heartbeat(request, body)
 	if err != nil {
-		return
+		return nil, false
 	}
 	l.s.mu.Lock()
 	said := goodbye{open: l.s.openAtEnd}
@@ -353,4 +410,5 @@ func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers ch
 		case <-ctx.Done():
 		}
 	})
+	return said.open, true
 }
