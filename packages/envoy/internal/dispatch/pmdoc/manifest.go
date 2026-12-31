@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elementVersions is what the manifest says of one element: from which schema version a build
@@ -445,7 +447,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
 		if versions.CreatableSince > value.Version {
 			compiled.uncreatable[element] = true
-		} else {
+		} else if countsAsCreatable(element) {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -700,10 +702,16 @@ func AdmitDeclared(declared int, text string) error {
 		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
-// SchemaCreatable returns R, the highest since among the elements this build may create: a build
-// whose SchemaVersion is R or more reads everything this build writes.
+// SchemaCreatable returns R, the highest since among the elements this build may create, but for
+// the link around a picture and its title (contracts.UncountedImageAttributes): a build whose
+// SchemaVersion is R or more reads everything else that this build writes, and one that does not
+// know those two reads the picture without them.
 func SchemaCreatable() int {
 	return active.Load().creatable
+}
+
+func countsAsCreatable(element Element) bool {
+	return element.Kind != NodeAttributeElement || element.Block != "image" || !slices.Contains(contracts.UncountedImageAttributes, element.Name)
 }
 
 func creatable(element Element) bool {
@@ -711,20 +719,10 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest), or a
-// picture's link alone (CreateImageLinksForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
+	return creatable(element) || createsStaged()
 }
-
-func isImageLink(element Element) bool {
-	return element == imageLinkElement || element == imageLinkTitleElement
-}
-
-var (
-	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
-	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
-)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -911,7 +909,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -926,9 +924,6 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
-				}
-				if element == imageLinkElement {
-					present[imageLinkTitleElement] = true
 				}
 				return true
 			})
