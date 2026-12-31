@@ -3299,15 +3299,27 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("GET %s (trees=%v) sent %d statements of the listing's keys, want one", tc.target, trees, len(keys))
 				}
 				want := mainWholeAnswer(t, served, keys[0], request(tc.target, trees), corpus.PinnedBy, tc.routeStatus)
+				wantBytes := want.Body.Bytes()
 
 				var answered []any
-				if err := json.Unmarshal(want.Body.Bytes(), &answered); err != nil {
+				if err := json.Unmarshal(wantBytes, &answered); err != nil {
 					t.Fatalf("decode main's GET %s (trees=%v): %v", tc.target, trees, err)
 				}
 				if (len(answered) == 0) != (tc.name == "empty list") || len(answered) == 1 {
 					t.Fatalf("GET %s (trees=%v) answers %d issues, want two or more of every form but the empty list", tc.target, trees, len(answered))
 				}
 				noteSetFields(answered, "", set)
+				if tc.name == "project" {
+					var issues []displaymodel.IssueSummary
+					if err := json.Unmarshal(wantBytes, &issues); err != nil {
+						t.Fatalf("decode main's GET %s (trees=%v) as issue summaries: %v", tc.target, trees, err)
+					}
+					issue, found := listedRow(issues, cancelledKey)
+					if !found || issue.CancelledCloseSeq != cancelledSeq {
+						t.Errorf("main's GET %s (trees=%v): cancelled issue %s present=%t, close sequence=%d, want %d",
+							tc.target, trees, cancelledKey, found, issue.CancelledCloseSeq, cancelledSeq)
+					}
+				}
 				for _, sizes := range issueStreamSizesOver(len(answered)) {
 					for _, coding := range []string{"identity", "gzip"} {
 						req := request(tc.target, trees)
@@ -3319,18 +3331,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 						if gotCT, wantCT := streamed.Header().Get("Content-Type"), want.Header().Get("Content-Type"); gotCT != wantCT {
 							t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 						}
-						if tc.name == "project" {
-							var issues []displaymodel.IssueSummary
-							if err := json.Unmarshal(a, &issues); err != nil {
-								t.Fatalf("decode GET %s (trees=%v) in %s (%s): %v", tc.target, trees, sizes.name, coding, err)
-							}
-							issue, found := listedRow(issues, cancelledKey)
-							if !found || issue.CancelledCloseSeq != cancelledSeq {
-								t.Errorf("GET %s (trees=%v) in %s (%s): cancelled issue %s present=%t, close sequence=%d, want %d",
-									tc.target, trees, sizes.name, coding, cancelledKey, found, issue.CancelledCloseSeq, cancelledSeq)
-							}
-						}
-						if b := want.Body.Bytes(); !bytes.Equal(a, b) {
+						if b := wantBytes; !bytes.Equal(a, b) {
 							at := 0
 							for at < len(a) && at < len(b) && a[at] == b[at] {
 								at++
