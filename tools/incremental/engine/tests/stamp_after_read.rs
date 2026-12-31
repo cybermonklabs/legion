@@ -35,8 +35,6 @@ enum Act {
     Count,
     /// Makes one more name of the file outside the project, as somebody else: only its time of a change moves.
     Name,
-    /// Writes the same bytes into it in place, with its times and its rights put back: only its time of a change moves.
-    Same,
     /// Writes other bytes of the same size into it, after a pause, and leaves its times as the write makes them.
     Other,
     /// Writes other bytes of the same size into it, after a pause, and puts its times and rights back.
@@ -45,12 +43,10 @@ enum Act {
     Made,
 }
 
-/// When a hook acts: at the nth call of its path (the first is 1), or at the first call that comes from within a function
-/// whose name has this text.
+/// When a hook acts: at the nth call of its path (the first is 1).
 #[derive(Clone, Copy, Debug)]
 enum When {
     Call(usize),
-    Within(&'static str),
 }
 
 /// One call of the watched path: the stamp of the file right before it, what the hook did, and whether it came from within
@@ -107,11 +103,12 @@ fn write_in_place(path: &Path, bytes: &[u8], times_back: bool) {
     set_mode(path, mode);
 }
 
-/// Does at this call of the watched path what `hook` says, and notes the call.
+/// The path that a call asked for, as text.
 fn path_text(asked: &CStr) -> String {
     String::from_utf8_lossy(asked.to_bytes()).into_owned()
 }
 
+/// Does at this call of the watched path what `hook` says, and notes the call.
 fn at_call(hook: &Mutex<Option<Armed>>, asked: &CStr) {
     if IN_HOOK.get() {
         return;
@@ -139,10 +136,7 @@ fn at_call(hook: &Mutex<Option<Armed>>, asked: &CStr) {
         let one = hook.as_mut().expect("watched");
         one.calls += 1;
         let call = one.calls;
-        let now = |when: &When| match when {
-            When::Call(at) => *at == call,
-            When::Within(name) => frames.contains(name),
-        };
+        let now = |When::Call(at): &When| *at == call;
         let act = one.acts.iter().position(|(when, _)| now(when)).map_or(Act::Count, |at| one.acts.remove(at).1);
         one.seen.push((stamp_of(&path), act, in_check));
         act
@@ -164,12 +158,7 @@ fn at_call(hook: &Mutex<Option<Armed>>, asked: &CStr) {
     IN_HOOK.set(false);
 }
 
-/// Every `File::open` of this process comes here (the standard library calls `open64`). At the watched path the hook acts
-/// first, then the open goes on.
-///
-/// # Safety
-///
-/// As `open64`: `path` is a string that ends with a zero.
+/// What the hook does to the file at `path`, as somebody else.
 fn act_on(path: &Path, act: Act) {
     match act {
         Act::Count => {}
@@ -178,10 +167,6 @@ fn act_on(path: &Path, act: Act) {
             let elsewhere = outside.join(format!("named-elsewhere-{}", std::process::id()));
             let _ = fs::remove_file(&elsewhere);
             fs::hard_link(path, &elsewhere).unwrap();
-        }
-        Act::Same => {
-            let bytes = fs::read(path).unwrap();
-            write_in_place(path, &bytes, true);
         }
         Act::Made => write_in_place(path, MADE, true),
         Act::Other | Act::OtherTimesBack => {
@@ -193,6 +178,12 @@ fn act_on(path: &Path, act: Act) {
     }
 }
 
+/// Every `File::open` of this process comes here (the standard library calls `open64`). At the watched path the hook acts
+/// first, then the open goes on.
+///
+/// # Safety
+///
+/// As `open64`: `path` is a string that ends with a zero.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: c_uint) -> c_int {
     // SAFETY: as `open64`, `path` is a string that ends with a zero.
