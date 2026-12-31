@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import census, check_splits, consume_move
+from ratchet_moves import Census, check_splits, consume_move, joined
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -357,8 +357,8 @@ def compare_budget(label, budget, old, caps, problems):
 
 def compare(head, budgets, before, caps, problems, earlier, split=frozenset()):
     """A moved or changed row cannot exceed the base row or the source test's budget. A source moves to one new
-    row, or to several where it is a member of split, a family whose split check_splits proved; of those rows, the
-    first alone keeps the source's shard_count."""
+    row, or to several where it is a member of split, a family whose split check_splits proved. Gives each new
+    row's source, whose shard_count one of its rows may keep (ledger)."""
     moved, moved_from = {}, {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
@@ -407,7 +407,7 @@ def compare(head, budgets, before, caps, problems, earlier, split=frozenset()):
         if row is not None and row != before.get(label):
             compare_budget(label, budgets[label], old.budget, caps, rises)
         problems.extend(dict.fromkeys(rises))
-        if source != label and label not in earlier and not rises and previous is None:
+        if source != label and label not in earlier and not rises:
             moved_from[label] = source
     return moved_from
 
@@ -646,7 +646,13 @@ def ledger(graph, budgets, rows, earlier, moved_from, problems, warnings, inheri
             source = f"from {row.moved_from}: " if row.moved_from else ""
             problems.append(f"{label}: {source}{problem}")
             prohibited.add(label)
-    expected = set()
+    expected, claims = set(), {}
+    for label, donor in sorted(moved_from.items()):
+        try:
+            if label in graph.rules and shard_count(graph.rules[label]) > 1:
+                claims.setdefault(donor, []).append(label)
+        except ValueError:
+            continue
     for label, budget in budgets.items():
         if label == NATIVE_REFILL or label in prohibited:
             continue
@@ -677,8 +683,15 @@ def ledger(graph, budgets, rows, earlier, moved_from, problems, warnings, inheri
                 findings.append(f"{label}: unlisted shard_count {shards}; use at most one shard")
         else:
             if earlier is not None:
-                old_count = earlier.shards.get(moved_from.get(label, label), 1)
-                if shards > max(1, old_count):
+                donor = moved_from.get(label)
+                old_count = earlier.shards.get(donor or label, 1)
+                rivals = claims.get(donor, []) if donor else []
+                if shards > 1 and len(rivals) > 1:
+                    problems.append(
+                        f"{label}: shard_count rose from 1 to {shards}; one target moved from {donor} may keep its "
+                        f"shard_count {old_count}, and {joined(rivals)} each set one above 1"
+                    )
+                elif shards > max(1, old_count):
                     problems.append(
                         f"{label}: shard_count rose from {old_count} to {shards}"
                     )
@@ -936,8 +949,8 @@ class CheckResult:
     warnings: list[str]
 
 
-def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, list_cases=None):
-    """Compare budgets using a rule graph captured at the declared change base if supplied. list_cases lists each
+def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, case_reader=None):
+    """Compare budgets using a rule graph captured at the declared change base if supplied. case_reader lists each
     target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
     problems = []
     check_native_refill(graph, problems)
@@ -990,12 +1003,11 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, l
             moves = {
                 label: row.moved_from
                 for label, row in head.items()
-                if label not in before and row.moved_from in before and row.moved_from not in head
-                and not native_refill_row_problem(label, row.moved_from)
+                if label not in before and row.moved_from and not native_refill_row_problem(label, row.moved_from)
             }
             splits = check_splits(
-                moves, earlier.budgets.keys(), budgets.keys(),
-                list_cases or census(graph, previous_graph, base), str(EXCEPTIONS),
+                moves, earlier.budgets.keys(), budgets.keys(), graph.rules.keys(),
+                case_reader or Census(graph, previous_graph, base), str(EXCEPTIONS),
             )
             moved_from = compare(head, budgets, before, caps, relative, earlier.budgets, splits.members)
             relative.extend(splits.problems)

@@ -850,18 +850,32 @@ SPLIT_CASES = {FAMILY: ["TestA", "TestB"], FAMILY_PARTS[1]: ["TestC", "TestD"], 
 SPLIT_ROWS = LISTED + f"{READS}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n{WRITES}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n"
 
 
-def case_lists(base, head):
-    """A case lister for a split: the cases each target runs at the change base and at the head, one list for
-    every mode or a list for each mode; None for a target the fixture does not list."""
-    def listed(side, labels):
-        found, lists = base if side == "base" else head, {}
+class Cases:
+    """check_splits' reader in a fixture. base and head give the cases each target runs at the change base and at
+    the head: one list for every mode, a list for each architecture, or the reason the census cannot list it; a
+    target that they do not hold runs no Go test binary. groups names the Go test package that a target builds,
+    by label; by default none, so a family is a test and its _shard_<n> parts. edited holds the tests whose Go
+    sources the change edits."""
+
+    def __init__(self, base, head, *, groups=None, edited=()):
+        self.found, self.groups, self.edited = {"base": base, "head": head}, groups or {}, set(edited)
+
+    def group(self, side, label):
+        return self.groups.get(label)
+
+    def touched(self, labels):
+        return self.edited & set(labels)
+
+    def lists(self, side, labels):
+        lists = {}
         for label in labels:
-            cases = found.get(label)
-            if cases is not None and not isinstance(cases, dict):
+            cases = self.found[side].get(label)
+            if isinstance(cases, list):
                 cases = dict.fromkeys(ratchet_moves.MODES, cases)
-            lists[label] = None if cases is None else {mode: set(names) for mode, names in cases.items()}
+            if isinstance(cases, dict):
+                cases = {(mode, ""): list(names) for mode, names in cases.items()}
+            lists[label] = cases
         return lists
-    return listed
 
 
 class Limits(unittest.TestCase):
@@ -869,7 +883,7 @@ class Limits(unittest.TestCase):
         head = Files("tree", {**RC, ROWS_FILE: LISTED, **(head_files or {})})
         base = Files("base", {**RC, ROWS_FILE: LISTED, **(base_files or {})})
         with contextlib.redirect_stdout(io.StringIO()):
-            return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base, list_cases=cases)
+            return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base, case_reader=cases)
 
     def check_native(self, head_rules, base_rules, *, exact, **files):
         def query(text, output="label", flags=(), **_):
@@ -1039,24 +1053,34 @@ class Limits(unittest.TestCase):
         self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
         self.assertTrue(any("the split of //pkg:old_test is UNKNOWN, so it is refused" in problem for problem in problems))
 
-    def test_a_proven_split_keeps_the_sources_shards_for_its_first_target_alone(self):
+    def test_a_proven_split_keeps_the_sources_shards_for_one_target_alone_in_any_order(self):
         rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
                 "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
-        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
-        cases = case_lists({"//pkg:old_test": ["TestA", "TestB"]},
-                           {"//pkg:new_test": ["TestA"], "//pkg:second_test": ["TestB"]})
-        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows}, cases=cases)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("//pkg:second_test: shard_count rose from 1 to 4", problems[0])
+        cases = Cases({"//pkg:old_test": ["TestA", "TestB"]},
+                      {"//pkg:new_test": ["TestA"], "//pkg:second_test": ["TestB"]})
+        both = [f"{label}: shard_count rose from 1 to 4; one target moved from //pkg:old_test may keep its shard_count "
+                "4, and //pkg:new_test and //pkg:second_test each set one above 1"
+                for label in ("//pkg:new_test", "//pkg:second_test")]
+        for name, counts, expected in (
+            ("the target that sorts second keeps them", (1, 4), []),
+            ("the target that sorts first keeps them", (4, 1), []),
+            ("both keep them", (4, 4), both),
+        ):
+            with self.subTest(name=name):
+                head = [rule("//pkg:new_test", shards=counts[0]), rule("//pkg:second_test", shards=counts[1])]
+                self.assertEqual(
+                    self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows}, cases=cases), expected
+                )
 
-    def split(self, *, head=(), rows=SPLIT_ROWS, cases=SPLIT_CASES, base_cases=BASE_CASES):
+    def split(self, *, head=(), rows=SPLIT_ROWS, cases=SPLIT_CASES, base_cases=BASE_CASES, base=()):
         """One family of three targets above 60 s: two stay, and the third is split between two new rows, a part
-        of one of them and a new target on the default budget, unless the case changes it."""
+        of one of them and a new target on the default budget, unless the case changes it. base adds tests to the
+        change base."""
         head = head or [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"), rule(WRITES),
                         rule(DEFAULT_BUDGET, "small")]
         rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
-        return self.check(head, [rule(label) for label in FAMILY_PARTS], {**rc, ROWS_FILE: rows}, rc,
-                          cases=case_lists(base_cases, cases))
+        return self.check(head, [*(rule(label) for label in FAMILY_PARTS), *base], {**rc, ROWS_FILE: rows}, rc,
+                          cases=Cases(base_cases, cases))
 
     def test_a_gone_target_may_move_to_several_rows_whose_cases_split_its_family(self):
         self.assertEqual(self.split(), [])
@@ -1073,12 +1097,12 @@ class Limits(unittest.TestCase):
     def test_a_split_that_loses_a_case_fails(self):
         self.assert_refused(self.split(cases=SPLIT_CASES | {DEFAULT_BUDGET: ["TestX"]}),
                             f"bazel/slow-tests.tsv: the split of {FAMILY} loses 1 case in amd64 and arm64: TestH; "
-                            "a member ran each at the change base, and no target of the split runs it at the head")
+                            "the head runs each fewer times than the members ran it at the change base")
 
     def test_a_split_that_runs_a_case_twice_fails(self):
         self.assert_refused(self.split(cases=SPLIT_CASES | {WRITES: ["TestG", "TestH"]}),
-                            f"bazel/slow-tests.tsv: the split of {FAMILY} runs 1 case in more than one target in "
-                            f"amd64 and arm64: TestH in {DEFAULT_BUDGET} and {WRITES}")
+                            f"bazel/slow-tests.tsv: the split of {FAMILY} runs 1 case more times than the members "
+                            f"ran it at the change base in amd64 and arm64: TestH in {DEFAULT_BUDGET} and {WRITES}")
 
     def test_a_split_with_an_empty_case_list_fails(self):
         self.assert_refused(self.split(cases=SPLIT_CASES | {READS: {"amd64": ["TestE"], "arm64": []}}),
@@ -1090,7 +1114,7 @@ class Limits(unittest.TestCase):
                 rule(READS + "_shard_2"), rule(WRITES), rule(DEFAULT_BUDGET, "small")]
         problems = self.split(head=head)
         reason = (f"bazel/slow-tests.tsv: the split of {FAMILY}: {FAMILY_PARTS[2]}, the from of {READS} and "
-                  f"{WRITES}, still runs at the head; each member that a split's rows name must be gone")
+                  f"{WRITES}, is still a rule at the head; each member that a split's rows name must be gone")
         self.assertEqual(len(problems), 3, problems)
         self.assertIn(reason, problems)
 
@@ -1100,6 +1124,63 @@ class Limits(unittest.TestCase):
         self.assertEqual(self.split(head=head), [
             f"bazel/slow-tests.tsv: {WRITES} (medium, 910 s) is above {FAMILY_PARTS[2]} (medium, 310 s), the target "
             "it moves from"])
+
+    def test_a_shard_of_a_split_target_needs_the_splits_case_check_and_never_the_freed_pool(self):
+        donors = [rule(f"//other:donor_{index}_test") for index in range(3)]
+        unlisted = {key: value for key, value in SPLIT_CASES.items() if key != READS + "_shard_2"}
+        problems = self.split(cases=unlisted, base=donors)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn(f"bazel/slow-tests.tsv: the split of {FAMILY} is UNKNOWN, so it is refused: {READS}_shard_2 at "
+                      "the head runs no Go test binary whose cases the census reads", problems)
+        self.assertTrue(any(f"bazel/slow-tests.tsv: {WRITES} - is a row added after the change base" in problem
+                            for problem in problems), problems)
+        self.assertIn(f"{READS}_shard_2: a new test above 60 s (medium, moderate, 310 s) among the targets of a split: "
+                      "it needs a row of its own that names a member, unless it is a _shard_<n> part of such a row's "
+                      "target, with that target's limit, and the split's case check lists it", problems)
+        self.assertEqual(self.split(base=donors), [])
+
+    def test_a_target_row_respelled_onto_a_base_rows_report_path_moves_like_any_new_row(self):
+        old, new = "//a:branch/test_name", "//a/branch:test_name"
+        base_rows = f"{old}\t-\t-\tslow\n"
+        for name, note, reason in (
+            ("no note", "slow", f"bazel/slow-tests.tsv: {new} - is a row added after the change base"),
+            ("a donor that is no test", "moved from //a:nonexistent_test",
+             f"bazel/slow-tests.tsv: {new} moves from //a:nonexistent_test, which is no test above 60 s at the change "
+             "base that this change removes or cuts"),
+            ("a bigger target than its donor", f"moved from {old}",
+             f"bazel/slow-tests.tsv: {new} (enormous, 4300 s) is above {old} (medium, 310 s), the target it moves from"),
+        ):
+            with self.subTest(name=name):
+                problems = self.check([rule(new, "enormous", "eternal")], [rule(old)],
+                                      {ROWS_FILE: f"{new}\t-\t-\t{note}\n"}, {ROWS_FILE: base_rows})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(reason), problems)
+        self.assertEqual(self.check([rule(new)], [rule(old)], {ROWS_FILE: f"{new}\t-\t-\tmoved from {old}\n"},
+                                    {ROWS_FILE: base_rows}), [])
+
+    def test_a_moved_from_note_is_only_for_a_row_that_the_change_adds(self):
+        moved = "//pkg:go_test\tTestSlow\t75\tmoved from //pkg:old_test TestSlow\n"
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: moved})
+        self.assertEqual(problems, [
+            "bazel/slow-tests.tsv: //pkg:go_test TestSlow: its note changed from 'INFRA-0 cuts it' to 'moved from "
+            "//pkg:old_test TestSlow'; a `moved from` note is only for a row that the change adds"
+        ])
+        renoted = "//pkg:go_test\tTestSlow\t75\tINFRA-1 cuts it\n"
+        self.assertEqual(self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],
+                                    {ROWS_FILE: renoted}), [])
+
+    def test_a_target_rows_move_note_names_no_case(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test TestA\n"
+        problems = self.check([rule("//pkg:new_test")], [rule("//pkg:old_test")], {ROWS_FILE: rows})
+        self.assertEqual(problems, [
+            "bazel/slow-tests.tsv: //pkg:new_test -: its note names the case TestA; a row that moves a target's "
+            "limit reads `moved from <label>`"
+        ])
+
+    def test_a_missing_head_ledger_is_refused(self):
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: None})
+        self.assertEqual(problems, ["bazel/slow-tests.tsv: tree holds no such file; a ledger without rows keeps its "
+                                    "header"])
 
     def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
@@ -1194,8 +1275,9 @@ class Limits(unittest.TestCase):
                 "//pkg:go_test\tTestNew\t78\tmoved from //pkg:nested/go_test TestOld\n")
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: head},
                               {ROWS_FILE: base})
-        self.assertEqual(len(problems), 1)
-        self.assertIn("which is no row of the change base that this change removes", problems[0])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("//pkg/nested:go_test TestOld is a row added after the change base", problems[0])
+        self.assertIn("which is no row of the change base that this change removes", problems[1])
 
     def test_two_spellings_of_one_report_path_are_refused(self):
         rows = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:go_test TestSlow\n"

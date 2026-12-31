@@ -59,11 +59,10 @@ def base_go_names(root, base, label, files=()):
     return {line.removesuffix("(").split()[1] for line in result.stdout.splitlines()}
 
 
-def go_census_request(graph, root, label):
-    chain = route(graph, label)
-    # Custom shell and model rigs select their native test binary and flags at
-    # execution time. Do not mistake a data binary for their complete census.
-    if not any(
+def runs_go_wrapper(graph, chain):
+    """Whether a rule of the chain runs //bazel/go:wrapper.sh. Custom shell and model rigs select their native
+    test binary and flags at execution time, so a data binary is no complete census of them."""
+    return any(
         any(
             label.endswith(":wrapper.sh") and label == "//bazel/go:wrapper.sh"
             for label in graph.values(rule, "srcs")
@@ -76,7 +75,12 @@ def go_census_request(graph, root, label):
             .get("stringDictValue", ())
         )
         for rule in chain
-    ):
+    )
+
+
+def go_census_request(graph, root, label):
+    chain = route(graph, label)
+    if not runs_go_wrapper(graph, chain):
         return None
     req = go_request(graph, label, chain, "amd64")
     if (

@@ -477,6 +477,16 @@ class CaseGraphTests(unittest.TestCase):
                 req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
                 self.assertEqual(req["Run"], run)
 
+    def test_go_census_request_reads_double_dash_test_flags_as_go_does(self):
+        for args, run, skip in (
+            ((INNER, "--test.skip=^TestA$$"), "", "^TestA$"),
+            ((INNER, "--test.run", "^TestB$$", "--test.skip", "^TestC$$"), "^TestB$", "^TestC$"),
+            ((INNER, "-test.skip=^TestA$$", "--test.skip=^TestD$$"), "", "^TestD$"),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual((req["Run"], req["Skip"]), (run, skip))
+
     def test_go_census_request_reads_the_ordinary_tests_of_a_fuzzing_target(self):
         for args, run in (
             ((INNER, "-test.fuzz=^FuzzA$$"), ""),

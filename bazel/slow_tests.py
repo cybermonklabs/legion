@@ -35,14 +35,19 @@ check(), which bazel/test-inventory.sh runs, compares the tree with the change b
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
 --bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
-seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
-Each source has one destination, with no more seconds than the source, except a split: several new
-target rows may name one target that the change removes, where ratchet_moves.check_splits proves
-that the targets that run its family's cases run each of them exactly once in each mode. The row
-of a newly moved target covers its _shard_<n> parts, one for each further slow target that the
-change removes or cuts, or each part of a split's target. An added part of a family with a
-whole-target row at the change base needs its own moved allowance. Case limits always name the
-whole family.
+seconds. A row is its exact label and case; a row whose report path a row of the change base names
+keeps no more seconds than that row. A new row must name the row or target it replaces, which the
+same change removes or cuts; a kept row gets no `moved from` note, and a target row's note names no
+case. Each source has one destination, with no more seconds than the source, except a split: two or
+more new target rows that name members of one family, each member gone from the head, where
+ratchet_moves.check_splits proves that the targets that run the family's cases at the head run each
+of them exactly as many times as at the change base, and no other case, in each mode. A split's rows
+count against its family alone: no other removed test frees a limit for them. The row of a newly
+moved target covers its _shard_<n> parts, one for each further slow target that the change removes
+or cuts; a new part of a split row's target only with that target's limit and where the split's case
+check lists it. One target moved from a source may keep that source's shard_count above 1. An added
+part of a family with a whole-target row at the change base needs its own moved allowance. Case
+limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 
@@ -753,23 +758,31 @@ def targetless_rows(graph, rows):
     return refused
 
 
-def check(graph, base_graph, head=None, base=None, list_cases=None):
-    """The problems of the tree against the change base. base_graph None: no base to compare. list_cases lists each
+def check(graph, base_graph, head=None, base=None, case_reader=None):
+    """The problems of the tree against the change base. base_graph None: no base to compare. case_reader lists each
     target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
-    from ratchet_moves import census, check_splits
+    from ratchet_moves import Census, check_splits, joined
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
     problems = []
     check_native_refill(graph, problems)
+    text = head.read(EXCEPTIONS)
+    if text is None:
+        return [*problems, f"{EXCEPTIONS}: {head.name} holds no such file; a ledger without rows keeps its header"]
     try:
-        rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
+        rows = read_rows(text, EXCEPTIONS)
     except ValueError as error:
         return [*problems, str(error)]
     sources, prohibited = {}, set()
     for (label, case), (_, note) in sorted(rows.items()):
         source = None
         if match := MOVED.fullmatch(note):
+            if case == TARGET and match.group(2):
+                problems.append(f"{EXCEPTIONS}: {label} {case}: its note names the case {match.group(2)}; a row that "
+                                "moves a target's limit reads `moved from <label>`")
+                prohibited.add((label, case))
+                continue
             source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
             sources[label, case] = source
         if problem := native_refill_row_problem(label, source[0] if source else None):
@@ -807,42 +820,51 @@ def check(graph, base_graph, head=None, base=None, list_cases=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    moved_from = {}
-    moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
+    moved_from, moved = {}, set()
+    spelled = {(path_of(label), case): label for label, case in base_rows}
+    kept = {(path_of(label), case) for label, case in rows}
     moves = {label: source[0] for (label, case), source in sources.items()
-             if case == TARGET and (label, case) not in prohibited and (path_of(label), case) not in base_by_path
-             and source[0] in before}
-    split = check_splits(moves, before.keys(), now.keys(),
-                         list_cases or census(graph, base_graph, getattr(base, "commit", None)), EXCEPTIONS)
+             if case == TARGET and (label, case) not in prohibited and (label, case) not in base_rows}
+    split = check_splits(moves, before.keys(), now.keys(), graph.rules.keys(),
+                         case_reader or Census(graph, base_graph, getattr(base, "commit", None)), EXCEPTIONS)
     problems.extend(split.problems)
-    for (label, case), (seconds, _) in sorted(rows.items()):
+    for (label, case), (seconds, note) in sorted(rows.items()):
         if (label, case) in prohibited:
             continue
-        if (path_of(label), case) in base_by_path:  # one row however its label is spelled
-            old = base_by_path[path_of(label), case][0]
+        if (label, case) in base_rows:
+            old, old_note = base_rows[label, case]
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
                                 "change may raise a row's limit")
+            if note != old_note and MOVED.fullmatch(note):
+                problems.append(f"{EXCEPTIONS}: {label} {case}: its note changed from {shown(old_note)} to "
+                                f"{shown(note)}; a `moved from` note is only for a row that the change adds")
+            continue
+        other = spelled.get((path_of(label), case))
+        old = base_rows[other, case][0] if other else None
+        if seconds is not None and old is not None and seconds > old:
+            problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; {other} "
+                            f"{case}, a row of the change base, names its report path, and no change may raise a "
+                            "row's limit")
             continue
         whole = unshard(label)
         source = sources.get((label, case))
         in_split = case == TARGET and source is not None and source[0] in split.members
         if whole != label and not in_split:
-            if (base_text is None or (path_of(whole), TARGET) not in base_by_path
+            if (base_text is None or (whole, TARGET) not in base_rows
                     or whole not in before or not above(before[whole])):
                 problems.append(f"{EXCEPTIONS}: {label} has no whole-target allowance at the change base")
                 continue
             if label not in now or label in before or whole not in now:
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
-        if source is None or ((path_of(source[0]), source[1]) in moved and not in_split):
+        if source is None or (source in moved and not in_split):
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row, "
                             "or a split that bazel/ratchet_moves.py proves")
             continue
-        first = (path_of(source[0]), source[1]) not in moved
-        moved.add((path_of(source[0]), source[1]))
+        moved.add(source)
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
@@ -854,19 +876,26 @@ def check(graph, base_graph, head=None, base=None, list_cases=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-            elif first and label in shards and label not in before and (
-                source[0] not in now or shards.get(source[0]) == 1
-            ):
+            elif label in shards and label not in before and (source[0] not in now or shards.get(source[0]) == 1):
                 moved_from[label] = source[0]
-        elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
+        elif (source not in base_rows or source in rows
+              or (path_of(source[0]), source[1]) in kept - {(path_of(label), case)}):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    claims = {}
+    for label, donor in sorted(moved_from.items()):
+        if shards[label] > 1:
+            claims.setdefault(donor, []).append(label)
     for label, count in sorted(shards.items()):
-        old = old_shards.get(moved_from.get(label, label), 1)
-        if count > old:
+        donor = moved_from.get(label)
+        old = old_shards.get(donor or label, 1)
+        if count > 1 and len(claims.get(donor, ())) > 1:
+            problems.append(f"{label}: shard_count rose from 1 to {count}; one target moved from {donor} may keep "
+                            f"its shard_count {old}, and {joined(claims[donor])} each set one above 1")
+        elif count > old:
             problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
@@ -877,7 +906,13 @@ def check(graph, base_graph, head=None, base=None, list_cases=None):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if {label, whole} <= split.targets and whole in added and now.get(whole) == now[label]:
+        if label in split.targets or whole in split.rows:
+            if whole != label and whole in split.rows and {label, whole} <= split.targets and now.get(whole) == now[label]:
+                continue
+            size, timeout, limit = now[label]
+            problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s) among the targets of "
+                            "a split: it needs a row of its own that names a member, unless it is a _shard_<n> part "
+                            "of such a row's target, with that target's limit, and the split's case check lists it")
             continue
         if whole in added and now.get(whole) == now[label] and freed > 0:
             freed -= 1
