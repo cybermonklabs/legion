@@ -524,8 +524,12 @@ func earlierWorkStep(run store.LegacyTaskRun) bool {
 
 func hasEarlierWorkReport(run store.LegacyTaskRun) bool {
 	if !earlierWorkStep(run) || run.State != "closed" && run.State != "ended" ||
-		run.Record.Result != "passed" && run.Record.Result != "failed" || run.Record.ReturnTo != nil ||
+		run.Record.Result != "passed" && run.Record.Result != "failed" ||
 		run.Record.Session == "" || run.PRRepo == "" || run.PRNumber <= 0 {
+		return false
+	}
+	if run.Record.ReturnTo != nil && (run.Record.Result != "failed" ||
+		run.Role != string(claim.RoleImplementer) || *run.Record.ReturnTo != run.Place) {
 		return false
 	}
 	head := cmp.Or(run.EndCommit, run.Record.EndCommit)

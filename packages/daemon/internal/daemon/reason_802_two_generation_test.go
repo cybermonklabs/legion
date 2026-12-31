@@ -548,11 +548,66 @@ func TestImportKeepsCountedFailedEarlierWorkAsHistory(t *testing.T) {
 	}
 }
 
+func TestImportKeepsTheFailedImplementationReturnedToItsOwnStep(t *testing.T) {
+	t.Parallel()
+	issue, team := "LEGION-208", uuid.NewString()
+	writes := []reason802WriterRun{
+		{generation: 2, role: "implementer", result: "passed", head: "3e1556cb01234567890123456789012345678901",
+			session: "older-implementation", handoff: uuid.NewString(), pull: 41, passedHead: true},
+		{generation: 3, role: "implementer", result: "failed", head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			session: "returned-implementation", handoff: uuid.NewString(), pull: 42, returnTo: new(1)},
+	}
+	stage, source, bindings := captureReason802WriterRuns(t, issue, writes)
+	normalized, err := source.WithEndedReportsForImport(issue, stage.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, failed := normalized.Runs[0], normalized.Runs[1]
+	if failed.Record.ReturnTo == nil || *failed.Record.ReturnTo != failed.Place {
+		t.Fatalf("the original failure did not return to its own step: %+v", failed)
+	}
+	for _, tc := range []struct {
+		name       string
+		returnTo   int
+		wantReport bool
+	}{
+		{name: "returned to the same step", returnTo: failed.Place, wantReport: true},
+		{name: "returned to a different step", returnTo: failed.Place + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := source
+			captured.LegacyTaskSource = normalized
+			captured.Runs = slices.Clone(normalized.Runs)
+			captured.Runs[1].Record.ReturnTo = new(tc.returnTo)
+			imported, err := convertTaskWorkflow(issue, stage, team, captured, bindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireReason802HistoricalAttempt(t, imported.Attempts, older, false)
+			kept := findImportAttempt(imported.Attempts, failed.Record.ID)
+			if !tc.wantReport {
+				if kept != nil {
+					t.Fatalf("the other return acquired held implementation history: %+v", kept)
+				}
+				return
+			}
+			if kept == nil || kept.Current || kept.Result || kept.Decision != "fail" || len(kept.Inputs) != 0 ||
+				kept.Report == nil || kept.Report.ReturnTo == nil || *kept.Report.ReturnTo != tc.returnTo ||
+				kept.Report.HandoffID != failed.Record.Report || kept.Report.Session != failed.Record.Session ||
+				kept.Report.Commit != failed.EndCommit || len(kept.Launches) != 1 ||
+				!kept.Launches[0].Retired || kept.Launches[0].BindingID != bindings[1].ID {
+				t.Fatalf("the returned implementation did not retain its exact retired report: %+v", kept)
+			}
+		})
+	}
+}
+
 type reason802WriterRun struct {
 	generation         uint64
 	role, result, head string
 	session, handoff   string
 	pull               int
+	returnTo           *int
 	passedHead         bool
 }
 
@@ -630,7 +685,7 @@ func captureReason802WriterRuns(t *testing.T, issue string, writes []reason802Wr
 				return err
 			}
 			binding.Run = run.Kept.ID
-			if err := engine.NameStepEnd(ctx, current, run.Ref.Place(), want.result, nil, want.handoff, want.head, nil); err != nil {
+			if err := engine.NameStepEnd(ctx, current, run.Ref.Place(), want.result, want.returnTo, want.handoff, want.head, nil); err != nil {
 				return err
 			}
 			if err := engine.EndRun(ctx, tx, current, run); err != nil {
