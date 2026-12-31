@@ -530,17 +530,20 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 
 // A target that failed to build carries the verdict's failure class and log line into the file,
 // with whether its class is infrastructure: every class but the action's own error,
-// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member: Bazel 8.9.0
-// gives spawn.REMOTE_CACHE_EVICTED when it cannot fetch a blob the cache lost
-// (AbstractSpawnStrategy, ActionExecutionFunction), execution.ACTION_INPUT_LOST for an input the
-// cache lost (LostInputsExecException), and actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the
-// same input is lost again after rewinding (ActionRewindStrategy). Each is read with its log line
-// kept, so a stderr that reads like an error still names no member. Every other class is one an
-// action's own work can cause: a persistent worker that gave no response or could not be borrowed
-// (an undeclared flagfile), one that could not be prepared or prefetched, an I/O error of the
-// spawn or of reading its input, a failed Docker command, a timeout, a lack of memory and a class
-// Bazel 8.9.0 does not name. A test that failed carries none. The reader names the member a
-// compile error reaches.
+// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member, and only where
+// no member's change reaches the target: Bazel 8.9.0 gives spawn.REMOTE_CACHE_EVICTED when it
+// cannot fetch a blob the cache lost (AbstractSpawnStrategy, ActionExecutionFunction), but also
+// when it cannot write a parameter file whose name the rule's BUILD file decides
+// (RemoteActionInputFetcher), execution.ACTION_INPUT_LOST for an input the cache lost
+// (LostInputsExecException), and actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the same input is
+// lost again after rewinding (ActionRewindStrategy). Each is read with its log line kept, so a
+// stderr that reads like an error still names no member where no member reaches the target, and
+// is an unknown cause where a member changes its BUILD file. Every other class is one an action's
+// own work can cause: a persistent worker that gave no response or could not be borrowed (an
+// undeclared flagfile), one that could not be prepared or prefetched, an I/O error of the spawn or
+// of reading its input, a failed Docker command, a timeout, a lack of memory and a class Bazel
+// 8.9.0 does not name. A test that failed carries none. The reader names the member a compile
+// error reaches.
 //
 // One rule decides the mark for the whole verdict (legInfrastructure), and the table holds every
 // path by which a failure that names no member reaches the reader: an exit of none of 0, 1 and 3,
@@ -550,15 +553,17 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 // on the machine's count or the job cgroup's, as when it kills the compiler that rules_go's
 // builder runs and the builder exits 1, and a run whose two counts did not read, or whose counts'
 // file is missing, so that such a kill cannot be ruled out. In each, a failed test //b:b_test that
-// #8 alone reaches stays in the file. A class of the build service's own fault names no member and
-// is no unknown cause, so #8 leaves, and a group with no other failure merges. An exit of the
-// build service, which the file keeps as its exit, has no result, so the run goes again with no
-// departure. Every other path is an unknown cause, for the group and for #8 alone, so no member
-// leaves: a class an action's own work can cause, such as a timeout or a lack of memory, and an
-// exit of 2, a bad option. The controls, a compile error with its log line, with the counts
-// unchanged or with one of them unread and the other unchanged, and two failed tests beside a kill
-// or beside unread counts, which R5 leaves to the members they reach, name #7 and #8, and the file
-// records an unread count as null, never as 0.
+// #8 alone reaches stays in the file, and #7 reaches //a:a_test, so each is an unknown cause for
+// the group. A class of the build service's own fault names no member where no member reaches it,
+// so #8 alone leaves, and a group whose members reach no failed target merges. An exit of the
+// build service, which the file keeps as its exit, has no result where no member reaches a failed
+// target, so the run goes again with no departure. Every other path is an unknown cause, for the
+// group, for #8 alone and for a member that reaches no failed target, so no member leaves: a class
+// an action's own work can cause, such as a timeout or a lack of memory, and an exit of 2, a bad
+// option. The controls, a compile error with its log line, with the counts unchanged or with one of
+// them unread and the other unchanged, and two failed tests beside a kill or beside unread counts,
+// which R5 leaves to the members they reach, name #7 and #8, and the file records an unread count
+// as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -573,19 +578,20 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		}
 		return file
 	}
-	cause := func(t *testing.T, file mergebot.FailedTargetsFile) mergebot.Cause {
+	cause := func(t *testing.T, file mergebot.FailedTargetsFile, members ...mergebot.MemberChange) mergebot.Cause {
 		t.Helper()
 		b, err := json.Marshal(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}})
+		return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, members)
 	}
+	group := []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}}
 	own := built(t, "spawn.NON_ZERO_EXIT")
 	if target := own.Targets[0]; target.Class != "spawn.NON_ZERO_EXIT" || target.Log != line || target.Infrastructure {
 		t.Fatalf("target %+v, want class spawn.NON_ZERO_EXIT and its log line, not infrastructure", target)
 	}
-	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
+	if verdict, leave := cause(t, own, group...).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
 		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
 	}
 	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"} {
@@ -593,9 +599,15 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
 		}
-		c := cause(t, infra)
+		c := cause(t, infra, group[1])
 		if verdict, leave := c.Verdict(); c.Unknown != "" || verdict != mergebot.CauseLands || len(leave) != 0 {
-			t.Fatalf("%s: %s leaving %v (unknown %q), want the build service's fault to name no member and the group to merge", class, verdict, leave, c.Unknown)
+			t.Errorf("%s that no member reaches: %s leaving %v (unknown %q), want the build service's fault to name no member and the group to merge", class, verdict, leave, c.Unknown)
+		}
+		for _, reach := range []mergebot.MemberChange{{Number: 7, Files: []string{"a/BUILD.bazel"}}, group[0]} {
+			c := cause(t, infra, reach, group[1])
+			if verdict, leave := c.Verdict(); !strings.Contains(c.Unknown, class) || verdict != mergebot.CauseSplits || len(leave) != 0 {
+				t.Errorf("%s that #7 reaches by %s: %s leaving %v (unknown %q), want an unknown cause that splits", class, reach.Files[0], verdict, leave, c.Unknown)
+			}
 		}
 	}
 	for _, class := range []string{"worker.NO_RESPONSE", "worker.BORROW_FAILURE", "worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE",
@@ -605,33 +617,36 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
 		}
-		c := cause(t, infra)
-		if verdict, leave := c.Verdict(); c.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
-			t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
+		for _, members := range [][]mergebot.MemberChange{group, group[1:]} {
+			c := cause(t, infra, members...)
+			if verdict, leave := c.Verdict(); c.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
+				t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
+			}
 		}
 	}
 	const unchanged = `{"machine":0,"cgroup":0}`
 	paths := []struct {
-		name     string
-		failure  string
-		exit     int32
-		omit     bool
-		cut      bool
-		oom      string
-		noOOM    bool
-		mark     string
-		kept     []string
-		oomKills string
-		control  string
-		verdict  mergebot.CauseVerdict
-		leave    []int
+		name      string
+		failure   string
+		exit      int32
+		omit      bool
+		cut       bool
+		oom       string
+		noOOM     bool
+		mark      string
+		kept      []string
+		oomKills  string
+		control   string
+		verdict   mergebot.CauseVerdict
+		leave     []int
+		unreached mergebot.CauseVerdict
 	}{
 		{name: "an exit of none of 0, 1 and 3", exit: 36, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged,
-			verdict: mergebot.CauseRunsAgain},
+			unreached: mergebot.CauseRunsAgain},
 		{name: "an exit of 2, a bad option", exit: 2, mark: "Bazel exited 2, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
 			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged,
-			verdict: mergebot.CauseLeaves, leave: []int{8}},
+			verdict: mergebot.CauseLeaves, leave: []int{8}, unreached: mergebot.CauseLands},
 		{name: "an action's timeout", failure: `"spawn.TIMEOUT","log":"` + line + `"`,
 			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.TIMEOUT)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "no class", failure: `"","log":"` + line + `"`, mark: "//a:a_test failed to build with no failure class", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
@@ -748,6 +763,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			}
 			jobs := []mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}
 			group, alone := mergebot.FindCause(jobs, members), mergebot.FindCause(jobs, members[1:])
+			none := mergebot.FindCause(jobs, []mergebot.MemberChange{{Number: 9, Files: []string{"c/c.go"}}})
 			verdict, leave := group.Verdict()
 			if tc.mark == "" {
 				if group.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7, 8}) {
@@ -755,16 +771,16 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 				}
 				return
 			}
-			if tc.verdict != "" {
-				aloneVerdict, aloneLeave := alone.Verdict()
-				if group.Unknown != "" || verdict != tc.verdict || !slices.Equal(leave, tc.leave) || alone.Unknown != "" || aloneVerdict != tc.verdict || !slices.Equal(aloneLeave, tc.leave) {
-					t.Fatalf("%s leaving %v (unknown %q), #8 alone %s leaving %v (unknown %q); want %s leaving %v for both",
-						verdict, leave, group.Unknown, aloneVerdict, aloneLeave, alone.Unknown, tc.verdict, tc.leave)
-				}
-				return
+			if group.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
+				t.Fatalf("%s leaving %v (unknown %q); want an unknown cause for the group, whose #7 reaches //a:a_test, and no member to leave", verdict, leave, group.Unknown)
 			}
-			if group.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 || alone.Unknown == "" {
-				t.Fatalf("%s leaving %v (unknown %q, #8 alone %q); want an unknown cause for both and no member to leave", verdict, leave, group.Unknown, alone.Unknown)
+			aloneVerdict, aloneLeave := alone.Verdict()
+			if tc.verdict == "" && alone.Unknown == "" || tc.verdict != "" && (alone.Unknown != "" || aloneVerdict != tc.verdict || !slices.Equal(aloneLeave, tc.leave)) {
+				t.Fatalf("#8 alone %s leaving %v (unknown %q); want %q leaving %v, or an unknown cause for none", aloneVerdict, aloneLeave, alone.Unknown, tc.verdict, tc.leave)
+			}
+			noneVerdict, noneLeave := none.Verdict()
+			if tc.unreached == "" && none.Unknown == "" || tc.unreached != "" && (none.Unknown != "" || noneVerdict != tc.unreached || len(noneLeave) != 0) {
+				t.Fatalf("#9 alone, which reaches no failed target: %s leaving %v (unknown %q); want %q, or an unknown cause for none", noneVerdict, noneLeave, none.Unknown, tc.unreached)
 			}
 		})
 	}

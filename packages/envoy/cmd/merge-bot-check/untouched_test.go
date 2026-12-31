@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,8 +57,15 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 	return code, stdout.String() + stderr.String()
 }
 
+// The check passes only where the group's change reaches no failed target, and the bot would
+// merge the group. A fault of the build service names no member where the change does not reach
+// its target, as with the exact mark the writer gives it; where the change edits the target's
+// BUILD file, the fault's cause is unknown, and the check fails.
 func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	t.Parallel()
+	service := strings.Replace(strings.Replace(aTestFile, `"status":"FAILED"`,
+		`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1),
+		`"complete":true`, `"complete":true,"infrastructure":"//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"`, 1)
 	for _, tc := range []struct {
 		name  string
 		edit  func(*untouchedRecord)
@@ -89,6 +97,12 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
 				`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1))
 		}, 0, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
+		{"a marked fault of the build service the change does not reach", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(service)
+		}, 0, "every failed target of run 100 is one the group's change from base does not reach"},
+		{"a marked fault of the build service whose BUILD file the change edits", func(r *untouchedRecord) {
+			r.FailedTargets["11"], r.Change.Files = json.RawMessage(service), []string{"a/BUILD.bazel"}
+		}, 1, "unknown"},
 		{"a target failed to build when its action timed out", func(r *untouchedRecord) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
 				`"status":"FAILED_TO_BUILD","class":"spawn.TIMEOUT","infrastructure":true,"log":"a/a.go: timed out"`, 1))
@@ -120,19 +134,29 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
-// A failed test of a job that has no result was not compared with the group's change: the check
-// says so for that test, and never that the change does not reach it, even where the change edits
-// the test's own BUILD file.
+// A failed test of a job that Bazel ended as interrupted (exit 8) has no result, and the group's
+// change was not compared with it: the check says so for that test, and never that the change does
+// not reach it, even where the change edits the test's own BUILD file. A job that Bazel ended for
+// another fault of the build service, here exit 36, has no result only where the change reaches
+// none of its failed tests: where the change edits the test's BUILD file, the exit's cause is
+// unknown.
 func TestUntouchedComparesNoChangeWithAJobThatHasNoResult(t *testing.T) {
 	t.Parallel()
-	r := untouchedFixture()
-	r.Change.Files = []string{"a/BUILD.bazel"}
-	r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
-		`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36`, 1))
-	code, text := runUntouched(t, r)
-	if code != 1 || !strings.Contains(text, "//a:a_test (FAILED): its job has no result, so the group's change was not compared with it") ||
+	exited := func(exit int) untouchedRecord {
+		r := untouchedFixture()
+		r.Change.Files = []string{"a/BUILD.bazel"}
+		r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
+			fmt.Sprintf(`"complete":false,"infrastructure":"Bazel exited %d, none of 0, 1 and 3","infrastructure_exit":%d`, exit, exit), 1))
+		return r
+	}
+	code, text := runUntouched(t, exited(8))
+	if code != 1 || !strings.Contains(text, "//a:a_test (FAILED): its job has no result") || !strings.Contains(text, "has no result: its Bazel ended") ||
 		strings.Contains(text, "does not reach it") {
-		t.Fatalf("exit %d, want 1 naming the test of a job with no result, and no reach:\n%s", code, text)
+		t.Fatalf("exit 8: exit %d, want 1 naming the test of a job with no result, and no reach:\n%s", code, text)
+	}
+	code, text = runUntouched(t, exited(36))
+	if code != 1 || !strings.Contains(text, "the failures' cause is unknown") || !strings.Contains(text, "Bazel exited 36") || strings.Contains(text, "has no result") {
+		t.Fatalf("exit 36: exit %d, want 1 naming an unknown cause that copies the exit, and no job with no result:\n%s", code, text)
 	}
 }
 
