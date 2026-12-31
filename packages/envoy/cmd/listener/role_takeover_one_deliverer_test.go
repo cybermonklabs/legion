@@ -96,8 +96,7 @@ func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON(path, string(encoded)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON(path, string(encoded)))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("POST %s %s: status %d, body %s; want 200", path, encoded, recorder.Code, recorder.Body.String())
 	}

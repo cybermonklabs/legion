@@ -130,9 +130,7 @@ func (r *brokerRig) send(t *testing.T, token, path, body string) *httptest.Respo
 
 func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
-	return recorder
+	return answeredByTheGiveUp(t, handler, brokerTokenRequest(t, r.caller, method, path, token, body))
 }
 
 func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
