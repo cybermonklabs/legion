@@ -47,16 +47,6 @@ func (r *passRig) plants(t *testing.T, subject string, data []byte, msgID string
 	return ack.Sequence
 }
 
-func (r *passRig) drainsItsLane(t *testing.T) {
-	t.Helper()
-	if err := drainKeptRole(testwait.Context(t), *r.deps.delivery, passRole, time.Now); err != nil {
-		t.Fatalf("drain the role's kept lane: %v", err)
-	}
-	if head, err := readKeptLaneHead(testwait.Context(t), r.harness.client, keptLane{role: passRole}); err != nil || head.left {
-		t.Fatalf("the drain left the lane %+v (%v), want it drained", head, err)
-	}
-}
-
 func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 	t.Parallel()
 	const ordinary, minted, daemon, older, post = "own-key-", bus.PublishDedupePrefix, "legion-outbox:", "older-", "dispatch-post-"
@@ -134,7 +124,7 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 			item.EventID = keep()
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			sent := rig.stored(t, agent)[planted:]
 			if row.conflict {
 				if len(sent) != 0 {
@@ -181,7 +171,7 @@ func TestAKeptRepeatIsNotHeldUpByARecordOfACopyThatCannotBeItsOwn(t *testing.T) 
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, first.SourceSession, first.DedupeKey, first), passHolder, planted)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			if after := rig.stored(t, agent); len(after) != before {
 				t.Fatalf("the holder's subject holds %d messages, want the %d from before: the message came once already", len(after), before)
 			}
@@ -226,7 +216,7 @@ func TestAKeptSendIsHeldToTheFormThatItsHolderGets(t *testing.T) {
 			}
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			forwards := rig.forwards(t, passHolder)
 			if len(forwards) != 2 || forwards[1].EventID != accepted.EventID || forwards[1].DedupeKey != roleForwardDedupePrefix+key {
 				t.Fatalf("the holder was sent %d messages, want two and the one at the limit under %s", len(forwards), roleForwardDedupePrefix+key)
@@ -540,7 +530,7 @@ func TestARecordOfAnotherSessionsCopyIsNoDelivery(t *testing.T) {
 	rig.deps.delivery.dedupeCache.Record(bus.MsgIDKey(item), passHolder)
 	rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, item.SourceSession, item.DedupeKey, item), passHolder, planted)
 	rig.comesBack(t)
-	rig.drainsItsLane(t)
+	rig.requireDrained(t, *rig.deps.delivery)
 	if got := rig.forwards(t, passHolder); len(got) != 1 || got[0].EventID != item.EventID {
 		t.Fatalf("the holder's subject holds %+v, want the kept message", got)
 	}
@@ -746,7 +736,7 @@ func testTheRouteAndTheDrainFindOneMessagePastWithdrawnCopies(t *testing.T, opti
 					continue
 				}
 				keepUnderCallersKey(t, rig.harness.client, passRole, message(words), bus.Keep{})
-				rig.drainsItsLane(t)
+				rig.requireDrained(t, *rig.deps.delivery)
 			}
 			stored, err := readStoredFrom(testwait.Context(t), rig.harness.client, agent, last+1)
 			if err != nil {
