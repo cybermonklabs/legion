@@ -235,6 +235,14 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
+	var again func()
+	again = func() {
+		if ctx.Err() == nil {
+			_ = c.watch(ctx)
+			time.AfterFunc(1500*time.Millisecond, again)
+		}
+	}
+	time.AfterFunc(1500*time.Millisecond, again)
 	if c.replayer == nil {
 		return hold
 	}
