@@ -224,3 +224,35 @@ func TestJoinedCheckReplaysOnlyItsOriginalNormalizedRequest(t *testing.T) {
 		t.Fatalf("the exact launch replay changed its original answer: first %+v, replay %+v", first, replay)
 	}
 }
+
+func TestJoinedCheckKeepsItsBasisOnOrdinaryRelaunch(t *testing.T) {
+	f, join := pullFreeJoin(t, false)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-first-normalized-launch")
+	path := "/runs/" + attempt + "/launches/"
+	request := report.Binding{Session: worker.Token, TeamRun: f.Team, BindingID: uuid.NewString(),
+		ReadinessRevision: f.LaunchRevision(t, attempt), Repository: apitest.SettlementRepo, Revision: apitest.LifecycleNextHead}
+	first := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the first joined checkout",
+		f.Call(t, http.MethodPut, path+"1"+apitest.DurableReportBind, f.Daemon, request), http.StatusOK))
+	if first.Placement == nil || first.Placement.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the first launch did not normalize its selected revision: %+v", first.Placement)
+	}
+	retire := f.RequestFor(t, http.MethodDelete, path+"1", f.Daemon, nil)
+	retire.Header.Set("X-Dispatch-Task-Binding", request.BindingID)
+	apitest.WantStatus(t, "retire the launch after ordinary exit", f.Serve(retire), http.StatusOK)
+
+	next := request
+	next.Session = f.Worker(t, "session-second-normalized-launch").Token
+	next.BindingID = uuid.NewString()
+	next.ReadinessRevision = f.LaunchRevision(t, attempt)
+	changed := next
+	changed.Revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	apitest.RequireRefused(t, f.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, f.Daemon, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	second := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm a new worker on the same joined checkout",
+		f.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, f.Daemon, next), http.StatusOK))
+	confirmed := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if !reflect.DeepEqual(first.Placement, second.Placement) || confirmed.JoinedInputAttempt != join ||
+		len(confirmed.Launches) != 2 || !confirmed.Launches[0].Retired || confirmed.Launches[1].Session != next.Session {
+		t.Fatalf("the second launch did not retain the captured join and start the new worker: %+v", confirmed)
+	}
+}
