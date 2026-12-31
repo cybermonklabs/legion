@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -101,7 +102,8 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 
 // TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect: bob sees LIVE-1 through
 // a group, and the process's shared connection to Postgres is lost. The group is written without him, and
-// its notification reaches no one: the hub takes the event of the group's change and sends bob nothing.
+// its notification reaches no one. The process's own read of the event log, which needs no such
+// connection, wakes the hub: it takes the event of the group's change and sends bob nothing.
 // The connection comes back and he is refused NOT_FOUND. Control: leave AccessWake nil and he is sent
 // nothing.
 func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect(t *testing.T) {
@@ -113,6 +115,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 
 	redial := world.notices.Drop(t)
 	world.writeGroup(t)
+	world.notices.Hub.Signal(events.LogChannel)
 	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "the group's change")
 	world.bob.SentNothingUnread(t, "the group lost bob while nothing listened")
 	redial()
@@ -250,6 +253,7 @@ func TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach(t *testing.T) {
 func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 	t.Parallel()
 	world := newIssueViewWorld(t)
+	world.notices.Run(t)
 	open := func(login string) *testserver.SocketClient {
 		client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))

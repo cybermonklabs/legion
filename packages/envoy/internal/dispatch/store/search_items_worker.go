@@ -144,11 +144,13 @@ const moveSearchItemToQueueEndQuery = `update search_items_queue set id = defaul
 // latest version stays, as after a rename whose batch the time limit ended, unless an older version
 // shares its time; then it is written again with the queued retry.
 const deleteObsoleteFileItemQuery = `
-	delete from search_items s
-	 using file_text f
-	 where s.kind = 'document' and s.id = $1::text and f.artifact_id = $1::text::uuid
-	   and exists (select from artifact_versions v
-	                where v.artifact_id = f.artifact_id and v.number <> f.number and v.created_at = s.written_at)`
+	delete from search_items
+	 where kind = 'document' and id = (
+	       select s.id from search_items s join file_text f on f.artifact_id = $1::text::uuid
+	        where s.kind = 'document' and s.id = $1::text
+	          and exists (select from artifact_versions v
+	                       where v.artifact_id = f.artifact_id and v.number <> f.number and v.created_at = s.written_at)
+	          for update of s skip locked)`
 
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 
@@ -225,7 +227,7 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // The batch leaves the rows of the items in beside where they are, and takes, counts and gives the turn
 // to the others as though the queue did not hold them.
 //
-// Holding the lease, the batch takes the search items lock as every writer of search_items does
+// Holding the lease, the batch takes the search items lock as every writer of an item's text does
 // (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
 // no row read earlier lands over one read later. The lease is taken before the lock, nothing takes
 // them in the other order and a try never waits, so the two cannot deadlock.

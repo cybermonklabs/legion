@@ -457,6 +457,14 @@ func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
 	}
 }
 
+func newListeningSocketRig(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *apitest.NoticeHub) {
+	t.Helper()
+	options.Store = storetest.Open(t)
+	notices := apitest.NewNoticeHub(options.Store)
+	options.Notices = notices.Hub
+	return testserver.NewLiveSocketRig(t, options, nil), notices
+}
+
 // TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead: alice's live view of INFRA's board shows the
 // event store's rows, and VAULT is private to her all along, so her view stays hers. INFRA becomes private,
 // and the read that this change owes loses its connection at the statement that reads which projects are
@@ -470,15 +478,16 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 	var private, asked atomic.Bool
 	answer := answerBoardStatement(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if private.Load() {
 			asked.Store(true)
 		}
 		return answer(statement)
-	})}, nil)
+	})})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
+	notices.Run(t)
 	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
 	alice.Snapshot(t, "board")
@@ -559,12 +568,13 @@ func requireBothCardsTimes(t *testing.T, alice *testserver.SocketClient) (public
 func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))}, nil)
+	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
 	const bobLogin = "bob@example.com"
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "full", "")
+	notices.Run(t)
 
 	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
@@ -614,12 +624,13 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 func TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))}, nil)
+	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	seedVaultCard(t, rig.Database)
 	apitest.SeedLegionProjects(t, rig.Handler, "SEALED")
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "SEALED")
+	notices.Run(t)
 
 	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
@@ -644,7 +655,7 @@ func TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject(t *testing.T) {
 // card of another project, so the board has read that VAULT is public and the hub does not yet know
 // its cards. VAULT becomes private, and the hub applies that change before the store answers. The
 // snapshot still shows VAULT-1's times, and her next frame withholds them. The board of OTHER, open
-// and settled before, keeps the hub's first connection from marking this one, and OTHER is private to
+// and settled before, keeps what the hub owes at its start from marking this one, and OTHER is private to
 // alice all along, so what she may see never changes and her view stays hers. Control: drop view.reading
 // from dirtyBoardsShowingLocked and alice is sent no second frame.
 func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
@@ -653,13 +664,13 @@ func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
 	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(released) })
 	answer := answerStatementByIssue(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if strings.Contains(statement, "'VAULT-1'") {
 			reach()
 			<-released
 		}
 		return answer(statement)
-	})}, nil)
+	})})
 	testcleanup.Add(t, release)
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
@@ -667,6 +678,7 @@ func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
 	apitest.SeedLegionProjects(t, rig.Handler, "OTHER")
 	apitest.NameLegionDaemon(t, rig.Handler, "OTHER", "http://legion-other.invalid:13370")
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "OTHER")
+	notices.Run(t)
 	other := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	other.Send(t, testserver.DeliverySubscribe("other", testserver.LegionView("OTHER")))
 	other.Snapshot(t, "other")
@@ -748,23 +760,24 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 }
 
 // TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone: alice and bob hold live views of
-// INFRA's board. Bob becomes a restricted member whom no project lists, which raises no access event,
-// and INFRA's daemon is then removed, which marks the board. Its recompute refuses bob
-// PROJECT_NOT_FOUND and ends his subscription, and tells alice alone LEGION_NOT_CONFIGURED. Bob is made
-// a full member again, the daemon is named again and records a change: alice is sent it, and bob's next
-// frame is the refusal of a malformed frame of his own, so his subscription did end. Control: drop
-// holdLegionSubsLocked's case of a project that its subscriber no longer sees and bob is told
+// INFRA's board. A statement that raises no event and sends no notification makes bob a restricted
+// member whom no project lists, and INFRA's daemon is then removed, which marks the board. Its recompute
+// refuses bob PROJECT_NOT_FOUND and ends his subscription, and tells alice alone LEGION_NOT_CONFIGURED.
+// Bob is made a full member again, the daemon is named again and records a change: alice is sent it, and
+// bob's next frame is the refusal of a malformed frame of his own, so his subscription did end. Control:
+// drop holdLegionSubsLocked's case of a project that its subscriber no longer sees and bob is told
 // LEGION_NOT_CONFIGURED.
 func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock}, nil)
+	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock})
 	hub := rig.HubOnClock(clock)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
 	apitest.SeedLegionBoard(t, rig.Database, "INFRA", clock.Now())
 	const bobLogin = "bob@example.com"
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "full", "")
+	notices.Run(t)
 	open := func(login string) *testserver.SocketClient {
 		client := rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
