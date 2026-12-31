@@ -677,7 +677,7 @@ case "$component_source" in
       "this server has no architecture source: COMPONENT_SOURCE=existing needs one"
     pick=""
     for component_project in "${source_projects[@]}"; do
-      get "/api/v1/projects/$component_project/architecture"
+      get "/api/v2/projects/$component_project/architecture"
       want_status 200 R12 "read $component_project's architecture"
       pick="$(jq -r '[.components[].id] as $ids
         | first(.components[] | select(.parent != null and (.parent | IN($ids[])))

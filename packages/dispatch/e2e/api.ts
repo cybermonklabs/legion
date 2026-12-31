@@ -1419,7 +1419,7 @@ export async function syncArchitectureSource(
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
-  return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+  return get("/api/v2/projects/{key}/architecture", { params: { key: project } }, options);
 }
 
 export function retryCommentDelivery(

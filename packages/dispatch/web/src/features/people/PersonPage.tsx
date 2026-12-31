@@ -1,13 +1,14 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
-import { nextOffsetPage } from "../../api/queries";
+import { nextOffsetPage, whoAmIQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -21,6 +22,7 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -34,19 +36,26 @@ const RELATION_LABELS: Record<string, string> = {
 
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
+  const person = foldPerson(login.trim());
+  const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
-    getNextPageParam: nextOffsetPage,
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["people", login, "nodes"],
+    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   if (nodes.isError) {
     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
   }
-  const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+  const rows = (nodes.data?.pages ?? []).flatMap((page) => page.items ?? []);
+  if (nodes.isPending || (rows.length === 0 && reader.isPending)) {
+    return <LoadingSkeleton label="Loading this person's nodes" />;
+  }
+  if (rows.length === 0 && reader.data !== undefined && reader.data.login !== person) {
+    return <p className={dangerText}>Could not load this page: not found</p>;
+  }
 
   return (
     <section aria-label="Person">
@@ -55,7 +64,7 @@ export function PersonPage(): ReactNode {
           ← Inbox
         </Link>
         <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          {nodes.data.pages[0]?.person ?? login}
+          {person}
         </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.

@@ -44,8 +44,8 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
+  PageOfPersonNode,
   PersonNode,
-  PersonNodes,
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
@@ -134,7 +134,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PersonNodes>(answer)
+    isPages<PageOfPersonNode>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>
@@ -906,11 +906,14 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   return marked;
 }
 
-function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
-  const rows = markEach(page.rows, (row) =>
+function markedPersonPage(
+  page: PageOfPersonNode,
+  post: CorrectedPost
+): PageOfPersonNode | undefined {
+  const items = markEach(page.items, (row) =>
     row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
-  return rows === undefined ? undefined : { ...page, rows };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {

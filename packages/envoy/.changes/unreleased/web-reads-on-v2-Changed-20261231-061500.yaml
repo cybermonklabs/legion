@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The dashboard reads the people it offers, a person's page, a project's architecture and the lines
+  of a GitHub link from the `/api/v2` routes. The page of another person says "Could not load this
+  page: not found" when it has nothing to list, also where that person wrote only questions, which
+  the page does not list. Such a page was empty before.
+time: 2026-12-31T06:15:00Z
+custom:
+  Issue: INFRA-10470
