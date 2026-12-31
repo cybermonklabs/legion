@@ -494,38 +494,83 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 // mergewindow.GitHubReadBound and stays given way until GitHub gives the file. A complete read that
 // renewed read_at without the file turned every head waiting for its code owners from that success
 // back to Not judged, and the next partial reads gave way again: a head whose code owners stayed
-// unread flipped between a failure and a success. A refused read at a base whose file is already
-// stored changes nothing, and still counts.
+// unread flipped between a failure and a success. The file is owed from then on, so the repair pass
+// after it asks for the file again and leaves read_at too. A refused read at a base whose file is
+// already stored changes nothing, and still counts.
 //
-// Fails where a complete read renews read_at without the file of its base.
+// Fails where a complete read renews read_at without the file of its base, or where the repair
+// pass after it owes no file and renews read_at.
 func TestACompleteReadWithoutTheCodeOwnersFileOfItsBaseLeavesReadAt(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
 		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
 	ctx := t.Context()
-	r.WithEventFeed(caughtUpFeed())
-	pass := func(name string, refused bool, base string) (time.Time, time.Time) {
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	pass := func(name string, whole, refused bool, base string) (time.Time, time.Time) {
 		t.Helper()
 		g.mu.Lock()
 		g.codeOwnersRefused, g.base = refused, base
 		g.mu.Unlock()
-		if err := r.Pass(ctx); err != nil {
+		run := r.Repair
+		if whole {
+			run = r.Pass
+		}
+		feed.consumer = caughtUpFeed().consumer
+		if err := run(ctx); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return windowReadAt(t, ctx, r.pool)
 	}
-	read, _ := pass("the complete read that gets the file", false, "base")
-	if again, _ := pass("the complete read refused at the stored file's base", true, "base"); !again.After(read) {
+	read, _ := pass("the complete read that gets the file", true, false, "base")
+	if again, _ := pass("the complete read refused at the stored file's base", true, true, "base"); !again.After(read) {
 		t.Errorf("the complete read refused the file at the base whose file is stored left read_at %s, want it past %s", again, read)
 	} else {
 		read = again
 	}
-	if readAt, completeAt := pass("the complete read refused at a new base", true, "base-2"); !readAt.Equal(read) || !completeAt.After(read) {
+	if readAt, completeAt := pass("the complete read refused at a new base", true, true, "base-2"); !readAt.Equal(read) || !completeAt.After(read) {
 		t.Errorf("the complete read refused the file of a new base left read_at %s and complete_read_at %s, want read_at kept at %s and the complete read recorded", readAt, completeAt, read)
 	}
-	if readAt, _ := pass("the complete read that gets the new base's file", false, "base-2"); !readAt.After(read) {
+	g.mu.Lock()
+	asked := g.codeOwnersReads
+	g.mu.Unlock()
+	readAt, _ := pass("the repair pass after it, refused too", false, true, "base-2")
+	g.mu.Lock()
+	asked = g.codeOwnersReads - asked
+	g.mu.Unlock()
+	if !readAt.Equal(read) || asked != 1 {
+		t.Errorf("the repair pass after the refused complete read left read_at %s and asked for the file %d times, want read_at kept at %s and the file asked for once", readAt, asked, read)
+	}
+	if readAt, _ := pass("the complete read that gets the new base's file", true, false, "base-2"); !readAt.After(read) {
 		t.Errorf("control: the complete read that got the file left read_at %s, want it past %s", readAt, read)
+	}
+}
+
+// The first complete read of a repository that does not get its CODEOWNERS file records read_at at
+// the time the evaluator began to watch the repository, where it did, as it records no read: the
+// evaluator gives way for a repository with no read once that time is older than
+// mergewindow.GitHubReadBound, and a first read that cannot judge code owners does not end that.
+//
+// Fails where the first read records its own start as read_at: the window that already gave way
+// waits for the code owners again.
+func TestAFirstReadWithoutTheCodeOwnersFileKeepsTheWatchedTime(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, codeOwnersRefused: true}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	var watched time.Time
+	if err := r.pool.QueryRow(ctx, `insert into merge_window_passes (repo, watched_at) values ('acme/widgets', clock_timestamp() - interval '20 minutes')
+		returning watched_at`).Scan(&watched); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the first complete read: %v", err)
+	}
+	if readAt, _ := windowReadAt(t, ctx, r.pool); !readAt.Equal(watched) {
+		t.Errorf("the first complete read, refused the file, recorded read_at %s, want the watched time %s", readAt, watched)
 	}
 }
 
