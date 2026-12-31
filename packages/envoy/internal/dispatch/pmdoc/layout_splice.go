@@ -28,7 +28,7 @@ const (
 // read answers a block of the document after the edit, and was one of the rendered document, each
 // by its index there. Splice asks was for each changed table, and copies the lines of the rows that
 // the edit left alone. A caller that has no tree of the rendered document gives nil, and each
-// changed table is then rendered whole, as is one for which was answers nil.
+// changed table is then rendered whole.
 //
 // A kept block stays as the block schema of the rendering wrote it, so a caller that wants the
 // served one's text compares the two.
@@ -37,7 +37,8 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return result, positions, next, ok
 }
 
-// AgentSplice declines documents whose contextual verbatim reading is not block-local.
+// AgentSplice declines documents whose contextual verbatim reading is not block-local. It renders
+// whole a changed table for which was answers nil, where Splice declines.
 // It also returns the decline cause and kept blocks rendered again.
 func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
 	return l.spliceRendering(markdown, offsets, runs, read, was, true)

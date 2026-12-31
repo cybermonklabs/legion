@@ -209,7 +209,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	r.rowLines, r.copied = nil, 0
 	if old >= 0 && s.was != nil && node.Type == "table" {
 		before, err := s.was(old)
-		if err != nil {
+		if err != nil || before == nil && !s.agent {
 			return s.decline(causeBlockRefused)
 		}
 		if before != nil {

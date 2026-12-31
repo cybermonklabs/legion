@@ -17,6 +17,7 @@ type BlockIDCensus struct {
 	slots    []uint32
 	repeated map[uint32]uint32
 	repair   []int
+	marks    markCensus
 
 	strictRefused bool
 }
@@ -148,7 +149,8 @@ func repairBlocksOf(stamped []bool, dst []int) []int {
 }
 
 // BlockIDCensus reads every stored block ID in one streaming pass, including
-// nested block IDs, and records the blocks a whole-document stamp would change.
+// nested block IDs, and records the blocks a whole-document stamp would change
+// and the places of the marks that anchor a comment, a suggestion or an ask.
 func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 	census := BlockIDCensus{}
 	var stamped []bool
@@ -159,12 +161,15 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 		}
 	}
 	depth, missing := 0, false
+	var runs markRuns
 	closeBlock := func(mark bool) {
+		census.marks.endBlock(uint32(len(stamped)), &runs)
 		stamped = append(stamped, mark)
 		census.ends = append(census.ends, uint32(census.held))
 	}
 	walk := f.walk()
 	walk.intoLeaves = true
+	walk.liveText = runs.liveText
 	walk.enterElement = func(element elementView, _ int) error {
 		if depth == 0 {
 			missing = false
@@ -357,6 +362,11 @@ func sparseBlockIDCounts(doc *Node, census BlockIDCensus, wanted map[string]int)
 		})
 	}
 	return counts
+}
+
+// HoldsBlockID is whether a block of d carries id. Its unread blocks carry the ids census holds.
+func (d *SparseDocument) HoldsBlockID(census BlockIDCensus, id string) bool {
+	return id != "" && sparseBlockIDCounts(d.node(), census, map[string]int{id: 0})[id] > 0
 }
 
 func containsID(ids map[string]int, id string) bool {

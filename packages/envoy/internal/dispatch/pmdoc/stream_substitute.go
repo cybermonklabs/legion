@@ -65,6 +65,7 @@ type blockWalk struct {
 	enterElement  func(e elementView, pos int) error
 	leaveElement  func(e elementView, pos, end int) error
 	openTextNode  func(pos int, markup inlineMarkup) error
+	liveText      func(attrs crdt.Attributes) error
 	textChunk     func(chunk string) error
 	closeTextNode func(pos, end int) error
 
@@ -87,8 +88,13 @@ func (w *blockWalk) run() error {
 	if w.leaveElement != nil {
 		w.live.leaveElement = func(e *crdt.YXmlElement, pos, end int) error { return w.leave(elementView{live: e}, pos, end) }
 	}
-	if w.openTextNode != nil || len(w.runs) > 0 {
+	if w.openTextNode != nil || w.liveText != nil || len(w.runs) > 0 {
 		w.live.openTextNode = func(pos int, attrs crdt.Attributes) error {
+			if w.liveText != nil && w.live.inLeaf == 0 {
+				if err := w.liveText(attrs); err != nil {
+					return err
+				}
+			}
 			if w.inTopText {
 				if err := w.topTextRun(); err != nil {
 					return err
