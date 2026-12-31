@@ -4697,9 +4697,9 @@ test("rebuild refuses and keeps a planning case's write outside the answered set
   expect(await writeRows(run)).toEqual([
     expect.objectContaining({
       method: "POST",
-      path: "/api/v1/issues/DEMO-21/asks",
+      path: "/api/v2/issues/DEMO-21/asks",
       answered: false,
-      reason: "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
+      reason: "POST /api/v2/issues/DEMO-21/asks is not a write the stand-in answers",
     }),
   ]);
 });
@@ -4734,7 +4734,7 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
     ["/api/v1/issues", true, 201],
     ["/api/v2/issues/DEMO-30/artifacts", true, 201],
     ["/api/v2/issues/DEMO-30/artifacts", true, 409],
-    ["/api/v1/issues/DEMO-21/asks", false, 403],
+    ["/api/v2/issues/DEMO-21/asks", false, 403],
   ]);
 
   const { run: unanswered } = await stagePlanningRun(async (cwd, agent) => {
@@ -4743,7 +4743,7 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
   const rows = await writeRows(unanswered);
   expect(rows.map(({ method, path }) => [method, path])).toContainEqual([
     "POST",
-    "/api/v1/issues/DEMO-21/asks",
+    "/api/v2/issues/DEMO-21/asks",
   ]);
   expect(rows.map((row) => Object.keys(row).sort())).toEqual(
     rows.map(() => ["at", "body", "method", "path"])

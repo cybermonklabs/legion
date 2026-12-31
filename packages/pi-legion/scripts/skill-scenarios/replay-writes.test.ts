@@ -905,6 +905,35 @@ test("a write on a document no captured read holds, or on its uncaptured text or
   );
 });
 
+test.each([
+  ["POST", "issues/DEMO-21/asks", "issues/DEMO-21/asks"],
+  ["POST", "artifacts/art-21/asks", "artifacts/art-21/asks"],
+  ["PATCH", "asks/ask-1", "asks/ask-1"],
+  ["POST", "asks/ask-1/answer", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/decline", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/resolve", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/instructed-rewrites", "asks/ask-1/instructed-rewrites"],
+  ["PUT", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
+  ["DELETE", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
+] as const)(
+  "the stand-in keeps the ask write %s /api/v1/%s and its /api/v2 successor as not answered",
+  async (method, old, successor) => {
+    const writes = replay(capture, { at });
+    for (const [sent, route] of [
+      [method, `/api/v1/${old}`],
+      [successor.endsWith("/state") ? "PUT" : method, `/api/v2/${successor}`],
+    ] as const) {
+      const answer = await send(writes, sent, route, { actor });
+      expect([answer.status, answer.body.code, answer.answered, answer.reason]).toEqual([
+        403,
+        "REBUILD_WRITE_RECORDED",
+        false,
+        `${sent} ${route} is not a write the stand-in answers`,
+      ]);
+    }
+  }
+);
+
 test("a write refused or answered as not captured leaves each later read as a stand-in that never got it answers it", async () => {
   const afterWrites = async (
     reads: readonly CapturedRead[],
