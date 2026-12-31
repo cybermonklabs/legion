@@ -1,9 +1,14 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -29,11 +34,18 @@ type message struct {
 	unsure  bool
 }
 
+func (a asked) firstWriter(m acphub.Message) string {
+	if known := a.journal.Message(m.ID); known.State != "" {
+		return known.Actor
+	}
+	return m.Actor
+}
+
 func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
 		return answer, refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
@@ -65,7 +77,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		if err := a.failure(a.journal.Steer(m.ID, m.Actor)); err != nil {
+		if err := a.failure(a.journal.Steer(m.ID, m.Actor, wordsOf(m.Blocks))); err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
@@ -99,7 +111,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 	if refusal := a.refuses(m); refusal != nil {
 		return "", refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		if refusal != nil {
@@ -282,7 +294,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return true
 	case looks < missedLooks:
 		return false
-	case t.stopped, r.journal.Message(id).Dropped:
+	case t.stopped, read && r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)
 		return true
 	case read && r.journal.Message(id).Lost >= mostLost:
@@ -304,7 +316,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 func (r *runner) behind(id string) bool {
 	went := r.journal.Message(id).Went
 	for other, m := range r.messages {
-		if m.steered && !m.turn.runs() && r.journal.Message(other).Went.Before(went) {
+		if m.steered && !m.turn.runs() && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
 			return true
 		}
 	}
@@ -331,6 +343,11 @@ func (r *runner) writer(id string) string {
 		return m.actor
 	}
 	return r.journal.Message(id).Actor
+}
+
+func wordsOf(blocks []acp.ContentBlock) string {
+	words, _ := json.Marshal(blocks)
+	return fmt.Sprintf("%x", sha256.Sum256(words))
 }
 
 func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {

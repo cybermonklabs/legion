@@ -218,6 +218,29 @@ const (
 	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
 
+func TestAConversationIsReadWithoutASymlink(t *testing.T) {
+	t.Parallel()
+	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "file": "sessions/2026/12/30/" + first} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, question)
+			if want != "" {
+				path, apart := filepath.Join(settings.Home, want), filepath.Join(t.TempDir(), "apart")
+				if err := errors.Join(os.Rename(path, apart), os.Symlink(apart, path)); err != nil {
+					t.Fatal(err)
+				}
+				want = path + " is a symlink"
+			}
+			found, err := program.Shows(conversation, sought)
+			if want == "" && (len(found) != 1 || err != nil) || want != "" && (len(found) != 0 || err == nil || err.Error() != want) {
+				t.Errorf("shown %+v (%v), want the error %q", found, err, want)
+			}
+		})
+	}
+}
+
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
@@ -225,7 +248,7 @@ func TestConversationShowsAMessage(t *testing.T) {
 	if places, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); len(places) > 0 || err != nil {
 		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
-	keep(t, settings, first, surroundings, question, everything, compacted)
+	keep(t, settings, first, surroundings, question, everything, requested, compacted)
 	keep(t, settings, second, steered, shownSteered, requested, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
@@ -254,7 +277,8 @@ func TestConversationShowsAMessage(t *testing.T) {
 		"a message after the launcher's note":       {agentrun.Sought{Blocks: text("Does it run?")}, true, waits},
 		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
 			More: true}, true, agentrun.Place{Row: "msg_4", Blocks: 1}},
-		"nothing to look for": {agentrun.Sought{}, false, none},
+		"one with only the request of a compaction after it": {agentrun.Sought{Blocks: text("What is the role word?"), Seen: true}, false, none},
+		"nothing to look for":                                {agentrun.Sought{}, false, none},
 	} {
 		places, err := program.Shows(conversation, tc.sought)
 		if len(places) > 0 != tc.want || err != nil {

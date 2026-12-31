@@ -263,7 +263,7 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 			return false
 		}
 	}
-	shown, read := r.find(&sent{id: q.Message, turn: message.Turn, conversation: window.Conversation, went: message.Went, sought: []Sought{
+	shown, read := r.find(&sent{id: q.Message, turn: message.Turn, conversation: window.Conversation, went: message.Went, unsure: message.Unsure, sought: []Sought{
 		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
 		{Blocks: pointer(q.Message), More: true, Since: window.Since, Until: window.Until},
 	}})
@@ -382,7 +382,7 @@ func (r *runner) hadPrompt(t *turn, late bool) bool {
 	case r.commands[name]:
 		return true
 	default:
-		return late && (name != "" && len(t.took) > 0 || t.answered())
+		return late && t.answered() && (name != "" || r.messages[t.message] != nil)
 	}
 }
 
