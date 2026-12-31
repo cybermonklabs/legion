@@ -132,7 +132,10 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 	case runs == nil:
 		return errors.New("no daemon connection is up to carry it")
 	}
-	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At}
+	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At, NextTry: end.NextTry}
+	if end.Error != (journal.TurnError{}) {
+		line.Error = &shimwire.LauncherTurnError{Code: end.Error.Code, Message: end.Error.Message}
+	}
 	if end.Launch != (journal.Launch{}) {
 		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID, TaskLaunch: claim.TaskLaunch{
 			Issue: end.Launch.Issue, Task: end.Launch.Task, Attempt: end.Launch.Attempt, Launch: end.Launch.Number}}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -16,15 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-const idleBeforeQuestion = 30 * time.Second
+const (
+	idleBeforeQuestion = 30 * time.Second
+	modelErrorRepeat   = time.Hour
+)
 
 var errNoLongerIdle = errors.New("the agent is no longer idle")
 
 type taskwayTurnEnds interface {
-	TurnEndOf(ctx context.Context, session, turn string) (shimwire.LauncherTurnEnd, bool, error)
+	TurnEndOf(ctx context.Context, session, turn string) (shimwire.LauncherTurnEnded, bool, error)
 	AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string, still func() error) (bool, error)
 	TakenWaits(ctx context.Context, session string) (map[string]store.TakenWait, error)
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
@@ -48,10 +53,11 @@ type agentRest struct {
 	end   shimwire.LauncherTurnEnd
 	known bool
 	idle  bool
+	fails bool
 }
 
 func (r agentRest) had(row store.SavedTaskLaunch) bool {
-	return r.end.Launch != nil && r.end.Launch.BindingID == row.BindingID && r.end.Reason != launcherwire.EndReasonInterrupted
+	return r.fails || r.end.Launch != nil && r.end.Launch.BindingID == row.BindingID && r.end.Reason != launcherwire.EndReasonInterrupted
 }
 
 func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run taskway.Run) (agentRest, error) {
@@ -60,13 +66,16 @@ func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run task
 		n.atRest(token, "")
 		return agentRest{}, nil
 	}
-	end, saved, err := n.idle.ends.TurnEndOf(ctx, state.Session, state.Ended)
+	ended, saved, err := n.idle.ends.TurnEndOf(ctx, state.Session, state.Ended)
 	if err != nil {
 		return agentRest{}, fmt.Errorf("read the last ended turn of %s: %w", token, err)
 	}
-	present := n.stands(token, state)
-	rest := agentRest{state: state, end: end, known: present && (saved || state.Ended == "")}
-	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted
+	end, present := ended.End, n.stands(token, state)
+	failed := end.Reason == launcherwire.EndReasonFailed
+	rest := agentRest{state: state, end: end, known: present && (saved || state.Ended == ""),
+		fails: failed && len(end.Saved) == 0 && ended.Generation == run.Generation}
+	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted ||
+		failed && !end.NextTry.After(n.now())
 	if !saved || !itself || state.Turn != "" || !present {
 		n.atRest(token, "")
 		return rest, nil
@@ -126,6 +135,8 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		return true, nil
 	case hasOpenWait(snapshot, token, row, n.now()):
 		return false, nil
+	case rest.fails:
+		return n.tellOfModelError(ctx, token, row, rest)
 	}
 	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn, func() error {
 		if !n.stands(token, rest.state) {
@@ -151,6 +162,34 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		"Send the agent a message, or start the task again.", slot, issue, row.Task, row.Issue, row.Attempt, row.Launch)); err != nil {
 		return false, fmt.Errorf("save the notice about an idle agent: %w", err)
 	}
+	return true, nil
+}
+
+func (n *taskwayNotices) tellOfModelError(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, rest agentRest) (settled bool, err error) {
+	issue, held := token.IssueKey()
+	if !held {
+		return true, nil
+	}
+	now, early := n.now(), false
+	n.update(token, row.TaskLaunch, func(s *taskNoticeState) { early = now.Before(s.failed.Add(modelErrorRepeat)) })
+	if early || !n.stands(token, rest.state) {
+		return false, nil
+	}
+	task := fmt.Sprintf("%s (%s, attempt %s, launch %d)", row.Task, row.Issue, row.Attempt, row.Launch)
+	slot, _ := token.Slot()
+	text := fmt.Sprintf("The last turn of the %s of %s ended in a model error, and Legion starts no new turn for it. Its task %s has no report and no declared wait. "+
+		"When the model works again, send the agent a message, or start the task again.", slot, issue, task)
+	if slot == claim.Agent(claim.RoleArchitect) {
+		text = fmt.Sprintf("Your last turn ended in a model error, and your task %s has no report and no declared wait. "+
+			"Look at what that turn already did, and go on with the work.", task)
+	}
+	if failure := rest.end.Error; failure != nil {
+		text += " The error: " + storetext.FarSideError(strings.TrimSpace(failure.Code+" "+failure.Message))
+	}
+	if err := n.idle.tellArchitect(ctx, issue, fmt.Sprintf("model-error/%s/%s/%d/%s", row.Issue, row.Attempt, row.Launch, rest.end.Turn), text); err != nil {
+		return false, fmt.Errorf("save the notice about a model error: %w", err)
+	}
+	n.update(token, row.TaskLaunch, func(s *taskNoticeState) { s.failed = now })
 	return true, nil
 }
 

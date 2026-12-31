@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    When the turn of an agent that has its task by command ends in a model error, and its launcher does
+    not try it again, the architect of the issue hears the error and the agent gets no new turn. Later
+    errors of the same start are told at most once in an hour. The launcher tries the turn of an architect
+    again without a limit.
+time: 2026-12-31T05:03:11Z
+custom:
+    Issue: INFRA-8609

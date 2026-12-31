@@ -108,9 +108,10 @@ func TestTheSavedEndOfATurnReadsBackByItsNameAndTheNewestWithout(t *testing.T) {
 		{"the newest", "", "turn-2"},
 		{"a turn of another session", "turn-3", ""},
 	} {
-		end, found, err := s.TurnEndOf(ctx, "ses-1", tc.turn)
-		if err != nil || end.Turn != tc.want || found != (tc.want != "") {
-			t.Errorf("%s reads the end %+v, found %t, %v; want %q", tc.name, end, found, err, tc.want)
+		ended, found, err := s.TurnEndOf(ctx, "ses-1", tc.turn)
+		end := ended.End
+		if err != nil || end.Turn != tc.want || found != (tc.want != "") || found && (ended.Session != "ses-1" || ended.Generation != 3) {
+			t.Errorf("%s reads the end %+v, found %t, %v; want %q of the run 3 of ses-1", tc.name, ended, found, err, tc.want)
 		}
 		if tc.want == "turn-1" && (end.Launch == nil || *end.Launch != launch) {
 			t.Errorf("the end reads the launch %+v, want %+v", end.Launch, launch)
