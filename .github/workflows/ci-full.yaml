@@ -10,7 +10,9 @@ permissions:
 jobs:
   larger:
     name: Larger package tests
-    if: github.event.pull_request.draft == false
+    if: >-
+      github.event.pull_request.draft == false ||
+      (github.base_ref == 'infra-10373-ci-control-base' && github.head_ref == 'infra-10373-ci-control-break')
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger

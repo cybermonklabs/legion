@@ -90,11 +90,13 @@ jobs:
 
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
-    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (draft control)' }}
     needs: [prepare-packages, package-part]
     if: >-
       (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      (github.event_name == 'push' || github.event_name == 'pull_request' &&
+      (!github.event.pull_request.draft || inputs.selection == 'larger' &&
+      github.base_ref == 'infra-10373-ci-control-base' && github.head_ref == 'infra-10373-ci-control-break'))
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -521,6 +523,11 @@ jobs:
             fi
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+            if [[ "$LEGION_PACKAGE_TESTS" == larger && "$GITHUB_BASE_REF" == infra-10373-ci-control-base &&
+                  "$GITHUB_HEAD_REF" == infra-10373-ci-control-break ]]; then
+              cp -- "$selected" "$BEP_DIR/selected-targets.txt"
+              sed 's/^/Selected: /' "$selected"
+            fi
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
