@@ -356,6 +356,7 @@ func TestTheWriteOfAnEndPassesNoPlannerSettingOn(t *testing.T) {
 		}
 	}
 	tx, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	var comment string
 	if err := tx.QueryRow(t.Context(), `select id::text from comments order by id desc limit 1`).Scan(&comment); err != nil {
 		t.Fatal(err)
