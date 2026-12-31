@@ -358,6 +358,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
+	testerWaitsStopped := runner.startTrackedJob(jobTesterWaitNotices, func() {
+		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
+	})
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -378,6 +381,7 @@ func (state *startupState) serve() {
 		waitCancel()
 		state.waitMergeReads()
 		waitForJob(upkeepStopped)
+		waitForJob(testerWaitsStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
 	}
