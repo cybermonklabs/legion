@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,11 +37,13 @@ type liveTaskWork struct {
 	childChanges map[string]int
 }
 
-// liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it and its release.
+// liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it, its release and the
+// result attempt its last release kept.
 type liveTaskSlot struct {
 	task      dispatch.WorkflowTask
 	readiness int64
 	attempt   string
+	result    string
 	closedAt  *time.Time
 	releaseID string
 	needsMet  bool
@@ -51,9 +55,14 @@ type liveTaskRequest struct {
 	readiness           int64
 }
 
+// liveTaskAttempt is one task attempt a team took; report is the receipt of the report its worker sent, which the
+// workflow snapshot answers as the attempt's report, and decision the task decision Dispatch recorded for it
+// (reportTask).
 type liveTaskAttempt struct {
 	id, task, team, previous string
 	launches                 []*liveTaskLaunch
+	report                   *report.Receipt
+	decision                 report.TaskDecision
 }
 
 // liveTaskLaunch is one workflow_run_launches row of a task attempt, as ConfirmTaskLaunch writes it.
@@ -182,8 +191,8 @@ func (b *liveDispatch) childOpenLocked(child string) bool {
 	return !held || issue.status != record.DoneStatus
 }
 
-// needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. The board holds no
-// task reports, so a task that needs another role's task waits.
+// needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. No seeded task needs
+// another role's task, so the board reads no task report for a need.
 func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bool {
 	for _, need := range slot.task.Needs {
 		i := slices.IndexFunc(work.plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == need })
@@ -283,13 +292,34 @@ type liveBoardPublication struct {
 	subject, eventID, dedupeKey, payload string
 }
 
+// taskSlotReadyLocked answers ready as readyForTaskInputs does (envoy dispatch/workflowstore/task_custody.go:363-389)
+// for a slot no team holds: not while its result attempt's pass stands.
 func (b *liveDispatch) taskSlotReadyLocked(key string, work *liveTaskWork, slot *liveTaskSlot) bool {
+	result := work.attempt(slot.result)
 	return b.issues[key].status != record.DoneStatus && slot.closedAt == nil && slot.attempt == "" &&
-		slot.task.ChildIssue == "" && b.needsMetLocked(work, slot)
+		slot.task.ChildIssue == "" && b.needsMetLocked(work, slot) && (result == nil || !work.passStands(slot, result))
 }
 
-func (b *liveDispatch) taskSlotLaunchReadyLocked(key string, slot *liveTaskSlot) bool {
-	return b.issues[key].status != record.DoneStatus && slot.attempt != ""
+// passStands answers pass_stands as attemptPassStands does (envoy dispatch/workflowstore/task_snapshot.go:1766-1775):
+// the attempt is the task's result attempt, which is the attempt that holds the slot, else the one its release kept
+// (TaskResultAttempt, :598-607), and it holds a report with a pass decision. The merge exception at :1771-1773 applies
+// only to a generated production check (ProductionSource, task_generated_roles.go:221-233, a task keyed
+// generated/production/...), and the board's plans hold no such task, so a task that merges its pull request is no
+// exception. The board's attempts hold no inputs, so InputsCurrent holds (task_snapshot.go:1615-1626), and no board task
+// is a check whose report misses a merge-check head (task_generated_roles.go:353-356).
+func (w *liveTaskWork) passStands(slot *liveTaskSlot, attempt *liveTaskAttempt) bool {
+	result := slot.attempt
+	if result == "" {
+		result = slot.result
+	}
+	return result == attempt.id && attempt.report != nil && attempt.decision == report.TaskPass
+}
+
+// taskSlotLaunchReadyLocked answers launch_ready as workflowstore LaunchAllowed does (task_custody.go:313-326): the
+// open issue's current attempt may confirm a launch until it holds a report.
+func (b *liveDispatch) taskSlotLaunchReadyLocked(key string, work *liveTaskWork, slot *liveTaskSlot) bool {
+	held := work.attempt(slot.attempt)
+	return b.issues[key].status != record.DoneStatus && held != nil && held.report == nil
 }
 
 // taskSnapshotLocked sets plan, tasks, attempts, parent and children of a workflow snapshot from the task custody
@@ -315,7 +345,7 @@ func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
 	for _, slot := range work.slots {
 		answered := dispatch.WorkflowTaskSlot{ID: slot.task.ID, Key: liveTaskSlotKey(slot.task), Role: slot.task.Role,
 			ReadinessRevision: slot.readiness, Attempt: slot.attempt, ClosedAt: slot.closedAt,
-			Ready: b.taskSlotReadyLocked(key, work, slot), LaunchReady: b.taskSlotLaunchReadyLocked(key, slot)}
+			Ready: b.taskSlotReadyLocked(key, work, slot), LaunchReady: b.taskSlotLaunchReadyLocked(key, work, slot)}
 		if held := work.attempt(slot.attempt); held != nil {
 			answered.TeamRun = held.team
 		}
@@ -351,10 +381,16 @@ func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
 		}
 		answered := map[string]any{"id": attempt.id, "task": slot.task.ID, "task_key": attempt.task, "team_run": attempt.team,
 			"team_project": b.project, "plan_id": work.plan.ID, "plan_version": *work.plan.Version, "definition": livePlanTaskAnswer(slot.task, false),
-			"inputs": []any{}, "launches": launches, "current": slot.attempt == attempt.id, "pass_stands": false, "delivered": false,
+			"inputs": []any{}, "launches": launches, "current": slot.attempt == attempt.id, "pass_stands": work.passStands(slot, attempt), "delivered": false,
 			"independent_for": []any{}, "findings": []any{}}
 		if attempt.previous != "" {
 			answered["previous_attempt"] = attempt.previous
+		}
+		if attempt.report != nil {
+			answered["report"] = *attempt.report
+		}
+		if attempt.decision != "" {
+			answered["decision"] = attempt.decision
 		}
 		attempts = append(attempts, answered)
 	}
@@ -679,6 +715,10 @@ func (b *liveDispatch) openTaskLocked(key string, work *liveTaskWork, task strin
 			launch.retired = true
 		}
 	}
+	// OpenTask keeps the released attempt as the slot's result when its decision is pass (task_custody.go:616-622).
+	if released := work.attempt(slot.attempt); released != nil && released.decision == report.TaskPass {
+		slot.result = released.id
+	}
 	slot.attempt, slot.closedAt = "", nil
 	b.custodyChangedLocked(key, work, slot)
 	b.answerTaskLocked(w, req, report.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: recorded})
@@ -698,6 +738,108 @@ func (a *liveTaskAttempt) latest() *liveTaskLaunch {
 		return nil
 	}
 	return a.launches[len(a.launches)-1]
+}
+
+// reportTask holds the report the worker of the role's task of key sends from its current launch, as Dispatch accepts
+// a task report on an open issue (envoy dispatch/api/workflow_tasks.go taskReportFor, workflow_reports.go
+// acceptRunReport):
+//   - It is bound to the current attempt's latest launch, which holds a session and a placement and is not retired
+//     (workflow_tasks.go:1326-1338).
+//   - Its facts hold a summary (:1356-1358), the implement handoff body of one JSON object that an implementer's
+//     report must carry (:1359-1367, report.ValidateBody), and the exact commit a task that produces work must name
+//     (taskReportDecision, :1167-1168): the launch's placed revision, else head, the revision the caller says the
+//     worker's checkout is at.
+//   - Dispatch keeps the handoff first, sets its ID and version on the receipt and queues its handoff.recorded event
+//     (workflow_reports.go:1123-1130; handoffs.go:136-140), then keeps the receipt of status accepted that names the
+//     issue, the attempt as its run, the launch and its session (:1115, 1131).
+//   - It records the attempt's pass decision, as a report with no verdict decides (workflow_tasks.go:1209-1212;
+//     RecordTaskDecision, workflowstore/task_rounds.go:105-119), which raises the readiness revision of the task's slot
+//     and of each slot that needs it (TaskReadinessChanged, task_plan.go:472-529).
+//   - It queues the workflow.report.accepted event that names the run and the receipt after the handoff's
+//     (workflow_reports.go:1157).
+//
+// The board stores both events at the issue's next two revisions and publishes them as Dispatch's outbox does
+// (publishLocked). The snapshot answers the receipt as the attempt's report, so the attempt may confirm no launch
+// (workflowstore/task_custody.go:318), and its pass stands (passStands). Dispatch keeps a report on a closed issue as
+// historical (workflow_tasks.go:1334), which this board does not model, so it takes none. Each failure of the report
+// and of its publication goes through t, the test that asked for it.
+func (b *liveDispatch) reportTask(t testing.TB, key, role, head string) report.Receipt {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	work := b.taskWork[key]
+	if work == nil {
+		t.Fatalf("report the %s task of %s, an issue whose plan the board holds no task of", role, key)
+	}
+	if b.issues[key].status == record.DoneStatus {
+		t.Fatalf("report the %s task of %s, a closed issue, whose report Dispatch keeps as historical", role, key)
+	}
+	if _, fed := b.fed[key]; !fed {
+		t.Fatalf("report the %s task of %s, whose log the board does not feed", role, key)
+	}
+	i := slices.IndexFunc(work.slots, func(slot *liveTaskSlot) bool { return slot.task.Role == role && slot.task.ChildIssue == "" })
+	if i < 0 {
+		t.Fatalf("report the %s task of %s, whose plan holds no task of that role", role, key)
+	}
+	slot := work.slots[i]
+	attempt := work.attempt(slot.attempt)
+	if attempt == nil || attempt.report != nil {
+		t.Fatalf("report the %s task of %s: no current attempt without a report holds it (%+v)", role, key, attempt)
+	}
+	launch := attempt.latest()
+	if launch == nil || launch.retired || launch.session == "" || launch.bindingID == "" {
+		t.Fatalf("report the %s task of %s: attempt %s holds no bound launch with a session (%+v)", role, key, attempt.id, launch)
+	}
+	commit := launch.placement.Revision
+	if !commitid.Valid(commit) {
+		commit = head
+	}
+	if !commitid.Valid(commit) {
+		t.Fatalf("report the %s task of %s: neither the launch's placed revision %q nor the head %q is an exact commit", role, key, launch.placement.Revision, head)
+	}
+	summary := "The " + role + " task of " + key + " is done."
+	body, err := json.Marshal(map[string]string{"summary": summary, "commit": commit})
+	if err != nil {
+		t.Fatalf("encode the handoff of the %s task of %s: %v", role, key, err)
+	}
+	phase := report.HandoffPhase(role)
+	if phase == "" {
+		t.Fatalf("report the %s task of %s, a role whose report carries no handoff, which the board does not model", role, key)
+	}
+	receipt := report.Receipt{ID: fmt.Sprintf("00000000-0000-4000-8002-%012d", len(b.reportReceipts)+1), Issue: key, Run: attempt.id,
+		Launch: launch.number, Session: launch.session, Status: report.Accepted,
+		Facts: report.Facts{Summary: summary, Commit: commit, Body: string(body)}}
+	author := map[string]any{"kind": "session", "id": launch.session,
+		"act": map[string]any{"session": dispatch.DaemonSession(key), "session_proven": true}}
+	handoff := b.keepHandoff(key, phase, receipt.ID, launch.session, receipt.Body, author)
+	receipt.HandoffID, _ = handoff["id"].(string)
+	receipt.HandoffVersion, _ = handoff["version"].(int)
+	attempt.report, attempt.decision = &receipt, report.TaskPass
+	b.reportReceipts[receipt.ID] = receipt
+	b.latestReports["/api/v2/issues/"+key+"/runs/"+attempt.id] = receipt.ID
+	affected := map[string]bool{slot.task.ID: true}
+	for again := true; again; {
+		again = false
+		for _, other := range work.slots {
+			if !affected[other.task.ID] && slices.ContainsFunc(other.task.Needs, func(need string) bool { return affected[need] }) {
+				affected[other.task.ID], again = true, true
+			}
+		}
+	}
+	for _, other := range work.slots {
+		if affected[other.task.ID] {
+			other.readiness++
+		}
+	}
+	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, "handoff.recorded", author, func() map[string]any {
+		return map[string]any{"handoff_id": receipt.HandoffID, "phase": phase, "version": receipt.HandoffVersion}
+	})
+	b.publishLocked(t, key, "handoff.recorded", raw, id)
+	_, raw, id = b.writeEventLocked(key, b.lastSeq(key)+1, report.Event, author, func() map[string]any {
+		return map[string]any{"run": attempt.id, "receipt": receipt.ID}
+	})
+	b.publishLocked(t, key, report.Event, raw, id)
+	return receipt
 }
 
 // confirmTaskLaunchLocked answers PUT /api/v2/issues/{key}/runs/{attempt}/launches/{number} with a team_run as
@@ -736,7 +878,7 @@ func (b *liveDispatch) confirmTaskLaunchLocked(key string, work *liveTaskWork, a
 	case b.issues[key].status == record.DoneStatus:
 		answerRefusal(w, http.StatusConflict, "ISSUE_CLOSED", "issue "+key+" is closed")
 		return
-	case !b.taskSlotLaunchReadyLocked(key, slot):
+	case !b.taskSlotLaunchReadyLocked(key, work, slot):
 		liveTaskConflict(w, "the task may not launch")
 		return
 	}
@@ -811,7 +953,7 @@ func (b *liveDispatch) authorizeTaskLaunchLocked(key string, work *liveTaskWork,
 		answerRefusal(w, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "the caller does not hold the launch")
 		return
 	}
-	if !b.taskSlotLaunchReadyLocked(key, slot) {
+	if !b.taskSlotLaunchReadyLocked(key, work, slot) {
 		liveTaskConflict(w, "the task may not launch")
 		return
 	}
@@ -951,8 +1093,11 @@ func (b *liveDispatch) retireTaskLaunchLocked(attempt *liveTaskAttempt, number u
 // TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease drives the board's task custody through the daemon's own
 // client as the daemon's launch path does (task_launch.go launchSelectedTask, runSelectedTask, releaseTaskGrant): the
 // take of a ready slot and its replay, the confirmations of its first launch without and then with the session, the
-// launch's authorization and execution, and the release's close and open. Each answer and each workflow snapshot
-// holds to Dispatch's contract, and each refusal Dispatch gives a stale or foreign call is given first. A parent's plan
+// launch's authorization and execution, and the release's close and open. The task's next attempt then reports from its
+// confirmed launch (reportTask): the receipt, its handoff, its two history events, the run-report read, the refused
+// confirmation and the standing pass before and after its release hold to what Dispatch keeps, and a merging task's
+// pass stands too. Each answer and each workflow snapshot holds to Dispatch's contract, each refusal Dispatch gives a
+// stale or foreign call is given first, and each custody event is published as Dispatch's outbox does. A parent's plan
 // that delegates a task to its child holds its own task back until the child closes, and names the child's binding.
 func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	t.Parallel()
@@ -1188,6 +1333,126 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	if retired, _ := taskAttemptOf(free, grant.Attempt); retired.Current || len(retired.Launches) != 1 || !retired.Launches[0].Retired {
 		t.Fatalf("the released attempt is %+v, want no longer current and its launch retired", retired)
 	}
+
+	// The task's next attempt reports from its confirmed launch, as a worker does (reportTask), and Dispatch accepts the
+	// report of an implementer (workflow_tasks.go taskReportFor, workflow_reports.go acceptRunReport).
+	reporting, err := client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: team, RequestID: uuid.NewString(),
+		ReadinessRevision: slotOf(free, "implementer").ReadinessRevision})
+	if err != nil {
+		t.Fatalf("the second take: %v", err)
+	}
+	reportingLaunch := report.Binding{TeamRun: team, BindingID: uuid.NewString(), AgentKey: "implementer", Repository: liveRepo,
+		ReadinessRevision: slotOf(read(key, "the second take"), "implementer").ReadinessRevision, Session: "ses-reporter"}
+	if _, err := client.ConfirmTaskLaunch(ctx, key, reporting.Attempt, 1, reportingLaunch); err != nil {
+		t.Fatalf("confirm the second attempt's launch: %v", err)
+	}
+	unreported := read(key, "before the report")
+	if attempt, _ := taskAttemptOf(unreported, reporting.Attempt); attempt.PassStands || attempt.Report != nil || attempt.Decision != "" {
+		t.Fatalf("the unreported attempt is %+v, want no report, no decision and no standing pass", attempt)
+	}
+	launched := slotOf(unreported, "implementer")
+	newlyPublished()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	receipt := board.reportTask(t, key, "implementer", head)
+	if receipt.Commit != head || receipt.Run != reporting.Attempt || receipt.Launch != 1 || receipt.Session != "ses-reporter" ||
+		receipt.Status != report.Accepted || receipt.HandoffID == "" || receipt.HandoffVersion != 1 || report.ValidateBody(receipt.Body) != nil {
+		t.Fatalf("the report's receipt is %+v, want accepted for launch 1 of attempt %s at commit %s, with handoff version 1 and a body of one JSON object",
+			receipt, reporting.Attempt, head)
+	}
+	board.mu.Lock()
+	handoff := board.handoffs[receipt.ID]
+	board.mu.Unlock()
+	if handoff["id"] != receipt.HandoffID || handoff["phase"] != report.HandoffPhase("implementer") || handoff["body"] != receipt.Body {
+		t.Fatalf("the board holds the handoff %v for the report, want the implement handoff %s with the report's body", handoff, receipt.HandoffID)
+	}
+	reported := read(key, "the report")
+	if slot := slotOf(reported, "implementer"); slot.Ready || slot.LaunchReady || slot.ReadinessRevision != launched.ReadinessRevision+1 {
+		t.Fatalf("the reported slot is %+v, want neither ready nor launch-ready, at readiness revision %d", slot, launched.ReadinessRevision+1)
+	}
+	if attempt, _ := taskAttemptOf(reported, reporting.Attempt); attempt.Report == nil || attempt.Report.ID != receipt.ID || attempt.Report.Commit != head ||
+		attempt.Decision != string(report.TaskPass) || !attempt.PassStands {
+		t.Fatalf("the reported attempt is %+v, want its report %s, the decision pass and its pass standing", attempt, receipt.ID)
+	}
+	if first, _ := taskAttemptOf(reported, grant.Attempt); first.PassStands {
+		t.Fatalf("the first attempt, which never reported, is %+v, want no standing pass", first)
+	}
+	answers("Receipt", http.MethodGet, "/api/v2/issues/"+key+"/runs/"+reporting.Attempt+"/report", nil)
+	if got, err := client.RunReport(ctx, key, reporting.Attempt); err != nil || got.ID != receipt.ID || got.Commit != head ||
+		got.HandoffID != receipt.HandoffID || got.Body != receipt.Body {
+		t.Fatalf("the run's report = %+v, %v; want the receipt %+v", got, err, receipt)
+	}
+	events, err := client.EventsAfter(ctx, key, unreported.Revision)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("the history of %s after revision %d holds %d events, %v; want the handoff's and the report's", key, unreported.Revision, len(events), err)
+	}
+	for i, want := range []string{"handoff.recorded", report.Event} {
+		var header struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(events[i], &header); err != nil || header.Seq != unreported.Revision+int64(i)+1 || header.Type != want {
+			t.Fatalf("event %d after the report is %s (%v), want %s at revision %d", i, events[i], err, want, unreported.Revision+int64(i)+1)
+		}
+	}
+	type handoffRecorded struct {
+		HandoffID string `json:"handoff_id"`
+		Phase     string `json:"phase"`
+		Version   int    `json:"version"`
+	}
+	var recorded struct {
+		Payload handoffRecorded `json:"payload"`
+	}
+	if want := (handoffRecorded{HandoffID: receipt.HandoffID, Phase: "implement", Version: 1}); json.Unmarshal(events[0], &recorded) != nil || recorded.Payload != want {
+		t.Fatalf("the handoff.recorded event is %s, want the payload %+v", events[0], want)
+	}
+	if fact, _, err := intake.DecodeDispatchEvent("ACME", key, events[1]); err != nil ||
+		fact != intake.Fact(intake.DispatchReport{Issue: key, Run: reporting.Attempt, Receipt: receipt.ID}) {
+		t.Fatalf("the daemon decodes the report event as %#v, %v; want the report %s of run %s", fact, err, receipt.ID, reporting.Attempt)
+	}
+	if sent := newlyPublished(); len(sent) != 2 || sent[0].subject != "notifications.dispatch.issue."+key+".handoff.recorded" ||
+		sent[1].subject != "notifications.dispatch.issue."+key+"."+report.Event || sent[1].payload != string(events[1]) {
+		t.Fatalf("the report published %+v, want its handoff.recorded and %s events on the own subject of %s", sent, report.Event, key)
+	}
+	reportingLaunch.ReadinessRevision = slotOf(reported, "implementer").ReadinessRevision
+	_, err = client.ConfirmTaskLaunch(ctx, key, reporting.Attempt, 1, reportingLaunch)
+	refused("the same confirmation of the reported attempt's launch at the current readiness revision", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	reportRelease := uuid.NewString()
+	if _, err := client.CloseTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseClose{TeamRun: team, Attempt: reporting.Attempt, ReleaseID: reportRelease}); err != nil {
+		t.Fatalf("close the reported attempt's release: %v", err)
+	}
+	if _, err := client.OpenTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseOpen{TeamRun: team, ReleaseID: reportRelease,
+		Ended: []dispatch.TaskLaunchEnd{{Attempt: reporting.Attempt, Number: 1, BindingID: reportingLaunch.BindingID}}}); err != nil {
+		t.Fatalf("open the reported attempt's release: %v", err)
+	}
+	kept := read(key, "the reported attempt's release")
+	if slot := slotOf(kept, "implementer"); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+		t.Fatalf("the released slot whose result's pass stands is %+v, want held by no team and not ready", slot)
+	}
+	if result, _ := taskAttemptOf(kept, reporting.Attempt); result.Current || !result.PassStands {
+		t.Fatalf("the released reported attempt is %+v, want no longer current and its pass standing as the slot's result", result)
+	}
+
+	// A task that merges its pull request answers pass_stands as any other task does: Dispatch's merge exception holds
+	// only for a generated production check (task_snapshot.go:1771-1773; task_generated_roles.go:221-233).
+	const merging = "ACME-4"
+	board.create(merging, "in_progress", "", true)
+	mergingTask := implementer()
+	mergingTask.Merges = new(true)
+	board.selectTaskPlan(merging, []dispatch.WorkflowTask{mergingTask})
+	mergeGrant, err := client.TakeTask(ctx, merging, "implementer", dispatch.TaskTake{TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: 1})
+	if err != nil {
+		t.Fatalf("take the merging task: %v", err)
+	}
+	mergeLaunch := report.Binding{TeamRun: team, BindingID: uuid.NewString(), AgentKey: "implementer", Repository: liveRepo,
+		ReadinessRevision: slotOf(read(merging, "the merging task's take"), "implementer").ReadinessRevision, Session: "ses-merging"}
+	if _, err := client.ConfirmTaskLaunch(ctx, merging, mergeGrant.Attempt, 1, mergeLaunch); err != nil {
+		t.Fatalf("confirm the merging task's launch: %v", err)
+	}
+	board.reportTask(t, merging, "implementer", head)
+	if attempt, _ := taskAttemptOf(read(merging, "the merging task's report"), mergeGrant.Attempt); !attempt.PassStands || attempt.Delivered {
+		t.Fatalf("the reported merging attempt is %+v, want its pass standing and its merge not delivered", attempt)
+	}
+	newlyPublished()
 
 	waiting := read(parent, "a parent whose child is open")
 	if slot := slotOf(waiting, "implementer"); slot.Ready || slot.ReadinessRevision != 1 {
