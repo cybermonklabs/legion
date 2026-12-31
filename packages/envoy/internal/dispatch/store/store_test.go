@@ -10,7 +10,9 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -1392,6 +1394,10 @@ func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 // (applyAbove).
 func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	t.Helper()
+	started := time.Now()
+	defer func() {
+		t.Logf("MIGRATION_PROFILE phase=migrateAbove from=%d to=%d seconds=%.6f", after, maxVersion, time.Since(started).Seconds())
+	}()
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
@@ -1543,8 +1549,12 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	started := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	t.Logf("MIGRATION_PROFILE phase=template version=%d seconds=%.6f", version, time.Since(started).Seconds())
+	started = time.Now()
 	store := openTemplateCopy(t, admin, template)
+	t.Logf("MIGRATION_PROFILE phase=clone version=%d seconds=%.6f", version, time.Since(started).Seconds())
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }
@@ -1616,6 +1626,10 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 // deferred publish still ends the build, marked failed, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
+	started := time.Now()
+	defer func() {
+		t.Logf("MIGRATION_PROFILE phase=build-template version=%d seconds=%.6f", rung.version, time.Since(started).Seconds())
+	}()
 	published := false
 	defer func() { l.publish(rung, published) }()
 	from := 0
@@ -1785,7 +1799,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
-	code := testwait.Run(m)
+	code := runMigrationProfile(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
@@ -1958,7 +1972,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
 	var count int
@@ -2136,7 +2150,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
 	}
 	var kind, options, answer string
@@ -2863,4 +2877,41 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func migrationProfileStep(t *testing.T, phase string, run func() error) error {
+	t.Helper()
+	defer migrationProfilePhase(t, phase)()
+	return run()
+}
+
+func migrationProfilePhase(t *testing.T, phase string) func() {
+	t.Helper()
+	started := time.Now()
+	return func() { t.Logf("MIGRATION_PROFILE phase=%s seconds=%.6f", phase, time.Since(started).Seconds()) }
+}
+
+func runMigrationProfile(m *testing.M) int {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "MIGRATION_PROFILE missing TEST_UNDECLARED_OUTPUTS_DIR")
+		return 1
+	}
+	file, err := os.Create(filepath.Join(dir, "migration-cpu.prof"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "MIGRATION_PROFILE create:", err)
+		return 1
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		fmt.Fprintln(os.Stderr, "MIGRATION_PROFILE start:", err)
+		return 1
+	}
+	code := testwait.Run(m)
+	pprof.StopCPUProfile()
+	if err := file.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "MIGRATION_PROFILE close:", err)
+		return 1
+	}
+	return code
 }

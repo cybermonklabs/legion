@@ -26,7 +26,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }) }()
 
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "ShareRowExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
@@ -45,7 +45,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 		t.Fatalf("release messages: %v", err)
 	}
 	store.locking = pgmigrate.Locking{Clock: fake, Deadline: testDeadline(t)}
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
@@ -53,7 +53,9 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
+	finishProfilePhase := migrationProfilePhase(t, "pgmigrate.Load")
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	finishProfilePhase()
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}

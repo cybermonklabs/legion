@@ -295,7 +295,9 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 	if err != nil {
 		t.Fatalf("read e46dcf5c's text: %v", err)
 	}
+	finishProfilePhase := migrationProfilePhase(t, "questionMapTriggersOfFirstText")
 	wanted, err := questionMapTriggersOfFirstText(string(first))
+	finishProfilePhase()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +346,7 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 	firstText := openMigratedTestStore(t, migrationBefore(t, questionMapRevisionsVersion))
 	firstSet := migrationsThrough(t, questionMapRevisionsVersion)
 	firstSet["migrations/"+questionMapUpFile(t, questionMapRevisionsVersion)] = &fstest.MapFile{Data: first}
-	if err := firstText.MigrateSet(ctx, firstSet); err != nil {
+	if err := migrationProfileStep(t, "MigrateSet", func() error { return firstText.MigrateSet(ctx, firstSet) }); err != nil {
 		t.Fatalf("migrate through 20261203165018 with e46dcf5c's text: %v", err)
 	}
 	head := questionMapStoredTriggers(t, ctx, OpenLatestMigratedTestStore(t), names)
@@ -354,7 +356,7 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		}
 	}
 	requireTheHeadsTriggers(t, "a database that ran e46dcf5c's text", questionMapStoredTriggers(t, ctx, firstText, names), head)
-	if err := firstText.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return firstText.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate the database that ran e46dcf5c's text as the next release's boot does: %v", err)
 	}
 	requireTheHeadsTriggers(t, "that database migrated to the head", questionMapStoredTriggers(t, ctx, firstText, names), head)

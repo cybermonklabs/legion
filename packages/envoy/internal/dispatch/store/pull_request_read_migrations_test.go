@@ -58,7 +58,9 @@ const catalogOfTheSchema = `
 func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishProfilePhase := migrationProfilePhase(t, "pgmigrate.Load")
 	embedded, err := pgmigrate.Load(migrationFiles, "migrations")
+	finishProfilePhase()
 	if err != nil {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
@@ -92,7 +94,7 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	`); err != nil {
 		t.Fatalf("store rows at %d: %v", before, err)
 	}
-	if err := upgraded.MigrateThrough(ctx, last); err != nil {
+	if err := migrationProfileStep(t, "MigrateThrough", func() error { return upgraded.MigrateThrough(ctx, last) }); err != nil {
 		t.Fatalf("migrate a store at %d through %d: %v", before, last, err)
 	}
 	var recorded []int
@@ -118,7 +120,9 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	}
 
 	fresh := openEmptyTestStore(t)
-	if err := fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), last); err != nil {
+	if err := migrationProfileStep(t, "migrateThrough", func() error {
+		return fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), last)
+	}); err != nil {
 		t.Fatalf("migrate a store from empty through %d, file by file: %v", last, err)
 	}
 	var upgradedCatalog, freshCatalog string

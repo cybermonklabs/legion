@@ -77,7 +77,7 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("apply the issue-spec search migrations: %v", err)
 	}
 

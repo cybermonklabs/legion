@@ -83,7 +83,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		returning id::text`, file)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 		t.Fatalf("before the seed: %+v (found %v), want the trigger's unread row", row, ok)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	row, ok := readUserThread(t, store, "alice", comment)
@@ -225,7 +225,7 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	row, ok := readUserThread(t, store, "alice", root)
@@ -251,7 +251,7 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 			jsonb_build_object('user', 'bob', 'selected', '["eu-west-1"]'::jsonb, 'at', now() - interval '1 hour'))
 		returning id::text`)
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	for _, login := range []string{"alice", "bob"} {

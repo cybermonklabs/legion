@@ -146,7 +146,7 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	racedAsk := insertAsk("Raced?")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	for _, ask := range []struct{ what, id string }{

@@ -94,7 +94,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Run("Migrate applies the later migrations once the locks are released", func(t *testing.T) {
 		_, later := set.beside(t)
 		before := recordedVersions(t, store)
-		if err := store.Migrate(t.Context()); err != nil {
+		if err := migrationProfileStep(t, "Migrate", func() error { return store.Migrate(t.Context()) }); err != nil {
 			t.Fatalf("Migrate with no lock held: %v", err)
 		}
 		if applied := appliedSince(t, store, before); !slices.Equal(applied, later) {

@@ -67,7 +67,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	if err := reader.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := upgraded.Migrate(ctx); err != nil {
+	if err := migrationProfileStep(t, "Migrate", func() error { return upgraded.Migrate(ctx) }); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
 	reader = readerTx(t, upgraded)
