@@ -399,7 +399,7 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 
 // ReplayStoredAnswer answers a repeat with its kept answer. On a route that declares WithholdsStoredSuccess, a kept
 // success goes only to a caller who may read now each node of the graph that it names, and any other caller gets
-// ANSWER_NOT_KEPT at the kept status; such a route keeps no refusal, so a refused request runs again.
+// ANSWER_NOT_KEPT at the kept status; such a route keeps no 4xx answer, so a repeat of a refused request runs again.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
 		return

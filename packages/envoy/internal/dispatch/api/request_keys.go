@@ -69,7 +69,7 @@ func keyedAnswerPost(stored []byte) string {
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
-	keepsAnswer := !mounted.AnswerHoldsSecret
+	keepsAnswer, keepsRefusals := !mounted.AnswerHoldsSecret, mounted.WithholdsStoredSuccess == nil
 	run := s.slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
@@ -212,9 +212,6 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		} else {
 			run(answer, r.WithContext(runs))
 		}
-		if mounted.WithholdsStoredSuccess != nil && answer.FinalStatus()/100 != 2 {
-			core.DropKeyedAnswer(runs)
-		}
 		stopRenewing()
 		running.Store(false)
 		refusal, named := s.invocationRefusal(r, answer)
@@ -223,7 +220,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			answer.ReplaceBody(refusal)
 		}
 		s.settleRequestKey(detached, r, claim, answer, keySettlement{
-			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load(),
+			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (keepsRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
 		})
