@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A tester's task stays in testing while any applicable check has no decisive state, even when another check already failed; the failure is decided once every applicable check has a state, and it names every check that did not pass. When a tester's report names no commit and its launch gives no pull request head or revision, Dispatch tells the issue's architect once and the task stays in testing.
+time: 2026-12-31T06:58:19Z
+custom:
+  Issue: INFRA-3570
