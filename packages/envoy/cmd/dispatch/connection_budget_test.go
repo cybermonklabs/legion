@@ -94,6 +94,91 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	const bound = "dispatch delivery: NATS consumer bound"
 	processes := make([]*dispatchProcess, testlimits.MaxProcessesAtOnce)
+	diagStop, diagDone := make(chan struct{}), make(chan struct{})
+	var diagLog strings.Builder
+	go func() {
+		defer close(diagDone)
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			fmt.Fprintf(&diagLog, "diag connect: %v\n", err)
+			return
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		seen := map[int32]bool{}
+		slowBefore := map[string]bool{}
+		holdsBefore := map[string]string{}
+		for {
+			at := time.Now().UTC().Format("15:04:05.000")
+			rows, err := conn.Query(ctx, `select a.pid, coalesce(a.application_name, ''), coalesce(a.state, ''),
+				coalesce(a.wait_event_type, '') || '/' || coalesce(a.wait_event, ''),
+				coalesce(extract(epoch from clock_timestamp() - a.query_start), -1)::float8,
+				coalesce(extract(epoch from clock_timestamp() - a.xact_start), -1)::float8,
+				coalesce(to_char(a.backend_start at time zone 'UTC', 'HH24:MI:SS.MS'), ''),
+				left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 220),
+				pg_blocking_pids(a.pid)::text,
+				coalesce((select string_agg(l.locktype || ' ' || coalesce(l.relation::regclass::text, l.transactionid::text, '') || ' ' || l.mode, '; ')
+					from pg_locks l where l.pid = a.pid and not l.granted), '')
+				from pg_stat_activity a
+				where a.datname = current_database() and a.backend_type = 'client backend' and a.pid <> pg_backend_pid()`)
+			if err != nil {
+				fmt.Fprintf(&diagLog, "%s diag read: %v\n", at, err)
+				return
+			}
+			slowNow := map[string]bool{}
+			for rows.Next() {
+				var pid int32
+				var app, state, wait, started, query, blockers, waiting string
+				var queryAge, xactAge float64
+				if err := rows.Scan(&pid, &app, &state, &wait, &queryAge, &xactAge, &started, &query, &blockers, &waiting); err != nil {
+					fmt.Fprintf(&diagLog, "%s diag scan: %v\n", at, err)
+					break
+				}
+				if !seen[pid] {
+					seen[pid] = true
+					fmt.Fprintf(&diagLog, "%s new backend pid=%d app=%q started=%s\n", at, pid, app, started)
+				}
+				if waiting == "" && (state != "active" || queryAge <= 0.2) && (!strings.HasPrefix(state, "idle in transaction") || xactAge <= 0.2) {
+					continue
+				}
+				key := fmt.Sprintf("pid=%d state=%s wait=%s query=%q", pid, state, wait, query)
+				slowNow[key] = true
+				if !slowBefore[key] {
+					fmt.Fprintf(&diagLog, "%s slow pid=%d app=%q state=%s wait=%s query_age=%.2f xact_age=%.2f blockers=%s waiting_for=%q query=%q\n",
+						at, pid, app, state, wait, queryAge, xactAge, blockers, waiting, query)
+				}
+			}
+			rows.Close()
+			for key := range slowBefore {
+				if !slowNow[key] {
+					fmt.Fprintf(&diagLog, "%s ended %s\n", at, key)
+				}
+			}
+			slowBefore = slowNow
+			holdRows, err := conn.Query(ctx, `select name, holder::text || ' expires=' || to_char(expires_at at time zone 'UTC', 'HH24:MI:SS.MS') || ' xmin=' || xmin::text
+				from duty_holds where name in ('delivery-intake-delivery-events', 'delivery-intake-legion-state-events', 'search-text-versions-fill')`)
+			if err != nil {
+				fmt.Fprintf(&diagLog, "%s diag holds: %v\n", at, err)
+				return
+			}
+			for holdRows.Next() {
+				var name, row string
+				if err := holdRows.Scan(&name, &row); err != nil {
+					fmt.Fprintf(&diagLog, "%s diag hold scan: %v\n", at, err)
+					break
+				}
+				if holdsBefore[name] != row {
+					holdsBefore[name] = row
+					fmt.Fprintf(&diagLog, "%s hold %s holder=%s\n", at, name, row)
+				}
+			}
+			holdRows.Close()
+			select {
+			case <-diagStop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
@@ -101,6 +186,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
+	close(diagStop)
+	<-diagDone
+	t.Logf("diag: database sampler from process 0's start to its bind:\n%s", diagLog.String())
+	t.Logf("diag: process 0 output to its bind:\n%s", processes[0].Output.String())
 	processes[1] = start(1, app)
 	for i := 2; i < len(processes); i++ {
 		processes[i] = start(i, nil)
