@@ -52,6 +52,14 @@ func (r *Runtime) SuspendIssueWithReceipt(ctx context.Context, issue, tree strin
 		return false, runtime.ErrSandboxChanged
 	}
 	if s.Labels[labelProject] != r.project || s.Labels[labelIssue] != labelValue(issue) || s.Labels[labelTree] != labelValue(tree) {
+		// A row that no longer applies ends here, so that the suspension of a tree its issue left is not tried
+		// again for as long as the Sandbox stands under its new tree's label. Reauthorize only reads; authorize,
+		// where a release commits, is not asked.
+		if receipt.Reauthorize != nil {
+			if applies, err := receipt.Reauthorize(ctx); err != nil || !applies {
+				return false, err
+			}
+		}
 		return false, fmt.Errorf("suspend issue %s: Sandbox %s does not belong to this issue and tree", issue, s.Name)
 	}
 	if receipt.SandboxUID != "" && s.mode() == modeSuspended &&
