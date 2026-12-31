@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1953,6 +1954,10 @@ func TestEachEventBetweenAsksForOnePageOfTheRangeAtATime(t *testing.T) {
 		{name: "an open range", after: 7, asked: []string{"7..", "207..", "407.."}, last: 450},
 		{name: "a visit that stops", after: 7, stopAt: 9, asked: []string{"7.."}, last: 9},
 		{name: "a range with no event in it", after: 7, upTo: 7, last: 7},
+		{name: "a range up to the sequence below the largest that Dispatch keeps", after: 7, upTo: math.MaxInt32 - 1,
+			asked: []string{"7..2147483647", "207..2147483647", "407..2147483647"}, last: 450},
+		{name: "a range up to the largest sequence that Dispatch keeps, which no before can name", after: 7, upTo: math.MaxInt32,
+			asked: []string{"7..", "207..", "407.."}, last: 450},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := &eventRange{log: eventLog(450)}

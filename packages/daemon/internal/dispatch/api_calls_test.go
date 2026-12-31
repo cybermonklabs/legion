@@ -129,7 +129,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"EachEventBetween up to a sequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.EachEventBetween(ctx, callIssue, 0, 1<<40, func(int64, json.RawMessage) (bool, error) { return true, nil })
+			return c.EachEventBetween(ctx, callIssue, 0, 1<<30, func(int64, json.RawMessage) (bool, error) { return true, nil })
 		},
 		refusals: eventRefusals,
 		routes:   []string{"GET /api/v2/issues/{key}/events"},
