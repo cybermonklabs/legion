@@ -51,7 +51,7 @@ A source that names an agent has to be written before the one of the issue, and 
 
 **A transaction that deletes a row after the rows below it takes that row for itself first.**
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
-The removal of a document (`api/artifact_removal.go`) is the one place that deletes in this order.
+The removal of a document (`api/documents/artifact_removal.go`) is the one place that deletes in this order.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
