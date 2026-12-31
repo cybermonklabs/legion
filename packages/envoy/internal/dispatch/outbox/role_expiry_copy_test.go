@@ -259,9 +259,11 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 	for _, lane := range []struct {
 		name    string
 		keepFor time.Duration
+		// keptFor is the keep time the attempt's error names.
+		keptFor string
 	}{
-		{"a default post's copy", 0},
-		{"a timed post's copy", 2 * time.Hour},
+		{"a default post's copy", 0, "one hour"},
+		{"a timed post's copy", 2 * time.Hour, "two hours"},
 	} {
 		t.Run(lane.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -294,7 +296,9 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 
 			reads.Heal()
 			passExpiries(t, outbox)
-			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried, role)}, []roleAttempt{carried})
+			failure := keptEndedFailure(role, lane.keptFor)
+			checkKeptDeliverySettledWith(t, rig, subscription, post, role,
+				[]roleAttempt{expiredAttemptWith(carried, failure)}, []roleAttempt{carried}, failure)
 			if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
 				t.Fatalf("the expiry cursor is %d once the server reads the copy, want it at the notice's sequence %d", cursor, notice)
 			}

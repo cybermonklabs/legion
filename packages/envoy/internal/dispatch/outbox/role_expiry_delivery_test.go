@@ -156,7 +156,10 @@ func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
 
 	passExpiries(t, outbox)
 
-	checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried, role)}, []roleAttempt{carried})
+	// The takeover's copy is kept as long as the post's first copy, two hours, and the error names that.
+	failure := keptEndedFailure(role, "two hours")
+	checkKeptDeliverySettledWith(t, rig, subscription, post, role,
+		[]roleAttempt{expiredAttemptWith(carried, failure)}, []roleAttempt{carried}, failure)
 }
 
 func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testing.T) {
