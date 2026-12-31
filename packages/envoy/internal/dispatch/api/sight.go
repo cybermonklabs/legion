@@ -56,7 +56,27 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
+func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, _ := core.AdmittedCallerOf(r)
+		if viewer, carried := core.ViewerFrom(r.Context()); carried && core.WritesByItsListAlone(caller.Credential) {
+			listed, scoped, err := s.CallerProject(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if scoped {
+				holdListedProject(r.Context(), viewer, listed)
+			}
+		}
+		next(w, r)
+	}
+}
+
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if route.Method == http.MethodGet {
+		next = s.readsWithItsListedProject(next)
+	}
 	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
