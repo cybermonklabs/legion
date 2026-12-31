@@ -133,7 +133,7 @@ module wayA {
     "qstart", "logRestore", "backup", "mboxRestore", "damage", "noindex", "expire", "age", "full", "lag", "unreadable",
     "cut", "ageLog", "tick", "startLoss", "bucketLoss", "heartbeat", "rowBack", "landNoNum", "sread",
     "adopt", "giveAgain", "crash", "renewLogin", "refuse", "copyLoss", "renewal", "recordCut", "recordRestore", "move",
-    "tailDraw", "rowLoss", "silent", "placeLoss", "signDraw", "bucketBack", "behind",
+    "tailDraw", "rowLoss", "silent", "placeLoss", "signDraw", "bucketBack", "behind", "noCopy",
   )
 
 
@@ -186,6 +186,7 @@ module wayA {
 
 
   type Log = { id: int, first: int, last: int, ents: int -> Entry, high: int, lead: Lead }
+
 
 
 
@@ -520,7 +521,8 @@ module wayA {
 
 
 
-  type RSTold = { gap: RSGap, causes: Set[(str, int)], numbers: Set[int], upTo: int }
+
+  type RSTold = { gap: RSGap, causes: Set[(str, int)], numbers: Set[int], upTo: int, through: int }
   type RSFound = { causes: Set[(str, int)], numbers: Set[int] }
 
   type RSHeard = { program: str, list: RSListId, gaps: Set[int] }
@@ -634,8 +636,10 @@ module wayA {
 
 
 
+
   type Env = {
-    profile: str, budget: str -> int, now: int, wid: int, uid: int, bad: Set[int], stored: int -> int,
+    profile: str, budget: str -> int, now: int, wid: int, uid: int, bad: Set[int], noCopy: Set[int],
+    stored: int -> int,
   }
 
   var env: Env
@@ -879,7 +883,7 @@ module wayA {
 
     else if (p == "cutTwice")
       Map("publish" -> 4, "rewrite" -> 2, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1,
-        "copyLoss" -> 2, "placeLoss" -> 1, "behind" -> 1, "full" -> 1)
+        "copyLoss" -> 2, "placeLoss" -> 1, "behind" -> 1, "full" -> 1, "noCopy" -> 1)
 
 
     else if (p == "agedPass")
@@ -899,7 +903,7 @@ module wayA {
 
     else if (p == "restoredCases")
       Map("publish" -> 6, "rewrite" -> 3, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 3, "noindex" -> 1,
-        "copyLoss" -> 2, "logRestore" -> 1, "startLoss" -> 1)
+        "copyLoss" -> 2, "logRestore" -> 1, "startLoss" -> 1, "noCopy" -> 1)
 
 
     else if (p == "restoredBehind")
@@ -1026,6 +1030,7 @@ module wayA {
     all {
       env' = {
         profile: p, budget: budgetsOf(p), now: 0, wid: 0, uid: max2(2, all3.keys().size()), bad: Set(),
+        noCopy: Set(),
         stored: if (timesKept(p)) all3.keys().mapBy(q => q - 1) else Map(),
       },
       log' = { id: 1, first: 1, last: all3.keys().size(), ents: all3, high: all3.keys().size(),
@@ -1114,6 +1119,7 @@ module wayA {
     all {
       env' = {
         profile: p, budget: budgetsOf(p), now: if (renew) HOUR else MAXAGE, wid: 0, uid: 5, bad: Set(),
+        noCopy: Set(),
         stored: Map(1 -> 0, 2 -> 1, 3 -> 2, 4 -> 3, 5 -> 4),
       },
       log' = { id: 1, first: if (aged) 4 else if (pub) 5 else 1, last: 5, ents: ents, high: 5,
@@ -1222,6 +1228,7 @@ module wayA {
     all {
       env' = {
         profile: p, budget: budgetsOf(p), now: 0, wid: 0, uid: if (lost) 5 else if (began or fresh) 4 else 3, bad: Set(),
+        noCopy: Set(),
         stored: Map(),
       },
       log' = {
@@ -1871,6 +1878,14 @@ module wayA {
   action readable: bool = all {
     env.bad != Set(),
     env' = { ...env, bad: Set() },
+    log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+  }
+
+
+
+  action uncopyable(q: int): bool = all {
+    allowed("noCopy"), q >= log.first, q <= log.last, ent(q).kind == "msg",
+    env' = { ...spend("noCopy"), noCopy: env.noCopy.union(Set(ent(q).uid)) },
     log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
   }
 
@@ -2633,10 +2648,19 @@ module wayA {
     q <= log.last and q >= log.first and ent(q).kind == "msg" and not(skipped(me, s, q))
       and follows(me.lst.get(s)).contains(ent(q).topic) and judgeable(me, ent(q).topic)
       and visibleTo(ent(q).topic, me.lst.get(s).sees, me.lpriv)
+  def rsNoCopyAt(q: int): bool = q >= log.first and q <= log.last and env.noCopy.contains(ent(q).uid)
+
+
+
+
+  def rsNoCopySaid(me: Rep, s: str, p: int): bool = FAULT != "no-copy-told-twice"
+    and rsReadBack(me, s).exists(c => rsNamesOne(c)._2 == p and utime(rsNamesOne(c)._3) == utime(ent(p).uid))
   def itemAt(q: int): Item = {
     logId: log.id, seq: q, uid: ent(q).uid, gapLog: 0, gapFrom: 0, gapTo: 0, topic: ent(q).topic, reason: "",
     forLog: 0, forUid: 0,
   }
+
+
 
 
 
@@ -3333,8 +3357,10 @@ module wayA {
     val rule = listRule(s, log.first - 1)
     val owed = not(below) and p <= me.gto.get(s)
     val absent = rsAbsent(me, s, p)
-    val unsaid = not(below) and not(owed) and absent and judgeable(me, e.topic)
-      and visibleTo(e.topic, me.lst.get(s).sees, me.lpriv) and FAULT != "gap-silent"
+    val copyless = not(below) and not(owed) and rsNoCopyAt(p) and wants(me, s, p)
+    val unsaid = (copyless and FAULT != "no-copy-silent" and not(rsNoCopySaid(me, s, p)))
+      or (not(below) and not(owed) and absent and judgeable(me, e.topic)
+        and visibleTo(e.topic, me.lst.get(s).sees, me.lpriv) and FAULT != "gap-silent")
     val gapTo = if (look) max2(log.first - 1, rule._2)
       else if (below) log.first - 1 else if (unsaid) p else me.gto.get(s)
     val found = look and rule._1 != NOLIST and FAULT != "gap-known-only"
@@ -3357,6 +3383,7 @@ module wayA {
       reason: if (unsaid) RSNOCOPY else if (owed or (look and rule._2 > 0)) "list_missing" else "stood_still",
     }
     val two = not(gap) and MODE == "batch" and batch and wants(me, s, p + 1) and not(env.bad.contains(p + 1))
+      and not(rsNoCopyAt(p + 1))
     val items = if (gap) [gi] else if (two) [itemAt(p), itemAt(p + 1)] else [itemAt(p)]
     val w = {
       wid: env.wid + 1, rep: r, conn: me.conn, sess: s, items: items,
@@ -3419,7 +3446,8 @@ module wayA {
 
 
 
-      else if (FAULT != "copied-judged-before-b" and skipped(me, s, p)) setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
+      else if (copyless or (FAULT != "copied-judged-before-b" and skipped(me, s, p)))
+        setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
       else all {
         nodes' = nodes.set(r, { ...(if (two) rsReadNext(me, s, p + 1) else me), pend: me.pend.set(s, pd) }),
         wire' = wire.union(Set(w)),
@@ -5282,7 +5310,7 @@ module wayA {
       acc.put(g.gapId, {
         gap: g, causes: joined.fold(found.causes, (x, t) => x.union(t.causes)),
         numbers: joined.fold(found.numbers.filter(n => n <= g.lastLost), (x, t) => x.union(t.numbers)),
-        upTo: env.uid,
+        upTo: env.uid, through: rs.logRecovery.through,
       }))
 
 
@@ -7033,9 +7061,10 @@ module wayA {
 
 
 
+
   def rsNoLongerHeld(q: int): bool = q < log.first or ghost.atBucketLoss.contains(ent(q).uid)
   def toldBefore(s: str, q: int, at: int): bool = copiesOf(s).exists(d => d.at < at and (if (d.reason == RSNOCOPY)
-      d.forLog == log.id and d.gapTo == q and d.forUid == ent(q).uid
+      d.gapTo == q and d.forUid == ent(q).uid
     else (rsNoLongerHeld(q) and rsOpenTells(d, log.id, ent(q).uid))
       or (d.gapTo > 0 and d.gapLog == log.id and d.gapFrom <= q and q <= d.gapTo and rsBeforeGap(d, q))))
   def serviceTold(s: str, q: int): bool = ghost.told.exists(g => g._1 == s and g._2 == log.id and q <= g._3)
@@ -7101,6 +7130,8 @@ module wayA {
 
 
 
+
+
   def rsGapReaches(x: (str, int, int, int, int), form: str): bool =
     val a = rs.records.get(x._1)
     val t = env.stored.get(x._5) / SUB
@@ -7110,6 +7141,7 @@ module wayA {
         and (rs.logRecovery.at <= t or form == "any-start"))
       or (a.logId == log.id and a.gaps.exists(g => (g.openStart or g.since <= t * 5000 or form == "any-start")
         and (x._5 <= rsg.tells.get(g.gapId).upTo or (form == "by-time" and t <= g.noted))
+        and (x._4 > rsg.tells.get(g.gapId).through or form == "any-number")
         and rsg.tells.get(g.gapId).causes.exists(c => c._1 == "log" and c._2 >= x._2))))
   def rsReadLossTold(x: (str, int, int, int, int)): bool =
     val r = rs.logRecovery
@@ -7262,6 +7294,10 @@ module wayA {
           and c.at < g.at and g.at < e.at)))))
 
 
+  val NoCopyToldOnce: bool = SESSIONS.forall(s => copiesOf(s).forall(e => e.reason != RSNOCOPY
+    or copiesOf(s).forall(c => c.at == e.at or c.reason != RSNOCOPY or c.forUid != e.forUid)))
+
+
 
   val LossTold: bool = ghost.silent == Set()
 
@@ -7373,7 +7409,7 @@ module wayA {
   val wayAChecks: bool = AtLeastOnce and wayAOtherChecks
   val wayAOtherChecks: bool = Order and GapEntryCaused and NoRepeat and NumberCurrent and ChainIntact
     and MailGoesOn and WalkBackComplete and LostEndSigned and SignOnlyAfterLoss and GapEntryFirst and ServiceGapFirst
-    and RecordKeepsGap and GapOnce and GapNotForLoss and LossTold and NamedLossSigned
+    and RecordKeepsGap and GapOnce and NoCopyToldOnce and GapNotForLoss and LossTold and NamedLossSigned
 
 
 

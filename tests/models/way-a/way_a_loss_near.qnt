@@ -1616,6 +1616,45 @@ module wayALossNearStartOrders {
 
 
 
+
+
+  val rsNoCopyOnce: bool = rsNoStop and GapEntryCaused and GapOnce and NoCopyToldOnce and NoRepeat and bkt.pseq == 4
+    and bkt.plog == log.id and SESSIONS.forall(s => rsGapsOf(s).size() == 1 and copiesOf(s).exists(c =>
+      c.uid == ent(4).uid and rsGapsOf(s).forall(g => g.at < c.at and g.gapTo == 3 and g.forUid == ent(3).uid)))
+  def rsNoCopyTwice(told: Set[str]): bool = rsNoStop and not(NoCopyToldOnce) and bkt.pseq == 4
+    and bkt.plog == log.id and told.forall(s => rsGapsOf(s).size() == 2)
+
+  def rsNoCopyPassed(told: Set[str]): bool =
+    told.forall(s => rsGapsOf(s).forall(g => g.at <= nodes.get("r2").tailFrom))
+
+  action rsNoCopyNext: bool =
+    rsListsPassed("cutTwice").then(publish("B")).then(uncopyable(3)).then(rsHandled("r1", "s1"))
+      .then(rsHandled("r1", "s2")).then(r2Takes).then(publish("B")).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsNoCopyNextToldOrder = rsNoCopyNext.expect(rsNoCopyOnce)
+  run rsNoCopyNextTwiceOrder = rsNoCopyNext.expect(rsNoCopyTwice(SESSIONS))
+  run rsNoCopyNextUnseenOrder = rsNoCopyNext.expect(rsUnseenAt(4) and rsNoGaps)
+
+
+  action rsNoCopyBehind: bool =
+    rsListsPassed("cutTwice").then(rsFallsBehind("r1", "s2")).then(publish("B")).then(uncopyable(3))
+      .then(rsHandled("r1", "s1")).then(ownerWrites("r1")).then(rsHandled("r1", "s2")).then(ownerWrites("r1"))
+      .then(r2Takes).then(publish("B")).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+      .then(ownerEndsMark("r2", "s2"))
+  run rsNoCopyBehindToldOrder =
+    rsNoCopyBehind.expect(rsNoCopyOnce and rsNoCopyPassed(Set("s2")) and not(rsIsBehind("s2")))
+  run rsNoCopyBehindTwiceOrder = rsNoCopyBehind.expect(rsNoCopyTwice(Set("s2")))
+
+
+  action rsNoCopyBack: bool =
+    rsListsPassed("restoredCases").then(publish("B")).then(uncopyable(3)).then(rsHandled("r1", "s1"))
+      .then(rsHandled("r1", "s2")).then(ownerWrites("r1")).then(ownerWrites("r1")).then(rsLogRecovers(3, 2))
+      .then(rsConfirmLog).then(rsAlive("r2")).then(r2Takes).then(ownerWrites("r2")).then(publish("B"))
+      .then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsNoCopyBackToldOrder = rsNoCopyBack.expect(rsNoCopyOnce and rsNoCopyPassed(SESSIONS) and log.id == 2)
+  run rsNoCopyBackTwiceOrder = rsNoCopyBack.expect(rsNoCopyTwice(SESSIONS) and log.id == 2)
+
+
+
   action rsEndedDone(r: str): bool =
     val me = nodes.get(r)
     if (owns(r) and not(bkt.sign) and rsListEnded(me) and rsSumDue(me)) rsSumCompared(r) else unchangedAll
@@ -1841,6 +1880,8 @@ module wayALossNearValueOrders {
 
 
 
+
+
   action valueFollows(r: str): bool =
     val me = nodes.get(r)
     if (mbox.copies.exists(c => c.at > me.fpos and c.st <= me.funtil and not(hidden(c)))) followTail(r)
@@ -1858,7 +1899,7 @@ module wayALossNearValueOrders {
       .then(if (form == "younger") rsSignIn("s2") else unchangedAll).then(publish("B")).then(rsCopy("s1"))
       .then(if (form == "younger") unchangedAll else rsSignIn("s2"))
       .then(if (form == "later") valueGapLater("s2") else unchangedAll).then(valueFollows("r1")).then(logCut(3))
-      .then(publish("B")).then(rsHandled("r1", "s2")).then(valuePlaced("r1")).then(publish("B")).then(valueRound("r1"))
+      .then(rewrite("s1")).then(rsHandled("r1", "s2")).then(valuePlaced("r1")).then(publish("B")).then(valueRound("r1"))
   action valueReachedLow: bool =
     rsListsPassed("valueCases").then(publish("B")).then(rsCopy("s1")).then(publish("B")).then(rsCopy("s1"))
       .then(rsComesBack(4)).then(valueGoesOn).then(rsSignIn("s2")).then(valueFollows("r1")).then(logCut(2))
@@ -1993,11 +2034,14 @@ module wayALossNearValueOrders {
 
 
 
+
   action valueAboveBack(place: str): bool =
     rsListsPassed("valueCases").then(publish("B")).then(tick(1)).then(publish("B")).then(rsCopy("s1"))
       .then(if (place == "young") rsLeadMoves.then(valuePlaceYoung) else if (place == "at") valuePlacePastS2
-        else unchangedAll).then(takeBackup).then(rsComesBack(4))
-      .then(valueGoesOn).then(rsSignIn("s2")).then(tick(1)).then(logCut(2)).then(publish("B")).then(publish("B"))
+        else unchangedAll).then(takeBackup)
+      .then(if (place == "young" and rsByStart) rsCopy("s1").then(valuePlacePastS2) else unchangedAll)
+      .then(rsComesBack(4)).then(valueGoesOn).then(rsSignIn("s2")).then(tick(1)).then(logCut(2))
+      .then(publish("B")).then(publish("B"))
       .then(if (nodes.get("r1").sc.get("s1") < 3) rsPass("s1") else unchangedAll).then(rsCopy("s1")).then(rsBucketBack)
   action valueAbovePlace(place: str): bool = valueAboveBack(place).then(valueDraw)
 
@@ -2153,7 +2197,8 @@ module wayALossNearValue {
     all { script == 22, rsDrawReadBack },
     all { script == 23, reconnect("r1") },
     all { script == 24, readIds("r1") },
-    all { script == 27, if (start == "valueAfter") takeBackup else valueWaits },
+    all { script == 27,
+      if (start == "valueAfter") takeBackup else if (start == "valueBucket") rsSignIn("s2") else valueWaits },
     all { script == 32, any { all { start == "valueAfter", logCut(3) }, valueWaits } },
     all { script == 33, rsBucketBack },
   }

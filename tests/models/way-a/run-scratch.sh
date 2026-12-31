@@ -533,13 +533,15 @@ searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" b
 # was written then. Each position has rows of its own, and so has each fault, at the position where nothing else finds the
 # same loss. "none.by-start" is the rule. The orders of the own position, of the judgement by each message's own copy and
 # of what the stored start decides (STARTNEW) have rows from "stored-sum" on.
-STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded|SinceUnsent|SinceUnanswered|SinceReadBack|SinceBoth|MarkFull)[A-Z]'
+STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded|SinceUnsent|SinceUnanswered|SinceReadBack|SinceBoth|MarkFull|NoCopy)[A-Z]'
 START_ALWAYS=rsUntoldReadNoStopOrder,rsOldReadNoLossOrder,rsRowBetweenToldOrder,rsPlaceCheckedSignedOrder,rsPlaceConfirmedSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,rsOldReadLowerSignedOrder,rsOldReadComparedSignedOrder,rsOldReadDueSignedOrder
 START_UNSEEN=rsPassOldOwnerUnseenOrder,rsPassMarkMovedUnseenOrder,rsPassTwoOwnersUnseenOrder
 START_TOLD=rsPassOldOwnerToldOrder,rsPassMarkMovedToldOrder,rsPassTwoOwnersToldOrder
 # From "stored-sum" on.
 SUM_ALWAYS=$START_ALWAYS,$START_TOLD,rsUntoldReadSignedOrder,rsUntoldTwiceSignedOrder,rsSumAgainNoStopOrder,rsPassNextOwnerSignedOrder
 SUM_ALWAYS=$SUM_ALWAYS,rsTwoDaysStartOrder,rsLaterPassToldOrder,rsFloorToldOrder,rsWalkPastGapToldOrder,rsLimitStartSignedOrder,rsStartGoneSignedOrder,rsStartEndedSignedOrder
+# A message of which no copy can be made brings each session one entry at each of these positions.
+SUM_ALWAYS=$SUM_ALWAYS,rsNoCopyNextToldOrder,rsNoCopyBehindToldOrder,rsNoCopyBackToldOrder
 # The start passes what a session is owed, and what the own position keeps.
 OWED_UNSEEN=rsOwedMarkUnseenOrder,rsOwedGapUnseenOrder,rsOwedLostCopyUnseenOrder,rsOwedCopyUnseenOrder
 OWED_TOLD=rsOwedMarkToldOrder,rsOwedGapToldOrder,rsOwedLostCopyToldOrder,rsOwedCopyToldOrder
@@ -613,6 +615,8 @@ any-mark-stands-in by-start rsMarkStandsInUntoldOrder,rsSinceUnsentToldOrder rsM
 refused-gap-holds-place by-start rsMarkFullStaysOrder,rsMarkStandsInToldOrder rsMarkFullTakenOrder
 refused-gap-forgotten by-start rsMarkFullUntoldOrder,rsMarkStandsInToldOrder rsMarkFullToldOrder
 rewrite-drops-owed-gap by-start rsMarkFullUntoldOrder,rsMarkFullTakenOrder rsMarkFullToldOrder
+no-copy-silent by-start rsNoCopyNextUnseenOrder,rsOwedMarkToldOrder rsNoCopyNextToldOrder
+no-copy-told-twice by-start rsNoCopyNextTwiceOrder,rsNoCopyBehindTwiceOrder,rsNoCopyBackTwiceOrder,rsOwedMarkToldOrder rsNoCopyNextToldOrder,rsNoCopyBehindToldOrder,rsNoCopyBackToldOrder
 sum-ignored by-start rsStartEndedUntoldOrder rsStartEndedSignedOrder"
 start_rows() { local mod=wayALossNearStartOrders all one two f at green red
   all=$(runs "$near" $mod 'Order$'); one=$(grep -vE "^rsSum|$STARTNEW" <<< "$all"); two=$(grep -v '^rsUntoldTwice' <<< "$one")
@@ -687,7 +691,7 @@ look-without-later-copies@own-copy startValueBucket StoredReadLossTold
 key-draws-always startValueBucket NoNeedlessValue
 look-without-later-copies@own-copy startValueAfter StoredReadLossTold
 key-without-comparison startValueTable LostKeyNew
-copy-value-though-gone startValueTable StoredReadLossTold
+copy-value-though-gone startValueTable LostKeyTold
 sign-after-key-value startValueTable SignOnlyAfterLoss
 no-list-no-loss-gap startValueNoList NoListRecoveryTold
 key-by-start startValueBetween LostKeyTold'
