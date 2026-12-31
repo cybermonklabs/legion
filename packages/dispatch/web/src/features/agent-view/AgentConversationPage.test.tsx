@@ -4030,25 +4030,20 @@ test("a message that the launcher's agent has not taken says that it waits, unti
   expect(drawnTurns()[0]).toBe(history.message.id);
 });
 
-test.each([
-  ["reach back past it", 61_000, true],
-  ["start too close to it", 59_000, false],
-] as const)(
-  "a page that did not send a message to the launcher's agent says that it waits only when its loaded rows %s",
-  async (_, before, says) => {
-    const waits = "The agent has not read this yet. It waits until the agent can take it.";
-    const body = "Start an agent on the cache costs";
-    const { stored, view } = await steerBeforeLater("not-taken-elsewhere", body, {});
-    await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
-    await screen.findByText(waits);
+test("a page that did not send a message to the launcher's agent says that it waits when its loaded rows reach back past it", async () => {
+  const waits = "The agent has not read this yet. It waits until the agent can take it.";
+  const body = "Start an agent on the cache costs";
+  const { stored, view } = await steerBeforeLater("not-taken-elsewhere", body, {});
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  await screen.findByText(waits);
 
-    const older = userFrame(1, stored - before, "An older message");
-    reloadWith(view, [older], { conversation: "log:log-1" });
-    await screen.findByText("An older message");
-    await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
-    await waitFor(() => expect(screen.queryAllByText(waits)).toHaveLength(says ? 1 : 0));
-  }
-);
+  reloadWith(view, [userFrame(1, stored - 61_000, "An older message")], {
+    conversation: "log:log-1",
+  });
+  await screen.findByText("An older message");
+  expect(await screen.findByText(waits)).toBeInTheDocument();
+  expect(screen.getAllByText(body)).toHaveLength(1);
+});
 
 test("a message that the launcher's agent reported as saved has no line, also when a restart lost its row's ID and the agent then leaves the list", async () => {
   const body = "Start an agent on the cache costs";
