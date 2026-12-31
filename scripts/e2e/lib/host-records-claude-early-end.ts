@@ -3789,7 +3789,7 @@ async function endedWithoutAServer(scenarios: Scenarios, dir: string): Promise<v
   assert(seen.goneAfterMs! < 15_000, `The session ends late without its server: ${JSON.stringify(seen)}`);
 }
 
-type Standing = { sessionId: string | null; listens: string[]; connected: string[] };
+type Standing = { pid: number; sessionId: string | null; listens: string[]; connected: string[] };
 
 /** The session that Claude Code named to a server of the plugin, and that server's sockets for the plugin's part inside Claude Code. */
 function serverStanding(pid: number): Standing | null {
@@ -3814,6 +3814,7 @@ function serverStanding(pid: number): Standing | null {
       .filter((parts) => inodes.has(parts[6] ?? "") && /\/ce-[0-9a-f]+\.sock$/.test(parts[7] ?? ""));
     const names = (of: string[][]): string[] => [...new Set(of.map((parts) => parts[7]!.split("/").at(-1)!))];
     return {
+      pid,
       sessionId,
       listens: names(own.filter((parts) => parts[3] === "00010000")),
       connected: names(own.filter((parts) => parts[5] === "03")),
@@ -4618,7 +4619,8 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
       const left = (): number => Math.max(0, heldAt + HELD_AT_MOST_MS - 500 - Date.now());
       // The agent's answer stands in the conversation, so the turn is over, and not only its request.
       const isAnswered = async (): Promise<boolean> => {
-        const rows = jsonl(await next.stored("transcript"));
+        // The new session's file comes with its first row.
+        const rows = jsonl(await next.stored("transcript").catch(() => ""));
         const at = rows.findIndex((each) => JSON.stringify(each).includes(typed));
         return at >= 0 && rows.slice(at + 1).some(({ type }) => type === "assistant");
       };
@@ -4689,6 +4691,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
         most: whatTheAgentHad(scenarios, each.words, asked),
         conversations: conversationsWith(each.words),
         readAfterMs: readAt(each.words) - each.at,
+        copiesAfterMs: relay.deliveries.filter(({ data }) => String(data).includes(each.words)).map(({ at }) => at - clearedAt),
         isReadByItself: byThemselves.has(each.words),
         isDone: areDone[ofTheNext.indexOf(each)] ?? null,
       })),
