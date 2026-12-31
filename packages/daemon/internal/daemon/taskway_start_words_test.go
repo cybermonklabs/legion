@@ -90,7 +90,6 @@ func (r *commandArchitect) startTheImplementersProcess() {
 	r.answerAs("ses-implementer")
 }
 
-// recordTheRun does what a launcher does before it starts the program of a claim.
 func (r *commandArchitect) recordTheRun() {
 	if c := r.architect().Claim(); c.Locator != nil {
 		r.registry.Ordered(r.token, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
@@ -322,7 +321,6 @@ func answeredWait(issue string) dispatch.WorkflowSnapshot {
 		}}
 }
 
-// A change of the design alone goes to a running claim. The start of a queued one carries it.
 const designChange = "a change of its approved design"
 
 func TestWhatOnlyAStartRowSaysReachesAnArchitectByCommand(t *testing.T) {

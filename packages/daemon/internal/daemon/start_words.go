@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// startCarriesNews says whether the start also says the news of the approved design its agent is owed.
 func startCarriesNews(payload record.SuperviseRequest) bool {
 	return payload.News || payload.Entry != 0 && !payload.LevelResume()
 }
 
-// startWords answers what a start row says that an agent which takes its tasks by command hears from
-// nothing else. The step of a worker that holds a launch of a task is in that task. The decisions kept
-// for a root are in its catch-up, so the start of a tree is read again without them.
 func (r *outbox) startWords(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token, assignment bool, news startNews) (startNews, error) {
 	said := payload.Task
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -68,9 +64,6 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 	return workflow.NarrowRootTask(start, payload.Entry, ""), nil
 }
 
-// queueStartWords answers the finish of a start row that leaves its words to a message for the agent.
-// The message takes the row's place under its id, so a daemon that dies before the finish runs the
-// start again and one that dies after it holds the message.
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, words startNews) error {
 	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task}, r.now().UTC())
 	if err != nil {
@@ -87,7 +80,6 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	return finished
 }
 
-// agentMessage sends the words of a start to the session its claim runs, once that session answered.
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
 	if !message.Start {
 		return fmt.Errorf("no executor sends a message for a released agent of %s", row.Issue)
