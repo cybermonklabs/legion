@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,12 +26,55 @@ var legionTables = []string{
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
 }
 
+func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `drop trigger if exists legion_observations_current on legion_observations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'alice@d.example')`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	phase := func(minute int, value string) legionseed.Observation {
+		return legionseed.Observation{Issue: "ALPHA-1", Field: legion.FieldPhase, Value: value, At: start.Add(time.Duration(minute) * time.Minute)}
+	}
+	for _, rows := range [][]legionseed.Observation{
+		{phase(3, `"reviewing"`), phase(1, `"testing"`), phase(2, `"reviewing"`)},
+		{phase(4, `"reviewing"`)},
+		{phase(0, `"planning"`)},
+	} {
+		if err := writeLegionBatch(ctx, tx, "ALPHA", rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var value string
+	var observed, changed time.Time
+	var history int
+	if err := tx.QueryRow(ctx, `
+		select value::text, observed_at, changed_at,
+			(select count(*) from legion_observations where issue_key = 'ALPHA-1')
+		from legion_current where issue_key = 'ALPHA-1' and field = 'phase'
+	`).Scan(&value, &observed, &changed, &history); err != nil {
+		t.Fatal(err)
+	}
+	if history != 5 || value != `"reviewing"` || !observed.Equal(start.Add(4*time.Minute)) || !changed.Equal(start.Add(2*time.Minute)) {
+		t.Errorf("got %d rows, phase %s observed %s and changed %s, want 5 rows and reviewing at minutes 4 and 2", history, value, observed, changed)
+	}
+}
+
 // TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
 // shape: every table of it holds rows; the issues that carry
 // Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues, each with
 // its stored row; the open rows are the sizes' count, stand under the page trees' roots alone and
 // close as their issues do, and every row names its tree's root as its `tree` names it;
-// legion_current holds the newest observation of every field, as its trigger keeps it; the
+// legion_current holds the newest observation of every field; the
 // observations are claim states of the daemon's seven, about 94% of them, beside phases, slots,
 // trees and waits, some stored out of time order; the admission blocks read as the daemon's and
 // build waiting lines that move and lines that stand; every titled session carries a Legion title
