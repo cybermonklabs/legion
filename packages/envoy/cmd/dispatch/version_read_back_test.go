@@ -482,7 +482,7 @@ func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing
 			read := versionRead{subject: "plan.md", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/a1" + row.query}
 			reading := func(status int, body string) versionManifest {
 				return readEvery([]versionRead{read}, func(versionRead) versionAnswer {
-					return versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+					return versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}, "Vary": slices.Clone(callerVaryFields)}, body: []byte(body)}
 				})
 			}
 			line, additions := reading(row.oldStatus, row.old).difference(read, reading(row.status, row.current), row.builds)
