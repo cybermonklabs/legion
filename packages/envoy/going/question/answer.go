@@ -760,6 +760,9 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 		return err
 	}
 	a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
+	if deep && issue.Route != nil && *issue.Route != "" {
+		a.facts = append(a.facts, fmt.Sprintf("The updates of %s go to %s, by its route: say so.", issue.Key, a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))))
+	}
 	if !whole {
 		return nil
 	}
@@ -1130,6 +1133,10 @@ func remarshal(from any, into any) error {
 }
 
 func (a *answer) readHits(ctx context.Context, targets []string) error {
+	issues, err := a.hitIssues(ctx, targets)
+	if err != nil {
+		return err
+	}
 	kept := 0
 	for _, found := range a.hits {
 		if kept == hitsKept {
@@ -1142,6 +1149,8 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 		kept++
 		switch {
+		case found.Kind == "issue" && issues[owner].Key != "":
+			a.citeIssue(issues[owner], "issue "+issues[owner].line())
 		case found.Kind == "issue":
 			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
@@ -1156,6 +1165,32 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 	}
 	return nil
+}
+
+// hitIssues reads in one call the issues that search found, so that their items say who each is
+// with, as the items of every other read do.
+func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
+	var keys []string
+	for _, found := range a.hits {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+			keys = append(keys, owner)
+		}
+	}
+	issues := map[string]issueRead{}
+	if len(keys) == 0 {
+		return issues, nil
+	}
+	var read struct {
+		Items []issueRead `json:"items"`
+	}
+	values := url.Values{"key": keys, "limit": {strconv.Itoa(len(keys))}}
+	if _, found, err := a.get(ctx, "Read the issues search found", "/api/v2/issues?"+values.Encode(), &read); err != nil || !found {
+		return issues, err
+	}
+	for _, issue := range read.Items {
+		issues[issue.Key] = issue
+	}
+	return issues, nil
 }
 
 func snippetWords(snippet string) string {
