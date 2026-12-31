@@ -1017,9 +1017,10 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
+// triageNotices counts the triage wakes queued on key, to the controller or to an architect.
 func (r *personHandoverRig) triageNotices(key string) int {
 	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))
+	return r.outboxRows(key, "controller_notice", "triage") + r.outboxRows(key, "notice", "triage")
 }
 
 func (r *personHandoverRig) designApprovedNotices(key string) int {
@@ -1184,26 +1185,22 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
 
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
-	r.addLabel(agentRoot.Key, asSession, "legion")
-	testwait.Eventually(t, "the daemon to queue the triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 1
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 1 {
-		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want one", notices, agentRoot.Key)
+	sessionLabel := r.addLabel(agentRoot.Key, asSession, "legion")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == sessionLabel.LastSeq }))
+	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want none: no wake at a triage reaches the controller", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s woke the controller once and queued no todo", agentRoot.Key)
+	t.Logf("a session's label on %s (Dispatch sequence %d) queued no wake and no todo", agentRoot.Key, sessionLabel.LastSeq)
 
 	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
-	r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
-	testwait.Eventually(t, "the daemon to queue the second triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 2
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 2 {
-		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want two, one per labelled observation", notices, agentRoot.Key)
+	personLabel := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == personLabel.LastSeq }))
+	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: a triage wake again, no todo", agentRoot.Key)
+	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: no wake, no todo", agentRoot.Key)
 
 	back := r.setStatus(handed.Key, "triage")
 	r.applied(r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == back.LastSeq }))
