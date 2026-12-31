@@ -102,7 +102,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
-	planned := func(sql string, parameters core.SearchParametersForTest) (read, lookedUp float64) {
+	planned := func(sql string, parameters core.SearchParametersForTest) (read, lookedUp float64, byKind []string) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: sql, Args: core.SearchAsOfWordsArgumentsForTest(parameters)}, []string{
 			"drop index public.search_text_versions_search", "set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off",
@@ -114,11 +114,14 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			switch alias, _, _ := strings.Cut(node.Alias, "_"); alias {
 			case "v":
 				read += node.Loops * (node.Rows + node.RowsRemovedByFilter)
+				if strings.Contains(node.IndexCond, "kind") {
+					byKind = append(byKind, node.IndexCond)
+				}
 			case "l":
 				lookedUp += node.Loops
 			}
 		}
-		return read, lookedUp
+		return read, lookedUp, byKind
 	}
 	for _, kind := range []int{core.SearchIssueKindForTest, core.SearchAskKindForTest} {
 		name := core.SearchIndexedKindsForTest[kind]
@@ -135,14 +138,33 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			t.Fatalf("the corpus holds %v versions, %v of kind %s, %v of those with one of the words and %v of those in the project: the counts cannot tell the conditions apart", all, ofKind, name, withWords, ofProject)
 		}
 		sql := core.SearchAsOfWordsQueryForTest(at, parameters.Kinds)
-		if read, lookedUp := planned(sql, parameters); read != ofKind || lookedUp != ofProject {
+		if read, lookedUp, _ := planned(sql, parameters); read != ofKind || lookedUp != ofProject {
 			t.Errorf("a search of one project for %s reads %v versions and looks for a newer one of %v, want the %v of that kind and the %v of them with one of the words in the project", name, read, lookedUp, ofKind, ofProject)
 		}
 		without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
 		without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
-		if read, lookedUp := planned(without, parameters); read != all || lookedUp != withWords {
+		if read, lookedUp, _ := planned(without, parameters); read != all || lookedUp != withWords {
 			t.Errorf("the control without the two conditions reads %v versions for %s and looks for a newer one of %v, want all %v and the %v with one of the words", read, name, lookedUp, all, withWords)
 		}
+	}
+
+	searched := func(left ...int) core.SearchParametersForTest {
+		var kinds core.SearchKinds
+		for _, kind := range left {
+			kinds |= 1 << kind
+		}
+		return *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: core.SearchDefaultLimitForTest,
+			Kinds: kinds, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	}
+	for _, left := range [][]int{nil, {core.SearchDocumentKindForTest}, {core.SearchIssueKindForTest, core.SearchMessageKindForTest}} {
+		parameters := searched(left...)
+		if _, _, byKind := planned(core.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) != 0 {
+			t.Errorf("a search that reads comments and leaves out the kinds %v finds the versions by their kind, want no index condition on it, since comments are most versions: %v", left, byKind)
+		}
+	}
+	parameters := searched(core.SearchCommentKindForTest)
+	if _, _, byKind := planned(core.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) == 0 {
+		t.Error("the control, a search that leaves out comments, finds no version by its kind: this plan could show no index condition")
 	}
 }
 
