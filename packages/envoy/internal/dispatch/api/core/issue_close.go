@@ -1027,7 +1027,7 @@ func (s *Server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 
 func (s *Server) confirmVerifiedCloseRead(ctx context.Context, q pgx.Tx, key string, read *VerifiedCloseCheckRead) error {
 	if !read.mainRefused {
-		if _, err := s.ConfirmCloseCheckRead(ctx, q, key, read.Close); err != nil && !errors.Is(err, read.Close.Refusal) {
+		if _, err := s.ConfirmCloseCheckRead(ctx, q, key, read.Close); err != nil {
 			return err
 		}
 		return nil

@@ -597,6 +597,7 @@ func (f *viewFacts) Predicate(_ context.Context, repo, sha, issue string) predic
 	pair := [2]string{key.Repo, sha}
 	if f.requested != nil {
 		if answer, held := f.requested.predicates[pair]; held {
+			f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
 			return answer
 		}
 	}

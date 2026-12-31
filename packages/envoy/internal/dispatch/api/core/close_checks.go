@@ -842,8 +842,8 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 		if err != nil {
 			return err
 		}
-		if !stored.decidesAs(read.run.answers, read.run.reasons) {
-			return stored.stale(read.run.answers)
+		if !stored.decidesAs(read.run.answers, read.run.reasons) && !stored.unread(read.run.answers) {
+			return ErrStaleCloseChecks
 		}
 		return nil
 	}
@@ -901,6 +901,11 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 		return false, ErrStaleCloseChecks
 	}
 	if read.run != nil && read.Inputs.artifact != "" {
+		if read.Refusal != nil {
+			if err := s.confirmStoredBranches(ctx, q, read.run.live.Observed); err != nil {
+				return false, err
+			}
+		}
 		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
 			return false, err
 		}

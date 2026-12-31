@@ -647,7 +647,7 @@ async function seed(stack: Stack): Promise<void> {
     key: project,
     name: "Ten heads in three repositories",
   });
-  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: own });
   await awaitDeliveryIntake(nats, 60_000, 250);
 
   const keys: string[] = [];
