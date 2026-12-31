@@ -339,8 +339,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
-  A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
+  A configuration change of the delivery durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it; the CI intake's three durables carry none either, and no takeover changes them.
+  Remove a durable that this build no longer binds only while no process holds it, as the delivery reconcile does for `delivery-jobs`: an older process that serves during a roll or after a rollback makes it again.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
