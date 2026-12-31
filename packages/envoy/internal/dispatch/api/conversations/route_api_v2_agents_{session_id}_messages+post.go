@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
@@ -20,9 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded queued too, and its attempt fails with \"no live session <id>\" only where Dispatch cannot publish " +
 			"that copy or the send asks for a session running now. connected_only asks for a " +
 			"session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own " +
-			"Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key " +
+			"Send or Aside whose whole body is one /model or /effort line always does. While a project is private, a send to a session the " +
+			"caller may not see, or that Dispatch does not know, answers its attempt pending and write_recipients with known false and no item, " +
+			"whatever becomes of the attempt. A repeat under its Idempotency-Key " +
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
-			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
+			"message it refuses, the second for an in_reply_to outside this session's conversation or in one the caller may not read among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).createAgentMessageV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
