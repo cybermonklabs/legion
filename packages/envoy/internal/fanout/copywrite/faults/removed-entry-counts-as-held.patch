@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -592,7 +592,7 @@
+@@ -603,7 +603,7 @@
  		switch {
  		case stateErr != nil:
  			return nil, stateErr

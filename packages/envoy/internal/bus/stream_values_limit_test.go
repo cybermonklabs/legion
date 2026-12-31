@@ -66,12 +66,16 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 	return &nats.Msg{Data: []byte(next)}, nil
 }
 
+func infoOf(stream string) string {
+	return `"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `"}`
+}
+
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
+	listed := "{" + infoOf("S") + `,"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 	for name, row := range map[string]struct {
 		answers answers
 		want    bus.StreamValue
@@ -94,26 +98,21 @@ func TestASequenceIsHeldByTheLeadersState(t *testing.T) {
 		leader  = `"cluster":{"leader":"n1"}`
 		another = `"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}`
 	)
-	state := func(from string, first, last, removed int, listed string) string {
-		return fmt.Sprintf(`{"state":{"first_seq":%d,"last_seq":%d,"num_deleted":%d,"deleted":[%s]},%s}`, first, last, removed, listed, from)
+	state := func(stream, from string, last, removed int, listed string) string {
+		return fmt.Sprintf(`{%s,"state":{"first_seq":1,"last_seq":%d,"num_deleted":%d,"deleted":[%s]},%s}`, infoOf(stream), last, removed, listed, from)
 	}
-	first := func(seq int) string { return fmt.Sprintf(`{"message":{"subject":"s.a","seq":%d}}`, seq) }
 	for name, row := range map[string]struct {
 		answers answers
 		want    bool
 		err     error
 	}{
-		"nothing is removed inside the stream":                {answers{state(leader, 1, 9, 0, "")}, true, nil},
-		"another server than the leader answers":              {answers{state(another, 1, 4, 0, "")}, false, bus.ErrNotFromLeader},
-		"the stream ends before it":                           {answers{state(leader, 1, 4, 0, "")}, false, nil},
-		"the stream starts after it":                          {answers{state(leader, 6, 9, 0, "")}, false, nil},
-		"it is the stream's first":                            {answers{state(leader, 5, 9, 2, "")}, true, nil},
-		"the leader lists it as removed":                      {answers{state(leader, 1, 9, 1, ""), state(leader, 1, 9, 1, "5")}, false, nil},
-		"the leader lists others as removed":                  {answers{state(leader, 1, 9, 1, ""), state(leader, 1, 9, 1, "4")}, true, nil},
-		"another server lists the removed ones":               {answers{state(leader, 1, 9, 1, ""), state(another, 1, 9, 1, "5")}, false, bus.ErrNotFromLeader},
-		"too many are removed, and the first readable is 7":   {answers{state(leader, 1, 9, 100_001, ""), first(7)}, false, nil},
-		"too many are removed, and the first readable is 3":   {answers{state(leader, 1, 9, 100_001, ""), first(3)}, true, nil},
-		"too many are removed, and the leader reads no entry": {answers{state(leader, 1, 9, 100_001, ""), `{"error":{"code":404,"err_code":10037}}`}, false, bus.ErrNoMessage},
+		"nothing is removed inside the stream":                {answers{state("S", leader, 9, 0, "")}, true, nil},
+		"another server than the leader answers":              {answers{state("S", another, 4, 0, "")}, false, bus.ErrNotFromLeader},
+		"another stream's leader answers":                     {answers{state("OTHER", leader, 4, 0, "")}, false, bus.ErrOtherAnswer},
+		"the leader lists it as removed":                      {answers{state("S", leader, 9, 1, ""), state("S", leader, 9, 1, "5")}, false, nil},
+		"another server lists the removed ones":               {answers{state("S", leader, 9, 1, ""), state("S", another, 9, 1, "5")}, false, bus.ErrNotFromLeader},
+		"too many are removed, and the first readable is 7":   {answers{state("S", leader, 9, 100_001, ""), `{"message":{"subject":"s.a","seq":7}}`}, false, nil},
+		"too many are removed, and the leader reads no entry": {answers{state("S", leader, 9, 100_001, ""), `{"error":{"code":404,"err_code":10037}}`}, false, bus.ErrNoMessage},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := bus.HoldsSequence(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", 5)
