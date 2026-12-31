@@ -3,8 +3,6 @@ import { PARTS, played, type Setup } from "../../test/native/session-steady/play
 import { KNOWN_ROUNDS, tooOften, unknownRound } from "../../test/native/session-steady/rounds";
 import { alone, LIST_STARTS, textOf } from "../../test/native/session-steady/setups";
 
-const PLAYS_MS = 60_000;
-
 const roundsOf = (setups: readonly Setup[]): readonly string[] =>
   setups.flatMap((setup) => {
     const kinds = unknownRound(setup, played(setup));
@@ -12,15 +10,11 @@ const roundsOf = (setups: readonly Setup[]): readonly string[] =>
   });
 
 for (const part of Object.keys(PARTS)) {
-  test(
-    `no call goes on without its pause while the ${part} goes wrong in one way`,
-    () => {
-      const setups = alone().filter((setup) => Object.keys(setup)[0] === part);
-      expect(setups.length).toBeGreaterThan(3);
-      expect(roundsOf(setups)).toEqual([]);
-    },
-    PLAYS_MS
-  );
+  test(`no call goes on without its pause while the ${part} goes wrong in one way`, () => {
+    const setups = alone().filter((setup) => Object.keys(setup)[0] === part);
+    expect(setups.length).toBeGreaterThan(3);
+    expect(roundsOf(setups)).toEqual([]);
+  });
 }
 
 const TWO_STORES = "refused, the other one of two mailboxes";
@@ -44,13 +38,9 @@ const PAIRS: readonly Setup[] = [
   },
 ];
 
-test(
-  "no call goes on without its pause where two answers once led to each other",
-  () => {
-    expect(roundsOf(PAIRS)).toEqual([]);
-  },
-  PLAYS_MS
-);
+test("no call goes on without its pause where two answers once led to each other", () => {
+  expect(roundsOf(PAIRS)).toEqual([]);
+});
 
 const BY_HEARTBEAT = "a removal by heartbeat";
 const IN_TURN = ["T and U in turn", "U and T in turn", "a new topic each time"];
@@ -73,26 +63,18 @@ const REMOVALS: readonly Setup[] = [
   })),
 ];
 
-test(
-  "a list that only calls removals saved waits longer each time that its answer names another one",
-  () => {
-    expect(roundsOf(REMOVALS)).toEqual([]);
-  },
-  PLAYS_MS
-);
+test("a list that only calls removals saved waits longer each time that its answer names another one", () => {
+  expect(roundsOf(REMOVALS)).toEqual([]);
+});
 
 for (const { name, setups, kinds } of KNOWN_ROUNDS) {
-  test(
-    `still a round: ${name}`,
-    () => {
-      for (const setup of setups) {
-        const found = tooOften(setup, played(setup));
-        expect([
-          textOf(setup),
-          found.length > 0 && found.every((kind) => kinds.includes(kind)),
-        ]).toEqual([textOf(setup), true]);
-      }
-    },
-    PLAYS_MS
-  );
+  test(`still a round: ${name}`, () => {
+    for (const setup of setups) {
+      const found = tooOften(setup, played(setup));
+      expect([
+        textOf(setup),
+        found.length > 0 && found.every((kind) => kinds.includes(kind)),
+      ]).toEqual([textOf(setup), true]);
+    }
+  });
 }
