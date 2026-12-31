@@ -345,7 +345,7 @@ func TestAMessageThatCarriedACommandAndIsFoundLateTellsItOnce(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if strings.Contains(turn.Text(), "Do it.") {
 						late = turn
-						return agentruntest.Overloaded()
+						return agentruntest.Overloaded().WithoutRow()
 					}
 					return turn.Reply("OK")
 				}
