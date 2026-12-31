@@ -3176,6 +3176,11 @@ func commitListReadable(payload pullRequestPayload, heldTo, key string) bool {
 // payload's head repository, head and pull request, and it holds no commit keys of that head,
 // which the read-through stored where it answered its commit list; where it holds them, they
 // decide (attributePayload). Else it answers "", and the refresh pages no commit list.
+//
+// Its caller asks only where main read that row's pull request through the parent
+// (readOwnRepository): a read that is not ownPullRequest. The close step and the merge window act
+// on repoFull's own pull request, and main's read of the row it kept under the fork paged no
+// commit list for them, so neither does theirs here.
 func forkKeyedCommitRead(ctx context.Context, db store.Queryer, repoFull string, number int, payload pullRequestPayload) (string, error) {
 	if payload.Head.Repo == nil || payload.Head.SHA == "" || payload.ID <= 0 ||
 		headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull)) {
@@ -3507,7 +3512,7 @@ func (a *Attributor) readPullRequestHead(
 	}
 	read := payloadRead(repoFull, stored, payload)
 	heldTo := cmp.Or(stored.readVia, repoFull)
-	if stored.readVia == "" && commitsRepo == repoFull {
+	if stored.readVia == "" && commitsRepo == repoFull && !ownPullRequest {
 		fork, err := forkKeyedCommitRead(ctx, pool, repoFull, number, payload)
 		if err != nil {
 			return headRead{}, false, err
