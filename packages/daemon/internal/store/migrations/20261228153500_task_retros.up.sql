@@ -20,6 +20,7 @@
 --     or (o.kind = 'supervise' and o.payload->>'op' = 'start'
 --       and o.payload->>'retroRun' = t.generation::text and o.payload->>'planTask' = t.task));
 -- update outbox set payload = payload - 'task' where kind = 'retro_bound' and payload ? 'task';
+-- alter table task_retros drop column if exists note;
 -- delete from schema_version where version = 20261228153500;
 -- commit;
 
