@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,14 +94,14 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	subject, err := reviewer.AskSubject(ctx, s.Deps.Store, run.AskID)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
-		slog.Warn("dispatch: read an ask to rewrite", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: read an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
-		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	asking := s.PostContext()
@@ -112,7 +113,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		drafts.put(ctx, text)
 	})
 	if err := drafts.writer.Flush(ctx); err != nil {
-		slog.Warn("dispatch: write a rewrite's draft", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: write a rewrite's draft", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 	}
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
@@ -126,7 +127,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	switch {
 	case err != nil:
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
-		slog.Warn("dispatch: write an ask's rewrite", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: write an ask's rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	case reason != "":
 		outcome = "not_applied"
@@ -142,7 +143,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		return
 	}
 	if reason, err := s.refineTakes(ctx, run, applied); err != nil || reason != "" {
-		slog.Info("dispatch: a rewrite's refine was not made", "ask", run.AskID, "reason", reason, "error", err)
+		s.Log().Info("dispatch: a rewrite's refine was not made", append([]any{"ask", run.AskID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	refine, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, side.answer, run.Instructions, nil)
@@ -239,19 +240,19 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.AskAddress(ctx, run.AskID), subject.Text)
 	if err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	target, delivery := "session:"+subject.Writer, "btw"
 	input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
 	if _, err := core.ValidateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	input.RecordWith = run.Rewriting.QueueQuestion
 	message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
 	if err != nil {
-		slog.Warn("dispatch: send a rewrite's side question", "ask", run.AskID, "error", err)
+		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
 	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
@@ -413,10 +414,13 @@ type handlerRefusal struct {
 
 func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
 	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK, CallerLogs: r != nil}
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
 	s.WriteHandlerError(answer, r, err)
 	var body core.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
-		code, _ := core.RefusalPair(r, apicode.InternalError)
+		code, _, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.InternalError)
 		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}
 	}
 	return handlerRefusal{status: answer.Status, code: body.Code, message: body.Error}

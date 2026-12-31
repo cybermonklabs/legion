@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*releasePod) []releaseRead {
@@ -59,6 +60,9 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	var work runtime.UnpushedWork
 	if err == nil {
 		work, err = r.pods.ReadUnpushed(ctx, request, picked.Token)
+	}
+	if errors.Is(err, taskway.ErrLauncherReadsWorkspace) {
+		return releaseRead{}
 	}
 	if err != nil {
 		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "claim", picked.Token, "role", picked.Role)}
@@ -615,7 +619,7 @@ func readWithMergedHeads(ctx context.Context, st interface {
 		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
 	}
 	work, err := read(heads)
-	if err == nil {
+	if err == nil && work.MergedHeads == nil {
 		work.MergedHeads = heads
 	}
 	return work, err

@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // spendHourBut leaves left of the installation's hourly check writes, counting the attempts already
@@ -118,6 +120,121 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	}
 }
 
+// When an installation's hour has fewer check writes left than its changes, a success that clears
+// a failure posted at the same head posts before every other new verdict, whatever the delivery
+// rank of its pull request. #1 has no Dispatch issue, so it ranks below every issue. While its code
+// owners are unread it is Not judged, and that failure posts. Then its code owners are read, which
+// turns its verdict to a success, and #2 opens at place 10 on the board with ci-ok failed, so its
+// new success holds nothing. With one write left the pass posts #1's success; the retry, once the
+// hour frees, posts #2's.
+// Negative control: ordering the creates by delivery rank alone, as before, posts #2's success in
+// the one write and leaves #1's failure standing, and the test fails.
+func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
+	w := &writes{h: h}
+	unranked, ranked := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	label := map[string]string{unranked: "#1 (no Dispatch issue)", ranked: "#2 (place 10)"}
+	noIssue := mergewindow.DeliveryRank{Known: true}
+	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	snapshot := func(prs ...mergewindow.PullRequest) mergewindow.Snapshot {
+		return mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
+			RequiredChecks: []string{"ci-ok"}, PullRequests: prs}
+	}
+	s := snapshot(pull(1, noIssue, atHead(unranked), codeOwnersUnread))
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	posts := func() []string {
+		var lines []string
+		for _, p := range w.since() {
+			line := p.Method + " " + p.Conclusion + " " + label[p.Head]
+			if p.Conclusion == "failure" {
+				line += " " + p.Title
+			}
+			lines = append(lines, line)
+		}
+		return lines
+	}
+	requirePosts := func(step string, want ...string) {
+		t.Helper()
+		if got := posts(); !slices.Equal(got, want) {
+			t.Fatalf("%s posted\n  %s\nwant\n  %s", step, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+	h.Pass()
+	requirePosts("the pass while #1's code owners are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for changed files or CODEOWNERS data for it")
+	s = snapshot(pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks))
+	spendHourBut(t, h, 1)
+	h.Pass()
+	requirePosts("the pass with one write left in the hour", "POST success #1 (no Dispatch issue)")
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	requirePosts("the retry once the hour frees", "POST success #2 (place 10)")
+}
+
+// A create that the installation's hour refuses ends the pass's writes in every repository of that
+// installation that still has writes to send, not only in its own, so a write ordered after it
+// cannot take an attempt that the hour frees a moment later. o/q, o/r and o/s are of one
+// installation, each with one new success: o/s's #1 at place 5, o/r's #1 at place 10 and o/q's #1
+// at place 20, so they post in that order though the pass judges o/q first. With one write left in
+// the hour the pass posts o/s's success, tries o/r's, which the hour refuses, and tries nothing of
+// o/q. o/s, with nothing left to send, completes its pass; o/r and o/q each count their success as
+// deferred and keep their input pending until the same retry time.
+// Negative controls: stopping only the refused write's repository, as before, tries o/q's success
+// too, which logs a second refusal; stopping o/s as well leaves its pass incomplete. Either fails
+// the test.
+func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
+	base := h.Origin.SHA("main")
+	first := strings.Repeat("c", 40)
+	prs := map[string][]mergewindow.PullRequest{
+		"o/s": {pull(1, issueAt("ACME", 5), atHead(first), failedChecks)},
+		"o/r": {pull(1, issueAt("ACME", 10), atHead(strings.Repeat("a", 40)), failedChecks)},
+		"o/q": {pull(1, issueAt("ACME", 20), atHead(strings.Repeat("b", 40)), failedChecks)},
+	}
+	h.Evaluator.Repos = []string{"o/q", "o/r", "o/s"}
+	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	}
+	spendHourBut(t, h, 1)
+	var logged logtest.Buffer
+	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+	h.Pass()
+	if posted := h.Posted(); len(posted) != 1 || posted[0].Head != first {
+		t.Fatalf("the pass with one write left in the hour posted %+v, want o/s's success alone", posted)
+	}
+	var refused []string
+	deferred := map[string]any{}
+	for _, record := range logtest.JSONLines(t, logged.String()) {
+		switch record["msg"] {
+		case "dispatch: merge window: check-write budget refused":
+			refused = append(refused, fmt.Sprint(record["repository"]))
+		case "dispatch: merge window pass":
+			deferred[fmt.Sprint(record["repository"])] = record["deferred"]
+		}
+	}
+	if !slices.Equal(refused, []string{"o/r"}) {
+		t.Fatalf("the hour refused the writes of %q, want o/r's alone, the first after the last write:\n%s", refused, logged.String())
+	}
+	if deferred["o/s"] != float64(0) || deferred["o/r"] != float64(1) || deferred["o/q"] != float64(1) {
+		t.Fatalf("the pass lines deferred %v, want none of o/s and one post of o/r and of o/q:\n%s", deferred, logged.String())
+	}
+	var completed, waiting bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select
+		(select pending = '' and completed <> '' and failures = 0 from merge_window_passes where repo = 'o/s'),
+		(select bool_and(pending <> '' and retry_at is not null) and count(distinct retry_at) = 1 and count(*) = 2
+			from merge_window_passes where repo in ('o/r', 'o/q'))`).Scan(&completed, &waiting); err != nil {
+		t.Fatalf("read the passes: %v", err)
+	}
+	if !completed || !waiting {
+		t.Fatalf("o/s's pass completed %v, and o/r's and o/q's wait pending for one retry time %v; want both", completed, waiting)
+	}
+}
+
 // unansweringWorker is a conflict worker that answers every request 503, so each question a pass
 // asks it stays unanswered.
 func unansweringWorker(t *testing.T) *conflicts.Client {
@@ -158,7 +275,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},
-		{name: "not_judged_against_the_pull_request_it_frees", pFile: "s.txt", unanswered: true, hold: "Not judged: the conflict of #1 with #2"},
+		{name: "not_judged_against_the_pull_request_it_frees", pFile: "s.txt", unanswered: true, hold: "Not judged: #1 waits for its conflict with #2"},
 		{name: "held_after_its_first_success_lost_its_answer", pFile: "s.txt", lostAnswer: true, hold: "Held by #2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

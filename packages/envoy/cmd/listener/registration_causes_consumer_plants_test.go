@@ -100,6 +100,7 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 		_, state := c.a.harness.sessions.Lookup(s.id)
 		return state == session.Gone
 	})
+	awaitRegistrationMemory(t, c.a, 0, "the session's entry was deleted")
 	testwait.Receive(t, "A's relay loop to drop the run of the deleted entry", dropped)
 	c.a.hooks.afterRunDropped.set(nil)
 	var heard, missed, beforeDelete int
@@ -112,6 +113,7 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 			}
 			testwait.Eventually(t, "the relay run that registration starts to send its pull request", func() bool { return c.pulls.Sent() > sent })
 			awaitPulled(t, c.a.consumers, []string{s.id})
+			c.register(t, s, "the next heartbeat, which finds the consumer there again", wantFullPath)
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, missed = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(relayFoundNoConsumer, s.id)
 			beforeDelete = c.wire.syncRig(t, c.a.sessionConsumerRig)

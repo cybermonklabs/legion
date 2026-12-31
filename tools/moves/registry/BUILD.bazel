@@ -143,6 +143,7 @@ go_test(
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
     shared_inner = True,  # keep
+    tools = ["go_stdlib"],
     deps = [
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",

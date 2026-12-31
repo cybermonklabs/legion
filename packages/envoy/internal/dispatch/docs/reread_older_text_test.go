@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
@@ -20,7 +21,8 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		titled  = "Before ![x](i.png \"a\nb\") after.\n"
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	for _, write := range []struct {
+	database := storetest.Open(t)
+	for row, write := range []struct {
 		name          string
 		stored        string
 		renderer      int
@@ -37,7 +39,8 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		{"a changed document of this renderer", plain, pmdoc.RendererVersion, changed, true, false},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service := newTestServiceOn(t, database)
+			artifactID := createIssueDocument(t, database, row+1, "# First")
 			service.settle = time.Hour
 			rendering, _, err := pmdoc.RenderingOf(write.stored)
 			if err != nil {

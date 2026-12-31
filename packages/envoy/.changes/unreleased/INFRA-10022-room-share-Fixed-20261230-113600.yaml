@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A database login that listens on Dispatch's notification channels no longer gets text that somebody types into a document.
+  A server of the release before asks this one over PostgreSQL whether somebody has deleted the text that an agent wrote.
+  The answer held every edit that was not stored yet, and the whole record of everyone who had the document open.
+  It now holds only what those edits delete, and names a reader by kind and id.
+  A server of the release before still sends the text until it stops.
+time: 2026-12-30T11:36:00Z
+custom:
+  Issue: INFRA-10022
