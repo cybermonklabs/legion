@@ -196,10 +196,7 @@ func (s *releaseSavePause) KeepPersonAnswer(ctx context.Context, person, kind st
 
 func TestIntrospectionHonorsATimelyReleaseWhileItsSaveWaits(t *testing.T) {
 	t.Parallel()
-	// The gate bounds its ask by the context's deadline as read on clk, and this test moves clk a
-	// minute past the real clock: a real deadline, such as testwait.Context's, would leave the gate
-	// no time to ask Dispatch. The testwait waits below bound the test.
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	dispatch := newHoldDispatch(t, nil, person)
 	clk := clocktest.New(time.Now())
 	transport := &releaseAnswerTransport{asked: make(chan struct{}), reply: make(chan struct{})}
