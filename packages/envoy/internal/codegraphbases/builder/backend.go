@@ -120,13 +120,19 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		})
 	}
 	reads.Wait()
+	withdrawn := make(map[string]bool)
+	for i, index := range indexes {
+		if errs[i] == nil {
+			addWithdrawals(withdrawn, index)
+		}
+	}
 	var candidates []parentCandidate
 	for i, index := range indexes {
 		if errs[i] != nil {
 			continue
 		}
 		for _, entry := range index.Entries {
-			if !codegraphbases.EntryWithdrawn(index, entry) {
+			if !withdrawn[entry.Generation] {
 				candidates = append(candidates, parentCandidate{region: regions[i], entry: entry})
 			}
 		}
@@ -188,6 +194,21 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, bytes, nil
 	}
 	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, errs...)...)}
+}
+
+// addWithdrawals adds each generation the index withdraws, by either mark.
+// Parent selection skips a generation that any index it read withdraws, also
+// when the other bucket lists the generation as usable (ruling 196). An index
+// that could not be read supplies no withdrawal.
+func addWithdrawals(withdrawn map[string]bool, index codegraphbases.Index) {
+	for _, generation := range index.Withdrawn {
+		withdrawn[generation] = true
+	}
+	for _, entry := range index.Entries {
+		if entry.Withdrawn {
+			withdrawn[entry.Generation] = true
+		}
+	}
 }
 
 func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (preparedBuild, error) {
