@@ -82,18 +82,30 @@ test(
   PLAYS_MS
 );
 
-for (const { name, setups, kinds } of KNOWN_ROUNDS) {
+for (const { name, setups, kinds, most } of KNOWN_ROUNDS) {
   test(
-    `still a round: ${name}`,
+    `still a round, and no faster than it says: ${name}`,
     () => {
-      for (const setup of setups) {
-        const found = tooOften(setup, played(setup));
-        expect([
-          textOf(setup),
-          found.length > 0 && found.every((kind) => kinds.includes(kind)),
-        ]).toEqual([textOf(setup), true]);
-      }
+      const plays = setups.map((setup) => ({ setup, paces: played(setup) }));
+      const others = plays.filter(({ setup, paces }) => {
+        const found = tooOften(setup, paces);
+        return found.length === 0 || unknownRound(setup, paces).length > 0;
+      });
+      expect(others.map(({ setup }) => textOf(setup))).toEqual([]);
+      expect(Math.max(...plays.flatMap(({ paces }) => kinds.map((kind) => paces[kind])))).toBe(
+        most
+      );
     },
     PLAYS_MS
   );
 }
+
+test("a play that is faster than its known round says is a find", () => {
+  for (const { setups, kinds, most } of KNOWN_ROUNDS) {
+    const [setup = {}] = setups;
+    const [kind = "list"] = kinds;
+    const paces = { list: 0, mail: 0, receipt: 0, refuse: 0, heartbeat: 0, [kind]: most };
+    expect(unknownRound(setup, paces)).toEqual([]);
+    expect(unknownRound(setup, { ...paces, [kind]: most + 1 })).toEqual([kind]);
+  }
+});
