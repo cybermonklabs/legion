@@ -36,6 +36,47 @@ const (
 
 var ErrEngineMismatch = errors.New("engine-mismatch")
 
+// ErrEngineOutputMalformed is engine output that the builder could not decode. Ruling 145: Go's
+// JSON decoder copies the number or string it could not store into its error, so an error with
+// this cause holds a fixed text and no byte of the engine's output.
+var ErrEngineOutputMalformed = errors.New("engine-output-malformed")
+
+// engineInvariantCodes are the codes that the engine prints as {"invariant": <code>} with exit
+// status 4. From sjawhar/codegraph ec85bcba8307c049f2f6858b28fe58445a746071 (the same set at the
+// t3s head 9a6282cd): src/bin/codegraph.ts:989-991 prints BaseInvariantError.invariant, and each
+// BaseInvariantError is built with one of these literals: src/shared/base-invariants.ts:15,16
+// (quick_check), 23,27 (edge_endpoints), 35 (nodes_fts), 44,49,52 (manifest_files);
+// src/shared/base-resolution-replay.ts:93,116,119,126,129 (raw_facts), 152,157
+// (resolution_scope); src/shared/base-resolution-scope.ts:148 (dependency_selection), 154
+// (raw_facts); src/shared/base-reuse.ts:67 (extraction_context), 85 (raw_facts);
+// src/shared/build.ts:179,300 (extraction_context), 380 (manifest_files); src/shared/store.ts:143
+// (extraction_context). The builder pins no engine revision of its own: the release comes from
+// the request's engine row.
+var engineInvariantCodes = []string{"dependency_selection", "edge_endpoints", "extraction_context", "manifest_files",
+	"nodes_fts", "quick_check", "raw_facts", "resolution_scope"}
+
+// engineInvariant passes on a code of engineInvariantCodes. Any other value becomes
+// "unrecognized-" and the first 12 hex digits of its SHA-256, and no other byte of it (ruling 145).
+func engineInvariant(reported string) string {
+	if slices.Contains(engineInvariantCodes, reported) {
+		return reported
+	}
+	digest := sha256.Sum256([]byte(reported))
+	return "unrecognized-" + hex.EncodeToString(digest[:6])
+}
+
+// checkEngineSettings refuses a setting that the engine does not read (ruling 187). Such a row can
+// never give its engine hash, so the refusal is an engine mismatch: no retry, and a person corrects
+// the release or its record (spec, Builder Jobs, update step 1 and the outcome table).
+func checkEngineSettings(settings map[string]string) error {
+	for name := range settings {
+		if err := codegraphbases.CheckEngineSetting(name); err != nil {
+			return fmt.Errorf("%w: %w", ErrEngineMismatch, err)
+		}
+	}
+	return nil
+}
+
 type EngineInputs struct {
 	ReleaseBaseURL string
 	Release        string
@@ -114,11 +155,11 @@ func PrepareEngine(ctx context.Context, in EngineInputs) (*Codegraph, error) {
 		!fs.ValidPath(in.Release) || in.Release == "." || strings.ContainsAny(in.Release, "/\\") {
 		return nil, errors.New("engine requires an HTTP(S) release base URL and a single release tag")
 	}
+	if err := checkEngineSettings(in.Settings); err != nil {
+		return nil, err
+	}
 	var settings []string
 	for name, value := range in.Settings {
-		if err := codegraphbases.CheckEngineSetting(name); err != nil {
-			return nil, err
-		}
 		settings = append(settings, name+"="+value)
 	}
 	slices.Sort(settings)
@@ -404,7 +445,7 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 				Invariant string `json:"invariant"`
 			}
 			if err := decodeEngineOutput(io.LimitReader(stdout, 4096), &report); err == nil && strings.TrimSpace(report.Invariant) != "" {
-				return BuildOutput{}, &InvariantError{Invariant: report.Invariant}
+				return BuildOutput{}, &InvariantError{Invariant: engineInvariant(report.Invariant)}
 			}
 		}
 		diagnostic, _ := io.ReadAll(io.NewSectionReader(stderr, 0, 4096))
@@ -468,10 +509,10 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 func decodeEngineOutput(input io.Reader, out any) error {
 	decoder := json.NewDecoder(input)
 	if err := decoder.Decode(out); err != nil {
-		return err
+		return ErrEngineOutputMalformed
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected data after the JSON report")
+		return fmt.Errorf("%w: unexpected data after the JSON report", ErrEngineOutputMalformed)
 	}
 	return nil
 }
@@ -492,7 +533,7 @@ func readBuildDiagnostics(stderr *os.File, trace bool) (*int64, error) {
 				Bytes *int64 `json:"write_bytes"`
 			}
 			if err := json.Unmarshal([]byte(line), &measurement); err != nil {
-				return nil, fmt.Errorf("read codegraph write_bytes report: %w", err)
+				return nil, fmt.Errorf("read codegraph write_bytes report: %w", ErrEngineOutputMalformed)
 			}
 			written = measurement.Bytes
 		}
