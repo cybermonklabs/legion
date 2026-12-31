@@ -97,6 +97,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
+		written = `{"stream":"S","seq":7}`
 	)
 	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
 	index := bus.InfoOf("S", `"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}`)
@@ -113,21 +114,25 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		read    func(bus.JetStreamAPI) (any, error)
 		answers answers
 		want    any
+		err     error
 	}{
-		"the last value":                               {last("s.a"), answers{value}, stored},
-		"the last value under a wildcard":              {last("s.*"), answers{value}, stored},
-		"the last value, of another subject":           {last("s.a"), answers{other}, nil},
-		"the last value under a wildcard, of another":  {last("s.>"), answers{other}, nil},
-		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other}, nil},
-		"the last value, behind the index of another":  {last("s.a"), answers{missing, index, listed, value}, stored},
-		"the last value, with the index of another":    {last("s.a"), answers{missing, index, index, index, index}, nil},
-		"the next value":                               {next("s.>", 7), answers{value}, stored},
-		"the next value, of another subject":           {next("s.>", 7), answers{other}, nil},
-		"the next value, from before the asked number": {next("s.>", 8), answers{value}, nil},
-		"the subjects":                                 {list, answers{listed}, []string{"s.a"}},
-		"the subjects, of another filter":              {list, answers{index}, nil},
-		"the count":                                    {count, answers{listed}, uint64(1)},
-		"the count, of another subject":                {count, answers{index}, nil},
+		"the last value":                               {last("s.a"), answers{value}, stored, nil},
+		"the last value under a wildcard":              {last("s.*"), answers{value}, stored, nil},
+		"the last value, of another subject":           {last("s.a"), answers{other}, nil, bus.ErrOtherAnswer},
+		"the last value under a wildcard, of another":  {last("s.>"), answers{other}, nil, bus.ErrOtherAnswer},
+		"the last value, of a write":                   {last("s.a"), answers{written}, nil, bus.ErrOtherAnswer},
+		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other, value}, stored, nil},
+		"the last value, of a write at the next read":  {last("s.a"), answers{missing, listed, written, value}, stored, nil},
+		"the last value, of others at each next read":  {last("s.a"), answers{missing, listed, other, written, other}, nil, bus.ErrNoLeaderAnswer},
+		"the last value, behind the index of another":  {last("s.a"), answers{missing, index, listed, value}, stored, nil},
+		"the last value, with the index of another":    {last("s.a"), answers{missing, index, index, index, index}, nil, bus.ErrNoLeaderAnswer},
+		"the next value":                               {next("s.>", 7), answers{value}, stored, nil},
+		"the next value, of another subject":           {next("s.>", 7), answers{other}, nil, bus.ErrOtherAnswer},
+		"the next value, from before the asked number": {next("s.>", 8), answers{value}, nil, bus.ErrOtherAnswer},
+		"the subjects":                                 {list, answers{listed}, []string{"s.a"}, nil},
+		"the subjects, of another filter":              {list, answers{index}, nil, bus.ErrOtherAnswer},
+		"the count":                                    {count, answers{listed}, uint64(1), nil},
+		"the count, of another subject":                {count, answers{index}, nil, bus.ErrOtherAnswer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := row.read(bus.JetStreamAPI{Requests: &row.answers})
@@ -137,7 +142,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 				require.Equal(t, row.want, got)
 				return
 			}
-			require.Error(t, err)
+			require.ErrorIs(t, err, row.err)
 			require.NotErrorIs(t, err, bus.ErrUnreadableSubject)
 			require.NotErrorIs(t, err, bus.ErrNoMessage)
 			require.NotErrorIs(t, err, jetstream.ErrMsgNotFound)
