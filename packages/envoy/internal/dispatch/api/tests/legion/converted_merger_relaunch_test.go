@@ -790,12 +790,6 @@ func importConvertedPlan(t *testing.T, rig testserver.TaskWorkflowRig, team stri
 	}), importID, planID, 1)
 }
 
-func importConvertedSettlement(t *testing.T, f testserver.TaskSettlementFixture, work, merger, binding string, implementer, worker testserver.TourCaller) {
-	t.Helper()
-	tasks, attempts := convertedSettlement(f, work, merger, binding, implementer, worker)
-	importConvertedPlan(t, f.TaskWorkflowRig, f.Team, tasks, attempts)
-}
-
 func convertedSettlement(f testserver.TaskSettlementFixture, work, merger, binding string, implementer, worker testserver.TourCaller) (tasks, attempts []map[string]any) {
 	task := "converted-" + uuid.NewString()
 	placement := map[string]any{"workspace": "issue", "place_key": f.Issue.Key, "repository": apitest.SettlementRepo,
