@@ -35,6 +35,12 @@
     "issue": {
       "type": "string"
     },
+    "may_settle": {
+      "type": "boolean"
+    },
+    "may_write": {
+      "type": "boolean"
+    },
     "nodes": {
       "items": {
         "$ref": "#/components/schemas/IssueTreeNode"
@@ -55,7 +61,8 @@
     },
     "view": {
       "enum": [
-        "plan"
+        "plan",
+        "conversation"
       ],
       "type": "string"
     }

@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -60,6 +60,9 @@
+ }
+ 
+ func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
++	if scope.copied.OriginFamily() == visible.SlackOrigin {
++		return framePasses()
++	}
+ 	private := visible.PrivateList{State: visible.ListUnread}
+ 	if p != nil {
+ 		private = p.visibilityList()

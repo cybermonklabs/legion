@@ -64,7 +64,17 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
-	return caller{path: who}, true
+	ended, err := s.hasEnded(r.Context(), verified)
+	switch {
+	case err != nil:
+		logUnavailable(readCallerEnd, err)
+		refusePathForNow(w, "the broker could not read whether the caller's pod or account has ended")
+	case ended:
+		writePathRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, sessionpath.Changed{})
+	default:
+		return caller{path: who}, true
+	}
+	return caller{}, false
 }
 
 // pathChange is one change of a session's path.
@@ -89,21 +99,25 @@ type pathAnswer struct {
 	// The session's path now: legacy, native, or none if its stored path has lapsed. Where it is not
 	// the change's to, the change no longer counts.
 	Path string `json:"path"`
+	// The path's new link, 64 lower-case hex characters, where the request asked for one; absent for
+	// every other request. A repeated request is answered with its change's own link alone, since a
+	// caller that was given up must not learn the present one.
+	Link string `json:"link,omitempty"`
 	// The change that the request made or repeats; absent for a request without a transfer.
 	Change *pathChange `json:"change,omitempty"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC, by
 	// the database's clock. A caller does not compare it with its own clock: it sends the same request
 	// again until from_path_ended is true.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over.
+	// Whether that time is over, or, where the broker cuts connections, whether those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
 // pathRefusal is a refusal of a session path's routes, with the session's state where the store
 // read it.
 type pathRefusal struct {
-	// The refusal's code: invalid, not_operator, no_path, other_path, change_open, transfer_used,
-	// program_too_old, not_offered, try_again or issuer_unavailable.
+	// The refusal's code: invalid, not_operator, service_ended, no_path, other_path, change_open,
+	// transfer_used, program_too_old, not_offered, try_again or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -114,7 +128,8 @@ type pathRefusal struct {
 	Change *pathChange `json:"change,omitempty"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
@@ -123,7 +138,8 @@ type recordedPathChange struct {
 	pathChange
 	// From when on no login that was judged by from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded bool `json:"from_path_ended"`
 }
 
@@ -132,6 +148,9 @@ type pathState struct {
 	// The session's stored path: legacy, native, none without one, or unknown for a word that this
 	// release does not know. A caller waits with such a session, as after a 503.
 	Path string `json:"path"`
+	// The random id of the stored path, 64 lower-case hex characters, which a request to move the
+	// session names in after; absent where no path is stored.
+	Link string `json:"link,omitempty"`
 	// The paths that the session's program said it can run, and both for an actor, whose program counts
 	// as able; null where a program has not said so.
 	ProgramPaths []string `json:"program_paths"`
@@ -152,7 +171,8 @@ type changedSession struct {
 	Change *pathChange `json:"change"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended"`
 }
 
@@ -224,13 +244,19 @@ type sessionPathBody struct {
 	// is there where the change is recorded as that move's.
 	Transfer *string `json:"transfer,omitempty"`
 	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, after a restore of the sessions' paths.
+	// path where there is none; or any, for the operator's new link of the path and, without an after,
+	// for its request after a restore of the sessions' paths.
 	From string `json:"from"`
-	// The path that the caller wants: legacy or native; legacy alone with from none.
+	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
+	// path for a new link.
 	To string `json:"to"`
 	// With from any and a transfer, the place that the change gets, from 1 to 9007199254740991; absent
 	// otherwise.
 	Place *int64 `json:"place,omitempty"`
+	// The link of the stored path as the caller read it before its first request, 64 lower-case hex
+	// characters. With from legacy or native it is required, and with from any it asks for a new link;
+	// absent otherwise.
+	After *string `json:"after,omitempty"`
 }
 
 func (b sessionPathBody) request(session string, who pathCaller) sessionpath.ChangeRequest {
@@ -241,11 +267,14 @@ func (b sessionPathBody) request(session string, who pathCaller) sessionpath.Cha
 	if b.Place != nil {
 		asked.Place, asked.Empty = *b.Place, asked.Empty || *b.Place == 0
 	}
+	if b.After != nil {
+		asked.After, asked.Empty = *b.After, asked.Empty || *b.After == ""
+	}
 	return asked
 }
 
 func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	err := decodeHoldBody(w, r, v)
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
@@ -275,7 +304,7 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	case refused != nil:
 		writeChangeRefused(w, *refused)
 	default:
-		answer := pathAnswer{Path: changed.Path}
+		answer := pathAnswer{Path: changed.Path, Link: changed.Link}
 		answer.Change, answer.FromPathEnds, answer.FromPathEnded = pathChangeOf(changed)
 		writeJSON(w, http.StatusOK, answer)
 	}
@@ -298,7 +327,7 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(`the session is on another path than "from"`), refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(refused.Why), refused.Changed)
 	case sessionpath.RefusedChangeOpen:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
 	case sessionpath.RefusedTransferUsed:
@@ -323,7 +352,7 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pat
 		refusePathUnread(w, "read the session's path", err, "session", session)
 		return
 	}
-	answer := pathState{Path: state.Path, Offered: paths.Rules.Offers(session), Changes: []recordedPathChange{}}
+	answer := pathState{Path: state.Path, Link: state.Link, Offered: paths.Rules.Offers(session), Changes: []recordedPathChange{}}
 	if state.Programs != nil {
 		answer.ProgramPaths = make([]string, 0, len(state.Programs))
 	}

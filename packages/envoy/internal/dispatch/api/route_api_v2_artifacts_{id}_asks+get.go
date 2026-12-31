@@ -1,25 +1,28 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/asks"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/asks"),
 		Description: "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all " +
-			"(the default), open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, artifactAsksV2Query{}) +
+			"(the default), open, answered or resolved. " + core.AskRowText + " " + core.IncludedPageLimitText(core.V2AskList, askroutes.IssueAsksV2Query{}) +
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.listArtifactAsksV2,
-		Resource: "asks", Kind: kindCollection, Key: "{id}",
-		Query:       artifactAsksV2Query{},
-		List:        v2AskList,
-		Shape:       routeShape{Status: http.StatusOK, Response: page[askV2]{}},
-		Authorities: []authorityRule{askMarkAuthority},
-		IDs:         v2DocumentIDs(),
-		Refusals:    listRefusals(projectDocumentRefusals(actingSessionMismatchRefusal)...),
+		Handler:  (&server{Server: s}).listDocumentAsksV2,
+		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query:       askroutes.IssueAsksV2Query{},
+		List:        core.V2AskList,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
+		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
+		IDs:         core.V2DocumentIDs(),
+		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal)...),
 	}
 })

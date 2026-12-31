@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -270,7 +271,7 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	}
 	longBlock := blockIDOfText(t, longFirst, long)
 	const limit = contracts.DispatchEventBodyMax
-	longAsk := AskWordingUnits("Which day?\n\n"+long, nil)
+	longAsk := asks.WordingUnits("Which day?\n\n"+long, nil)
 	const (
 		moved, decided, asked, options, closing = "Moved.", "We ship on Friday.", "Which day?", "- Friday - Monday", "After."
 		r1, r2, r3                              = "r1[The agent reads it as Friday.]", "r2[The agent reads it as Monday.]", "r3[The agent reads it as Sunday.]"
@@ -1174,7 +1175,7 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 			if want := strings.Replace(rest, test.old, test.new, 1); markdown != want {
 				t.Fatalf("after the move = %q, want %q", markdown, want)
 			}
-			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
 				t.Fatalf("the moved document reads back otherwise: %v", err)
 			}
 		})
@@ -1222,7 +1223,7 @@ func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
 			if markdown, err := renderTree(out); err != nil || markdown != test.want {
 				t.Fatalf("after the move = %q, %v; want %q", markdown, err, test.want)
 			}
-			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
 				t.Fatalf("the moved document reads back otherwise: %v", err)
 			}
 		})

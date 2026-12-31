@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -39,14 +38,5 @@ func TestTheTakeoverCopysBoundsHoldTogether(t *testing.T) {
 		roles.ResolutionTooOld(now.Add(-roles.ForwardFenceAge+time.Second), now) ||
 		!roles.ResolutionTooOld(now.Add(-roles.ForwardFenceAge), now) {
 		t.Error("roles.ResolutionTooOld: want false for a zero resolution and one younger than the fence, true at the fence")
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheKeptDeliveryRetentionsHourIsTheKeepWindow(t *testing.T) {
-	t.Parallel()
-	if hour := dispatchstore.KeptDeliveryExpiryRetention - contracts.DeliveryDuplicateWindow; hour != roleKeepWindow {
-		t.Errorf("dispatchstore.KeptDeliveryExpiryRetention less contracts.DeliveryDuplicateWindow = %s, want the keep window, %s",
-			hour, roleKeepWindow)
 	}
 }

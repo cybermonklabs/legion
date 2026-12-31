@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
@@ -58,9 +59,13 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
+	roleRules := cmd.Flags().Bool("role-rules", false, "print the value of the label org.cybermonklabs.envoy.role-rules that this build's image has to carry")
+	cmd.MarkFlagsMutuallyExclusive("contracts", "role-rules")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
+		} else if *roleRules {
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
 			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
@@ -270,18 +275,21 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 }
 
 func admissionRankLine(rank api.AdmissionRankView) string {
-	if rank.ReadAt == nil {
+	setting := strings.ReplaceAll(string(rank.Setting), "_", " ")
+	switch {
+	case rank.ReadAt != nil:
+		line := fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
 		if rank.Unread != nil {
-			return "rank: not read yet: " + rank.Unread.Reason
+			line += "; unread: " + rank.Unread.Reason
 		}
+		return line
+	case rank.Unread != nil:
+		return "rank: not read yet: " + rank.Unread.Reason
+	case rank.Setting != "":
+		return fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
+	default:
 		return "rank: not read yet"
 	}
-	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
-		rank.ReadAt.UTC().Format(time.RFC3339Nano))
-	if rank.Unread != nil {
-		line += "; unread: " + rank.Unread.Reason
-	}
-	return line
 }
 
 func waitingLineLines(waiting []string, issues map[string]api.Issue) []string {

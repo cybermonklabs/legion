@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch redeliver-webhooks` without a GitHub App key exits 1 and names the two settings
+  to set, `DISPATCH_APP_CLIENT_ID` and `DISPATCH_APP_PEM_B64`. With no client ID it panicked with a
+  nil pointer dereference.
+time: 2026-12-28T10:15:00Z
+custom:
+  Issue: INFRA-7393

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -145,7 +144,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	}
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
-		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
+		grants: credential.New(nil), handoffs: &fleetHandoffs{},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
@@ -314,25 +313,11 @@ func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
 
 type fleetHandoffs struct {
 	noArtifacts
-	mu       sync.Mutex
-	handoffs map[string]dispatch.Handoff
-	t        testing.TB
+	t testing.TB
 }
 
 func (d *fleetHandoffs) report(word, session string) string {
 	return fmt.Sprintf(`{"phase":%q,"session":%q}`, word, session)
-}
-
-func (d *fleetHandoffs) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if handoff, ok := d.handoffs[write.Key]; ok {
-		return handoff, nil
-	}
-	handoff := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, len(d.handoffs)+1), IssueKey: write.Issue, Phase: write.Phase,
-		Version: 1, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
-	d.handoffs[write.Key] = handoff
-	return handoff, nil
 }
 
 func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -418,6 +403,58 @@ func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int,
 	return recorder.Code, strings.TrimSpace(recorder.Body.String())
 }
 
+const fleetImportAttempt = "a3d1f6b8-2c47-4e95-8f0a-6b7c1e9d4f23"
+
+func (r *fleetRig) importPlannerLaunch(issue string) {
+	r.t.Helper()
+	c := r.claimOf(issue, claim.RolePlanner)
+	started := fleetStart
+	run := store.LegacyTaskRun{Generation: 1, Task: "default", Kind: "step", Place: 1, Starts: 1, Entry: 1,
+		Claim: string(c.Token), Role: string(claim.RolePlanner), State: "open", StartedAt: &started}
+	run.Record.ID, run.Record.Type = fleetImportAttempt, "planning"
+	legacy, err := json.Marshal(store.LegacyTaskSource{
+		Runs: []store.LegacyTaskRun{run},
+		Claims: []store.LegacyTaskClaim{{Token: string(c.Token), Session: c.Session, Generation: c.Generation,
+			Role: string(claim.RolePlanner), State: string(c.State), ServingGeneration: 1, ServedEntry: 1}},
+		Tasks: []store.LegacyTaskState{{Task: "default", Generation: 1, State: "running", Position: 1, RunningKind: "step"}},
+		Phases: []store.LegacyTaskPhaseReport{{Task: "default", Place: 1, Entry: 1, Role: string(claim.RolePlanner),
+			Claim: string(c.Token), EntryRaisedAt: &started}},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `with ids as (select 'converted-' || md5(jsonb_build_array($1::text, 1, 'default', 1)::text) as planner)
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		select $1, 'LEGION', md5(jsonb_build_array('task-workflow-import', 'LEGION', $1::text, 1)::text)::uuid, 1, jsonb_build_array(
+			jsonb_build_object('id', ids.planner, 'legacy_task', 'default', 'legacy_place', 1, 'generation', 1, 'role', 'planner',
+				'type', 'planning', 'needs', '[]'::jsonb, 'attests', '[]'::jsonb, 'stopped', false, 'merges', false),
+			jsonb_build_object('id', 'default', 'legacy_task', 'default', 'legacy_place', 2, 'generation', 1, 'role', 'implementer',
+				'type', 'implementation', 'needs', jsonb_build_array(ids.planner), 'attests', '[]'::jsonb, 'stopped', false, 'merges', true)),
+			$2::jsonb
+		from ids`, issue, legacy); err != nil {
+		r.t.Fatalf("record the launch of %s's planner that the upgrade imported: %v", issue, err)
+	}
+}
+
+func (r *fleetRig) retainedReports(issue string) []store.StagedTaskWorkflowReport {
+	r.t.Helper()
+	reports, err := store.ReadTaskWorkflowReports(r.ctx, r.pool, issue)
+	if err != nil {
+		r.t.Fatalf("read the reports retained for %s's import: %v", issue, err)
+	}
+	return reports
+}
+
+func (r *fleetRig) wantRetained(issue string, role claim.Role, summary string) {
+	r.t.Helper()
+	c := r.claimOf(issue, role)
+	reports := r.retainedReports(issue)
+	if len(reports) != 1 || reports[0].Attempt != fleetImportAttempt || reports[0].Launch != c.Generation ||
+		reports[0].Session != c.Session || reports[0].Facts.Summary != summary {
+		r.t.Fatalf("the reports retained for %s = %+v, want the %s's %q on its imported launch %s", issue, reports, role, summary, fleetImportAttempt)
+	}
+}
+
 func (r *fleetRig) replacementsOf(pod string) []fake.Call {
 	r.t.Helper()
 	var of []fake.Call
@@ -500,6 +537,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
+	rig.importPlannerLaunch(fleetIssueB)
 	rig.drifts(fleetIssueA, fleetDrift)
 	rig.drifts(fleetIssueB, fleetDrift)
 
@@ -528,9 +566,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	if status != http.StatusOK {
 		t.Fatalf("the planner's completion in an open round = %d %s, want 200: the round refuses no completion", status, body)
 	}
-	if moved := readIssue(t, rig.pool, fleetIssueB); moved == nil || moved.Phase != phase.Implementing {
-		t.Fatalf("%s after its planner's completion = %+v, want its phase moved on to implementing", fleetIssueB, moved)
-	}
+	rig.wantRetained(fleetIssueB, claim.RolePlanner, "planned; pushed before the pod goes")
 	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.UpdateRound != rig.round(fleetIssueB) {
 		t.Fatalf("the planner's round = %q after its completion, want it still open: the completion ends no round", c.UpdateRound)
 	}
@@ -589,6 +625,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
+	rig.importPlannerLaunch(fleetIssueB)
 	before := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	m, ok := rig.sup.Machine(before.Token)
 	if !ok {
@@ -608,6 +645,9 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Planning {
 		t.Fatalf("%s moved to %s on a refused completion, want nothing recorded by it", fleetIssueB, got.Phase)
 	}
+	if retained := rig.retainedReports(fleetIssueB); len(retained) != 0 {
+		t.Fatalf("the refused completion retained %+v for %s's import, want nothing", retained, fleetIssueB)
+	}
 
 	rig.drifts(fleetIssueB, fleetDrift)
 	rig.tick()
@@ -620,9 +660,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("the same completion while the round is open = %d %s, want 200: the round serves the claim on its previous contract", status, body)
 	}
-	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Implementing {
-		t.Fatalf("%s after the completion the round let through = %s, want its phase moved on to implementing", fleetIssueB, got.Phase)
-	}
+	rig.wantRetained(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
 }
 

@@ -9,7 +9,6 @@ import {
   giveNext,
   type HandOver,
   hold,
-  hostSince,
   lose,
   newHandOver,
   pushed,
@@ -18,12 +17,13 @@ import {
   takeAnswer,
   takePage,
 } from "../native/hand-over";
-import type { RoleWord } from "../native/host";
+import type { HostWord } from "../native/host";
+import { hostSince } from "../native/row";
 
 const PAGE = 100;
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
-const NEVER = { never: { kind: "host_refused" } } as const;
+const NEVER = "never" as const;
 
 interface Stored {
   readonly mail: RoleMailCopy;
@@ -126,7 +126,7 @@ class Row {
     return this.run();
   }
 
-  answer(name: string, word: RoleWord): this {
+  answer(name: string, word: HostWord): this {
     const call = this.#calls.get(name);
     if (call === undefined) throw new Error(`the host has no call for ${name}`);
     const taken = takeAnswer(this.state, call, word, this.now);
@@ -281,9 +281,21 @@ describe("a not now", () => {
       kind: "refuse",
       copy: "m2",
       seq: 2n,
-      reason: NEVER.never,
+      reason: { kind: "host_refused" },
     });
     expect(row.wait(10 * SECOND).given).toEqual(["m1", "m2", "m3"]);
+  });
+
+  test("R15: the case of a refusal goes out with it, also from a word that can be called", () => {
+    const never = "other_session" as const;
+    const words: readonly HostWord[] = [{ never }, Object.assign(() => {}, { never })];
+    for (const word of words) {
+      const row = new Row().store("m1").run();
+      row.answer("m1", word);
+      expect(row.state.endings).toMatchObject([
+        { kind: "refuse", reason: { kind: "agent_input_refused", case: "other_session" } },
+      ]);
+    }
   });
 
   test("R16: 16 are given before the first answer, and the next one starts with each answer", () => {
@@ -408,6 +420,36 @@ describe("a gap", () => {
     row.answer("gap 7", "handled");
     row.state = cut(row.state);
     expect(row.wait(10 * SECOND).since()).toEqual([]);
+  });
+
+  for (const [name, between] of [
+    ["a break", cut],
+    ["a lost hold", (state: HandOver) => hold(lose(state))],
+    ["another holder", (state: HandOver) => hold(drop(state))],
+  ] as const) {
+    test(`G2: an older gap that waits goes before a newer one, with ${name} between them`, () => {
+      const row = new Row().store(...names(16)).run();
+      row.gapAt = 7;
+      row.push().since();
+      row.state = between(row.state);
+      row.gapAt = 9;
+      row.push();
+      for (const open of names(16)) row.answer(open, "handled").settle(open);
+      const gaps = row
+        .run()
+        .since()
+        .filter((given) => given.startsWith("gap"));
+      expect(gaps).toEqual(["gap 7", "gap 9"]);
+    });
+  }
+
+  test("G2: a message that waits again before an older gap lets no newer gap overtake it", () => {
+    const row = new Row().store("m1").run().answer("m1", "not-now");
+    row.gapAt = 7;
+    row.push().since();
+    row.gapAt = 9;
+    row.push();
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "gap 7", "gap 9"]);
   });
 
   test("G2: a newer gap comes too while the older one is put off", () => {

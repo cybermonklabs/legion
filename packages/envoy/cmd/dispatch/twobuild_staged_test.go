@@ -5,8 +5,13 @@ package main
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -43,4 +48,23 @@ func createdBeforeRead(current blockManifest, previous map[string]elementVersion
 	}
 	slices.Sort(unread)
 	return unread
+}
+
+// The release before serves alone over the store that this tree migrated, as after a rollback of
+// the image alone. It takes the block types from that store, so a migration that moves an element
+// it creates to a later version lowers what it creates below what its own pages present.
+func TestAfterARollbackTheReleaseBeforeAdmitsItsOwnPagesToWrite(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 1)
+	process := builds.startPrevious(t, nil)
+	project := uniqueProjectKey(t, "BACK")
+	process.createProject(t, project, "Editing after a rollback")
+	_, artifactID := createDocument(t, process, project, "A document after a rollback", "Body.\n")
+	page := builds.previousPage(t)
+	peer := docstest.Dial(t, "ws://127.0.0.1:"+strconv.Itoa(process.port)+"/ws/doc/"+artifactID+"?"+page.query.Encode(),
+		asUser(dispatchTestLogin), artifactID, crdt.New())
+	if scope, err := peer.AwaitAuthentication(t, page.token); err != nil || scope != "read-write" {
+		t.Fatalf("the %s admits its own page %s as %q (%v), want read-write", builds.previousName(), page, scope, err)
+	}
 }

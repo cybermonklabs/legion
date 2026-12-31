@@ -208,8 +208,8 @@ func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 		wantUntaggedLine(t, got[1], fakePath(t, server.URL)+"/app/installations/101/access_tokens", "app-4242", "TestAnUntaggedCallLogsItsPathOnce")
 	}
 	core, _ := counter.Own("101")
-	wantCounts(t, "installation 101's own core calls", core, map[string]int{Other: 3, "api": 2})
-	wantCounts(t, "the App's calls", counter.AppJWT(), map[string]int{Other: 1})
+	wantCounts(t, "installation 101's own core calls", core, map[string]int{"UNKNOWN": 3, "api": 2})
+	wantCounts(t, "the App's calls", counter.AppJWT(), map[string]int{"UNKNOWN": 1})
 }
 
 func nestedUntagged(t *testing.T, client *http.Client, url string, path, bits int) {
@@ -246,5 +246,5 @@ func TestUntaggedPathsStopAtTheirLimit(t *testing.T) {
 		t.Fatalf("two paths past the limit logged %v; want one %q line at WARN", got, UntaggedLimitMsg)
 	}
 	core, _ := counter.Own("101")
-	wantCounts(t, "installation 101's own core calls", core, map[string]int{Other: UntaggedPathLimit + 2})
+	wantCounts(t, "installation 101's own core calls", core, map[string]int{"UNKNOWN": UntaggedPathLimit + 2})
 }

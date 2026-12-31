@@ -30,6 +30,7 @@ const stream = "KV_" + native.MarksBucket
 
 type hub struct {
 	url, seedFile string
+	conn          *nats.Conn
 	store         *markstore.Store
 }
 
@@ -43,10 +44,10 @@ func startHub(t *testing.T) hub {
 	require.NoError(t, err)
 	h := hub{url: testnats.StartNkeyAuthorized(t, public), seedFile: filepath.Join(t.TempDir(), "seed")}
 	require.NoError(t, os.WriteFile(h.seedFile, seed, 0o600))
-	conn, err := testnats.ConnectSeed(t, h.url, string(seed), nats.ReconnectBufSize(-1))
+	h.conn, err = testnats.ConnectSeed(t, h.url, string(seed), nats.ReconnectBufSize(-1))
 	require.NoError(t, err)
-	makeStore(t, conn)
-	h.store, err = markstore.New(conn, "fanoutcmd_test", nil)
+	makeStore(t, h.conn)
+	h.store, err = markstore.New(h.conn, "fanoutcmd_test", nil)
 	require.NoError(t, err)
 	return h
 }
@@ -138,6 +139,42 @@ func TestMarksEndFailsWhereItReadsAnotherMarkBack(t *testing.T) {
 	require.Equal(t, 1, code, stdout)
 	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, stands since")
 	require.Contains(t, stderr, "does not read back as it was written")
+}
+
+func TestMarksEndWritesNothingWhereItCannotReadTheMark(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	relay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.STREAM.MSG.GET."+stream)
+	relay.Misdirect(0, 1000, "nobody.answers.this")
+	command := h
+	command.url = relay.URL()
+
+	code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code, stdout)
+	require.Positive(t, relay.Sent())
+	require.Contains(t, stderr, "read the mark of ses_a under alpha")
+	require.Empty(t, stdout)
+	standing, _ := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Stands, standing)
+}
+
+func TestMarksEndSaysThatAFullStoreRefusesTheEnd(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	js, err := h.conn.JetStream()
+	require.NoError(t, err)
+	info, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	info.Config.MaxBytes = int64(info.State.Bytes)
+	_, err = js.UpdateStream(&info.Config)
+	require.NoError(t, err)
+
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code, stdout)
+	require.Contains(t, stderr, "maximum bytes exceeded")
+	require.NotContains(t, stdout, "the store holds")
+	standing, _ := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Stands, standing)
 }
 
 // An operator's user takes its replies on its own prefix alone.

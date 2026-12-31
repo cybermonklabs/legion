@@ -1,8 +1,7 @@
 // Package dbcompare is what two Dispatch databases are compared with, in the store's tests and
-// outside them: pg_dump's schema-only dump of each, the diff of two dumps, and the tables a
-// comparison of their rows reads. It also runs PostgreSQL's clients (Client), and hands each the
-// password of a database's URL in its environment, never in its arguments, which every user of
-// the machine can read.
+// outside them: pg_dump's schema-only dump of each and the diff of two dumps. It also runs
+// PostgreSQL's clients (Client), and hands each the password of a database's URL in its
+// environment, never in its arguments, which every user of the machine can read.
 package dbcompare
 
 import (
@@ -14,10 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -137,30 +134,6 @@ func dumpLines(dump string) []string {
 	return difflib.SplitLines(strings.TrimSuffix(dump, "\n"))
 }
 
-// comparedTables lists every table a comparison reads: each table (relkind r) and each partitioned
-// table (p) of every schema UserSchema admits. A partition counts as a table of its own, since the
-// catalog lists it as one and its digest then names the partition that differs. Its rows are read
-// through its parent as well, as a select from the parent reads them, so a difference in them is
-// named twice and never missed.
-func comparedTables() string {
-	return `select c.oid::regclass::text
-	from pg_class c join pg_namespace n on n.oid = c.relnamespace
-	where ` + ComparedRelations()
-}
-
-// ComparedRelations is the filter of pg_class c and pg_namespace n that picks the tables a
-// comparison reads (TableNames).
-func ComparedRelations() string {
-	return `c.relkind in ('r', 'p') and ` + UserSchema("n.nspname")
-}
-
-// UserSchema is the condition that schema, an SQL expression of a schema's name, names a schema
-// that is no system schema: every schema but information_schema and those named pg_*, which
-// Postgres reserves for its own (pg_catalog, pg_toast and the temporary schemas).
-func UserSchema(schema string) string {
-	return schema + " <> 'information_schema' and " + schema + " !~ '^pg_'"
-}
-
 // GraphHistoryWindow is the window of graph_tuples in which the facts of one subject and one
 // predicate are one history (GraphFactPosition).
 const GraphHistoryWindow = "window graph_history as (partition by from_kind, from_id, kind)"
@@ -175,17 +148,3 @@ const GraphFactPosition = `case
 	when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0) over graph_history
 	then row_number() over (graph_history order by seq)
 end`
-
-// TableNames is every table a comparison reads, in name order.
-func TableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
-	listed, err := q.Query(ctx, comparedTables())
-	if err != nil {
-		return nil, fmt.Errorf("list the tables: %w", err)
-	}
-	tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the tables: %w", err)
-	}
-	slices.Sort(tables)
-	return tables, nil
-}

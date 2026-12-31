@@ -7,6 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func (c *Client) StreamExists(ctx context.Context) (bool, error) {
@@ -15,9 +17,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 	}
 	answer := make(chan error, 1)
 	go func() {
-		if hook := streamReadStepHook.Load(); hook != nil {
-			(*hook)(c, beforeStreamJS)
-		}
+		c.streamReadStepForTest(beforeStreamJS)
 		c.mu.Lock()
 		conn, js := c.Conn, c.js
 		c.mu.Unlock()
@@ -52,6 +52,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error {
 	read := func(ctx context.Context) error {
 		_, err := js.StreamInfo(Stream, nats.Context(ctx))
+		eventline.APIError("Client.streamReadWatch", "STREAM.INFO", err)
 		return err
 	}
 	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
@@ -105,11 +106,17 @@ func (c *Client) streamReadAnswer(ctx context.Context, conn *nats.Conn, reports 
 	return err
 }
 
-func (c *Client) streamReadStepForTest(step streamReadStep) {
-	if hook := streamReadStepHook.Load(); hook != nil {
-		(*hook)(c, step)
-	}
-}
+type streamReadStep uint8
+
+const (
+	beforeStreamJS streamReadStep = iota
+	beforeStreamAnswerWait
+	beforeStreamAnswerSent
+	streamAnswered
+	afterStreamReport
+	beforeConnectionChanged
+	beforeConnected
+)
 
 func (c *Client) AwaitConnected(ctx context.Context) bool {
 	if ctx.Err() != nil {
@@ -118,16 +125,12 @@ func (c *Client) AwaitConnected(ctx context.Context) bool {
 	connected := make(chan struct{}, 1)
 	go func() {
 		for ctx.Err() == nil {
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnectionChanged)
-			}
+			c.streamReadStepForTest(beforeConnectionChanged)
 			changed := c.ConnectionChanged()
 			if ctx.Err() != nil {
 				return
 			}
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnected)
-			}
+			c.streamReadStepForTest(beforeConnected)
 			if c.Connected() {
 				connected <- struct{}{}
 				return

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type openAPIRepresentation struct {
@@ -16,18 +18,19 @@ type openAPIRepresentation struct {
 	tag  string
 }
 
-type servedOpenAPI struct {
-	routes []apiRoute
-	once   sync.Once
-	plain  openAPIRepresentation
-	gzip   openAPIRepresentation
-	err    error
+type ServedOpenAPI struct {
+	routes              []core.ApiRoute
+	invocationsDeclared bool
+	once                sync.Once
+	plain               openAPIRepresentation
+	gzip                openAPIRepresentation
+	err                 error
 }
 
-func (document *servedOpenAPI) load() error {
+func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
-		plain, err := renderV2OpenAPIDocument(document.routes)
+		plain, err := renderV2OpenAPIDocument(document.routes, document.invocationsDeclared)
 		document.routes = nil
 		if err != nil {
 			document.err = err
@@ -64,24 +67,24 @@ func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
 
 func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 	if err := s.openAPI.load(); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	representation := &s.openAPI.plain
-	gzipped := AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding)
+	gzipped := core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding)
 	if gzipped {
 		representation = &s.openAPI.gzip
 	}
 	header := w.Header()
 	header.Set("Cache-Control", "max-age=300")
 	header.Set("ETag", representation.tag)
-	if ifNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
+	if callerAllowsNotModified(r) && core.IfNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	header.Set("Content-Type", "application/json")
 	if gzipped {
-		header.Set("Content-Encoding", compressedEncoding)
+		header.Set("Content-Encoding", core.CompressedEncoding)
 	}
 	_, _ = w.Write(representation.body)
 }

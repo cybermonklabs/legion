@@ -7,13 +7,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // pauseTaskWork serves, in front of the pause rig's board, what Dispatch serves for an issue whose work
@@ -119,6 +123,42 @@ func (w *pauseTaskWork) bound(issue, session string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.ContainsFunc(w.binding[issue], func(b report.Binding) bool { return b.Session == session })
+}
+
+// awaitGiven waits for the boot to give each issue's worker of the role its task's launch.
+func (w *pauseTaskWork) awaitGiven(role claim.Role, issues ...string) {
+	r := w.r
+	r.t.Helper()
+	for _, issue := range issues {
+		token := r.token(issue, role)
+		testwait.WithinPolling(r.t, time.Minute, 100*time.Millisecond, "the boot to give "+string(token)+" its task's launch", func() bool {
+			c := r.claim(token)
+			return w.bound(issue, c.Session) && c.Pending != nil && c.Pending.TaskLaunch != nil
+		})
+	}
+}
+
+// taskRoot is the root of an issue whose work give shows, standing at the revision the task reconcile reads from.
+func (r *pauseDaemonRig) taskRoot(issue string) record.Issue {
+	root := r.root(issue, phase.Implementing)
+	root.LastDispatchSeq = pauseTaskWorkRevision
+	return root
+}
+
+// bootTaskImplementers boots over an idle implementer of each issue whose work came by task launch, and
+// waits for the boot to give it: the task-synchronized engine resumes no positional step by rule
+// (workflow/resume.go).
+func (r *pauseDaemonRig) bootTaskImplementers(issues ...string) {
+	r.t.Helper()
+	for _, issue := range issues {
+		r.seed(r.taskRoot(issue), inIssueWorkspace(r.running(issue, claim.RoleImplementer, supervise.StateIdle)))
+	}
+	work := r.taskWork()
+	for _, issue := range issues {
+		work.give(issue, claim.RoleImplementer)
+	}
+	r.boot()
+	work.awaitGiven(claim.RoleImplementer, issues...)
 }
 
 // readyInIssueWorkspace is a role ready in its issue pod whose session works in the issue's repository.

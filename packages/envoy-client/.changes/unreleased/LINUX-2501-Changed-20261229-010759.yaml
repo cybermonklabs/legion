@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `PICTURE_SHOWN_MAX_BYTES` now comes from `@legion/contracts`, so each reader of the figure reads one
+  definition. Its value, 3,750,000 bytes, does not change, and
+  `@legion/envoy-client/dispatch-pictures` still exports it.
+time: 2026-12-29T01:07:59Z
+custom:
+  Issue: LINUX-2501

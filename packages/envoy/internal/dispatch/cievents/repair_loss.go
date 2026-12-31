@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -378,7 +377,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 					targets[index] = bus.SequenceTarget{Sequence: uint64(r.rawSeq), ReceiptSequence: uint64(r.receiptSeq)}
 				}
 			}
-			proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: page[0].epoch}, targets)
+			proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.Stream, bus.SequenceBinding{Epoch: page[0].epoch}, targets)
 			if cause := ctx.Err(); cause != nil {
 				pass.canceled = true
 				for _, proof := range proofs {

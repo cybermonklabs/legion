@@ -278,6 +278,10 @@ It carries:
   The Worker Image workflow's build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
   A Playwright bump fails this check if its WebKit needs a library the image lacks.
 
+- Liberation Sans, Liberation Serif and Liberation Mono from Debian trixie's `fonts-liberation`, the only fonts fontconfig finds in the image, and fontconfig rules at `/etc/fonts/local.conf` (`packages/daemon/docker/fonts/local.conf`) that give `sans-serif` and `system-ui` Liberation Sans, `serif` Liberation Serif and `monospace` Liberation Mono:
+  without them, fontconfig would give Liberation Mono to `sans-serif`, `serif` and `system-ui`, and Chrome would draw CSS `system-ui` in Liberation Mono, as it would a stack such as `Inter, ui-sans-serif, system-ui, sans-serif` where no Inter is installed; with them, Chrome draws both in Liberation Sans.
+  The build fails if `fc-match` exits non-zero or names another font for any of the four (`packages/daemon/docker/fonts/check.sh`).
+
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
   the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
