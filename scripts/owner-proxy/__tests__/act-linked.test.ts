@@ -20,6 +20,9 @@ test("a linked answer waits unless the source still supports the review", () => 
     type: "confirmed",
     kind: "code_owner_reviews",
     item: pull,
+    judge_session: "review-judge",
+    token_id: "review-token",
+    source_id: "745",
     read_back: { review: { state: "APPROVED" } },
   };
   expect(linkedReceiptMatches(receipt, pull)).toBe(true);
@@ -31,3 +34,21 @@ test("a linked answer waits unless the source still supports the review", () => 
     expect(linkedReceiptMatches({ ...receipt, read_back: changed }, pull)).toBe(false);
   }
 });
+
+const deployment = "https://github.com/example/proxy/actions/runs/41#environment-8";
+
+test.each(["token_id", "source_id", "judge_session"] as const)(
+  "a linked deployment answer requires the confirmed receipt's %s",
+  (missing) => {
+    const receipt = {
+      type: "confirmed",
+      kind: "deployments",
+      item: deployment,
+      judge_session: "deployment-judge",
+      token_id: "deployment-token",
+      source_id: "41/8:Owner proxy act fixture (judge deployment-judge).",
+    };
+    expect(linkedReceiptMatches(receipt, deployment)).toBe(true);
+    expect(linkedReceiptMatches({ ...receipt, [missing]: undefined }, deployment)).toBe(false);
+  }
+);

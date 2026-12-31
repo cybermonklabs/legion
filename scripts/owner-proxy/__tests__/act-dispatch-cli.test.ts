@@ -22,7 +22,10 @@ const at = "2026-11-26T01:00:00.500039Z";
 const owner = "owner@example.com";
 const bearer = "test-only-owner-bearer";
 const token = "native-token-id-from-source";
-const kind = "questions";
+const documents = [
+  { artifact_id: "11111111-1111-4111-8111-111111111111", version: 5 },
+  { artifact_id: "22222222-2222-4222-8222-222222222222", version: 2 },
+];
 const deploymentLink = "https://github.com/example/service/actions/runs/841#environment-12";
 
 for (const scenario of [
@@ -32,6 +35,11 @@ for (const scenario of [
   "source-token-omitted",
   "identity-token-mismatch",
   "event-token-mismatch",
+  "committed-matching",
+  "committed-unattributed",
+  "in-flight",
+  "guarded-approval-in-flight",
+  "guarded-approval-committed",
   "staged-ledger",
   "moved",
   "handoff",
@@ -44,13 +52,23 @@ for (const scenario of [
   const timeout = scenario === "deployment-link" ? 150_000 : 75_000;
   const runScenario = async () => {
     const staged = scenario === "staged-ledger";
-    const noIdentityToken = [
-      "identity-omitted",
-      "source-token-omitted",
-      "event-token-mismatch",
+    const noIdentityToken = scenario === "identity-omitted";
+    const approval = scenario.startsWith("guarded-approval-");
+    const kind = approval ? "approvals" : "questions";
+    const writePath = approval
+      ? `/api/v2/artifacts/${documents[0]?.artifact_id}/approval-request-reviews`
+      : `${askPath}/answer`;
+    const committed = [
+      "committed-matching",
+      "committed-unattributed",
+      "guarded-approval-committed",
     ].includes(scenario);
+    const committedUnattributed = scenario === "committed-unattributed";
+    const inFlight = scenario === "in-flight" || scenario === "guarded-approval-in-flight";
     const accepted =
-      ["accepted", "accepted-project", "identity-omitted"].includes(scenario) || staged;
+      ["accepted", "accepted-project", "committed-matching", "guarded-approval-committed"].includes(
+        scenario
+      ) || staged;
     const unknown = [
       "source-token-omitted",
       "identity-token-mismatch",
@@ -66,9 +84,10 @@ for (const scenario of [
           : undefined;
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-test-secrets-"));
     const commentsPath = "/api/v1/issues/DEMO-1/comments";
-    const noticeAuthor = { kind: "user", id: "reporter@example.com", proven: true };
+    const noticeAuthor = { kind: "session", id: judge, owner, proven: true };
     const comments: { id: string; body: string; author: typeof noticeAuthor }[] = [];
     const calls: string[] = [];
+    const keyedRequests: { key: string; body: string }[] = [];
     let answer: Record<string, unknown> | null = null;
     let retireBeforeSending: (() => Promise<unknown>) | undefined;
     const server = Bun.serve({
@@ -80,18 +99,26 @@ for (const scenario of [
         if (request.headers.get("authorization") !== `Bearer ${bearer}`)
           return new Response("", { status: 401 });
         if (path === "/api/v1/whoami") {
-          return Response.json({ kind: "user", login: noticeAuthor.id, scopes: ["person"] });
+          return Response.json({ kind: "agent", session: noticeAuthor.id, owner });
         }
         if (path === commentsPath) {
           if (request.method === "GET") return Response.json(comments);
+          const input = await request.json();
+          expect(input.actor).toEqual({ kind: "session", id: noticeAuthor.id });
           const comment = {
             id: crypto.randomUUID(),
-            body: (await request.json()).body,
+            body: input.body,
             author: noticeAuthor,
             edited_at: null,
           };
           comments.push(comment);
-          return Response.json({ ...comment, people: [owner] }, { status: 201 });
+          return Response.json(
+            { ...comment, issue_key: "DEMO-1", people: [owner] },
+            {
+              status: 201,
+              headers: { "Idempotency-Key": request.headers.get("idempotency-key") ?? "" },
+            }
+          );
         }
         calls.push(`${request.method} ${path}`);
         if (path === "/auth/whoami") {
@@ -100,6 +127,7 @@ for (const scenario of [
           return Response.json({
             login: owner,
             ...(noIdentityToken ? {} : { token_id: token }),
+            ...(committed && { event_head: "909" }),
           });
         }
         if (path === "/api/v1") {
@@ -108,6 +136,8 @@ for (const scenario of [
               { method: "GET", path: "/api/v1/asks/{id}" },
               { method: "GET", path: "/api/v1/events/log" },
               { method: "POST", path: "/api/v1/asks/{id}/answer" },
+              { method: "GET", path: "/api/v1/artifacts/{id}" },
+              { method: "GET", path: "/api/v1/artifacts/{id}/reviews" },
             ],
           });
         }
@@ -116,47 +146,78 @@ for (const scenario of [
             { id: 910, project: "DEMO", kind: "question", type: "ask.opened" },
           ]);
         }
+        if (committed && path === "/api/v1/events/log") {
+          return Response.json([
+            { id: 910, project: "DEMO", kind: "question", type: "ask.opened" },
+            {
+              id: 911,
+              project: "DEMO",
+              kind: approval ? "approval" : "question",
+              type: "ask.answered",
+            },
+          ]);
+        }
         if (path === "/api/v2") {
           const items = [{ method: "GET", path: "/api/v2" }];
           if (!missingRoute) items.push({ method: "GET", path: "/api/v2/events/{id}" });
+          if (approval)
+            items.push({ method: "POST", path: "/api/v2/artifacts/{id}/approval-request-reviews" });
           return Response.json({ items, limit: items.length, offset: 0, total: items.length });
         }
-        if (path === `${askPath}/answer` && request.method === "POST") {
+        if (path === writePath && request.method === "POST") {
           const sender = linked ? request.headers.get("x-owner-proxy-judge-session") : judge;
-          const body = (await request.json()) as Record<string, unknown>;
+          const raw = await request.text();
+          const body = JSON.parse(raw) as Record<string, unknown>;
+          const key = request.headers.get("idempotency-key") ?? "";
+          keyedRequests.push({ key, body: raw });
+          const headers = { "Idempotency-Key": key };
           if (
             !sender ||
             request.headers.get("x-owner-proxy-judge-session") !== sender ||
             JSON.stringify(body.actor) !== JSON.stringify({ kind: "session", id: sender }) ||
-            body.expected_edited_at !== null
+            (approval
+              ? body.ask_id !== ask ||
+                body.state !== "approved" ||
+                body.expected_waiting_on_person !== owner ||
+                JSON.stringify(body.documents) !== JSON.stringify(documents)
+              : body.expected_edited_at !== null)
           )
             return new Response("", { status: 400 });
           if (
             scenario === "moved" ||
             (scenario === "handoff" && body.expected_waiting_on_person === owner)
           )
-            return Response.json({ code: refusal }, { status: 409 });
+            return Response.json({ code: refusal }, { status: 409, headers });
+          if (inFlight && keyedRequests.length === 1)
+            return Response.json({ code: "KEY_IN_FLIGHT" }, { status: 409, headers });
           answer = {
             user: owner,
             at,
-            selected: body.selected,
-            text: body.text,
+            selected: approval ? ["Approve"] : body.selected,
+            text: approval ? body.reason : body.text,
             act: {
               session: sender,
               ...(scenario === "source-token-omitted"
                 ? {}
                 : {
-                    token_id: scenario === "identity-token-mismatch" ? "other-native-token" : token,
+                    token_id:
+                      scenario === "identity-token-mismatch" || committedUnattributed
+                        ? "other-native-token"
+                        : token,
                   }),
             },
           };
-          return Response.json({ id: ask, answer, write_recipients: { event_ids: [910, 911] } });
+          if (committed) return Response.json({ code: "KEY_COMMITTED" }, { status: 409, headers });
+          return Response.json(
+            { id: ask, answer, write_recipients: { event_ids: [910, 911] } },
+            { headers }
+          );
         }
         if (path === "/api/v2/events/910" || path === "/api/v2/events/911") {
           if (missingRoute) return Response.json({ code: "NO_ROUTE" }, { status: 404 });
           if (
             url.searchParams.get("assignee") !== "me" ||
-            url.searchParams.get("kind") !== "ask" ||
+            url.searchParams.get("kind") !== (approval ? "approval" : "ask") ||
             url.searchParams.get("project") !== "DEMO"
           )
             return new Response("", { status: 400 });
@@ -175,6 +236,25 @@ for (const scenario of [
             payload: { id: ask, answer: { ...answer, act } },
           });
         }
+        for (const doc of approval ? documents : []) {
+          const documentPath = `/api/v1/artifacts/${doc.artifact_id}`;
+          if (path === documentPath)
+            return Response.json({ id: doc.artifact_id, versions: [{ number: doc.version }] });
+          if (path === `${documentPath}/reviews`)
+            return Response.json(
+              answer
+                ? [
+                    {
+                      ask_id: ask,
+                      version: doc.version,
+                      state: "approved",
+                      reason: answer.text,
+                      actor: { kind: "user", id: owner, act: answer.act },
+                    },
+                  ]
+                : []
+            );
+        }
         if (path === askPath) {
           if (retireBeforeSending) {
             const retire = retireBeforeSending;
@@ -185,13 +265,14 @@ for (const scenario of [
             ask: {
               id: ask,
               issue_key: "DEMO-1",
-              kind: "question",
+              kind: approval ? "approval" : "question",
               question: linked ? `Can you approve the deployment ${deploymentLink}?` : "Proceed?",
               created_at: at,
               edited_at: null,
               state: answer ? "answered" : "open",
               waiting_on_person: owner,
               options: [{ label: "Proceed" }],
+              ...(approval && { approval: { documents } }),
               answer,
             },
             answers: answer ? [answer] : [],
@@ -205,7 +286,8 @@ for (const scenario of [
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
       const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
-      const attested = scenario === "pre-send" || scenario === "retired-instructions";
+      const attested =
+        scenario === "pre-send" || scenario === "retired-instructions" || committedUnattributed;
       const attestation = join(dir, "isolated-dispatch-origin");
       if (attested || staged) {
         await Bun.write(attestation, server.url.origin);
@@ -243,7 +325,19 @@ for (const scenario of [
       const dispatchFixture = join(dir, "dispatch");
       await Bun.write(
         dispatchFixture,
-        `#!/bin/sh\n[ "$1" = api ] || exit 4\nshift\nif [ "$1" = --method ] && [ "$2" = POST ]; then\n  [ "$3" = --path ] && [ "$4" = '${commentsPath}' ] || exit 7\n${observe("notice")}  tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' -H 'Content-Type: application/json' --data-binary @- "$DISPATCH_URL$4"\n  exit $?\nfi\nwhile [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
+        `#!/bin/sh
+[ "$1" = api ] || exit 4
+shift
+if [ "$1" = --path ] && [ "$3" = --method ] && [ "$4" = POST ]; then
+  [ "$2" = '${commentsPath}' ] && [ "$5" = --idempotency-key ] && [ "$7" = --keyed-outcome ] || exit 7
+  ${observe("notice")}  receipt=$(tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' -H 'Content-Type: application/json' -H "Idempotency-Key: $6" --data-binary @- "$DISPATCH_URL$2") || exit $?
+  printf '%s\\n' "$receipt" | jq '{status: "created", receipt: .}'
+  exit $?
+fi
+while [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done
+shift
+exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
+`
       );
       await chmod(dispatchFixture, 0o700);
       const envoyFixture = join(dir, "envoy");
@@ -263,7 +357,7 @@ for (const scenario of [
           : "";
       await Bun.write(
         config,
-        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: dispatch://DEMO-1\nmodel: example\nkinds:\n  approvals: off\n  questions: decide\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
+        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: dispatch://DEMO-1\nmodel: example\nkinds:\n  approvals: ${approval ? "decide" : "off"}\n  questions: ${approval ? "off" : "decide"}\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
       );
       const row = (entry: Record<string, unknown>) =>
         newEntry({ session: judge, actor: judge, ...entry });
@@ -316,15 +410,15 @@ for (const scenario of [
           mode: "decide",
           item: `dispatch://DEMO-1/ask/${ask}`,
           project: "DEMO",
-          revision: null,
+          revision: approval ? { documents } : null,
           arrived: at,
           instructions_revision: instructionsRevision,
           judge_session: judge,
           sample: false,
           sample_draw: 0.25,
           verdict: "act",
-          action: "answer",
-          selected: ["Proceed"],
+          action: approval ? "approve" : "answer",
+          ...(!approval && { selected: ["Proceed"] }),
           act_text: "Proceed with the recorded plan.",
           evidence: [{ link: "dispatch://DEMO-1", quote: "Ready" }],
         })
@@ -382,7 +476,15 @@ for (const scenario of [
       }
       const [exit, result] = await run();
       expect(exit).toBe(0);
-      expect(result.status).toBe(accepted ? "confirmed" : unknown ? "unknown" : "cancelled");
+      expect(result.status).toBe(
+        accepted
+          ? "confirmed"
+          : unknown || committedUnattributed
+            ? "unknown"
+            : inFlight
+              ? "pending"
+              : "cancelled"
+      );
       if (stagedContents !== undefined)
         expect(await Bun.file(originalPath).text()).toBe(stagedContents);
       const rows = await ledger.readDays();
@@ -390,11 +492,13 @@ for (const scenario of [
       expect(act.map((record) => record.type)).toEqual(
         accepted
           ? ["intent", "sending", "sent", "confirmed"]
-          : unknown
-            ? ["intent", "sending", "sent", "unknown"]
-            : refusal
-              ? ["intent", "sending", "cancelled"]
-              : ["intent", "cancelled"]
+          : inFlight
+            ? ["intent", "sending", "sent"]
+            : unknown || committedUnattributed
+              ? ["intent", "sending", "sent", "unknown"]
+              : refusal
+                ? ["intent", "sending", "cancelled"]
+                : ["intent", "cancelled"]
       );
       for (const record of act.filter(({ type }) =>
         ["sending", "sent", "confirmed"].includes(type)
@@ -403,12 +507,25 @@ for (const scenario of [
           judge_session: judge,
           mode_scope: scenario === "accepted-project" ? "project" : "owner",
         });
-        expect(record.token_id).toBe(
-          noIdentityToken && record.type !== "confirmed" ? undefined : token
-        );
+        expect(record.token_id).toBe(token);
+      }
+      if (keyedRequests.length) {
+        expect(keyedRequests[0]?.key).toMatch(/^owner-proxy:[0-9a-f]{64}$/);
+        expect(act.find(({ type }) => type === "sending")?.dispatch_write).toEqual({
+          path: writePath,
+          ...keyedRequests[0],
+        });
       }
       const routeCatalogue = ["GET /api/v1", "GET /api/v2"];
-      const releasedReads = ["GET /auth/whoami", ...routeCatalogue, `GET ${askPath}`];
+      const documentReads = approval
+        ? documents.map(({ artifact_id }) => `GET /api/v1/artifacts/${artifact_id}`)
+        : [];
+      const releasedReads = [
+        "GET /auth/whoami",
+        ...routeCatalogue,
+        `GET ${askPath}`,
+        ...documentReads,
+      ];
       if (accepted) {
         expect(act.at(-1)).toMatchObject({
           source_id: "911",
@@ -420,12 +537,51 @@ for (const scenario of [
         expect(calls).toEqual([
           ...routeCatalogue,
           ...releasedReads,
-          `POST ${askPath}/answer`,
+          `POST ${writePath}`,
           `GET ${askPath}`,
-          "GET /api/v2/events/910",
+          ...(committed ? ["GET /api/v1/events/log"] : ["GET /api/v2/events/910"]),
           "GET /api/v2/events/911",
+          ...documentReads.flatMap((read) => [`${read}/reviews`, read]),
         ]);
         expect(await Bun.file(releaseLog).text()).toBe("live-grant-from-start\n");
+      } else if (inFlight) {
+        const pending = act.at(-1);
+        if (!pending) throw new Error("Missing the in-flight checkpoint");
+        expect(pending.dispatch_key_outcome).toBe("in_flight");
+        expect(keyedRequests).toHaveLength(1);
+        const [recoveryExit, receipt] = await runAs(recoveryJudge, pending.id, "--recover");
+        expect(recoveryExit, JSON.stringify(receipt)).toBe(0);
+        expect(receipt.status).toBe("confirmed");
+        expect(keyedRequests).toEqual([keyedRequests[0], keyedRequests[0]]);
+        const confirmed = (await ledger.readDays()).find(({ id }) => id === receipt.entry);
+        expect(confirmed).toMatchObject({
+          source_id: "911",
+          judge_session: judge,
+          token_id: token,
+        });
+        if (approval)
+          expect(confirmed?.read_back).toMatchObject({
+            reviews: documents.map(({ version }) =>
+              expect.objectContaining({ version, state: "approved" })
+            ),
+          });
+      } else if (committedUnattributed) {
+        const terminal = act.at(-1);
+        if (!terminal) throw new Error("Missing the committed checkpoint");
+        expect(terminal).toMatchObject({ type: "unknown", state: "committed_unattributed" });
+        const beforeRecovery = calls.slice();
+        const [recoveryExit] = await runAs(recoveryJudge, terminal.id, "--recover");
+        expect(recoveryExit).toBe(0);
+        expect(calls).toEqual(beforeRecovery);
+        expect(keyedRequests).toHaveLength(1);
+        expect(
+          (await ledger.readDays()).filter(
+            (entry) => entry.failure_type === "dispatch_committed_unattributed"
+          )
+        ).toEqual([expect.objectContaining({ failure_key: keyedRequests[0]?.key })]);
+        expect(await Bun.file(privateReportPath).text()).toContain(
+          "dispatch_committed_unattributed"
+        );
       } else if (unknown) {
         expect(calls.filter((call) => call === `POST ${askPath}/answer`)).toHaveLength(1);
         expect(act.some((entry) => entry.type === "confirmed")).toBe(false);
@@ -434,6 +590,11 @@ for (const scenario of [
         expect(act.at(-1)).toMatchObject({ reason: refusal, state: "retry" });
         expect(answer).toBeNull();
         expect(calls).toEqual([...routeCatalogue, ...releasedReads, `POST ${askPath}/answer`]);
+      } else if (noIdentityToken) {
+        expect(keyedRequests).toEqual([]);
+        expect(calls).toEqual([...routeCatalogue, "GET /auth/whoami"]);
+        expect(answer).toBeNull();
+        expect(act.at(-1)).toMatchObject({ state: "retry", mode: "decide" });
       } else if (scenario === "pre-send") {
         expect(calls).toEqual([...routeCatalogue, "GET /auth/whoami"]);
         expect(answer).toBeNull();
@@ -471,6 +632,7 @@ for (const scenario of [
           )
         ).toBe(true);
         expect(act.at(-1)).toMatchObject({ state: "retry" });
+        expect(comments).toHaveLength(1);
         const inheritance = (await Bun.file(inheritanceLog).text()).trim().split("\n");
         expect([...new Set(inheritance)].sort()).toEqual([
           "ledger no",
@@ -492,6 +654,8 @@ for (const scenario of [
             project: "DEMO",
             revision: { run_id: 841, run_attempt: 1, environment_id: 12 },
             judge_session: judge,
+            token_id: "deployment-source-token",
+            source_id: "841/12:Owner proxy act fixture (judge fixture).",
             act_text: "Approved the judged deployment.",
             action: "approve",
             read_back: {
@@ -531,7 +695,12 @@ for (const scenario of [
       expect(replay.status).toBe("replaced");
       expect(calls).toHaveLength(callCount);
       const reported =
-        scenario === "pre-send" || unknown || missingRoute || scenario === "retired-instructions";
+        scenario === "pre-send" ||
+        noIdentityToken ||
+        unknown ||
+        committedUnattributed ||
+        missingRoute ||
+        scenario === "retired-instructions";
       expect(await Bun.file(privateReportPath).exists()).toBe(reported);
       expect(await Bun.file(noticePath).exists()).toBe(attested);
       expect(comments).toHaveLength(attested ? 1 : 0);

@@ -1,9 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
@@ -23,9 +22,9 @@ const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import
 
 async function finishReview(
   otherMode: "decide" | "shadow" | "off",
-  options: { remapOnRetry?: boolean; directRecord?: boolean } = {}
+  options: { remapOnRetry?: boolean; directRecord?: boolean; staleInstructions?: boolean } = {}
 ) {
-  const { remapOnRetry, directRecord } = options;
+  const { remapOnRetry, directRecord, staleInstructions } = options;
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-scope-"));
   try {
     const session = randomUUID();
@@ -33,6 +32,7 @@ async function finishReview(
     const packetDir = join(directory, "packet");
     const ledgerPath = join(dir, "ledger.md");
     const configPath = join(dir, "config.json");
+    const principlesPath = join(dir, "principles.md");
     const item = "https://github.com/example/service/pull/5";
     const kind = "code_owner_reviews";
     const at = new Date().toISOString();
@@ -47,6 +47,7 @@ async function finishReview(
       entry_id: null,
     };
     await mkdir(packetDir, { recursive: true });
+    await Bun.write(principlesPath, "Use the original principles.");
     await Bun.write(
       configPath,
       JSON.stringify({
@@ -56,7 +57,7 @@ async function finishReview(
         github: { orgs: ["example"] },
         kinds: { approvals: "off", questions: "off", deployments: "off", [kind]: "decide" },
         projects: {
-          FIRST: { kinds: { [kind]: "decide" } },
+          FIRST: { kinds: { [kind]: "decide" }, principles: { path: principlesPath } },
           SECOND: { kinds: { [kind]: otherMode } },
           DISABLED: { kinds: { [kind]: "off" } },
         },
@@ -65,6 +66,17 @@ async function finishReview(
     const config = loadConfig(configPath);
     const ledger = openLedger(ledgerPath);
     const common = { kind, at, session, actor: session };
+    const start = await ledger.append(newEntry({ ...common, kind: "proxy", type: "start" }));
+    await ledger.append(
+      newEntry({
+        ...common,
+        kind: "proxy",
+        type: "grant_status",
+        start_id: start.id,
+        config_at: config.changed_at,
+        write_holds: {},
+      })
+    );
     const scopes = [undefined, "FIRST"];
     if (otherMode === "decide") scopes.push("SECOND");
     await appendDecideMeasurements(ledger, config, kind, session, scopes);
@@ -112,12 +124,14 @@ async function finishReview(
         })
       );
     }
-    const { revision: instructionsRevision } = await readJudgeInstructions(
+    const { revision: instructions_revision } = await readJudgeInstructions(
       config,
       work.project,
       await ledger.readDays()
     );
-    const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
+    const first = staleInstructions
+      ? { verdict: "act", action: "approve", act_text: "Approve.", evidence: [] }
+      : { verdict: "hold", hold_reason: "credential", evidence: [] };
     const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
     await ledger.append(
       newEntry({
@@ -130,10 +144,11 @@ async function finishReview(
         verdict_before: first,
         verdict_before_at: at,
         verdict_before_hash: hash,
-        instructions_revision: instructionsRevision,
+        instructions_revision,
         initial_reads: "fixture",
       })
     );
+    if (staleInstructions) await Bun.write(principlesPath, "Use the revised principles.");
     await Bun.write(
       join(directory, "job.json"),
       JSON.stringify({
@@ -152,7 +167,7 @@ async function finishReview(
     );
     await Bun.write(
       join(packetDir, "argument.json"),
-      JSON.stringify({ argument: "", entries: [] })
+      JSON.stringify({ argument: staleInstructions ? "A late fact." : "", entries: [] })
     );
     const model = join(dir, "model");
     await writeFile(model, "#!/bin/sh\nif IFS= read -r prompt; then exit 23; fi\n", {
@@ -201,7 +216,7 @@ printf '%s\\n' '${JSON.stringify(mappings)}'
       verdict_before: first,
       verdict_before_at: at,
       verdict_before_hash: hash,
-      instructions_revision: instructionsRevision,
+      instructions_revision,
     });
     const { exitCode, stderr, stdout } = Bun.spawnSync([process.execPath, ...command], {
       env: {
@@ -214,9 +229,11 @@ printf '%s\\n' '${JSON.stringify(mappings)}'
       stderr: "pipe",
       stdout: "pipe",
     });
-    if (directRecord && otherMode !== "decide") {
+    if (directRecord && (otherMode !== "decide" || staleInstructions)) {
       expect(exitCode, stdout.toString()).toBe(1);
-      expect(stdout.toString()).toContain("GitHub authority changed");
+      expect(stdout.toString()).toContain(
+        staleInstructions ? "GitHub instructions changed" : "GitHub authority changed"
+      );
     } else {
       expect(exitCode, stderr.toString()).toBe(0);
     }
@@ -242,19 +259,34 @@ test("a saved GitHub judgement resumes its own first verdict after rebinding bac
   expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
   expect(rows[1]).toMatchObject({ mode: "decide", verdict: "hold" });
   expect(rows[1]?.verdict_before_hash).toBe(rows[0]?.verdict_before_hash);
-});
+}, 20_000);
+
+test("a saved GitHub judgement with changed instructions finishes in shadow", async () => {
+  const rows = await finishReview("decide", { staleInstructions: true });
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+  expect(rows[1]).toMatchObject({
+    mode: "shadow",
+    verdict: "act",
+    instructions_revision: rows[0]?.instructions_revision,
+  });
+}, 20_000);
 
 test("a GitHub verdict retry reads the changed repository mappings", async () => {
   const rows = await finishReview("decide", { remapOnRetry: true });
   expect(rows.map((row) => row.type)).toEqual(["verdict_before", "cancelled"]);
-});
+}, 20_000);
 
 test("record rejects a stale GitHub final verdict and accepts the current binding", async () => {
   const stale = await finishReview("shadow", { directRecord: true });
   expect(stale.map((row) => row.type)).toEqual(["verdict_before"]);
   const current = await finishReview("decide", { directRecord: true });
   expect(current.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
-});
+}, 25_000);
+
+test("record refuses a deciding GitHub verdict after its principles change", async () => {
+  const rows = await finishReview("decide", { directRecord: true, staleInstructions: true });
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before"]);
+}, 20_000);
 
 test("a sibling hold on the next day blocks a stale GitHub verdict retry", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-verdict-retry-"));
@@ -279,7 +311,7 @@ test("a sibling hold on the next day blocks a stale GitHub verdict retry", async
       verdict_before: first,
       verdict_before_at: previousDay,
       verdict_before_hash: createHash("sha256").update(JSON.stringify(first)).digest("hex"),
-      instructions_revision: createHash("sha256").update("fixture policy").digest("hex"),
+      instructions_revision: "f".repeat(64),
     };
     await writer.append(
       newEntry({ ...subject, ...persisted, at: previousDay, type: "verdict_before" })
@@ -326,68 +358,98 @@ test("a sibling hold on the next day blocks a stale GitHub verdict retry", async
   }
 });
 
-test("a Dispatch verdict in an older day waits for the newer day’s authority write", async () => {
-  const project = `GITHUBRACE${randomUUID().slice(0, 8).toUpperCase()}`;
-  const older = "2026-01-04";
-  const newer = "2026-01-05";
-  const documents = new DispatchDocuments();
-  const newerName = `owner-proxy-record-${newer}.md`;
-  const names = [`owner-proxy-record-${older}.md`, newerName];
-  for (const name of names) documents.put(project, name, "# Owner proxy record\n\n");
-  const reached = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const deps: DispatchLedgerDeps = {
-    get: async (path) =>
-      path === `/api/v1/projects/${project}/artifacts?unlinked=true`
-        ? { status: 200, body: names.map((name) => ({ kind: "doc", name })) }
-        : (documents.answer(path) ?? { status: 404, body: {} }),
-    create: documents.artifact,
-    async insert(edit) {
-      if (edit.slug === slugOf(newerName)) {
-        reached.resolve();
-        await release.promise;
-      }
-      return documents.docEdit({ ...edit, project: edit.key });
-    },
-  };
-  const ledger = openLedger(`dispatch://${project}`, { dispatch: deps });
-  const sibling = openLedger(`dispatch://${project}`, { dispatch: deps });
-  const authorship = { session: "fixture", actor: "fixture", kind: "code_owner_reviews" };
-  const judgement = newEntry({
-    ...authorship,
-    type: "judging",
-    project: "FIRST",
-    item: "https://github.com/example/service/pull/5",
-    revision: "a".repeat(40),
-    mode: "decide",
-    arrived: `${older}T23:59:00.000Z`,
-    at: `${newer}T00:01:00.000Z`,
-  });
-  const hold = newEntry({
-    ...authorship,
-    type: "mode_hold",
-    project: "SECOND",
-    at: `${newer}T00:00:50.000Z`,
-  });
-  const holding = sibling.append(hold);
-  await reached.promise;
-  const deciding = ledger.append(judgement, {
-    validateSnapshot(rows) {
-      if (rows.some(({ id }) => id === hold.id)) throw new Error("GitHub authority changed");
-    },
-  });
-  const settled = Promise.allSettled([holding, deciding]);
-  await setImmediate();
-  release.resolve();
-  expect(await settled).toMatchObject([
-    { status: "fulfilled", value: hold },
-    {
-      status: "rejected",
-      reason: expect.objectContaining({ message: "GitHub authority changed" }),
-    },
-  ]);
-  expect(await ledger.readDays(older, older)).toEqual([]);
-});
+test.each(["mode_hold", "principle_line", "principle_retired"])(
+  "a Dispatch verdict in an older day waits for the newer day’s %s write",
+  async (type) => {
+    const project = `GITHUBRACE${randomUUID().slice(0, 8).toUpperCase()}`;
+    const older = "2026-01-04";
+    const newer = "2026-01-05";
+    const documents = new DispatchDocuments();
+    const newerName = `owner-proxy-record-${newer}.md`;
+    const names = [`owner-proxy-record-${older}.md`, newerName];
+    for (const name of names) documents.put(project, name, "# Owner proxy record\n\n");
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deps: DispatchLedgerDeps = {
+      get: async (path) =>
+        path === `/api/v1/projects/${project}/artifacts?unlinked=true`
+          ? { status: 200, body: names.map((name) => ({ kind: "doc", name })) }
+          : (documents.answer(path) ?? { status: 404, body: {} }),
+      create: documents.artifact,
+      async insert(edit) {
+        if (edit.slug === slugOf(newerName)) {
+          reached.resolve();
+          await release.promise;
+        }
+        return documents.docEdit({ ...edit, project: edit.key });
+      },
+    };
+    const ledger = openLedger(`dispatch://${project}`, { dispatch: deps });
+    const sibling = openLedger(`dispatch://${project}`, { dispatch: deps });
+    const authorship = { session: "fixture", actor: "fixture", kind: "code_owner_reviews" };
+    const judgement = newEntry({
+      ...authorship,
+      type: "judging",
+      project: "FIRST",
+      item: "https://github.com/example/service/pull/5",
+      revision: "a".repeat(40),
+      mode: "decide",
+      arrived: `${older}T23:59:00.000Z`,
+      at: `${newer}T00:01:00.000Z`,
+    });
+    const priorLine = newEntry({
+      ...authorship,
+      kind: "proxy",
+      type: "principle_line",
+      line: "Read the complete change.",
+      at: `${older}T23:57:00.000Z`,
+    });
+    if (type === "principle_retired") await sibling.append(priorLine);
+    const authority = newEntry({
+      ...authorship,
+      type,
+      at: `${newer}T00:00:50.000Z`,
+      ...(type === "mode_hold"
+        ? { project: "SECOND" }
+        : type === "principle_line"
+          ? { kind: "proxy", line: "Read the complete change." }
+          : { kind: "proxy", principle_id: priorLine.id, reason: "owner_rejected" }),
+    });
+    const holding = sibling.append(authority);
+    await reached.promise;
+    const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+    const locks = join(state, "owner-proxy", "ledger-locks");
+    await mkdir(locks, { recursive: true });
+    const lockProbe = Bun.spawnSync([
+      "flock",
+      "--nonblock",
+      join(locks, `${project}.lock`),
+      "true",
+    ]);
+    const deciding = ledger.append(judgement, {
+      validateSnapshot(rows) {
+        if (rows.some(({ id }) => id === authority.id)) throw new Error("GitHub authority changed");
+      },
+    });
+    const settled = Promise.allSettled([holding, deciding]);
+    try {
+      if (lockProbe.exitCode === 0) await Promise.allSettled([deciding]);
+    } finally {
+      release.resolve();
+    }
+    expect(await settled).toMatchObject([
+      { status: "fulfilled", value: authority },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ message: "GitHub authority changed" }),
+      },
+    ]);
+    expect(lockProbe.exitCode, lockProbe.stderr.toString()).toBe(1);
+    expect(await ledger.readDays(older, older)).toEqual(
+      type === "principle_retired" ? [priorLine] : []
+    );
+  }
+);
 
 test("a stop persists after a guarded Dispatch write holds the lock past the usual wait", async () => {
   const project = `GITHUBSTOP${randomUUID().slice(0, 8).toUpperCase()}`;

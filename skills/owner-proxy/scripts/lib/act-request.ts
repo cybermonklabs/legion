@@ -9,8 +9,21 @@ export class ActAuthError extends Error {
   override name = "ActAuthError";
 }
 
-export function dispatchOrigin(origin = process.env.DISPATCH_URL): string {
-  const url = URL.parse(origin ?? "");
+interface SourceRequest {
+  path?: string;
+  method: ActWrite["method"];
+  body: ActWrite["body"] | string;
+  key?: string;
+}
+
+export interface AuthenticatedAct {
+  request(path: string, write?: SourceRequest): Promise<Response>;
+  tokenId: string;
+  eventHead: number | undefined;
+}
+
+export function dispatchOrigin(value = process.env.DISPATCH_URL): string {
+  const url = URL.parse(value ?? "");
   if (
     !url ||
     url.username ||
@@ -32,7 +45,7 @@ export async function authenticatedAct(
   token: string,
   judgeSession: string,
   send = fetch
-) {
+): Promise<AuthenticatedAct> {
   if (!token || (service === "github" && token.startsWith("agent-secrets-placeholder-")))
     throw new ActAuthError("The broker did not release a usable write credential");
   const origin = service === "dispatch" ? dispatchOrigin() : "https://api.github.com";
@@ -44,7 +57,7 @@ export async function authenticatedAct(
     "X-Owner-Proxy-Judge-Session": judgeSession,
     ...(service === "github" ? { "X-GitHub-Api-Version": "2022-11-28" } : {}),
   };
-  function request(path: string, write?: ActWrite) {
+  function request(path: string, write?: SourceRequest) {
     const target = new URL(path, origin);
     if (
       !path.startsWith("/") ||
@@ -54,11 +67,16 @@ export async function authenticatedAct(
       target.password
     )
       throw new Error("Act requests must stay on the configured source origin");
+    if (write?.key && (service !== "dispatch" || write.method !== "POST"))
+      throw new Error("Only Dispatch POST requests can use a saved write key");
     return send(target, {
-      headers,
+      headers: write?.key ? { ...headers, "Idempotency-Key": write.key } : headers,
       redirect: "manual",
       signal: AbortSignal.timeout(45_000),
-      ...(write ? { method: write.method, body: JSON.stringify(write.body) } : {}),
+      ...(write && {
+        method: write.method,
+        body: typeof write.body === "string" ? write.body : JSON.stringify(write.body),
+      }),
     });
   }
   const identity = await request(service === "github" ? "/user" : "/auth/whoami");
@@ -71,8 +89,10 @@ export async function authenticatedAct(
     throw new ActAuthError("The released act credential belongs to a different owner");
   const tokenId =
     service === "dispatch"
-      ? stringField(who, "token_id").trim() || undefined
+      ? stringField(who, "token_id").trim()
       : `sha256:${createHash("sha256").update(token).digest("hex")}`;
+  if (!tokenId)
+    throw new ActAuthError("Dispatch did not identify the authenticated personal token");
   if (
     service === "dispatch" &&
     stringField(who, "session") &&

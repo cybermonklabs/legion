@@ -2,12 +2,14 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
-import type { ProxyEntry } from "./entry.ts";
+import { type ProxyEntry, utcTime } from "./entry.ts";
+import { asObject, field } from "./json.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import { loggedDecisionLimits } from "./judge-linked-reads.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
+  decisionEvidenceCut,
   describeDispatchItem,
   dispatchArgument,
   dispatchFacts,
@@ -44,6 +46,34 @@ interface ArgumentFile {
   entries: (WithheldField & { text: string })[];
 }
 
+function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): void {
+  const packet = asObject(facts);
+  if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
+    throw new Error("The question facts packet contains an unsealed subject");
+  if ("options" in packet || "multiple" in packet)
+    throw new Error("The question facts packet contains withheld options");
+  if (typeof cut !== "string" || !(Date.parse(cut) < Date.parse(arrived)))
+    throw new Error("The question facts packet does not use the decision evidence cutoff");
+}
+
+export function requireSavedQuestionFacts(reads: string, arrived: string): void {
+  try {
+    const factsReads = reads
+      .trimEnd()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown)
+      .filter((record) => field(record, "name") === "owner_proxy_facts");
+    if (factsReads.length === 0) throw new Error("No facts read");
+    for (const record of factsReads) {
+      const facts = field(record, "value");
+      validateQuestionFacts(facts, arrived, field(facts, "as_of"));
+    }
+  } catch {
+    throw new Error("The saved first verdict did not use sealed question facts");
+  }
+}
+
 export async function prepareJudgePacket(
   job: JudgeJob,
   owner: string,
@@ -72,7 +102,8 @@ export async function prepareJudgePacket(
   if (item.kind !== job.work.kind || !isDeepStrictEqual(item.revision, job.work.revision)) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  if (!job.standalone) item.evidence_at = undefined;
+  if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
+  else if (!job.standalone) item.evidence_at = undefined;
   const facts = await dispatchFacts(item, owner);
   const argument = await dispatchArgument(item);
   const binding = { source: item.item, id: item.id, field: "argument" };
@@ -104,8 +135,13 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   ) {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
-  if (job.work.kind === "questions" && packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
-    throw new Error("The question facts packet contains an unsealed subject");
+  if (packet.item.kind === "questions") {
+    validateQuestionFacts(
+      packet.facts,
+      utcTime(job.work.arrived, "arrived"),
+      packet.item.evidence_at
+    );
+  }
   return packet;
 }
 
@@ -116,6 +152,8 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
+  const instructionsAsOf =
+    !job.standalone && item.kind === "questions" ? undefined : item.evidence_at;
   const [, , instructionsRevision] = await Promise.all([
     writeFile(
       join(directory, "facts.json"),
@@ -133,7 +171,7 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
+    writeJudgeInstructions(directory, config, job.work.project, records, instructionsAsOf),
   ]);
   return { item, facts, instructionsRevision };
 }

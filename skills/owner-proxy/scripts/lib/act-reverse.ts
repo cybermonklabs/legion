@@ -1,3 +1,4 @@
+import { bindReviewDismissal } from "../kinds/github/act-review.ts";
 import { refreshGitHubUndo, verifyGitHubAct } from "../kinds/github/acts.ts";
 import {
   ActAuthorityChanged,
@@ -62,6 +63,10 @@ export async function sendGitHubReversal(
   if (expected.status !== "stale" || JSON.stringify(expected.undo) !== JSON.stringify(write)) {
     return { status: "The source no longer has the recorded stale act to reverse" };
   }
+  const request =
+    source.kind === "code_owner_reviews"
+      ? bindReviewDismissal(write, source, session, auth.tokenId)
+      : write;
   let sending: ProxyEntry;
   try {
     sending = await transitionAct(
@@ -72,7 +77,7 @@ export async function sendGitHubReversal(
       {
         state: "undo_pending",
         undo_state: "sending",
-        undo_write: write,
+        undo_write: request,
         undo_token_id: auth.tokenId,
         undo_grant_id: grant.id,
         undo_judge_session: session,
@@ -87,7 +92,9 @@ export async function sendGitHubReversal(
     return { status: error.message };
   }
   let refusal: string | undefined;
-  if (!(await refreshGitHubUndo({ ...context, entry: sending }, write, read).catch(() => false))) {
+  if (
+    !(await refreshGitHubUndo({ ...context, entry: sending }, request, read).catch(() => false))
+  ) {
     if (source.kind === "deployments") {
       const observed = await verifyGitHubAct({ ...context, entry: sending }, read);
       if (await settleReleasedDeployment(ledger, sending, session, observed))
@@ -104,6 +111,13 @@ export async function sendGitHubReversal(
           : "The act's authority could not be confirmed before reversing.";
     }
   }
+  if (
+    !refusal &&
+    source.kind === "deployments" &&
+    !(await refreshGitHubUndo({ ...context, entry: sending }, request, read).catch(() => false))
+  ) {
+    refusal = "The last source read did not confirm the replacement approval and pending gate.";
+  }
   if (refusal) {
     await transitionAct(ledger, sending, session, "stale_caught", {
       state: "final",
@@ -113,8 +127,13 @@ export async function sendGitHubReversal(
     return { status: refusal };
   }
   try {
-    const response = await auth.request(write.path, write);
-    await response.body?.cancel();
+    const response = await auth.request(request.path, request);
+    await response.body?.cancel().catch(() => undefined);
+    await transitionAct(ledger, sending, session, "stale_caught", {
+      state: "undo_pending",
+      undo_state: "sending",
+      undo_http_status: response.status,
+    });
   } catch {
     // A timed out write may already have reached the source.
   }

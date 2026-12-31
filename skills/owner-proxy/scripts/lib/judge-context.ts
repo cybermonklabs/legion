@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ArchitectureAtRevision } from "../kinds/github/architecture.ts";
 import { captureCommand } from "./commands.ts";
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
-import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+import { type DispatchItem, decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
 import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
 
 interface ReaderOptions {
@@ -23,6 +24,7 @@ async function exactDecisions(
   topic: string,
   owner: string
 ): Promise<DecisionEvidence[]> {
+  if (work.project.startsWith("github:")) return [];
   const query =
     topic
       .match(/[a-z][\w-]{3,}/gi)
@@ -58,7 +60,8 @@ async function exactDecisions(
       link: `dispatch://${issue}/ask/${id}`,
       date,
       quotes,
-      context: stringField(ask, "question"),
+      context:
+        "repository" in work ? `Dispatch answer from ${issue}` : stringField(ask, "question"),
       same_question: false,
     });
     if (exact.length === 8) break;
@@ -87,17 +90,28 @@ async function architecture(
   const path = "ARCHITECTURE.md";
   const markdown = await git(checkout, "show", `${sha}:${path}`);
   if (!markdown) return [];
+  return architectureLines({
+    repository: repo,
+    path,
+    revision: sha,
+    date,
+    text: markdown,
+    link: path,
+  });
+}
+
+function architectureLines(document: ArchitectureAtRevision): DecisionEvidence[] {
   const records: DecisionEvidence[] = [];
   let inPrinciples = false;
-  for (const [line, text] of markdown.split("\n").entries()) {
+  for (const [line, text] of document.text.split("\n").entries()) {
     if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
     if (inPrinciples && text.startsWith("- ")) {
       records.push({
         kind: "principle",
-        link: `${path}#L${line + 1}`,
-        date,
+        link: `${document.link}#L${line + 1}`,
+        date: document.date,
         quotes: [text.slice(2)],
-        context: `Repository ${repo} at ${sha}`,
+        context: `Repository ${document.repository} at ${document.revision}`,
         same_question: false,
       });
     }
@@ -130,9 +144,13 @@ export async function decisionContext(
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const evidenceAt =
     work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
-  const cut = new Date(
-    Math.min(Date.parse(evidenceAt) - 1, Date.parse(work.evidence_at ?? evidenceAt))
-  ).toISOString();
+  const documents = field(facts, "architecture") as ArchitectureAtRevision[] | undefined;
+  if (documents?.length) {
+    await writeFile(join(directory, "architecture.json"), JSON.stringify(documents), {
+      mode: 0o600,
+    });
+  }
+  const cut = decisionEvidenceCut({ arrived: evidenceAt, evidence_at: work.evidence_at });
   const request =
     work.kind === "questions"
       ? await questionLookup(work, cut)
@@ -154,13 +172,24 @@ export async function decisionContext(
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
+        OWNER_PROXY_READER_LINKED_DECISIONS: JSON.stringify(field(facts, "linkedDecisions") ?? []),
       },
     },
   });
   const limits: string[] = [];
   let records: DecisionEvidence[];
   try {
-    records = evidenceList(await reader.prompt(JSON.stringify(request)));
+    records = evidenceList(
+      await reader.prompt(
+        JSON.stringify({
+          ...request,
+          ...("repository" in work && {
+            repository: work.repository,
+            architecture_paths: documents?.map(({ path }) => path),
+          }),
+        })
+      )
+    );
     const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
       .trimEnd()
       .split("\n")
@@ -186,7 +215,11 @@ export async function decisionContext(
         : issue
           ? stringField(JSON.parse(issue.text), "resolved_repo")
           : "";
-    records.push(...(await architecture(repo, checkout, cut)));
+    records.push(
+      ...(documents?.length
+        ? documents.flatMap(architectureLines)
+        : await architecture(repo, checkout, cut))
+    );
   } catch (error) {
     limits.push(`Architecture could not be read: ${String(error)}`);
   }

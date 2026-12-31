@@ -21,15 +21,46 @@ async function print(response: Response) {
   } else console.log(text);
 }
 
+async function printKeyed(response: Response, key: string) {
+  if (response.headers.get("Idempotency-Key") === key) {
+    if (response.status === 201) {
+      const status = response.headers.get("Idempotency-Replayed") === "?1" ? "replayed" : "created";
+      console.log(JSON.stringify({ status, receipt: await response.json() }));
+      return;
+    }
+    if (response.status === 409) {
+      const { code } = await response.clone().json();
+      if (code === "KEY_COMMITTED" || code === "KEY_IN_FLIGHT") {
+        const status = code === "KEY_COMMITTED" ? "committed_no_receipt" : "in_flight";
+        console.log(JSON.stringify({ status }));
+        return;
+      }
+    }
+    if (response.status === 400) {
+      const { code } = await response.json();
+      console.log(JSON.stringify({ status: "refused", code }));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  await print(response);
+}
+
 switch (command) {
   case "api": {
     const method = args.includes("--method") ? option("--method") : "GET";
-    await print(
-      await request(option("--path"), {
-        method,
-        body: method === "POST" ? await Bun.stdin.text() : undefined,
-      })
-    );
+    const key = args.includes("--idempotency-key") ? option("--idempotency-key") : undefined;
+    const keyedOutcome = args.includes("--keyed-outcome");
+    if (keyedOutcome && (!key || method !== "POST")) {
+      throw new Error("A keyed outcome requires a keyed POST");
+    }
+    const response = await request(option("--path"), {
+      method,
+      body: method === "POST" ? await Bun.stdin.text() : undefined,
+      headers: key ? { "Content-Type": "application/json", "Idempotency-Key": key } : undefined,
+    });
+    if (keyedOutcome && key) await printKeyed(response, key);
+    else await print(response);
     break;
   }
   case "proxy": {
@@ -60,31 +91,18 @@ switch (command) {
   }
   case "comment": {
     const issue = option("--ref").replace(/^dispatch:\/\//, "");
+    const person = args.includes("--mention-person") ? option("--mention-person") : undefined;
     await print(
       await request(`/api/v1/issues/${issue}/comments`, {
         method: "POST",
         body: JSON.stringify({
           body: await Bun.stdin.text(),
-          mentions: [{ target: `person:${option("--mention-person")}` }],
+          mentions: person ? [{ target: `person:${person}` }] : [],
         }),
       })
     );
     break;
   }
-  case "role": {
-    const role = args[0];
-    if (!role || args.length !== 1) throw new Error("Supply the fixture role name");
-    await print(await request(`/api/v1/fixture/role?${new URLSearchParams({ name: role })}`));
-    break;
-  }
-  case "send":
-    await print(
-      await request("/api/v1/fixture/session", {
-        method: "POST",
-        body: JSON.stringify({ to: args.at(-1), body: await Bun.stdin.text() }),
-      })
-    );
-    break;
   default:
     throw new Error(`Unexpected notice fixture command ${command}`);
 }

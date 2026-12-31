@@ -201,8 +201,8 @@ for await (const line of console) {
       import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
       const item = await describeDispatchItem(${JSON.stringify(`dispatch://${fixture.scope}/ask/${askId}`)});
       const facts = await dispatchFacts(item, "owner@example.test");
-      if (JSON.stringify(facts).includes(${JSON.stringify(fixture.title)}))
-        throw new Error("The current metadata fixture did not simulate a later rename");
+      if (JSON.stringify(facts).includes(${JSON.stringify(marker)}))
+        throw new Error("The sealed question appeared in the prepared facts");
       const directory = ${JSON.stringify(directory)};
       const result = await decisionContext(item, facts, "owner@example.test", directory, {
         directory, model: ${JSON.stringify(readerModel ?? "fixture/model")}, timeoutMs: ${readerTimeoutMs}

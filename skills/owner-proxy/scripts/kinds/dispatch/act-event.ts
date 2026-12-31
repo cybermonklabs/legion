@@ -6,6 +6,8 @@ import { EVENT_PAGE_SIZE, readDispatchEventIndex } from "./source.ts";
 
 type Get = (path: string) => Promise<unknown>;
 
+const maxEventPages = 4;
+
 function matchingAct(ctx: ActContext, act: unknown, tokenId: string) {
   return field(act, "session") === ctx.entry.judge_session && field(act, "token_id") === tokenId;
 }
@@ -18,9 +20,6 @@ export async function dispatchAnswerEvent(
   tokenId: string,
   get: Get
 ) {
-  const candidates = Array.isArray(ctx.entry.write_event_ids)
-    ? ctx.entry.write_event_ids.filter(isDispatchEventId)
-    : [];
   const kind = ctx.entry.kind === "questions" ? "ask" : "approval";
   const project = ctx.entry.project ?? "";
   const matching: number[] = [];
@@ -46,19 +45,22 @@ export async function dispatchAnswerEvent(
     )
       matching.push(id);
   };
-  for (const id of new Set(candidates)) await check(id);
-  if (matching.length > 0) return matching.length === 1 ? matching[0] : undefined;
+  if (ctx.entry.write_event_ids !== undefined) {
+    const ids = ctx.entry.write_event_ids;
+    if (!Array.isArray(ids) || !ids.every(isDispatchEventId)) return;
+    for (const id of new Set(ids)) await check(id);
+    return matching.length === 1 ? matching[0] : undefined;
+  }
   const head = ctx.entry.source_event_head;
   if (head !== 0 && !isDispatchEventId(head)) return;
   let after = head;
-  for (let page = 0; page < 4; page++) {
+  for (let page = 0; page < maxEventPages; page++) {
     const events = await readDispatchEventIndex(ctx.config, after, (_, path) => get(path));
     for (const event of events) {
       if (
         event.type === "ask.answered" &&
         event.project === project &&
-        event.kind === (kind === "ask" ? "question" : kind) &&
-        !candidates.includes(event.id)
+        event.kind === (kind === "ask" ? "question" : kind)
       )
         await check(event.id);
     }

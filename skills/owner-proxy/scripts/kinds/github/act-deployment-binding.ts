@@ -1,3 +1,4 @@
+import { actText } from "../../lib/act-state.ts";
 import type { ActContext, ActReceipt, ActWrite } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { repositoryName } from "../code-owner-reviews/review-api.ts";
@@ -8,7 +9,7 @@ import {
   deploymentUrl,
   type Environment,
   instant,
-  pendingEnvironments,
+  pendingEnvironmentsForAct,
   positiveId,
   type Run,
   runOf,
@@ -92,19 +93,31 @@ export function changedDeploymentIdentity(run: Run, bound: BoundDeployment): str
   }
 }
 
+export function deploymentWriteSourceId(ctx: ActContext): string {
+  const bound = bindDeployment(ctx);
+  const expected = actText(ctx.entry);
+  if (ctx.text !== expected)
+    throw new Error("The deployment write does not carry the original judge's act text.");
+  return `${bound.id}/${bound.environment.id}:${expected.slice(expected.lastIndexOf("\n") + 1)}`;
+}
+
+export function matchesDeploymentJob(bound: BoundDeployment, run: Run, job?: GateJob): boolean {
+  return job?.name === bound.job.name && (run.attempt !== bound.attempt || job.id === bound.job.id);
+}
+
 export function deploymentReceipt(
   bound: BoundDeployment,
+  sourceId: string,
+  tokenId: string,
   review: Record<string, unknown>,
   run: Run,
   job?: GateJob
 ): ActReceipt {
   const gateLink = deploymentUrl(bound.repository, bound.id, bound.environment.id);
-  const binding = job
-    ? `${bound.id}/${run.attempt}/${bound.environment.id}`
-    : `${bound.id}/${bound.environment.id}`;
   return {
-    source_id: `${binding}:${stringField(review, "comment").split("\n").at(-1)}`,
+    source_id: sourceId,
     source_id_kind: "intent_marker",
+    token_id: tokenId,
     link: gateLink,
     read_back: {
       review,
@@ -122,11 +135,16 @@ export function deploymentReceipt(
 }
 
 export async function pendingGate(api: DeploymentReads, id: number, gate: Environment) {
-  const pending = (await pendingEnvironments(api, id)).filter(
+  const pending = (await pendingEnvironmentsForAct(api, id)).filter(
     ({ environment }) => environment.id === gate.id
   );
   if (pending.length > 1) throw new Error("GitHub repeated the deployment environment.");
   return pending[0];
+}
+
+export async function ownerPendingGate(api: DeploymentReads, bound: BoundDeployment) {
+  const gate = await pendingGate(api, bound.id, bound.environment);
+  return Boolean(gate?.owned && gate.eligible && gate.environment.name === bound.environment.name);
 }
 
 export function deploymentWrite(
@@ -142,14 +160,19 @@ export function deploymentWrite(
   };
 }
 
-export async function releasedJob(api: DeploymentReads, bound: BoundDeployment) {
-  const job = await api.json(`/actions/jobs/${bound.job.id}`);
+export async function releasedJob(
+  api: DeploymentReads,
+  bound: BoundDeployment,
+  attempt = bound.attempt,
+  expectedJob = bound.job
+) {
+  const job = await api.json(`/actions/jobs/${expectedJob.id}`);
   if (
-    field(job, "id") !== bound.job.id ||
+    field(job, "id") !== expectedJob.id ||
     field(job, "run_id") !== bound.id ||
     field(job, "head_sha") !== bound.head ||
-    field(job, "name") !== bound.job.name ||
-    (field(job, "run_attempt") !== undefined && field(job, "run_attempt") !== bound.attempt)
+    field(job, "name") !== expectedJob.name ||
+    (field(job, "run_attempt") !== undefined && field(job, "run_attempt") !== attempt)
   )
     return;
   const status = stringField(job, "status");

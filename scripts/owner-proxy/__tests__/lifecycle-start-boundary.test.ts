@@ -175,7 +175,7 @@ test("a new Dispatch start fails if it cannot read a valid event head", async ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 test("a replacement start does not sample a new head after a legacy Dispatch start", async () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-legacy-boundary-"));

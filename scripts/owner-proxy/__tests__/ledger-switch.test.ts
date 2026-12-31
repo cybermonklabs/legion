@@ -18,7 +18,7 @@ const session = "00000000-0000-0000-0000-000000000001";
 const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
 
-async function fixture(mode: "shadow" | "decide" = "shadow") {
+async function fixture(mode: "shadow" | "decide" = "shadow", sample = 0) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
@@ -31,6 +31,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         model: "fixture",
         ledger: to,
         records: "dispatch://GRAPH",
+        sample,
         ...(report && { report_to: reportTo }),
         kinds: {
           approvals: "off",
@@ -189,13 +190,15 @@ test("refuses an unchecked report destination and preserves a conflicting target
 test.each(["current", "retired", "historical"] as const)(
   "a saved judge resumes after cutover (%s)",
   async (principles) => {
-    const rig = await fixture("decide");
+    const rig = await fixture("decide", 1);
     try {
       const judge = randomUUID();
       const directory = join(rig.dir, "legion", "owner-proxy", "judges", judge);
       const packetDir = join(directory, "packet");
       mkdirSync(packetDir, { recursive: true });
       const at = new Date().toISOString();
+      const beforeRequestMs = principles === "historical" ? 60_000 : 1;
+      const cutoff = new Date(Date.parse(at) - beforeRequestMs).toISOString();
       const work = {
         kind: "questions",
         item: "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402",
@@ -205,6 +208,10 @@ test.each(["current", "retired", "historical"] as const)(
         arrived: at,
         free_at: null,
         entry_id: null,
+      };
+      const facts = {
+        subject: DISPATCH_QUESTION_SUBJECT,
+        evidence: [{ link: work.item, text: "The restore is scoped to the test queue." }],
       };
       const first = {
         verdict: "act",
@@ -225,7 +232,12 @@ test.each(["current", "retired", "historical"] as const)(
         })
       );
       const instructionsRevision = (
-        await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
+        await readJudgeInstructions(
+          loadConfig(rig.path),
+          work.project,
+          await rig.source.readDays(),
+          principles === "historical" ? cutoff : undefined
+        )
       ).revision;
       const claim = await rig.source.append(
         newEntry({
@@ -241,7 +253,10 @@ test.each(["current", "retired", "historical"] as const)(
           verdict_before_at: at,
           verdict_before_hash: hash,
           instructions_revision: instructionsRevision,
-          initial_reads: "fixture",
+          initial_reads: JSON.stringify({
+            name: "owner_proxy_facts",
+            value: { ...facts, as_of: cutoff, withheld: [] },
+          }),
         })
       );
       writeFileSync(
@@ -259,21 +274,22 @@ test.each(["current", "retired", "historical"] as const)(
       writeFileSync(
         join(packetDir, "facts.json"),
         JSON.stringify({
-          item: principles === "historical" ? { ...work, evidence_at: at } : work,
-          facts: { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] },
+          item: { ...work, evidence_at: cutoff },
+          facts,
           withheld: [],
         })
       );
       const argument = "The restore also touches the production queue.";
       writeFileSync(join(packetDir, "argument.json"), JSON.stringify({ argument, entries: [] }));
       const model = join(rig.dir, "model");
-      const revised = JSON.stringify({
-        verdict: "hold",
-        hold_reason: "owner-only-setting",
+      const revised = {
+        verdict: "act",
+        action: "answer",
+        act_text: "Include the production queue in the restore.",
         evidence: [{ link: work.item, quote: argument }],
         new_fact: argument,
         new_fact_span: argument,
-      });
+      };
       writeFileSync(
         model,
         `#!${process.execPath}
@@ -282,14 +298,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
   const text = process.argv.includes("--no-tools")
     ? ${JSON.stringify(JSON.stringify({ span: argument, supported: true, novel: true, explains_revision: true }))}
-    : ${JSON.stringify(revised)};
+    : ${JSON.stringify(JSON.stringify(revised))};
   console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
 }`,
         { mode: 0o700 }
       );
       expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-      if (principles !== "current")
+      if (principles === "retired")
         await rig.target.append(
           newEntry({
             type: "principle_retired",
@@ -382,16 +398,27 @@ for await (const line of createInterface({ input: process.stdin })) {
         { id: claim.id, type: "verdict_before" },
         {
           type: "verdict",
-          verdict: principles === "retired" ? "act" : "hold",
+          ...(principles === "current"
+            ? {
+                ...revised,
+                act_text: `${revised.act_text}\n\nThe owner's proxy wrote this.`,
+                new_fact_link: work.item,
+                sample: true,
+              }
+            : {
+                verdict: "cannot_judge",
+                cannot_judge_reason: "The instructions changed after the first judgement",
+                evidence: [],
+              }),
           mode: principles === "current" ? "decide" : "shadow",
           verdict_before: first,
           verdict_before_hash: hash,
           instructions_revision: instructionsRevision,
         },
       ]);
-      expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles !== "retired");
+      expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles === "current");
       expect(await Bun.file(join(directory, "fact-verification", "omp.jsonl")).exists()).toBe(
-        principles !== "retired"
+        principles === "current"
       );
     } finally {
       rmSync(rig.dir, { recursive: true, force: true });

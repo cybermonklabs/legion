@@ -10,6 +10,7 @@ import {
   rows,
   runOf,
 } from "../deployments/api.ts";
+import type { GateJob } from "../deployments/gate.ts";
 import { newerRun } from "../deployments/order.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import { type BoundDeployment, currentRun, pendingGate } from "./act-deployment-binding.ts";
@@ -101,9 +102,9 @@ export async function readNewerGate(
         Date.parse(b.created) - Date.parse(a.created) ||
         (a.workflowId === b.workflowId ? b.number - a.number : 0)
     );
-  let newest: Run | undefined;
+  let newest: { run: Run; job: GateJob } | undefined;
   for (const candidate of candidates) {
-    if (newest && newerRun(newest, candidate) === true) break;
+    if (newest && newerRun(newest.run, candidate) === true) break;
     const current = await currentRun(api, candidate.id);
     if (current.workflowFile !== bound.workflow || newerRun(current, run) === false) continue;
     const pending = await pendingGate(api, current.id, bound.environment);
@@ -122,6 +123,16 @@ export async function readNewerGate(
     if (!pending && recorded && (recorded.jobId !== job?.id || recorded.jobName !== job?.name)) {
       throw new Error("GitHub did not confirm the job named by the replacement receipt.");
     }
+    if (
+      selection === "approved" &&
+      job?.name === bound.job.name &&
+      approval === "approved" &&
+      ((await pendingGate(api, current.id, bound.environment)) ||
+        approvalState(await gateReviews(api, current.id, bound.environment), current, recorded) !==
+          "approved")
+    ) {
+      throw new Error("GitHub changed a possible replacement approval while its job was read.");
+    }
     const final = await currentRun(api, current.id);
     if (
       final.attempt !== current.attempt ||
@@ -136,8 +147,8 @@ export async function readNewerGate(
         "GitHub could not establish the newest run of the judged job and environment."
       );
     }
-    newest = final;
+    newest = { run: final, job };
   }
   if (newest)
-    return { link: deploymentUrl(api.repository, newest.id, bound.environment.id), run: newest };
+    return { ...newest, link: deploymentUrl(api.repository, newest.run.id, bound.environment.id) };
 }

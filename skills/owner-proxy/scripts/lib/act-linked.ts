@@ -39,7 +39,10 @@ export function linkedReceiptMatches(receipt: WakeFields, githubItem: string) {
   if (
     receipt.type !== "confirmed" ||
     typeof receipt.item !== "string" ||
-    receipt.item.toLowerCase() !== githubItem.toLowerCase()
+    receipt.item.toLowerCase() !== githubItem.toLowerCase() ||
+    !stringField(receipt, "judge_session").trim() ||
+    !stringField(receipt, "token_id").trim() ||
+    !stringField(receipt, "source_id").trim()
   )
     return false;
   if (receipt.kind === "deployments") return /#environment-\d+$/i.test(githubItem);
@@ -88,7 +91,7 @@ export async function prepareLinkedQuestion(
   config: ProxyConfig,
   session: string
 ) {
-  if (!review.item) return;
+  if (!review.item || !linkedReceiptMatches(review, review.item)) return;
   const target = dispatchAskTarget(ref);
   const fresh = loadConfig(config.path);
   if (fresh.ledger !== config.ledger) return "waiting";

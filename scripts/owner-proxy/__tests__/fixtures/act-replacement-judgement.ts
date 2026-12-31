@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type {
@@ -6,9 +6,14 @@ import type {
   WorkItem,
 } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { effectiveMode, loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
+import { writeDispatchPackets } from "../../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
 import { newEntry, type ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
-import { DISPATCH_QUESTION_SUBJECT } from "../../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import {
+  DISPATCH_QUESTION_SUBJECT,
+  type DispatchItem,
+  decisionEvidenceCut,
+} from "../../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import {
   judgeDirectory,
   startJudge,
@@ -279,23 +284,17 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
         write_grant_expiries: { FIXTURE_WRITE: null },
       })
     );
-    const packetDir = join(dir, "packet");
-    await mkdir(packetDir);
-    await Promise.all([
-      Bun.write(
-        join(packetDir, "facts.json"),
-        JSON.stringify({
-          item: { ...sourceItem, kind, issue, id: askId, documents: [] },
-          facts: {
-            subject: DISPATCH_QUESTION_SUBJECT,
-            options: ["Proceed"],
-            evidence: [{ link: item, text: "The synthetic change is ready for a decision." }],
-          },
-          withheld: [],
-        })
-      ),
-      Bun.write(join(packetDir, "argument.json"), JSON.stringify({ argument: "", entries: [] })),
-    ]);
+    const packetItem: DispatchItem = { ...sourceItem, kind, issue, id: askId, documents: [] };
+    const packetDir = await writeDispatchPackets(
+      dir,
+      { ...packetItem, evidence_at: decisionEvidenceCut(packetItem) },
+      {
+        subject: DISPATCH_QUESTION_SUBJECT,
+        evidence: [{ link: item, text: "The synthetic change is ready for a decision." }],
+      },
+      { question, options: [{ label: "Proceed" }] },
+      []
+    );
     const readInventory = async (): Promise<SourceResult> => ({
       ok: true,
       count: answer ? 0 : 1,

@@ -1,5 +1,9 @@
 import { dispatchActRouteFailure, prepareDispatchAct } from "../kinds/dispatch/acts.ts";
 import { readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
+import {
+  deploymentWriteSourceId,
+  refreshDeploymentRejection,
+} from "../kinds/github/act-deployment.ts";
 import { prepareGitHubAct, refreshGitHubAct } from "../kinds/github/acts.ts";
 import type { GitHubRead } from "../kinds/github/transport.ts";
 import {
@@ -9,15 +13,14 @@ import {
   recheckGitHubSendAuthority,
   sendingAuthority,
 } from "./act-authority.ts";
+import {
+  dispatchCheckpoint,
+  recoverDispatchCheckpoint,
+  sendDispatchCheckpoint,
+} from "./act-dispatch-write.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
 import { brokerCommand, writeCredential, writeGrant } from "./act-grant.ts";
-import {
-  authenticatedAct,
-  credentialEnv,
-  decodeActRead,
-  dispatchOrigin,
-  writeRefusal,
-} from "./act-request.ts";
+import { authenticatedAct, credentialEnv, decodeActRead, dispatchOrigin } from "./act-request.ts";
 import { sendGitHubReversal } from "./act-reverse.ts";
 import {
   type ActResult,
@@ -76,6 +79,36 @@ export async function sendIntent(
   );
 }
 
+export async function resumeDispatchIntent(
+  config: ProxyConfig,
+  entry: ProxyEntry,
+  session: string
+) {
+  const ledger = openLedger(requireCurrentLedger(config));
+  const options = { config, ledger, entry, session };
+  if (
+    entry.dispatch_key_outcome === "committed_no_receipt" ||
+    entry.dispatch_key_outcome === "receipt"
+  )
+    return finishAct(options);
+  const { name, service } = writeCredential(config, entry);
+  const grant = name && writeGrant(config, await ledger.readDays(), name);
+  if (service !== "dispatch" || !name || !grant || !entry.dispatch_write) return finishAct(options);
+  const result = await brokerCommand(name, grant, [
+    "recover_dispatch",
+    config.path,
+    name,
+    grant,
+    entry.id,
+    session,
+  ]);
+  if (result.code === 0) return JSON.parse(result.stdout) as ActResult;
+  const latest = (await ledger.readDays()).findLast(
+    ({ intent_id }) => intent_id === entry.intent_id
+  );
+  return latest && latest.id !== entry.id ? actResult(latest) : finishAct(options);
+}
+
 async function cancelBeforeSend(
   config: ProxyConfig,
   ledger: Ledger,
@@ -95,12 +128,23 @@ async function cancelBeforeSend(
 }
 
 async function cancelPreparation(
+  config: ProxyConfig,
   ledger: Ledger,
   entry: ProxyEntry,
   session: string,
   prepared: Exclude<PreparedAct, { status: "ready" }>,
   github: boolean
 ) {
+  if (prepared.status === "rerun") {
+    const row = await transitionAct(ledger, entry, session, "cancelled", {
+      reason: prepared.reason,
+      state: "final",
+      act_failure: "pre_send_failure",
+      write_observed_attempt: prepared.observed_attempt,
+    });
+    await reportAct({ config, ledger }, row);
+    return actResult(row);
+  }
   return actResult(
     await transitionAct(ledger, entry, session, "cancelled", {
       reason: prepared.reason,
@@ -155,7 +199,7 @@ async function runReleased(
   const previous = records.find((row) => row.id === id);
   if (
     !previous ||
-    !(operation === "reverse"
+    !(operation === "reverse" || operation === "recover_dispatch"
       ? currentActRevision(records, previous)
       : currentAct(records, previous))
   )
@@ -163,6 +207,16 @@ async function runReleased(
   const { service, name } = writeCredential(config, previous);
   if (name !== grant.name || writeGrant(config, records, grant.name) !== grant.id)
     throw new ActAuthorityChanged("The configured write grant changed before send.");
+  if (operation === "recover_dispatch") {
+    if (service !== "dispatch" || !["sending", "sent"].includes(previous.type))
+      throw new Error("Only a saved Dispatch act can be recovered");
+    return recoverDispatchCheckpoint(
+      { config, ledger, entry: previous, session },
+      records,
+      grant,
+      token
+    );
+  }
   if (operation === "reverse") {
     if (service !== "github" || typeof reverse !== "string")
       throw new Error("Missing GitHub reversal");
@@ -200,7 +254,9 @@ async function runReleased(
       ? await prepareGitHubAct(context, readGitHub)
       : await prepareDispatchAct(context, get);
   if (prepared.status !== "ready")
-    return cancelPreparation(ledger, previous, session, prepared, service === "github");
+    return cancelPreparation(config, ledger, previous, session, prepared, service === "github");
+  const dispatch =
+    service === "dispatch" ? dispatchCheckpoint(previous, prepared.write) : undefined;
   let sending: ProxyEntry;
   try {
     sending = await transitionAct(
@@ -212,7 +268,14 @@ async function runReleased(
         ...(auth.tokenId && { token_id: auth.tokenId }),
         grant_id: grant.id,
         mode_scope: authorization.scope,
-        ...(service === "dispatch" && { source_event_head: auth.eventHead }),
+        ...(dispatch && {
+          source_event_head: auth.eventHead,
+          dispatch_write: dispatch,
+          dispatch_key_outcome: "unsettled",
+        }),
+        ...(previous.kind === "deployments" && {
+          write_source_id: deploymentWriteSourceId(context),
+        }),
       },
       {
         ifRunning: true,
@@ -224,6 +287,8 @@ async function runReleased(
     if (!(error instanceof ActAuthorityChanged)) throw error;
     return cancelBeforeSend(config, ledger, previous, session, error.message, error.cause);
   }
+  if (dispatch)
+    return sendDispatchCheckpoint({ config, ledger, entry: sending, session }, auth, dispatch);
   if (service === "github") {
     const refreshed = await refreshGitHubAct(context, prepared.write, readGitHub).catch(
       () => undefined
@@ -237,7 +302,7 @@ async function runReleased(
         "The GitHub source could not be checked before sending."
       );
     if (refreshed.status !== "ready")
-      return cancelPreparation(ledger, sending, session, refreshed, true);
+      return cancelPreparation(config, ledger, sending, session, refreshed, true);
     if (refreshed.observed_attempt !== undefined)
       sending = { ...sending, write_observed_attempt: refreshed.observed_attempt };
     try {
@@ -256,6 +321,26 @@ async function runReleased(
           : new ActAuthorityChanged("The act's authority could not be confirmed before sending.");
       return cancelBeforeSend(config, ledger, sending, session, refusal.message, refusal.cause);
     }
+    if (previous.kind === "deployments" && prepared.write.body.state === "rejected") {
+      const finalGate = await refreshDeploymentRejection(
+        { ...context, entry: sending },
+        prepared.write,
+        readGitHub
+      ).catch(() => false as const);
+      if (finalGate !== true)
+        return cancelPreparation(
+          config,
+          ledger,
+          sending,
+          session,
+          finalGate || {
+            status: "answered",
+            reason:
+              "The last source read did not confirm a valid replacement approval and pending gate.",
+          },
+          true
+        );
+    }
   }
   let row = sending;
   try {
@@ -264,26 +349,17 @@ async function runReleased(
       previous.kind === "deployments" && response.ok
         ? Date.parse(response.headers.get("date") ?? "")
         : NaN;
-    const writeEventIds =
-      service === "dispatch" && response.ok
-        ? field(field(await response.json().catch(() => null), "write_recipients"), "event_ids")
-        : undefined;
-    const refusal = response.bodyUsed ? undefined : await writeRefusal(response);
-    if (refusal)
-      return actResult(
-        await transitionAct(ledger, sending, session, "cancelled", {
-          reason: refusal,
-          state: refusal === "ASK_CLOSED" ? "final" : "retry",
-        })
-      );
+    let reviewId: number | undefined;
+    if (response.ok && previous.kind === "code_owner_reviews") {
+      const id = field(await response.json().catch(() => null), "id");
+      if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) reviewId = id;
+    } else {
+      await response.body?.cancel();
+    }
     row = await transitionAct(ledger, sending, session, "sent", {
       http_status: response.status,
       ...(Number.isFinite(acceptedAt) && { write_accepted_at: new Date(acceptedAt).toISOString() }),
-      ...(Array.isArray(writeEventIds) && {
-        write_event_ids: writeEventIds.filter(
-          (id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0
-        ),
-      }),
+      ...(reviewId !== undefined && { write_source_id: String(reviewId) }),
     });
   } catch (error) {
     if (error instanceof LedgerConflictError) throw error;

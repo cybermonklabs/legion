@@ -3,8 +3,8 @@ import { appendFileSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
-import type { JudgeVerdict, ProposedRevision } from "./judge-stages.ts";
-import { parseVerdict } from "./judge-verdict.ts";
+import { type LateJudgement, LateStageUnavailable, type ProposedRevision } from "./judge-stages.ts";
+import { parseLateVerdict } from "./judge-verdict.ts";
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
@@ -171,19 +171,26 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
 
 export async function readRevisionJudgement(
   prompt: () => Promise<unknown>,
-  before: JudgeVerdict,
   alwaysAsk: readonly string[],
-  parse?: (output: unknown) => JudgeVerdict
-) {
+  late: { argument: string; item: string }
+): Promise<LateJudgement> {
+  const unreadable = "The late judgement response was unreadable or incomplete";
+  let output: unknown;
   try {
-    const output = await prompt();
+    output = await prompt();
+  } catch (error) {
+    const reason =
+      error instanceof SyntaxError ? unreadable : "The late judgement response did not complete";
+    throw new LateStageUnavailable(reason);
+  }
+  try {
     return {
-      verdict: parse ? parse(output) : parseVerdict(output, alwaysAsk),
+      verdict: parseLateVerdict(output, alwaysAsk, late),
       new_fact: stringField(output, "new_fact"),
       new_fact_span: stringField(output, "new_fact_span"),
     };
   } catch {
-    return { verdict: before };
+    throw new LateStageUnavailable(unreadable);
   }
 }
 

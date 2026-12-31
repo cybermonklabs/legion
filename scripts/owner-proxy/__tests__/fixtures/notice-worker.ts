@@ -6,12 +6,11 @@ import {
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { wakeCommand } from "../../../../skills/owner-proxy/scripts/lib/wake.ts";
-import { withWakeReportLimit } from "../../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts";
 
 const [path, mode, id] = Bun.argv.slice(2);
 if (!path) throw new Error("Supply a fixture config");
 if (mode === "wake") {
-  await withWakeReportLimit(() => wakeCommand([], path));
+  await wakeCommand([], path);
 } else {
   const config = loadConfig(path);
   const ledger = openLedger(config.ledger);
@@ -28,6 +27,11 @@ if (mode === "wake") {
       },
     });
   } else if (mode === "finish-missing-attribution") await finishAct(options);
-  else if (mode === "act") await reportAct(options, entry);
-  else throw new Error(`Unexpected fixture notice worker mode ${mode}`);
+  else if (mode === "act") {
+    const reportLedger = process.env.NOTICE_FIXTURE_REPORT_LEDGER;
+    await reportAct(
+      { config: reportLedger ? { ...config, ledger: reportLedger } : config, ledger },
+      entry
+    );
+  } else throw new Error(`Unexpected fixture notice worker mode ${mode}`);
 }

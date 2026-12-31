@@ -9,6 +9,7 @@ import type {
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import { field } from "./json.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
@@ -28,10 +29,14 @@ export interface WakeEntry extends WakeFields {
 export interface WakeScope {
   kind: string;
   mode(project?: string): Mode;
-  waiting(): Promise<SourceResult>;
-  full(): Promise<SourceResult>;
+  waiting(continuation?: unknown): Promise<SourceResult>;
+  full(continuation?: unknown): Promise<SourceResult>;
+  fullFromWaiting?: true;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
-  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<GitHubReviewEventResult>;
+  readGitHubEvent?(
+    delivery: GitHubReviewDelivery,
+    continuation?: unknown
+  ): Promise<GitHubReviewEventResult>;
   allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
   verdictDueMs?: number;
@@ -201,13 +206,33 @@ export class WakeState {
       (arrived === null && !observation_source)
     )
       throw new Error(`Invalid arrival or observation time for ${item.item}`);
-    const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
+    const delivered =
+      scope.kind === "code_owner_reviews" && foundBy !== "event"
+        ? this.records.findLast(
+            (entry) =>
+              entry.type === "wake" &&
+              field(entry.github_review_history, "item") === item.item.toLowerCase()
+          )
+        : undefined;
+    const eventRevision = field(
+      field(delivered?.github_review_history, "continuation"),
+      "revision"
+    );
+    const first =
+      delivered && eventRevision === item.revision
+        ? { path: "event" as const, at: delivered.at }
+        : this.firstSourceObservation?.(scope.kind, item, observedAt);
     const { path, at } = first ?? { path: foundBy, at: observedAt };
     const prior = alreadyFound ? existing : undefined;
     const hadObservation =
       typeof prior?.found_at === "string" && typeof prior.found_by === "string";
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
-    if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
+    if (
+      !alreadyFound &&
+      foundBy !== "event" &&
+      path !== "event" &&
+      (scope.fromEvent || scope.readGitHubEvent)
+    ) {
       await this.report({
         type: "missed_event",
         key: `missed_event:${noticeKey}`,

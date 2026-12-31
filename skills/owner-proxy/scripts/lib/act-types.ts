@@ -16,7 +16,8 @@ export interface ActWrite {
 
 export type PreparedAct =
   | { status: "ready"; write: ActWrite }
-  | { status: "wait" | "changed" | "answered"; reason: string; linked_item?: string };
+  | { status: "wait" | "changed" | "answered"; reason: string; linked_item?: string }
+  | { status: "rerun"; reason: string; observed_attempt: number };
 
 export interface ActReceipt {
   source_id: string;

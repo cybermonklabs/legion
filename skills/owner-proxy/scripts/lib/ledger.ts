@@ -78,7 +78,7 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
   });
 }
 
-function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
+export function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
   return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
 }
 

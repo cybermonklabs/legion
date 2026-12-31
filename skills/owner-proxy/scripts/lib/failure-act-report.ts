@@ -1,4 +1,6 @@
 import { captureCommand } from "./commands.ts";
+import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { sendActNotice } from "./failure-act-delivery.ts";
 import {
@@ -23,14 +25,12 @@ import { isolatedReportOrigin } from "./report-destination.ts";
 import { appendActRunReport } from "./run-report-file.ts";
 
 export type ActNoticeDelivery = (
-  | { channel: "comment"; issue: string; owner: string; notice?: OwnerNotice }
+  | { channel: "comment"; issue: string; owner: string; notice: OwnerNotice }
   | {
       channel: "ask";
       project?: string;
-      document?: string;
       asked_of: string;
-      at: string;
-      notice?: OwnerNotice;
+      notice: OwnerNotice;
     }
   | { channel: "session"; session: string }
   | { channel: "role"; role: string }
@@ -42,6 +42,7 @@ export interface ActNoticeProgress {
   ownerReceipt?: string;
   ownerEventId?: number;
   noticeSource?: NoticeSource;
+  refusalCode?: string;
   askId?: string;
   pending: readonly ReportTarget[];
 }
@@ -55,13 +56,12 @@ async function deliverActNotice(
   failure: ProxyFailure,
   parent: string | undefined,
   roleHolder: string | undefined,
-  send: (delivery: ActNoticeDelivery) => Promise<string | NativeNoticeReceipt | undefined>,
-  previous?: ActNoticeProgress,
-  notice?: OwnerNotice
+  send: (delivery: ActNoticeDelivery) => Promise<NativeNoticeReceipt | undefined>,
+  previous: ActNoticeProgress,
+  notice: OwnerNotice
 ): Promise<ActNoticeAttempt> {
   const location = [failure.kind, failure.item].filter(Boolean).join(" ");
   const body = `Owner proxy reported ${failure.type} at ${failure.at}.\n\n${failure.message}${location ? `\n\n${location}` : ""}`;
-  const ledger = /^dispatch:\/\/([A-Z][A-Z0-9]*)(?:-\d+)?(?:\/|$)/.exec(config.ledger);
   const ownerEmail = config.owner.email.trim().toLowerCase();
   const owner: ActNoticeDelivery = config.report_to
     ? {
@@ -69,16 +69,14 @@ async function deliverActNotice(
         issue: config.report_to,
         owner: ownerEmail,
         body,
-        ...(notice && { notice }),
+        notice,
       }
     : {
         channel: "ask",
-        project: ledger?.[1] ?? config.report_project,
-        document: ledger ? config.ledger : undefined,
+        project: config.report_project,
         asked_of: ownerEmail,
-        at: failure.at,
         body,
-        ...(notice && { notice }),
+        notice,
       };
   const deliveries: Partial<Record<ReportTarget, ActNoticeDelivery>> = {
     owner,
@@ -88,7 +86,7 @@ async function deliverActNotice(
         ? undefined
         : { channel: "role", role: ownerProxyRole(config), body },
   };
-  const targets = previous?.pending ?? reportTargets;
+  const targets = previous.pending;
   const results = await Promise.all(
     targets.map(async (target) => {
       const delivery = deliveries[target];
@@ -96,8 +94,7 @@ async function deliverActNotice(
         if (!delivery && target === "session")
           throw new Error("No parent session was found for direct Envoy delivery");
         const value = delivery ? await send(delivery) : undefined;
-        if (target === "owner" && notice && !value)
-          throw new Error("No native receipt was returned");
+        if (target === "owner" && !value) throw new Error("No native receipt was returned");
         return { target, value };
       } catch (error) {
         return {
@@ -109,18 +106,15 @@ async function deliverActNotice(
   );
   const pending: ReportTarget[] = [];
   const errors: string[] = [];
-  let ownerDelivered = previous?.ownerDelivered ?? false;
-  let ownerReceipt = previous?.ownerReceipt;
-  let ownerEventId = previous?.ownerEventId;
-  let askId = previous?.askId;
+  let { ownerDelivered, ownerReceipt, ownerEventId, askId } = previous;
   for (const result of results) {
     if (result.error !== undefined) {
       pending.push(result.target);
       errors.push(result.error);
     } else if (result.target === "owner") {
       ownerDelivered = true;
-      ownerReceipt = typeof result.value === "string" ? result.value : result.value?.id;
-      ownerEventId = typeof result.value === "object" ? result.value.eventId : undefined;
+      ownerReceipt = result.value?.id;
+      ownerEventId = result.value?.eventId;
       if (owner.channel === "ask") askId = ownerReceipt;
     }
   }
@@ -165,6 +159,7 @@ function noticeFields(failure: ProxyFailure, attempt: ActNoticeAttempt, retryOf?
     owner_receipt: attempt.ownerReceipt,
     owner_event_id: attempt.ownerEventId,
     notice_source: attempt.noticeSource,
+    delivery_refusal_code: attempt.noticeSource?.refusalCode ?? attempt.refusalCode,
     attempted_key: failure.key,
     delivery_errors: attempt.errors,
     delivery_pending: attempt.pending,
@@ -183,23 +178,36 @@ export async function recordActNotice(
   return withNoticeLock(key, async () => {
     const find = (rows: readonly ProxyEntry[]) =>
       rows.findLast(
-        (row) => row.type === "report" && (row.attempted_key === key || row.failure_key === key)
+        (row) =>
+          row.type === "report" &&
+          row.failure_type !== "dispatch_committed_unattributed" &&
+          (row.attempted_key === key || row.failure_key === key)
       );
     const records = await ledger.readDays();
-    const failure = records.map(actNotice).find((notice) => notice?.key === key);
-    if (!failure) throw new Error(`No terminal ledger row owns the notice ${key}`);
+    const terminal = records.find((row) => actNotice(row)?.key === key);
+    const failure = terminal && actNotice(terminal);
+    if (!terminal || !failure?.item)
+      throw new Error(`No terminal ledger row owns the notice ${key}`);
+    const item = failure.item;
     let latest = find(records);
     const ownerDelivered = hasOwnerNoticeReceipt(latest);
     const priorPending = latest?.delivery_pending;
+    const sourceRecord = latest?.notice_source;
+    const noticeSource = parseNoticeSource(sourceRecord);
+    let refusalCode =
+      noticeSource?.refusalCode ?? (stringField(latest, "delivery_refusal_code") || undefined);
     const pending = Array.isArray(priorPending)
       ? reportTargets.filter((target) => priorPending.includes(target))
       : ownerDelivered
         ? []
         : [...reportTargets];
-    if (ownerDelivered && !pending.length) return;
-    if (!ownerDelivered && !pending.includes("owner")) pending.push("owner");
-    const sourceRecord = latest?.notice_source;
-    const noticeSource = parseNoticeSource(sourceRecord);
+    if (refusalCode) {
+      const owner = pending.indexOf("owner");
+      if (owner !== -1) pending.splice(owner, 1);
+    } else if (!ownerDelivered && !pending.includes("owner")) {
+      pending.push("owner");
+    }
+    if (!pending.length) return;
     const corruptSource = sourceRecord !== undefined && !noticeSource;
     const eventId = latest?.owner_event_id;
     const previous = {
@@ -209,6 +217,7 @@ export async function recordActNotice(
       ownerEventId: ownerDelivered && typeof eventId === "number" ? eventId : undefined,
       askId: ownerDelivered ? stringField(latest, "ask_id") || undefined : undefined,
       noticeSource,
+      refusalCode,
       pending,
     };
     let retryOf = latest && (stringField(latest, "report_retry_of") || latest.id);
@@ -266,7 +275,15 @@ export async function recordActNotice(
         if (corruptSource && (delivery.channel === "comment" || delivery.channel === "ask")) {
           throw new Error("The saved notice sender checkpoint is unreadable");
         }
-        return sendActNotice(delivery);
+        try {
+          return await sendActNotice(delivery);
+        } catch (error) {
+          if (error instanceof DispatchCreateRefused && !source?.refusalCode) {
+            refusalCode = error.code;
+            await save({ ...previous, refusalCode, errors: [] });
+          }
+          throw error;
+        }
       },
       previous,
       {
@@ -277,8 +294,19 @@ export async function recordActNotice(
           await save({ ...previous, noticeSource: written, errors: [] });
           source = written;
         },
+        async unattributed(operation) {
+          await recordDispatchCommittedUnattributed(ledger, { key, item, operation, session });
+        },
       }
     );
-    return save({ ...attempt, noticeSource: source });
+    return save({
+      ...attempt,
+      noticeSource: source,
+      refusalCode,
+      pending:
+        source?.refusalCode || refusalCode
+          ? attempt.pending.filter((target) => target !== "owner")
+          : attempt.pending,
+    });
   });
 }

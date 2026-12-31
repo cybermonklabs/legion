@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,9 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = process.env.OWNER_PROXY_TEST_SHARED_REPOSITORY ?? "example/machcsl-riscv";
 const organization = repository.split("/")[0];
@@ -54,36 +57,54 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
 function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow") {
   const config = configFor(linux, vlx, owner);
   const at = new Date(Date.parse(config.changed_at) - 1_000).toISOString();
-  const authority = [undefined, "LINUX", "VLX"].flatMap((project) => {
-    const report = `dispatch://${project ?? "EXAMPLE"}-1/artifact/shadow-report@v1`;
-    const common = {
-      kind: "code_owner_reviews",
-      at,
-      project,
-      report,
-      session: "fixture",
-      actor: "fixture",
-    };
+  const actor = { session: "fixture", actor: "fixture" };
+  const start = newEntry({ ...actor, type: "start", kind: "proxy", at: requested });
+  const measurements = [undefined, ...Object.keys(config.projects)].flatMap((project) => {
+    const report = `dispatch://WORK/artifact/${project?.toLowerCase() ?? "owner"}-report`;
     const round = newEntry({
-      ...common,
+      ...actor,
       type: "round",
-      measurement: "shadow",
+      kind: "code_owner_reviews",
+      project,
+      at,
       state: "met",
+      measurement: "shadow",
+      report,
       owner_answers: config.shadow_minimum_answers.code_owner_reviews,
     });
     return [
       round,
-      newEntry({ ...common, type: "shadow_report", answered_at: at, round_id: round.id }),
+      newEntry({
+        ...actor,
+        type: "shadow_report",
+        kind: "code_owner_reviews",
+        project,
+        at,
+        answered_at: at,
+        round_id: round.id,
+        report,
+      }),
     ];
   });
+  const authority = [
+    start,
+    ...measurements,
+    newEntry({
+      ...actor,
+      type: "grant_status",
+      kind: "proxy",
+      at: config.changed_at,
+      start_id: start.id,
+      config_at: config.changed_at,
+      write_holds: {},
+    }),
+  ];
   const mode = (project?: string) =>
     effectiveMode(config, authority, "code_owner_reviews", project);
   const scope = () => sourceScopeForMode(config, mode);
   const calls: string[] = [];
-  const records: WakeEntry[] = [
-    { type: "start", id: "started", kind: "proxy", at: requested, session: "fixture" },
-  ];
-  const read: GitHubRead = async (_config, _repo, path) => {
+  const records: WakeEntry[] = [start];
+  const read: GitHubRead = recordGitHubRead(async (_config, _repo, path) => {
     calls.push(path);
     if (path.startsWith("/search/issues?")) {
       const excluded = new URL(path, "https://api.github.com").searchParams
@@ -115,7 +136,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
       ]);
     }
     throw new Error(`Unexpected GitHub call ${path}`);
-  };
+  });
   const source = createReviewSource({
     read,
     projects: async () => projects,
@@ -131,6 +152,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
         {
           kind: "code_owner_reviews",
           mode,
+          fullFromWaiting: source.fullFromWaiting,
           waiting: () => source.readWaiting(scope()),
           full: () => source.readFull(scope()),
           readGitHubEvent: (received) => source.readGitHubEvent(scope(), received),
@@ -234,7 +256,7 @@ test("a project mode hold lowers the repository mode and invalidates previously 
 
 test("an unmet project round limits the repository despite the owner's measured round", async () => {
   const trial = fixture("decide", "decide", "decide");
-  trial.recordAuthority({ type: "round", measurement: "shadow", project: "VLX", state: "unmet" });
+  trial.recordAuthority({ type: "round", project: "VLX", state: "unmet", measurement: "shadow" });
   expect(trial.mode()).toBe("decide");
   expect(trial.mode("VLX")).toBe("shadow");
   const event = await trial.execute(delivery);

@@ -229,12 +229,18 @@ export async function resumeJudge(
       !(await Bun.file(join(path, "facts.json")).exists()) ||
       !(await Bun.file(join(path, "argument.json")).exists())
     ) {
-      try {
-        work.packetDir = await preparePackets?.();
-        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
-      } catch (error) {
-        if (latest.type !== "verdict_before") throw error;
-        delete work.packetDir;
+      const sealedGitHubVerdict =
+        latest.type === "verdict_before" &&
+        (work.kind === "code_owner_reviews" || work.kind === "deployments");
+      if (sealedGitHubVerdict) delete work.packetDir;
+      else {
+        try {
+          work.packetDir = await preparePackets?.();
+          await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+        } catch (error) {
+          if (latest.type !== "verdict_before") throw error;
+          delete work.packetDir;
+        }
       }
     }
   }

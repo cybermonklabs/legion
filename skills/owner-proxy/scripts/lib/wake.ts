@@ -56,10 +56,13 @@ function scopeSource(
     mode,
     cap: registration?.cap,
     verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: () => source.readWaiting(scope),
-    full: () => source.readFull(scope),
+    waiting: (continuation) => source.readWaiting(scope, continuation),
+    full: (continuation) => source.readFull(scope, continuation),
+    fullFromWaiting: source.fullFromWaiting,
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
-    readGitHubEvent: readGitHubEvent ? (delivery) => readGitHubEvent(scope, delivery) : undefined,
+    readGitHubEvent: readGitHubEvent
+      ? (delivery, continuation) => readGitHubEvent(scope, delivery, continuation)
+      : undefined,
     allowsWork: source.scopeWork?.(scope),
   };
 }

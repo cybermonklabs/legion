@@ -2,28 +2,20 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { credentialEnv } from "./act-request.ts";
 import { asObject } from "./json.ts";
-
-export interface DailyRunReport {
-  type: "daily_report";
-  stream: string;
-  day: string;
-  at: string;
-  acts: number;
-  act_keys: string[];
-  correction_entry_ids: string[];
-  body: string;
-  owner: string;
-  destination?: string;
-}
 
 export function runReportPath(): string {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   return join(state, "legion", "owner-proxy", "reports.jsonl");
 }
 
-async function withRunReport<T>(readable: boolean, use: (file: FileHandle) => Promise<T>) {
-  const path = runReportPath();
+async function withRunReport<T>(
+  readable: boolean,
+  use: (file: FileHandle) => Promise<T>,
+  path = runReportPath(),
+  lockWaitSeconds = 5
+) {
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
@@ -45,8 +37,10 @@ async function withRunReport<T>(readable: boolean, use: (file: FileHandle) => Pr
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    const lock = Bun.spawn(["flock", "--exclusive", "--wait", "5", "0"], {
-      env: process.env,
+    const env = { ...process.env };
+    delete env[credentialEnv];
+    const lock = Bun.spawn(["flock", "--exclusive", "--wait", String(lockWaitSeconds), "0"], {
+      env,
       stdin: file.fd,
       stdout: "ignore",
       stderr: "ignore",
@@ -58,59 +52,47 @@ async function withRunReport<T>(readable: boolean, use: (file: FileHandle) => Pr
   }
 }
 
-async function readDailyReports(file: FileHandle, stream: string) {
-  const reports: DailyRunReport[] = [];
-  for (const line of (await file.readFile("utf8")).split("\n")) {
-    if (!line) continue;
-    const row = asObject(JSON.parse(line));
-    if (row?.type !== "daily_report" || row.stream !== stream) continue;
-    const correctionEntryIds = row.correction_entry_ids ?? [];
-    if (
-      typeof row.day !== "string" ||
-      typeof row.at !== "string" ||
-      typeof row.body !== "string" ||
-      typeof row.owner !== "string" ||
-      !Array.isArray(row.act_keys) ||
-      !row.act_keys.every((key) => typeof key === "string") ||
-      row.acts !== row.act_keys.length ||
-      !Array.isArray(correctionEntryIds) ||
-      !correctionEntryIds.every((id) => typeof id === "string")
-    )
-      throw new Error(`Invalid daily report in ${runReportPath()}`);
-    reports.push({
-      type: "daily_report",
-      stream,
-      day: row.day,
-      at: row.at,
-      body: row.body,
-      owner: row.owner,
-      acts: row.acts,
-      act_keys: row.act_keys,
-      correction_entry_ids: correctionEntryIds,
-      destination: typeof row.destination === "string" ? row.destination : undefined,
-    });
-  }
-  return reports;
-}
-
-export function readDailyRunReports(stream: string): Promise<DailyRunReport[]> {
-  return withRunReport(true, (file) => readDailyReports(file, stream));
-}
-
-export function saveDailyRunReport(report: DailyRunReport): Promise<DailyRunReport> {
-  return withRunReport(true, async (file) => {
-    const previous = (await readDailyReports(file, report.stream)).find(
-      (row) => row.day === report.day
+async function readReportText(file: FileHandle): Promise<string> {
+  const contents = await file.readFile();
+  const end = contents.lastIndexOf(10) + 1;
+  if (end === contents.length) return contents.toString("utf8");
+  try {
+    JSON.parse(contents.subarray(end).toString("utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    await file.truncate(end);
+    await file.writeFile(
+      `${JSON.stringify({
+        type: "report_tail_recovered",
+        at: new Date().toISOString(),
+        discarded_bytes: contents.length - end,
+      })}\n`
     );
-    if (previous) return previous;
-    await file.writeFile(`${JSON.stringify(report)}\n`);
     await file.sync();
-    return report;
-  });
+    return contents.subarray(0, end).toString("utf8");
+  }
+  await file.writeFile("\n");
+  await file.sync();
+  return contents.toString("utf8");
+}
+
+async function readReportRows(file: FileHandle) {
+  return (await readReportText(file))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => asObject(JSON.parse(line)));
 }
 
 export async function appendRunReport(record: Record<string, unknown>): Promise<void> {
-  await withRunReport(false, (file) => file.writeFile(`${JSON.stringify(record)}\n`));
+  await withRunReport(true, async (file) => {
+    const { size } = await file.stat();
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      await file.read(last, 0, 1, size - 1);
+      if (last[0] !== 10) await readReportText(file);
+    }
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+  });
 }
 
 export async function appendActRunReport(
@@ -118,12 +100,8 @@ export async function appendActRunReport(
   record: Record<string, unknown>
 ): Promise<void> {
   await withRunReport(true, async (file) => {
-    const logged = (await file.readFile("utf8")).split("\n").some((line) => {
-      if (!line) return false;
-      const value = asObject(JSON.parse(line));
-      return value?.key === key;
-    });
-    if (logged) return;
+    if ((await readReportRows(file)).some((row) => row?.key === key && row.type === record.type))
+      return;
     await file.writeFile(`${JSON.stringify({ ...record, key })}\n`);
     await file.sync();
   });

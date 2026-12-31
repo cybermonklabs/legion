@@ -2,8 +2,24 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { githubVerdictValidator } from "../kinds/github/register.ts";
 import { loadConfig } from "./config.ts";
 import { type ProxyEntry, parseEntry } from "./entry.ts";
-import { type Ledger, type LedgerAppendOptions, openLedger } from "./ledger.ts";
+import { type Ledger, type LedgerAppendOptions, openLedger, sameItem } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
+
+function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project"], session: unknown) {
+  const boundary = records.findLastIndex(
+    (record) =>
+      (typeof record.project === "string" && record.project !== project) ||
+      (record.project === project && record.type === "cancelled")
+  );
+  return records
+    .slice(boundary + 1)
+    .findLast(
+      (record) =>
+        record.project === project &&
+        record.type === "verdict_before" &&
+        (record.judge_session ?? record.session) === session
+    );
+}
 
 export function appendVerdict(
   ledger: Ledger,
@@ -14,17 +30,9 @@ export function appendVerdict(
   if (entry.mode === "decide" && !entry.instructions_revision) {
     throw new Error("A deciding verdict requires its instruction revision");
   }
-  const matching = records.filter(
-    (record) =>
-      record.item === entry.item &&
-      record.kind === entry.kind &&
-      isDeepStrictEqual(record.revision, entry.revision)
-  );
+  const matching = records.filter((record) => sameItem(record, entry));
   const session = entry.judge_session ?? entry.session;
-  const first = matching.findLast(
-    (record) =>
-      record.type === "verdict_before" && (record.judge_session ?? record.session) === session
-  );
+  const first = firstVerdict(matching, entry.project, session);
   if (
     !first ||
     !entry.verdict_before ||
@@ -40,6 +48,7 @@ export function appendVerdict(
     latest?.id !== entry.id &&
     (!latest ||
       !["judging", "verdict_before"].includes(latest.type) ||
+      latest.project !== entry.project ||
       (latest.judge_session ?? latest.session) !== session)
   ) {
     throw new Error("The item has no current judgement claim for this verdict");

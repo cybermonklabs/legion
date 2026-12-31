@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { deploymentDependency } from "./act-dependency.ts";
 import { finishAct, finishStaleAct } from "./act-finish.ts";
 import { prepareLinkedQuestion, unhandledLinkedAsks } from "./act-linked.ts";
-import { reverseGitHub, sendIntent } from "./act-send.ts";
+import { resumeDispatchIntent, reverseGitHub, sendIntent } from "./act-send.ts";
 import {
   type ActResult,
   actResult,
@@ -86,7 +86,11 @@ async function runAct(id: string, config: ProxyConfig, session: string, recovery
             reverseGitHub(config, source, write, session)
         : undefined,
     };
-    if (entry.type === "sending" || entry.type === "sent") return finishAct(options);
+    if (entry.type === "sending" || entry.type === "sent") {
+      return canWrite && entry.dispatch_write
+        ? resumeDispatchIntent(config, entry, session)
+        : finishAct(options);
+    }
     if (entry.type === "stale_caught" && entry.state === "undo_pending")
       return finishStaleAct(options);
     if (entry.type === "confirmed")

@@ -3,9 +3,14 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bindReviewDismissal } from "../../../skills/owner-proxy/scripts/kinds/github/act-review.ts";
 import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import type { ActContext, ActWrite } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
+import type {
+  ActCheck,
+  ActContext,
+  ActWrite,
+} from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
@@ -45,6 +50,7 @@ const ctx: ActContext = {
     type: "intent",
     kind: "code_owner_reviews",
     id: "intent",
+    intent_id: "intent",
     at: submitted,
     actor: "session",
     session: "session",
@@ -85,6 +91,38 @@ const own: {
   submitted_at: submitted,
   html_url: `${item}#pullrequestreview-745`,
 };
+
+function sentContext(reviewId = own.id): ActContext {
+  return {
+    ...ctx,
+    entry: {
+      ...ctx.entry,
+      type: "sent",
+      state: "sent",
+      token_id: tokenId,
+      write_source_id: String(reviewId),
+    },
+  };
+}
+
+function sendingDismissal(checked: Extract<ActCheck, { status: "stale" }>) {
+  if (!checked.undo) throw new Error("Expected a dismissal request");
+  const entry = { ...sentContext().entry, ...checked.receipt };
+  const write = bindReviewDismissal(checked.undo, entry, judge, tokenId);
+  return {
+    write,
+    context: {
+      ...ctx,
+      entry: {
+        ...entry,
+        undo_state: "sending",
+        undo_write: write,
+        undo_judge_session: judge,
+        undo_token_id: tokenId,
+      },
+    },
+  };
+}
 
 function dismissalEvent(actor: string, write: ActWrite, at: string) {
   return {
@@ -135,7 +173,7 @@ function fixture() {
     }
     throw new Error(`Unexpected GitHub read ${route}`);
   };
-  function send(write: ActWrite) {
+  function send(write: ActWrite, loseResponse = false) {
     writes.push(write);
     if (write.method === "POST") {
       expect(write.path).toBe(`${path}/reviews`);
@@ -149,6 +187,7 @@ function fixture() {
         },
         { ...own },
       ];
+      if (loseResponse) throw new Error("Lost GitHub review response");
       return Response.json(own, { status: 201 });
     }
     expect(write.method).toBe("PUT");
@@ -162,7 +201,7 @@ function fixture() {
   }
   return {
     prepare: (input = ctx) => prepareGitHubAct(input, read),
-    verify: () => verifyGitHubAct(ctx, read),
+    verify: (input = sentContext()) => verifyGitHubAct(input, read),
     read,
     send,
     reads,
@@ -200,7 +239,8 @@ test("dismisses the exact review accepted after the head moves after the final r
   const response = source.send(prepared.write);
   expect(response.status).toBe(201);
   expect(source.reads.at(-1)).toBe(path);
-  const checked = await source.verify();
+  const accepted: { id: number } = await response.json();
+  const checked = await source.verify(sentContext(accepted.id));
   expect(checked).toMatchObject({
     status: "stale",
     receipt: {
@@ -223,20 +263,21 @@ test("dismisses the exact review accepted after the head moves after the final r
       },
     },
   });
-  if (checked.status !== "stale" || !checked.undo) throw new Error("Expected a dismissal request");
-  expect((await verifyGitHubUndo(ctx, checked.undo, source.read)).confirmed).toBe(false);
-  const reversal = { ...ctx, entry: { ...ctx.entry, read_back: checked.receipt.read_back } };
-  expect(await githubActs.refreshGitHubUndo(reversal, checked.undo, source.read)).toBe(true);
-  expect(source.send(checked.undo).ok).toBe(true);
+  if (checked.status !== "stale") throw new Error("Expected a stale review");
+  const { context, write } = sendingDismissal(checked);
+  expect(write.body.message).toBe(boundDismissalMessage("intent", own.id));
+  expect((await verifyGitHubUndo(context, write, source.read)).confirmed).toBe(false);
+  expect(await githubActs.refreshGitHubUndo(context, write, source.read)).toBe(true);
+  expect(source.send(write).ok).toBe(true);
   const beforeVerification = source.reads.length;
-  expect((await verifyGitHubUndo(ctx, checked.undo, source.read)).confirmed).toBe(true);
+  expect((await verifyGitHubUndo(context, write, source.read)).confirmed).toBe(true);
   expect(source.reads.slice(beforeVerification)).toContain(reviewPath);
   expect(source.reads.slice(beforeVerification)).toContain(`${timelinePath}?per_page=100`);
   expect(source.reviews().map(({ id, state }) => ({ id, state }))).toEqual([
     { id: 746, state: "APPROVED" },
     { id: 745, state: "DISMISSED" },
   ]);
-  expect(source.writes).toEqual([prepared.write, checked.undo]);
+  expect(source.writes).toEqual([prepared.write, write]);
 });
 
 test.each([
@@ -320,16 +361,91 @@ test("does not dismiss when independent review history gives two matching native
   expect(source.writes).toEqual([prepared.write]);
 });
 
+test("does not attribute a matching GitHub review with a different native ID", async () => {
+  const source = fixture();
+  const prepared = await source.prepare();
+  if (prepared.status !== "ready") throw new Error("Expected a review request");
+  source.move(push(earlier));
+  const response = source.send(prepared.write);
+  expect(response.status).toBe(201);
+  const accepted: { id: number } = await response.json();
+  expect(accepted.id).toBe(745);
+  source.setReviews({ ...own, id: 746, html_url: `${item}#pullrequestreview-746` });
+
+  const checked = await source.verify(sentContext(accepted.id));
+  expect(checked).toMatchObject({ status: "unknown" });
+  expect(checked).not.toHaveProperty("undo");
+  expect(source.writes).toEqual([prepared.write]);
+});
+
+test("does not attribute a matching GitHub review after the POST response is lost", async () => {
+  const source = fixture();
+  const prepared = await source.prepare();
+  if (prepared.status !== "ready") throw new Error("Expected a review request");
+  source.move(push(earlier));
+  expect(() => source.send(prepared.write, true)).toThrow("Lost GitHub review response");
+
+  const checked = await source.verify({
+    ...ctx,
+    entry: { ...ctx.entry, type: "sending", state: "sending", token_id: tokenId },
+  });
+  expect(checked).toMatchObject({ status: "unknown" });
+  expect(checked).not.toHaveProperty("undo");
+  expect(source.writes).toEqual([prepared.write]);
+});
+
+test.each(["judge_session", "token_id"] as const)(
+  "requires a nonblank saved %s even when the native review matches",
+  async (field) => {
+    const source = fixture();
+    source.move(push(earlier));
+    source.setReviews(own);
+    const sent = sentContext();
+    const checked = await source.verify({ ...sent, entry: { ...sent.entry, [field]: "  " } });
+    expect(checked).toMatchObject({ status: "unknown" });
+    expect(checked).not.toHaveProperty("undo");
+  }
+);
+
+test.each(["message", "native review ID"] as const)(
+  "refuses to send or credit a dismissal with a mismatched %s",
+  async (mismatch) => {
+    const source = fixture();
+    source.move(push(earlier));
+    source.setReviews(own);
+    const checked = await source.verify();
+    if (checked.status !== "stale") throw new Error("Expected a stale review");
+    const { context, write } = sendingDismissal(checked);
+    const message =
+      mismatch === "message"
+        ? `Different message.\n\n${write.body.message}`
+        : boundDismissalMessage("intent", 746);
+    const attempted = { ...write, body: { ...write.body, message } };
+    const different = {
+      ...context,
+      entry: {
+        ...context.entry,
+        undo_write: attempted,
+        ...(mismatch === "native review ID" && { write_source_id: "746" }),
+      },
+    };
+    expect(await githubActs.refreshGitHubUndo(different, attempted, source.read)).toBe(false);
+    expect(source.send(attempted).ok).toBe(true);
+    expect((await verifyGitHubUndo(different, attempted, source.read)).confirmed).toBe(false);
+  }
+);
+
 test("does not confirm a dismissal with the same review number and a foreign act body", async () => {
   const source = fixture();
   source.move(push(earlier));
   source.setReviews(own);
   const checked = await source.verify();
-  if (checked.status !== "stale" || !checked.undo) throw new Error("Expected a dismissal request");
-  source.setReviews({ ...own, state: "DISMISSED", body: "Different review." });
-  expect((await verifyGitHubUndo(ctx, checked.undo, source.read)).confirmed).toBe(false);
-  const reversal = { ...ctx, entry: { ...ctx.entry, read_back: checked.receipt.read_back } };
-  expect(await githubActs.refreshGitHubUndo(reversal, checked.undo, source.read)).toBe(false);
+  if (checked.status !== "stale") throw new Error("Expected a stale review");
+  const { context, write } = sendingDismissal(checked);
+  source.setReviews({ ...own, body: "Different review." });
+  expect(await githubActs.refreshGitHubUndo(context, write, source.read)).toBe(false);
+  expect(source.send(write).ok).toBe(true);
+  expect((await verifyGitHubUndo(context, write, source.read)).confirmed).toBe(false);
 });
 
 test("refresh refuses dismissal if the head returned to the same SHA after the review", async () => {
@@ -337,14 +453,14 @@ test("refresh refuses dismissal if the head returned to the same SHA after the r
   source.move(push(earlier));
   source.setReviews(own);
   const checked = await source.verify();
-  if (checked.status !== "stale" || !checked.undo) throw new Error("Expected a dismissal request");
-  const reversal = { ...ctx, entry: { ...ctx.entry, read_back: checked.receipt.read_back } };
-  expect(await githubActs.refreshGitHubUndo(reversal, checked.undo, source.read)).toBe(true);
+  if (checked.status !== "stale") throw new Error("Expected a stale review");
+  const { context, write } = sendingDismissal(checked);
+  expect(await githubActs.refreshGitHubUndo(context, write, source.read)).toBe(true);
   source.move(
     { ...push(later), id: 655 },
     { ...push(submitted), id: 654, before: moved, after: head }
   );
-  expect(await githubActs.refreshGitHubUndo(reversal, checked.undo, source.read)).toBe(false);
+  expect(await githubActs.refreshGitHubUndo(context, write, source.read)).toBe(false);
   expect(source.writes).toEqual([]);
 });
 
@@ -355,14 +471,18 @@ test("does not confirm another writer under the same login", async () => {
   expect(await source.prepare()).toMatchObject({ status: "answered" });
 });
 
-test("requires the expected owner, full text and judged commit for confirmation", async () => {
+test("requires the expected owner, state, full text and judged commit for confirmation", async () => {
   const source = fixture();
-  source.setReviews(
+  for (const review of [
     { ...own, user: { login: "someone-else" } },
     { ...own, commit_id: moved },
-    { ...own, body: `Different decision.\n\n${text}` }
-  );
-  expect(await source.verify()).toMatchObject({ status: "unknown" });
+    { ...own, state: "CHANGES_REQUESTED" },
+    { ...own, state: "DISMISSED" },
+    { ...own, body: `Different decision.\n\n${text}` },
+  ]) {
+    source.setReviews(review);
+    expect(await source.verify()).toMatchObject({ status: "unknown" });
+  }
   source.setReviews(own);
   expect(await source.verify()).toMatchObject({
     status: "confirmed",
@@ -403,8 +523,23 @@ const credential = "fixture-github-credential";
 const tokenId = `sha256:${createHash("sha256").update(credential).digest("hex")}`;
 const reviewText = "Approve the tests.";
 type ReviewPhase = "approval" | "dismissal" | "recovery";
+type UndoIdentityField = "undo_judge_session" | "undo_token_id";
 
-async function reviewCommandFixture(directory: string, phase: ReviewPhase) {
+function boundDismissalMessage(intentId: string, reviewId: number) {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([judge, tokenId, String(reviewId)]))
+    .digest("hex");
+  return `The owner's proxy withdrew its stale review of ${head}.\n\nOwner proxy dismissal ${intentId} (${digest}).`;
+}
+
+async function reviewCommandFixture(
+  directory: string,
+  phase: ReviewPhase,
+  {
+    omitReviewId = false,
+    mismatchedUndoField,
+  }: { omitReviewId?: boolean; mismatchedUndoField?: UndoIdentityField } = {}
+) {
   const configPath = join(directory, "proxy.json");
   const ledgerPath = join(directory, "ledger.md");
   const ledger = openLedger(ledgerPath);
@@ -465,6 +600,10 @@ async function reviewCommandFixture(directory: string, phase: ReviewPhase) {
     method: "PUT",
     body: { event: "DISMISS", message: `The owner's proxy withdrew its stale review of ${head}.` },
   };
+  const boundDismissal = {
+    ...dismissal,
+    body: { ...dismissal.body, message: boundDismissalMessage(intent.id, review.id) },
+  };
   const entry =
     phase === "approval"
       ? boundIntent
@@ -475,11 +614,14 @@ async function reviewCommandFixture(directory: string, phase: ReviewPhase) {
           type: "stale_caught",
           state: "undo_pending",
           undo_state: phase === "recovery" ? "sending" : "pending",
-          undo_write: dismissal,
+          undo_write: phase === "recovery" ? boundDismissal : dismissal,
           token_id: tokenId,
-          undo_token_id: tokenId,
+          undo_token_id:
+            mismatchedUndoField === "undo_token_id" ? `sha256:${"a".repeat(64)}` : tokenId,
           undo_grant_id: grant.id,
-          undo_judge_session: judge,
+          undo_judge_session:
+            mismatchedUndoField === "undo_judge_session" ? "different-review-judge" : judge,
+          write_source_id: String(review.id),
           source_id: String(review.id),
           source_id_kind: "native",
           link: review.html_url,
@@ -529,12 +671,20 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
   const timeline: object[] = [];
   if (phase === "recovery") {
     nativeReview = { ...review, state: "DISMISSED" };
-    timeline.push(dismissalEvent("other-maintainer", dismissal, new Date().toISOString()));
+    const actor = mismatchedUndoField ? own.user.login : "other-maintainer";
+    const observed = mismatchedUndoField
+      ? boundDismissal
+      : {
+          ...dismissal,
+          body: { event: "DISMISS", message: "The maintainer dismissed this review." },
+        };
+    timeline.push(dismissalEvent(actor, observed, new Date().toISOString()));
   }
   const refresh = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const reads: string[] = [];
   const writes: string[] = [];
+  const dismissalBodies: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -546,11 +696,15 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
         return new Response(null, { status: 401 });
       if (request.method === "POST" && route === `${path}/reviews`) {
         nativeReview = review;
-        return Response.json(review, { status: 201 });
+        return Response.json(omitReviewId ? {} : review, { status: 201 });
       }
       if (request.method === "PUT" && route === dismissal.path) {
+        const body = (await request.json()) as ActWrite["body"];
+        dismissalBodies.push(body);
         nativeReview = { ...review, state: "DISMISSED" };
-        timeline.push(dismissalEvent(own.user.login, dismissal, new Date().toISOString()));
+        timeline.push(
+          dismissalEvent(own.user.login, { ...dismissal, body }, new Date().toISOString())
+        );
         return new Response(null, { status: 200 });
       }
       if (request.method !== "GET") return new Response(null, { status: 404 });
@@ -618,7 +772,18 @@ exec env OWNER_PROXY_GITHUB_READ_TOKEN=${credential} "$bun" --preload "$OWNER_PR
       clearTimeout(timeout);
     }
   };
-  return { append, ledger, reads, writes, refresh, release, server, run };
+  return {
+    append,
+    ledger,
+    reads,
+    writes,
+    refresh,
+    release,
+    server,
+    run,
+    dismissalBodies,
+    boundDismissal,
+  };
 }
 
 test.each([
@@ -645,6 +810,13 @@ test.each([
         expect(sending).toMatchObject(
           phase === "approval" ? { type: "sending" } : { undo_state: "sending" }
         );
+        if (phase === "dismissal") {
+          expect(sending).toMatchObject({
+            undo_write: command.boundDismissal,
+            undo_judge_session: judge,
+            undo_token_id: tokenId,
+          });
+        }
         expect(command.writes).toEqual([]);
         if (change === "stop") await command.append({ type: "stop", kind: "proxy" });
         if (change === "mode_hold") await command.append({ type: "mode_hold", kind: reviewKind });
@@ -653,6 +825,13 @@ test.each([
         expect(command.writes, JSON.stringify(outcome)).toEqual([...expected]);
         expect(outcome.timedOut, JSON.stringify(outcome)).toBe(false);
         if (change === "none") expect(outcome.code, JSON.stringify(outcome)).toBe(0);
+        if (phase === "approval" && change === "none") {
+          const rows = (await command.ledger.readDays()).filter((row) => row.item === item);
+          expect(rows.find((row) => row.type === "sent")?.write_source_id).toBe("745");
+          expect(rows.at(-1)).toMatchObject({ type: "confirmed", source_id: "745" });
+        }
+        if (phase === "dismissal" && change === "none")
+          expect(command.dismissalBodies).toEqual([command.boundDismissal.body]);
       } finally {
         command.release.resolve();
         await result;
@@ -691,3 +870,53 @@ test("recovery does not credit a dismissal by another GitHub actor or retry the 
     await rm(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("GitHub review command records unknown after a successful POST without a review ID", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-review-no-id-"));
+  try {
+    const command = await reviewCommandFixture(dir, "approval", { omitReviewId: true });
+    try {
+      command.release.resolve();
+      const outcome = await command.run();
+      expect(outcome.code, JSON.stringify(outcome)).toBe(0);
+      expect(command.writes, JSON.stringify(outcome)).toEqual([`POST ${path}/reviews`]);
+      const rows = (await command.ledger.readDays()).filter((row) => row.item === item);
+      expect(rows.at(-1)).toMatchObject({ type: "unknown" });
+      expect(JSON.parse(outcome.stdout)).toMatchObject({ status: "unknown" });
+      expect(rows.some((row) => row.undo_write || row.state === "retry")).toBe(false);
+    } finally {
+      command.server.stop(true);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test.each([{ field: "undo_judge_session" }, { field: "undo_token_id" }] as const)(
+  "GitHub recovery refuses dismissal credit when $field disagrees with the observed message",
+  async ({ field }) => {
+    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-review-dismissal-identity-"));
+    try {
+      const command = await reviewCommandFixture(dir, "recovery", { mismatchedUndoField: field });
+      try {
+        const outcome = await command.run();
+        expect(outcome.code, JSON.stringify(outcome)).toBe(0);
+        expect(command.writes).toEqual([]);
+        const rows = (await command.ledger.readDays()).filter((row) => row.item === item);
+        expect(rows.at(-1)).toMatchObject({
+          type: "stale_caught",
+          state: "final",
+          undo_state: "The reversal could not be confirmed",
+        });
+        expect(
+          rows.filter((row) => row.undo_state === "reversed" || row.state === "retry")
+        ).toEqual([]);
+      } finally {
+        command.server.stop(true);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  60_000
+);

@@ -137,6 +137,7 @@ export async function verifyDispatchAct(
       : (ctx.entry.selected ?? []);
   if (!Array.isArray(selected)) return unknown;
   const expectedToken = stringField(ctx.entry, "token_id");
+  if (!expectedToken.trim() || !stringField(ctx.entry, "judge_session").trim()) return unknown;
   const found = new Map<string, { at: string; answer: unknown; tokenId: string }>();
   const history = envelope?.answers;
   for (const answer of [ask.answer, ...(Array.isArray(history) ? history : [])]) {
@@ -148,8 +149,7 @@ export async function verifyDispatchAct(
       field(answer, "text") === ctx.text &&
       isDeepStrictEqual(field(answer, "selected") ?? [], selected) &&
       stringField(answer, "user").toLowerCase() === ctx.config.owner.email.toLowerCase() &&
-      tokenId.trim() &&
-      (!expectedToken || tokenId === expectedToken) &&
+      tokenId === expectedToken &&
       ownsAct(ctx, act, tokenId)
     ) {
       const key = JSON.stringify([at, tokenId]);

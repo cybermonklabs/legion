@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,8 +8,16 @@ import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/co
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  runWake,
+  type WakeEntry,
+  type WakeScope,
+} from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = "example/managed";
 const item = "https://github.com/example/managed/pull/23";
@@ -99,12 +107,12 @@ const issueEvents = `/repos/${repository}/issues/23/events?per_page=100`;
 
 function github(routes: Record<string, unknown>) {
   const calls: string[] = [];
-  const read: GitHubRead = async (_config, _repository, request) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, request) => {
     calls.push(request);
     if (!Object.hasOwn(routes, request)) throw new Error(`Unexpected GitHub read ${request}`);
     const value = routes[request];
     return value instanceof Response ? value.clone() : Response.json(value);
-  };
+  });
   return { read, calls };
 }
 
@@ -200,6 +208,262 @@ test("a configured team request is listed at its request time and current head",
     items: [{ item, project: "WORK", revision: head, arrived: requested }],
   });
   expect(calls).toEqual([directSearch, teamSearch, path, issueEvents]);
+});
+
+test("discovers all 100 eligible reviews even when verification takes more than 200 reads", async () => {
+  const matches = Array.from({ length: 100 }, (_, index) => {
+    const number = index + 1;
+    const html_url = `https://github.com/${repository}/pull/${number}`;
+    return { number, html_url, pull_request: { html_url } };
+  });
+  const routes: Record<string, unknown> = {
+    [directSearch]: noReviews,
+    [teamSearch]: { total_count: 100, incomplete_results: false, items: matches },
+  };
+  for (const { number, html_url } of matches) {
+    routes[`/repos/${repository}/pulls/${number}`] = { ...pull, number, html_url };
+    routes[`/repos/${repository}/issues/${number}/events?per_page=100`] = teamRequest;
+  }
+  const { records, execute } = reviewWake(routes);
+  const result = await execute("2026-01-04T10:06:00Z");
+  expect(result.sources.code_owner_reviews).toMatchObject({ ok: true, count: 100 });
+  expect(records.filter(({ type }) => type === "found").map(({ item }) => item)).toEqual(
+    matches.map(({ html_url }) => html_url)
+  );
+});
+
+async function reviewDeadlineCase(closeLast: boolean) {
+  const directory = mkdtempSync(join(tmpdir(), "review-resume-"));
+  const ledgerPath = join(directory, "ledger.md");
+  const url = (number: number) => `https://github.com/example/managed/pull/${number}`;
+  let elapsed = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  const notices: string[] = [];
+  const findings: ProxyEntry[] = [
+    newEntry({
+      type: "start",
+      kind: "proxy",
+      at: requested,
+      session: "review-resume",
+      actor: "agent:review-resume",
+    }),
+  ];
+
+  async function wake(now: string, numbers: number[], verifiedByDeadline: number, closed?: number) {
+    elapsed = 0;
+    const matches = numbers.map((number) => ({
+      number,
+      pull_request: { html_url: url(number) },
+    }));
+    const routes: Record<string, unknown> = {
+      [directSearch]: noReviews,
+      [teamSearch]: { total_count: numbers.length, incomplete_results: false, items: matches },
+    };
+    for (const number of numbers) {
+      routes[`/repos/${repository}/pulls/${number}`] = {
+        ...pull,
+        number,
+        html_url: url(number),
+        state: number === closed ? "closed" : "open",
+      };
+      routes[`/repos/${repository}/issues/${number}/events?per_page=100`] = teamRequest;
+    }
+    const ledger = openLedger(ledgerPath);
+    const provider = github(routes);
+    const { promise: deadline, resolve: reachedDeadline } = Promise.withResolvers<void>();
+    let verified = 0;
+    const source = createReviewSource({
+      projects: async () => projects,
+      records: () => ledger.readDays(),
+      read: async (...args) => {
+        if (verifiedByDeadline === 99 && args[2] === `/repos/${repository}/pulls/100`)
+          await deadline;
+        const response = await provider.read(...args);
+        if (args[2].includes("/events?") && ++verified === verifiedByDeadline) {
+          elapsed = 4 * 60_000;
+          reachedDeadline();
+        }
+        return response;
+      },
+    });
+    const review: WakeScope = {
+      kind: "code_owner_reviews",
+      mode: () => "shadow",
+      fullFromWaiting: source.fullFromWaiting,
+      waiting: (continuation) => source.readWaiting(scope, continuation),
+      full: async () => {
+        throw new Error("Review reconciliation must use the same scan as the waiting read");
+      },
+    };
+    const result = await runWake({
+      now: new Date(now),
+      records: [...findings, ...(await ledger.readDays())],
+      sources: [review],
+      alwaysAsk: [],
+      async append(fields) {
+        const entry = newEntry(
+          JSON.parse(
+            JSON.stringify({
+              ...fields,
+              at: now,
+              session: "review-resume",
+              actor: "agent:review-resume",
+            })
+          )
+        );
+        if (entry.type === "wake") return ledger.append(entry);
+        findings.push(entry);
+        return entry;
+      },
+      report: async ({ type }) => {
+        notices.push(type);
+        return { ownerDelivered: true, errors: [], pending: [] };
+      },
+    });
+    return { result, records: [...findings, ...(await ledger.readDays())], calls: provider.calls };
+  }
+
+  try {
+    const numbers = Array.from({ length: 100 }, (_, index) => index + 1);
+    const first = await wake("2026-01-04T10:06:00Z", numbers, 99);
+    expect(first.result.sources.code_owner_reviews).toMatchObject({
+      ok: true,
+      count: 99,
+      partial: { unread: [expect.stringContaining("example/managed#100")] },
+    });
+    expect(
+      first.records
+        .filter(({ type }) => type === "found")
+        .map(({ item }) => item)
+        .sort()
+    ).toEqual(numbers.slice(0, 99).map(url).sort());
+    expect(first.records.findLast(({ type }) => type === "wake")).toMatchObject({
+      full: false,
+      full_sources: [],
+    });
+    expect(first.calls.filter((request) => request === teamSearch)).toHaveLength(1);
+
+    const changed = closeLast ? numbers : [101, ...numbers.slice(1).reverse()];
+    const resumed = await wake("2026-01-04T10:11:00Z", changed, 2, closeLast ? 100 : undefined);
+    expect(resumed.result.sources.code_owner_reviews).toMatchObject({
+      ok: true,
+      count: closeLast ? 0 : 2,
+    });
+    expect(resumed.result.sources.code_owner_reviews).not.toHaveProperty("partial");
+    expect(
+      resumed.records
+        .filter(({ type }) => type === "found")
+        .map(({ item }) => item)
+        .sort()
+    ).toEqual((closeLast ? numbers.slice(0, 99) : [...numbers, 101]).map(url).sort());
+    expect(resumed.calls.filter((request) => request.includes("/pulls/")).sort()).toEqual(
+      (closeLast ? [100] : [100, 101]).map((number) => `/repos/${repository}/pulls/${number}`)
+    );
+    expect(resumed.records.findLast(({ type }) => type === "wake")).toMatchObject({
+      full: true,
+      full_sources: ["code_owner_reviews"],
+    });
+    expect(notices).not.toContain("source_unreadable");
+    if (closeLast) {
+      const fresh = await wake("2026-01-04T10:16:00Z", [], 2);
+      expect(fresh.result.sources.code_owner_reviews).toMatchObject({ ok: false });
+      expect(notices).toContain("source_unreadable");
+    }
+  } finally {
+    clock.mockRestore();
+    rmSync(directory, { recursive: true });
+  }
+}
+
+test("a fresh wake resumes GitHub review validation after the four-minute deadline", () =>
+  reviewDeadlineCase(false));
+
+test("a resumed review scan can reconcile after the last pending pull request closes", () =>
+  reviewDeadlineCase(true));
+
+test("a failed pull request read leaves verified reviews available and retries just the unread pull", async () => {
+  const second = "https://github.com/example/managed/pull/24";
+  const secondPath = `/repos/${repository}/pulls/24`;
+  const routes = {
+    ...waitingRoutes,
+    [teamSearch]: {
+      total_count: 2,
+      incomplete_results: false,
+      items: [...reviewMatch.items, { number: 24, pull_request: { html_url: second } }],
+    },
+    [secondPath]: new Response(null, { status: 503 }),
+  };
+  const first = await discovery(routes).source.readWaiting(scope);
+  expect(first).toMatchObject({
+    ok: true,
+    count: 1,
+    items: [{ item }],
+    partial: { unread: [expect.stringMatching(/example\/managed#24.*HTTP 503/)] },
+  });
+  if (!first.ok) throw new Error(first.error);
+  const { source, calls } = discovery({
+    ...routes,
+    [secondPath]: { ...pull, number: 24, html_url: second },
+    [`/repos/${repository}/issues/24/events?per_page=100`]: teamRequest,
+  });
+  expect(await source.readWaiting(scope, first.partial?.continuation)).toMatchObject({
+    ok: true,
+    count: 1,
+    items: [{ item: second }],
+  });
+  expect(calls.filter((request) => request.includes("/pulls/"))).toEqual([secondPath]);
+});
+
+test("a deadline between scoped searches resumes the unread query", async () => {
+  const remainingSearch = search("repo:example/repo-3", direct);
+  const teamSearches = [repository, "example/repo-2", "example/repo-3"].flatMap((repo) =>
+    [direct, teamReviewer].map((reviewer) => search(`repo:${repo}`, reviewer))
+  );
+  const projectIndex = new Map([
+    [repository, "WORK"],
+    ["example/repo-2", "WORK"],
+    ["example/repo-3", "WORK"],
+  ]);
+  let elapsed = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  try {
+    const routes = Object.fromEntries(teamSearches.map((query) => [query, noReviews]));
+    const firstProvider = github(routes);
+    const first = await createReviewSource({
+      projects: async () => projectIndex,
+      read: async (...args) => {
+        const response = await firstProvider.read(...args);
+        if (firstProvider.calls.length === 4) elapsed = 4 * 60_000;
+        return response;
+      },
+    }).readWaiting(scope);
+    expect(first).toMatchObject({
+      ok: true,
+      count: 0,
+      partial: {
+        unread: [
+          expect.stringContaining("repo:example/repo-3 review-requested:reviewer"),
+          expect.stringContaining("repo:example/repo-3 team-review-requested:example/storage"),
+        ],
+      },
+    });
+    if (!first.ok) throw new Error(first.error);
+
+    elapsed = 0;
+    const secondProvider = github(
+      Object.fromEntries(teamSearches.slice(4).map((query) => [query, noReviews]))
+    );
+    const secondSource = createReviewSource({
+      projects: async () => projectIndex,
+      read: secondProvider.read,
+    });
+    const resumed = await secondSource.readWaiting(scope, first.partial?.continuation);
+    expect(resumed).toMatchObject({ ok: true, count: 0 });
+    expect(resumed).not.toHaveProperty("partial");
+    expect(secondProvider.calls).toEqual([remainingSearch, teamSearches[5]]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("an outside team with the same slug does not make a pull request wait on the owner", async () => {
@@ -344,7 +608,7 @@ test("an incomplete or truncated search reports an unreadable queue", async () =
   }
 });
 
-test("the read cap reports an unreadable queue when more scoped search requests remain", async () => {
+test("reads every scoped search before confirming there are no reviews", async () => {
   const repositories = Array.from({ length: 201 }, (_, n) => `example/repo-${n}`);
   const routes = Object.fromEntries(
     repositories.flatMap((repo) =>
@@ -356,11 +620,8 @@ test("the read cap reports an unreadable queue when more scoped search requests 
     read,
     projects: async () => new Map(repositories.map((repo) => [repo, "WORK"])),
   });
-  expect(await source.readWaiting(scope)).toMatchObject({
-    ok: false,
-    error: expect.stringContaining("read budget"),
-  });
-  expect(calls).toHaveLength(200);
+  expect(await source.readWaiting(scope)).toEqual({ ok: true, count: 0, items: [] });
+  expect(calls.sort()).toEqual(Object.keys(routes).sort());
 });
 
 async function makePackets(

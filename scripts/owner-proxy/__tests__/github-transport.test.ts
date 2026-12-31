@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import {
+  boundedPreviewArchive,
+  decodePreviewArchive,
+} from "../../../skills/owner-proxy/scripts/kinds/deployments/preview-archive.ts";
 import { projectInScope } from "../../../skills/owner-proxy/scripts/kinds/github/projects.ts";
 import {
   type GitHubRead,
@@ -6,6 +10,14 @@ import {
   githubRequest,
 } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import {
+  assertGitHubWireRequests,
+  recordGitHubFault,
+  recordGitHubFetch,
+  recordGitHubRead,
+} from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repo = "example/managed";
 const path = `/repos/${repo}/pulls?state=open`;
@@ -13,12 +25,14 @@ const config = {} as ProxyConfig;
 
 test("the owner identity check blocks an item request made under a different login", async () => {
   const paths: string[] = [];
-  const read: typeof fetch = Object.assign(
-    async (input: string | URL | Request) => {
-      paths.push(new URL(String(input)).pathname);
-      return Response.json({ login: "other" });
-    },
-    { preconnect: fetch.preconnect }
+  const read: typeof fetch = recordGitHubFetch(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        paths.push(new URL(String(input)).pathname);
+        return Response.json({ login: "other" });
+      },
+      { preconnect: fetch.preconnect }
+    )
   );
   await expect(githubRequest("owner", "fixture", path, undefined, read)).rejects.toThrow(
     "owner mismatch"
@@ -26,17 +40,42 @@ test("the owner identity check blocks an item request made under a different log
   expect(paths).toEqual(["/user"]);
 });
 
+test.each(["HTTP 503", "malformed login"])(
+  "an identity read with %s blocks the item request",
+  async (fault) => {
+    const paths: string[] = [];
+    const request = recordGitHubFetch(
+      Object.assign(
+        async (input: string | URL | Request) => {
+          const target = new URL(String(input));
+          paths.push(target.pathname);
+          if (fault === "HTTP 503") return new Response(null, { status: 503 });
+          recordGitHubFault(target.href, "malformed");
+          return Response.json({ login: null });
+        },
+        { preconnect: fetch.preconnect }
+      )
+    );
+    await expect(githubRequest("owner", "fixture", path, undefined, request)).rejects.toThrow(
+      fault === "HTTP 503" ? "identity read returned HTTP 503" : "owner mismatch"
+    );
+    expect(paths).toEqual(["/user"]);
+  }
+);
+
 test("the authenticated owner can list open pull requests", async () => {
   const seen: [string, string | null][] = [];
-  const read: typeof fetch = Object.assign(
-    async (input: string | URL | Request, init?: RequestInit) => {
-      const route = new URL(String(input)).pathname;
-      seen.push([route, new Headers(init?.headers).get("Authorization")]);
-      return route === "/user"
-        ? Response.json({ login: "Owner" })
-        : Response.json([{ number: 23 }]);
-    },
-    { preconnect: fetch.preconnect }
+  const read: typeof fetch = recordGitHubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const route = new URL(String(input)).pathname;
+        seen.push([route, new Headers(init?.headers).get("Authorization")]);
+        return route === "/user"
+          ? Response.json({ login: "Owner" })
+          : Response.json([{ number: 23 }]);
+      },
+      { preconnect: fetch.preconnect }
+    )
   );
   const result = await githubRequest("owner", "fixture", path, undefined, read);
   expect(await result.json()).toEqual([{ number: 23 }]);
@@ -48,22 +87,24 @@ test("the authenticated owner can list open pull requests", async () => {
 
 test("a signed Actions artifact download does not receive the GitHub bearer", async () => {
   const seen: [string, string | null][] = [];
-  const read: typeof fetch = Object.assign(
-    async (input: string | URL | Request, init?: RequestInit) => {
-      const target = new URL(String(input));
-      seen.push([target.hostname, new Headers(init?.headers).get("Authorization")]);
-      if (target.pathname === "/user") return Response.json({ login: "Owner" });
-      if (target.hostname === "api.github.com") {
-        return new Response(null, {
-          status: 302,
-          headers: {
-            location: "https://results.actions.githubusercontent.com/artifact.zip?sig=fixture",
-          },
-        });
-      }
-      return new Response("fixture zip");
-    },
-    { preconnect: fetch.preconnect }
+  const read: typeof fetch = recordGitHubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const target = new URL(String(input));
+        seen.push([target.hostname, new Headers(init?.headers).get("Authorization")]);
+        if (target.pathname === "/user") return Response.json({ login: "Owner" });
+        if (target.hostname === "api.github.com") {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://results.actions.githubusercontent.com/artifact.zip?sig=fixture",
+            },
+          });
+        }
+        return new Response("fixture zip");
+      },
+      { preconnect: fetch.preconnect }
+    )
   );
   const response = await githubRequest(
     "owner",
@@ -80,9 +121,43 @@ test("a signed Actions artifact download does not receive the GitHub bearer", as
   ]);
 });
 
+test.each(["HTTP 503", "malformed ZIP"])(
+  "a signed artifact download exposes %s to the packet reader",
+  async (fault) => {
+    const download = "https://results.actions.githubusercontent.com/artifact.zip?sig=fixture";
+    const request = recordGitHubFetch(
+      Object.assign(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const target = new URL(String(input));
+          if (target.pathname === "/user") return Response.json({ login: "owner" });
+          if (target.origin === "https://api.github.com")
+            return new Response(null, { status: 302, headers: { location: download } });
+          expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+          if (fault === "HTTP 503") return new Response(null, { status: 503 });
+          recordGitHubFault(target.href, "malformed");
+          return new Response(Uint8Array.of(0xff));
+        },
+        { preconnect: fetch.preconnect }
+      )
+    );
+    const response = await githubRequest(
+      "owner",
+      "fixture",
+      `/repos/${repo}/actions/artifacts/7/zip`,
+      undefined,
+      request
+    );
+    if (fault === "HTTP 503") expect(response.status).toBe(503);
+    else {
+      const bytes = await boundedPreviewArchive(response);
+      expect(() => decodePreviewArchive(bytes)).toThrow(/ZIP/);
+    }
+  }
+);
+
 test("a Link header adds the next page without widening which repositories are read", async () => {
   const paths: string[] = [];
-  const read: GitHubRead = async (_config, _repository, page) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, page) => {
     paths.push(page);
     if (paths.length === 1)
       return Response.json([{ number: 23 }], {
@@ -91,20 +166,44 @@ test("a Link header adds the next page without widening which repositories are r
         },
       });
     return Response.json([{ number: 85 }]);
-  };
+  });
   const pages = await Array.fromAsync(githubPages(read, config, repo, path));
   expect(pages).toEqual([[{ number: 23 }], [{ number: 85 }]]);
   expect(paths).toEqual([path, `${path}&page=2`]);
 });
 
 test("an error on a later page refuses rather than returning a partial queue", async () => {
-  const read: GitHubRead = async (_config, _repository, page) =>
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, page) =>
     page.includes("page=2")
       ? Response.json({ message: "Forbidden" }, { status: 403 })
       : Response.json([{ number: 23 }], {
           headers: { Link: `<https://api.github.com${path}&page=2>; rel="next"` },
-        });
+        })
+  );
   await expect(Array.fromAsync(githubPages(read, config, repo, path))).rejects.toThrow("403");
+});
+
+test("open-pull pagination surfaces a 503 after yielding the readable first page", async () => {
+  const read = recordGitHubRead(async (_config, _repository, request) =>
+    request.includes("page=2")
+      ? new Response(null, { status: 503 })
+      : Response.json([{ number: 23 }], {
+          headers: { Link: `<https://api.github.com${path}&page=2>; rel="next"` },
+        })
+  );
+  const pages = githubPages(read, config, repo, path);
+  expect(await pages.next()).toEqual({ value: [{ number: 23 }], done: false });
+  await expect(pages.next()).rejects.toThrow("HTTP 503");
+});
+
+test("open-pull pagination preserves an unchecked row and its readable sibling for the decoder", async () => {
+  const read = recordGitHubRead(async (_config, _repository, request) => {
+    recordGitHubFault(request, "malformed");
+    return Response.json([null, { number: 23 }]);
+  });
+  expect(await Array.fromAsync(githubPages(read, config, repo, path))).toEqual([
+    [null, { number: 23 }],
+  ]);
 });
 
 test("live scope selects the mapped repo and excludes disabled and unmapped repos", () => {

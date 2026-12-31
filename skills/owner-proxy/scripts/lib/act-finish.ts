@@ -2,7 +2,9 @@ import { verifyDispatchAct } from "../kinds/dispatch/acts.ts";
 import { verifyGitHubAct, verifyGitHubUndo } from "../kinds/github/acts.ts";
 import { actResult, actText, authorizeAct, githubRepository, transitionAct } from "./act-state.ts";
 import type { ActCheck, ActWrite, UndoCheck } from "./act-types.ts";
+import { dispatchRetryWindowOpen } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
+import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { recordActNotice } from "./failure-act-report.ts";
 import { actNotice } from "./failure-notice.ts";
@@ -14,6 +16,7 @@ interface Finish {
   ledger: Ledger;
   entry: ProxyEntry;
   session: string;
+  verification?: ActCheck;
   undo?: (write: ActWrite, source: ProxyEntry) => Promise<string>;
 }
 
@@ -67,7 +70,10 @@ export async function finishStaleAct(options: Finish) {
       return actResult(row, "pending");
     if (row.undo_state === "sending") {
       const context = { config, entry: row, records, text: actText(row) };
-      verification = await verifyGitHubUndo(context, write).catch(() => undefined);
+      const sent = row.undo_write as ActWrite | undefined;
+      verification = sent
+        ? await verifyGitHubUndo(context, sent).catch(() => undefined)
+        : undefined;
       outcome = verification?.confirmed
         ? "reversed"
         : verification?.dismissed_by
@@ -76,7 +82,7 @@ export async function finishStaleAct(options: Finish) {
     }
     row = await transitionAct(ledger, row, session, "stale_caught", {
       undo_state: outcome,
-      state: outcome === "reversed" ? "retry" : "final",
+      state: outcome === "reversed" && row.kind !== "deployments" ? "retry" : "final",
       ...(verification?.read_back && { undo_read_back: verification.read_back }),
     });
   }
@@ -87,7 +93,7 @@ export async function finishStaleAct(options: Finish) {
 export async function finishAct(options: Finish) {
   const { config, ledger, entry, session } = options;
   const github = githubRepository(entry);
-  if (!stringField(entry, "judge_session") || (github && !stringField(entry, "token_id"))) {
+  if (!stringField(entry, "judge_session").trim() || !stringField(entry, "token_id").trim()) {
     const row = await transitionAct(ledger, entry, session, "unknown", {
       reason: "No sending attribution was recorded",
     });
@@ -95,16 +101,34 @@ export async function finishAct(options: Finish) {
     return actResult(row);
   }
   const records = await ledger.readDays();
-  const context = { config, entry, records, text: actText(entry) };
-  let checked: ActCheck;
-  try {
-    checked = await (github ? verifyGitHubAct(context) : verifyDispatchAct(context));
-  } catch {
-    checked = { status: "unknown", reason: "The source could not be read back" };
+  let checked = options.verification;
+  if (!checked) {
+    const context = { config, entry, records, text: actText(entry) };
+    try {
+      checked = await (github ? verifyGitHubAct(context) : verifyDispatchAct(context));
+    } catch {
+      checked = { status: "unknown", reason: "The source could not be read back" };
+    }
   }
   if (checked.status === "unknown") {
+    const key = stringField(entry.dispatch_write, "key");
+    const committedUnattributed =
+      !github && key !== "" && entry.dispatch_key_outcome === "committed_no_receipt";
+    if (committedUnattributed && entry.item) {
+      await recordDispatchCommittedUnattributed(ledger, {
+        key,
+        item: entry.item,
+        operation: entry.kind === "approvals" ? "approval_request_review" : "ask_answer",
+        session,
+      });
+    }
+    if (!github && key && !committedUnattributed && entry.dispatch_key_outcome !== "receipt") {
+      const intent = records.find((row) => row.id === entry.intent_id && row.type === "intent");
+      if (intent && dispatchRetryWindowOpen(intent.at)) return actResult(entry, "pending");
+    }
     const row = await transitionAct(ledger, entry, session, "unknown", {
       reason: checked.reason,
+      ...(committedUnattributed && { state: "committed_unattributed" }),
       ...(checked.read_back && { read_back: checked.read_back }),
     });
     await reportAct(options, row);

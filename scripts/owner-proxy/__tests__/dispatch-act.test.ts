@@ -130,8 +130,8 @@ test("a hold on the question's document name blocks an otherwise valid answer", 
 
 test("a saved Dispatch receipt links to the event that carries the original decision", async () => {
   const origin = "https://dispatch.example";
-  const priorOrigin = process.env.DISPATCH_URL;
-  process.env.DISPATCH_URL = origin;
+  const priorOrigin = process.env.DISPATCH_PUBLIC_URL;
+  process.env.DISPATCH_PUBLIC_URL = origin;
   const act = { session: judge, token_id: token };
   const text = `Ship with the rollback ready.\n\nThe owner's proxy wrote this.\n\nOwner proxy act distinct-intent (judge ${judge}).`;
   const answer = { user: owner, selected: ["Proceed"], text, at, act };
@@ -176,8 +176,8 @@ test("a saved Dispatch receipt links to the event that carries the original deci
       },
     });
   } finally {
-    if (priorOrigin === undefined) delete process.env.DISPATCH_URL;
-    else process.env.DISPATCH_URL = priorOrigin;
+    if (priorOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
+    else process.env.DISPATCH_PUBLIC_URL = priorOrigin;
   }
 });
 
@@ -255,37 +255,78 @@ test("confirmation identifies the original answer after the source changes", asy
   expect(missingEvent.status).toBe("unknown");
 });
 
-test("a lost write response recovers the exact event from the pre-send horizon", async () => {
+const indexAfterSend = "/api/v1/events/log?view=ids&after=2690&limit=1000";
+const eventPath = (id: number) => `/api/v2/events/${id}?assignee=me&kind=ask&project=DEMO`;
+
+test.each([
+  ["lost response", {}, [indexAfterSend, eventPath(2693)], true],
+  ["matching response ID", { write_event_ids: [2693] }, [eventPath(2693)], true],
+  [
+    "wrong response ID with a matching later event",
+    { write_event_ids: [2694] },
+    [eventPath(2694)],
+    false,
+  ],
+  ["missing acting token", { token_id: undefined }, [], false],
+] as const)("Dispatch answer attribution with %s", async (_, overrides, eventReads, confirmed) => {
   const act = { session: judge, token_id: token };
   const answer = { user: owner, selected: ["Proceed"], text: words, at, act };
   const currentAnswer = { ...answer, id: "answer-block" };
   const paths: string[] = [];
-  const match = await verifyDispatchAct(fixture({ source_event_head: 2690 }), async (path) => {
-    paths.push(path);
-    if (path === readPath) {
-      return { ask: { ...waiting, state: "answered", answer: currentAnswer }, answers: [answer] };
+  const match = await verifyDispatchAct(
+    fixture({ source_event_head: 2690, ...overrides }),
+    async (path) => {
+      paths.push(path);
+      if (path === readPath) {
+        return { ask: { ...waiting, state: "answered", answer: currentAnswer }, answers: [answer] };
+      }
+      if (path === indexAfterSend) {
+        return [
+          { id: 2691, type: "ask.answered", kind: "question", project: "OFF" },
+          { id: 2692, type: "ask.opened", kind: "question", project: "DEMO" },
+          { id: 2693, type: "ask.answered", kind: "question", project: "DEMO" },
+        ];
+      }
+      const id = Number(new URL(path, "https://dispatch.example").pathname.split("/").at(-1));
+      return {
+        id,
+        type: "ask.answered",
+        project: "DEMO",
+        actor: { kind: "user", id: owner, act: id === 2693 ? act : { ...act, token_id: "other" } },
+        payload: { id: askId, answer },
+      };
     }
-    if (path.startsWith("/api/v1/events/log?"))
-      return [
-        { id: 2691, type: "ask.answered", kind: "question", project: "OFF" },
-        { id: 2692, type: "ask.opened", kind: "question", project: "DEMO" },
-        { id: 2693, type: "ask.answered", kind: "question", project: "DEMO" },
-      ];
-    return {
-      id: 2693,
-      type: "ask.answered",
-      project: "DEMO",
-      actor: { kind: "user", id: owner, act },
-      payload: { id: askId, answer },
-    };
-  });
-  expect(paths).toEqual([
-    readPath,
-    "/api/v1/events/log?view=ids&after=2690&limit=1000",
-    "/api/v2/events/2693?assignee=me&kind=ask&project=DEMO",
-  ]);
-  expect(match).toMatchObject({
-    status: "confirmed",
-    receipt: { source_event_id: 2693, read_back: { answer: currentAnswer } },
-  });
+  );
+  expect(paths).toEqual([readPath, ...eventReads]);
+  expect(match.status).toBe(confirmed ? "confirmed" : "unknown");
+  if (confirmed) {
+    expect(match).toMatchObject({
+      receipt: { source_event_id: 2693, read_back: { answer: currentAnswer } },
+    });
+  }
+});
+
+test("a committed receipt lookup stops after four full index pages", async () => {
+  const act = { session: judge, token_id: token };
+  const answer = { user: owner, selected: ["Proceed"], text: words, at, act };
+  const cursors: number[] = [];
+  const match = await verifyDispatchAct(
+    fixture({ source_event_head: 2690, dispatch_key_outcome: "committed_no_receipt" }),
+    async (path) => {
+      if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
+      const url = new URL(path, "https://dispatch.example");
+      expect(url.pathname).toBe("/api/v1/events/log");
+      const cursor = Number(url.searchParams.get("after"));
+      cursors.push(cursor);
+      if (cursors.length === 5) return [];
+      return Array.from({ length: 1_000 }, (_, index) => ({
+        id: cursor + index + 1,
+        type: "ask.opened",
+        kind: "question",
+        project: "DEMO",
+      }));
+    }
+  );
+  expect(match.status).toBe("unknown");
+  expect(cursors).toEqual([2690, 3690, 4690, 5690]);
 });

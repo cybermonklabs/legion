@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ActCheck,
@@ -7,6 +8,7 @@ import type {
   PreparedAct,
   UndoCheck,
 } from "../../lib/act-types.ts";
+import type { ProxyEntry } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
 import {
   commitSha,
@@ -61,6 +63,74 @@ function sameOwner(ctx: ActContext, review: unknown) {
     stringField(field(review, "user"), "login").toLowerCase() ===
     ctx.config.owner.github.toLowerCase()
   );
+}
+
+function postedReviewId(entry: ProxyEntry) {
+  const sourceId = stringField(entry, "write_source_id");
+  const id = positiveId(Number(sourceId));
+  if (
+    !id ||
+    String(id) !== sourceId ||
+    !stringField(entry, "judge_session").trim() ||
+    !stringField(entry, "token_id").trim()
+  )
+    return;
+  return id;
+}
+
+function reviewDismissal(target: PullTarget, head: string, id: number): ActWrite {
+  return {
+    path: `${pullPath(target)}/reviews/${id}/dismissals`,
+    method: "PUT",
+    body: { event: "DISMISS", message: `The owner's proxy withdrew its stale review of ${head}.` },
+  };
+}
+
+export function bindReviewDismissal(
+  write: ActWrite,
+  entry: ProxyEntry,
+  session: string,
+  tokenId: string
+): ActWrite {
+  const id = postedReviewId(entry);
+  const intentId = stringField(entry, "intent_id");
+  const message = stringField(write.body, "message");
+  if (!id || !intentId.trim() || !session.trim() || !tokenId.trim() || !message.trim()) {
+    throw new Error(
+      "The dismissal needs the posted review, act intent, message and undo identity."
+    );
+  }
+  const digest = createHash("sha256")
+    .update(JSON.stringify([session, tokenId, String(id)]))
+    .digest("hex");
+  return {
+    ...write,
+    body: {
+      ...write.body,
+      message: `${message}\n\nOwner proxy dismissal ${intentId} (${digest}).`,
+    },
+  };
+}
+
+function undoReviewId(entry: ProxyEntry) {
+  const id = postedReviewId(entry);
+  const review = field(entry.read_back, "review");
+  if (id && entry.source_id === String(id) && field(review, "id") === id) return id;
+}
+
+function matchesBoundDismissal(entry: ProxyEntry, write: ActWrite, template: ActWrite) {
+  if (!isDeepStrictEqual(entry.undo_write, write)) return false;
+  try {
+    const expected = bindReviewDismissal(
+      template,
+      entry,
+      stringField(entry, "undo_judge_session"),
+      stringField(entry, "undo_token_id")
+    );
+    return isDeepStrictEqual(expected, write);
+  } catch {
+    return false;
+  }
 }
 
 export async function prepareReviewAct(ctx: ActContext, read: GitHubRead): Promise<PreparedAct> {
@@ -128,6 +198,13 @@ export async function refreshReviewAct(
 
 export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promise<ActCheck> {
   const { target, head, state } = bindReview(ctx);
+  const postedId = postedReviewId(ctx.entry);
+  if (!postedId) {
+    return {
+      status: "unknown",
+      reason: "The ledger lacks the review ID returned by GitHub or the sending identity.",
+    };
+  }
   const matches: Record<string, unknown>[] = [];
   for await (const value of reviewRows(
     read,
@@ -141,7 +218,7 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
       sameOwner(ctx, review) &&
       review.body === ctx.text &&
       review.commit_id === head &&
-      (review.state === state || review.state === "DISMISSED")
+      review.state === state
     )
       matches.push(review);
   }
@@ -154,15 +231,14 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
   if (
     matches.length !== 1 ||
     !review ||
-    !id ||
+    id !== postedId ||
     link !== `${pullLink}#pullrequestreview-${id}` ||
     source?.repository.toLowerCase() !== target.repository.toLowerCase() ||
     source.number !== target.number
   ) {
     return {
       status: "unknown",
-      reason:
-        "GitHub did not return one review by the owner with the exact act text and judged head.",
+      reason: "GitHub did not return one matching review with the ID from the POST.",
     };
   }
   const receipt: ActReceipt = {
@@ -216,35 +292,22 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
       status: "stale",
       receipt,
       reason,
-      ...(review.state !== "DISMISSED" && {
-        undo: {
-          path: `${pullPath(target)}/reviews/${id}/dismissals`,
-          method: "PUT",
-          body: {
-            event: "DISMISS",
-            message: `The owner's proxy withdrew its stale review of ${head}.`,
-          },
-        },
-      }),
+      undo: reviewDismissal(target, head, id),
     };
   }
-  if (review.state === "DISMISSED")
-    return { status: "confirmed", receipt, reason: "GitHub has already dismissed the review." };
   return { status: "confirmed", receipt };
 }
 
 export async function refreshReviewUndo(ctx: ActContext, write: ActWrite, read: GitHubRead) {
   const { target, head, state } = bindReview(ctx);
   const before = field(ctx.entry.read_back, "review");
-  const id = positiveId(field(before, "id"));
+  const id = undoReviewId(ctx.entry);
   const path = `${pullPath(target)}/reviews/${id}`;
   const replacement = stringField(field(ctx.entry.read_back, "pull"), "head");
   const headChange = field(ctx.entry.read_back, "head_change");
   if (
     !id ||
-    write.path !== `${path}/dismissals` ||
-    write.method !== "PUT" ||
-    write.body.event !== "DISMISS" ||
+    !matchesBoundDismissal(ctx.entry, write, reviewDismissal(target, head, id)) ||
     !commitSha.test(replacement) ||
     field(headChange, "ordering") !== "before"
   )
@@ -281,11 +344,11 @@ export async function verifyReviewUndo(
   read: GitHubRead
 ): Promise<UndoCheck> {
   const { target, head } = bindReview(ctx);
-  const path = `${pullPath(target)}/reviews/`;
-  const id = positiveId(Number(/^(\d+)\/dismissals$/.exec(write.path.slice(path.length))?.[1]));
-  if (!id || write.path !== `${path}${id}/dismissals` || write.method !== "PUT")
-    return { confirmed: false };
-  const result = await read(ctx.config, target.repository, `${path}${id}`);
+  const id = undoReviewId(ctx.entry);
+  if (!id) return { confirmed: false };
+  const template = reviewDismissal(target, head, id);
+  if (write.path !== template.path || write.method !== template.method) return { confirmed: false };
+  const result = await read(ctx.config, target.repository, `${pullPath(target)}/reviews/${id}`);
   if (!result.ok) return { confirmed: false };
   const review: unknown = await result.json();
   const submitted = instant(field(review, "submitted_at"));
@@ -294,6 +357,7 @@ export async function verifyReviewUndo(
     field(review, "state") !== "DISMISSED" ||
     field(review, "commit_id") !== head ||
     field(review, "body") !== ctx.text ||
+    field(review, "submitted_at") !== field(field(ctx.entry.read_back, "review"), "submitted_at") ||
     !sameOwner(ctx, review) ||
     !submitted
   ) {
@@ -319,11 +383,14 @@ export async function verifyReviewUndo(
   const actor = stringField(field(event, "actor"), "login");
   if (!at || Date.parse(at) < Date.parse(submitted) || !actor)
     return { confirmed: false, read_back: { review, dismissal: event } };
+  const read_back = { review, dismissal: event };
+  if (actor.toLowerCase() !== ctx.config.owner.github.toLowerCase()) {
+    return { confirmed: false, dismissed_by: actor, read_back };
+  }
   return {
     confirmed:
-      actor.toLowerCase() === ctx.config.owner.github.toLowerCase() &&
+      matchesBoundDismissal(ctx.entry, write, template) &&
       field(field(event, "dismissed_review"), "dismissal_message") === write.body.message,
-    dismissed_by: actor,
-    read_back: { review, dismissal: event },
+    read_back,
   };
 }

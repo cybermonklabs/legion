@@ -1,5 +1,5 @@
 import { field } from "../../lib/json.ts";
-import { type DeploymentReads, instant, positiveId, type Run, runOf } from "./api.ts";
+import { type DeploymentReads, instant, positiveId, type Run, runOf, sha } from "./api.ts";
 import { boundedPreviewArchive, decodePreviewArchive } from "./preview-archive.ts";
 import type { Preview } from "./rule.ts";
 
@@ -7,22 +7,27 @@ export async function readPreview(
   api: DeploymentReads,
   run: Run,
   artifact: string,
-  item: string
+  item: string,
+  liveApi = api
 ): Promise<Preview> {
   let link = item;
   try {
     const query = new URLSearchParams({ name: artifact, per_page: "100" });
     const candidates = await api.pages(`/actions/runs/${run.id}/artifacts?${query}`, "artifacts");
     const current = candidates.filter((row) => {
-      if (
-        row.name !== artifact ||
-        field(row.workflow_run, "id") !== run.id ||
-        field(row.workflow_run, "head_sha") !== run.head
-      )
-        return false;
+      if (typeof row.name !== "string" || !row.name)
+        throw new Error("GitHub did not identify a candidate artifact name");
+      if (row.name !== artifact) return false;
+      const runId = positiveId(field(row.workflow_run, "id"));
+      const head = sha(field(row.workflow_run, "head_sha"));
+      if (!runId || !head)
+        throw new Error("GitHub did not bind a candidate artifact to a run and head");
+      if (runId !== run.id || head !== run.head) return false;
       if (run.attempt === 1) return true;
       const created = instant(row.created_at);
-      return created && run.started && Date.parse(created) > Date.parse(run.started);
+      if (!created || !run.started)
+        throw new Error("GitHub did not date the candidate artifact and run attempt");
+      return Date.parse(created) > Date.parse(run.started);
     });
     const [entry] = current;
     if (!entry) throw new Error("no artifact matches this run attempt and head");
@@ -35,7 +40,7 @@ export async function readPreview(
       throw new Error("the preview artifact is expired or its retention is unknown");
     const archive = await api.get(`/actions/artifacts/${id}/zip`);
     const text = decodePreviewArchive(await boundedPreviewArchive(archive));
-    const currentRun = runOf(await api.json(`/actions/runs/${run.id}`));
+    const currentRun = runOf(await liveApi.json(`/actions/runs/${run.id}`));
     if (
       currentRun.id !== run.id ||
       currentRun.head !== run.head ||
