@@ -1454,6 +1454,9 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
 		return false, err
 	}
+	if _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, snapshot.Revision); err != nil {
+		return false, err
+	}
 	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
 		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
 	if !taskLifecycleStops(snapshot, change) {
@@ -1471,7 +1474,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 			}
 			return false, err
 		}
-		if actor == "-" {
+		if actor != "" {
 			change.Actor = actor
 		}
 	}
@@ -1509,8 +1512,9 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 			return nil, "", nil
 		}
 		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
-		named, err := intake.ReadTaskStopEvent(ctx, q.work.dispatch.IssueEvent, hint)
-		if err != nil || !provenParentPark(named, snapshot.Status) || named.Issue.ActorSession != source.Actor.ID {
+		change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+		named := intake.TaskStopEvent{Hint: hint, Change: change, Issue: fact}
+		if err != nil || !provenParentPark(named, snapshot.Status) || fact.ActorSession != source.Actor.ID {
 			return nil, "", err
 		}
 		park, after = &named, source.Sequence
@@ -1524,7 +1528,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		park, actor = nil, ""
 		if provenParentPark(event, snapshot.Status) {
 			park = &later[i]
-		} else if event.RepeatedPark {
+		} else if event.RepeatedPark || event.Change.RemovedLabel {
 			actor = event.Change.Actor
 		}
 	}
@@ -1532,7 +1536,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 }
 
 func provenParentPark(event intake.TaskStopEvent, status string) bool {
-	return event.Change.ParentParked && event.ActorProven && event.Issue.Status == status
+	return event.Change.ParentParked && event.Issue.Status == status
 }
 
 func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {

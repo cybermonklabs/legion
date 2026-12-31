@@ -744,14 +744,14 @@ func (r *gcRig) requireGrandchildStopped(stage string) map[string]int {
 type gcBoard struct {
 	dispatch.Client
 	dispatch.TaskIssueClient
-	mu       sync.Mutex
-	issues   map[string]*gcBoardIssue
-	events   map[gcEventKey]json.RawMessage
-	nextID   int64
-	people   map[string]*dispatch.WorkflowPeople
-	pages    map[string]int
-	reads    map[string]int
-	unproven map[string]bool
+	mu     sync.Mutex
+	issues map[string]*gcBoardIssue
+	events map[gcEventKey]json.RawMessage
+	nextID int64
+	people map[string]*dispatch.WorkflowPeople
+	pages  map[string]int
+	reads  map[string]int
+	proofs map[string]gcProof
 }
 
 type gcBoardIssue struct {
@@ -805,8 +805,11 @@ func (b *gcBoard) store(key, eventType string, actor dispatch.Actor, payload map
 	issue.seq++
 	b.nextID++
 	author := map[string]any{"kind": actor.Kind, "id": actor.ID}
-	if !b.unproven[actor.ID] {
+	switch b.proofs[actor.ID] {
+	case gcProven:
 		author["proven"] = true
+	case gcProofFalse:
+		author["proven"] = false
 	}
 	raw, err := json.Marshal(map[string]any{
 		"id": b.nextID, "issue_key": key, "seq": issue.seq, "type": eventType, "notify": true,

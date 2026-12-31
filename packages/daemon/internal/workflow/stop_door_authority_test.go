@@ -87,7 +87,7 @@ func doorEvent(t *testing.T, issue record.Issue, kind, id, role, status, changed
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":%q,"type":"issue.updated","notify":true,"actor":{"kind":%q,"id":%q},"payload":%s}`,
+	raw := fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":%q,"type":"issue.updated","notify":true,"actor":{"kind":%q,"id":%q,"proven":true},"payload":%s}`,
 		issue.LastDispatchSeq+100, issue.LastDispatchSeq+1, issue.Key, kind, id, payload)
 	fact, unread, err := intake.DecodeDispatchEvent(issue.Project, issue.Key, []byte(raw))
 	decoded, ok := fact.(intake.DispatchIssue)

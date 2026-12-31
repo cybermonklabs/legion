@@ -501,7 +501,6 @@ type TaskStopEvent struct {
 	Hint         IssueHint
 	Change       TaskIssueLifecycle
 	Issue        DispatchIssue
-	ActorProven  bool
 	RepeatedPark bool
 }
 
@@ -551,18 +550,6 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 	return missed, err
 }
 
-func ReadTaskStopEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskStopEvent, error) {
-	event, found, err := readTaskIssueEvent(ctx, read, hint)
-	if err != nil {
-		return TaskStopEvent{}, err
-	}
-	if !found {
-		return TaskStopEvent{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
-	}
-	change, fact, err := decodeTaskIssueLifecycle(event)
-	return TaskStopEvent{Hint: hint, Change: change, Issue: fact, ActorProven: event.Actor.Proven}, err
-}
-
 func ReadTaskParks(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskStopEvent, error) {
 	var parks []TaskStopEvent
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
@@ -577,7 +564,7 @@ func ReadTaskParks(ctx context.Context, read func(context.Context, string, int64
 		if err != nil {
 			return err
 		}
-		stop := TaskStopEvent{Change: change, Issue: fact, ActorProven: event.Actor.Proven,
+		stop := TaskStopEvent{Change: change, Issue: fact,
 			Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}
 		stop.RepeatedPark = !change.RemovedLabel && !statusChanged(event.Type, payload.Changed) && payload.Status == "backlog" &&
 			payload.StatusRights != nil && *payload.StatusRights
