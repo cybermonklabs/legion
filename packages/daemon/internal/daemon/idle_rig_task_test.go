@@ -475,7 +475,7 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	if refused := taskFakeRebindStale(row, binding); refused != "" {
 		return report.Placement{}, refused
 	}
-	if row.BindingID != binding.BindingID || row.ReportWriteRoute != route || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
+	if row.BindingID != binding.BindingID || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
 		row.Agent != "" && binding.AgentKey != "" && row.Agent != binding.AgentKey {
 		return report.Placement{}, fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
 	}
