@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -62,8 +65,8 @@ func TestR194ConvertedRetirementAfterRestart(t *testing.T) {
 		name, change, wantDiagnostic string
 	}{
 		{name: "equal-token-and-digests"},
-		{name: "database-digest-mismatch", change: "codegraph.db", wantDiagnostic: "codegraph.db"},
-		{name: "wal-digest-mismatch", change: "codegraph.db-wal", wantDiagnostic: "codegraph.db-wal"},
+		{name: "database-changed-before-the-marker", change: "codegraph.db"},
+		{name: "wal-changed-before-the-marker", change: "codegraph.db-wal"},
 		{name: "token-mismatch", change: ".codegraph-directory-id", wantDiagnostic: "directory token"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -93,16 +96,15 @@ func TestR194ConvertedRetirementAfterRestart(t *testing.T) {
 			if err := owner.retryPendingRetirements(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if scenario.change == "" {
+			if scenario.wantDiagnostic == "" {
 				if _, err := os.Stat(filepath.Join(index, "codegraph.db")); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("equal token and file digests did not retire a renumbered database: %v\n%s", err, &diagnostics)
+					t.Errorf("an equal token did not retire a renumbered database before its first irreversible step: %v\n%s", err, &diagnostics)
 				}
 				lifecycleExists(t, pending, false)
 				assertLegacyIndex(t, index, false)
 				return
 			}
-			if !strings.Contains(diagnostics.String(), "UNKNOWN") || !strings.Contains(diagnostics.String(), scenario.wantDiagnostic) ||
-				(scenario.change != ".codegraph-directory-id" && !strings.Contains(diagnostics.String(), "digest")) {
+			if !strings.Contains(diagnostics.String(), "UNKNOWN") || !strings.Contains(diagnostics.String(), scenario.wantDiagnostic) {
 				t.Errorf("refusal did not identify %q: %s", scenario.wantDiagnostic, &diagnostics)
 			}
 			assertLegacyIndex(t, index, true)
@@ -183,6 +185,196 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 			}
 			assertLegacyIndex(t, index, false)
 			lifecycleExists(t, pending, false)
+		})
+	}
+}
+
+func TestR194DigestMismatchAfterTheMarkerRefuses(t *testing.T) {
+	for _, scenario := range []struct{ name, file, before string }{
+		{name: "database", file: legacyDatabase},
+		{name: "wal", file: legacyDatabase + "-wal"},
+		{name: "database-changed-before-the-marker", file: legacyDatabase, before: "legacy-but-one-more-committed-row"},
+		{name: "wal-changed-before-the-marker", file: legacyDatabase + "-wal", before: "legacy-and-one-more-frame"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			c, checkout, index := convertedRetirementFixture(t)
+			pending := retirePendingFile(c, checkout)
+			witnessed := "legacy"
+			if scenario.before != "" {
+				lifecycleWrite(t, filepath.Join(index, scenario.file), scenario.before)
+				witnessed = scenario.before
+			}
+			marker := filepath.Join(index, retirementMarker)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			atMarker := cancelOnRetirementState{ctx, stop, func() bool {
+				_, err := os.Lstat(marker)
+				return err == nil
+			}}
+			if err := c.RetireIndex(atMarker, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("retirement did not reach its first irreversible step: %v", err)
+			}
+			assertLegacyIndex(t, index, true)
+			marked := matrixOnlyRemoval(t, pending)
+			for _, file := range marked.Files {
+				want := "legacy"
+				if file.Name == scenario.file {
+					want = witnessed
+				}
+				if file.Size != int64(len(want)) || file.Digest != fmt.Sprintf("%x", sha256.Sum256([]byte(want))) {
+					t.Errorf("witness of %q taken before the marker has size %d and digest %s, want those of %q", file.Name, file.Size, file.Digest, want)
+				}
+			}
+			replaceRetirementInodes(t, index)
+			lifecycleWrite(t, filepath.Join(index, scenario.file), "edited after the marker")
+			var diagnostics bytes.Buffer
+			owner := Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &diagnostics}
+			if err := owner.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got := diagnostics.String()
+			if !strings.Contains(got, "UNKNOWN") || !strings.Contains(got, "digest") || !strings.Contains(got, fmt.Sprintf("%q", scenario.file)) {
+				t.Errorf("refusal did not name %q: %s", scenario.file, got)
+			}
+			for _, other := range legacyIndexNames {
+				if other != scenario.file && strings.Contains(got, fmt.Sprintf("%q", other)) {
+					t.Errorf("refusal named unchanged %q: %s", other, got)
+				}
+			}
+			assertLegacyIndex(t, index, true)
+			lifecycleExists(t, marker, true)
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				lifecycleExists(t, filepath.Join(index, retirementAlias+suffix), true)
+			}
+			kept := matrixOnlyRemoval(t, pending)
+			if kept.Marker != marked.Marker || !slices.EqualFunc(kept.Files, marked.Files, func(a, b legacyFile) bool {
+				return a.Name == b.Name && a.Size == b.Size && a.Digest == b.Digest
+			}) {
+				t.Errorf("refusal changed the witness recorded before the marker: %+v, want %+v", kept, marked)
+			}
+		})
+	}
+}
+
+func TestR194ConvertedRetryKeepsAWitnessWhenItsStagedLinksAreUndone(t *testing.T) {
+	c, checkout, index := convertedRetirementFixture(t)
+	pending := retirePendingFile(c, checkout)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	staged := cancelOnRetirementState{ctx, stop, func() bool {
+		record, err := readJSONFile[pendingIndexDeletion](pending)
+		removal := record.Removals[filepath.Base(index)]
+		return err == nil && removal.Staging && !removal.Aliased
+	}}
+	if err := c.RetireIndex(staged, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("retirement did not stop between staging and its recovery links: %v", err)
+	}
+	lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+	assertLegacyIndex(t, index, true)
+	var diagnostics bytes.Buffer
+	undecided := Consumer{Root: c.Root, Log: &diagnostics, CodeGraph: retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
+  printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"
+else
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)}
+	if err := undecided.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reset := matrixOnlyRemoval(t, pending)
+	if reset.Staging || reset.Aliased || reset.RequiredAlias != ".codegraph" || !validRetirementFiles(reset.Files) {
+		t.Fatalf("undoing the staged links left a converted retry with no file witness: %+v\n%s", reset, &diagnostics)
+	}
+	diagnostics.Reset()
+	owner := Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &diagnostics}
+	if err := owner.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	if _, err := os.Lstat(pending); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("converted retry stayed pending after its staged links were undone: %v\n%s", err, &diagnostics)
+	}
+}
+
+func TestR135OwnerRetiresALegacySetChangedAfterEnqueue(t *testing.T) {
+	for _, change := range []string{"unchanged", "database-rewritten", "wal-checkpointed", "database-rewritten-content-mismatch"} {
+		t.Run(change, func(t *testing.T) {
+			c, checkout, index, indexed := retireFixture(t)
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			queued := matrixOnlyRemoval(t, pending)
+			if len(queued.Files) != 3 || queued.Files[0].Digest != fmt.Sprintf("%x", sha256.Sum256([]byte("legacy"))) ||
+				queued.Staging || queued.Aliased || queued.Marker != "" {
+				t.Fatalf("enqueue did not record a witness ahead of any irreversible step: %+v", queued)
+			}
+			db := filepath.Join(index, legacyDatabase)
+			switch change {
+			case "database-rewritten", "database-rewritten-content-mismatch":
+				lifecycleWrite(t, db, "legacy-but-one-more-committed-row")
+			case "wal-checkpointed":
+				lifecycleWrite(t, db, "legacylegacy")
+				for _, suffix := range []string{"-wal", "-shm"} {
+					if err := os.Remove(db + suffix); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			mismatch := change == "database-rewritten-content-mismatch"
+			if mismatch {
+				lifecycleWrite(t, indexed, "changed\n")
+			}
+			var mu sync.Mutex
+			var logged bytes.Buffer
+			c.Log = retirementDeadlineLog(func(body []byte) (int, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return logged.Write(body)
+			})
+			diagnostics := func() string {
+				mu.Lock()
+				defer mu.Unlock()
+				return logged.String()
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- c.RunRetirementOwner(ctx, "fixture", nil) }()
+			var ownerErr error
+			returned := false
+			outcome := testwait.Until(t, "the owner settles the index queued before the change", func() (string, bool) {
+				select {
+				case ownerErr = <-done:
+					returned = true
+					return "returned", true
+				default:
+				}
+				if strings.Contains(diagnostics(), "UNKNOWN") {
+					return "refused", true
+				}
+				_, err := os.Lstat(pending)
+				return "settled", errors.Is(err, os.ErrNotExist)
+			})
+			stop()
+			if !returned {
+				ownerErr = <-done
+			}
+			if ownerErr != nil || outcome != "settled" {
+				t.Fatalf("owner %s (error %v) instead of settling the index changed after enqueue:\n%s", outcome, ownerErr, diagnostics())
+			}
+			if mismatch {
+				if got, err := os.ReadFile(db); err != nil || string(got) != "legacy-but-one-more-committed-row" || !strings.Contains(diagnostics(), "mismatch") {
+					t.Fatalf("the content check did not keep the changed index: %q, %v\n%s", got, err, diagnostics())
+				}
+				assertLegacyIndex(t, index, true)
+				return
+			}
+			assertLegacyIndex(t, index, false)
+			if !strings.Contains(diagnostics(), "bytes unlinked") {
+				t.Errorf("owner did not report the unlink:\n%s", diagnostics())
+			}
 		})
 	}
 }

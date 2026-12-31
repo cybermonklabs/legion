@@ -36,7 +36,8 @@ type retirementDirectoryInput struct {
 func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInput) error {
 	removal, recorded, witnessedHistorical := in.removal, in.recorded, in.witnessedHistorical
 	legacy := recorded && removal.legacyFormat()
-	started := len(removal.Files) != 0 && !legacy
+	witnessed := len(removal.Files) != 0 && !legacy
+	started := witnessed && (removal.Staging || removal.Aliased || removal.Marker != "" || removal.Restoring || removal.Canceled || removal.Complete)
 	retrying := in.retry.Path != ""
 	kind := retirementNewTarget
 	savedAlias := removal.RequiredAlias
@@ -311,7 +312,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		}
 	}
 	refresh := func() error {
-		if !recorded || legacy || (!started && removal.Database == nil && !removal.Released) {
+		if !recorded || legacy || (!witnessed && removal.Database == nil && !removal.Released) {
 			return nil
 		}
 		oldPath := removal.DirectoryPath
@@ -346,7 +347,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		return checkOpenIndexEntry(unix.AT_FDCWD, in.checkout, in.checkoutDir, unix.S_IFDIR)
 	}
 	hasDatabase := removal.Released || len(files) > 0 && files[0].Name == legacyDatabase
-	lock, err := lockRetirementEntry(dir, legacyLock, hasDatabase && !started && removal.Database == nil)
+	lock, err := lockRetirementEntry(dir, legacyLock, hasDatabase && !witnessed && removal.Database == nil)
 	if err != nil {
 		if errors.Is(err, errLegacyBusy) {
 			return rememberTarget(err)
@@ -374,7 +375,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 	if err := checkDirectory(); err != nil {
 		return err
 	}
-	recordedUnlink := removal.Staging || started || removal.Aliased || removal.Complete || removal.Canceled || removal.Restoring || removal.Marker != ""
+	recordedUnlink := removal.Staging || witnessed || removal.Aliased || removal.Complete || removal.Canceled || removal.Restoring || removal.Marker != ""
 	validFiles := validRetirementFiles(removal.Files)
 	if removal.Staging {
 		validFiles = removal.Marker == "" && !removal.Restoring && !removal.Complete && !removal.Canceled && !removal.Released &&
@@ -387,7 +388,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		(removal.RetryAfterRollback && !removal.Restoring && !removal.Canceled) {
 		return fmt.Errorf("%w: incomplete or conflicting unlink receipt for %q", errRetirementUnknown, path)
 	}
-	if recorded && savedAlias != "" && !started && removal.Database == nil {
+	if recorded && savedAlias != "" && !witnessed && removal.Database == nil {
 		return fmt.Errorf("%w: converted retirement retry at %q has no file witness", errRetirementUnknown, path)
 	}
 	if removal.Restoring && !marked {
@@ -408,7 +409,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 	}
 	dbName := legacyDatabase
 	if aliasErr == nil {
-		if !started {
+		if !witnessed {
 			return fmt.Errorf("%w: unowned database recovery link in %q", errRetirementUnknown, path)
 		}
 		dbName = retirementAlias
@@ -600,6 +601,11 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 			}
 			files = fresh
 			removal = retirementRemoval{Directory: directory, Lock: sidecar, LockBirth: removal.LockBirth}
+			if savedAlias != "" {
+				if removal.Files, err = witnessLegacyRetirementSet(ctx, dir, fresh); err != nil {
+					return err
+				}
+			}
 			if err := remember(removal); err != nil {
 				return err
 			}
@@ -625,7 +631,6 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 			if err := check(); err != nil {
 				return err
 			}
-			started = true
 		}
 		if err := remember(removal); err != nil {
 			return err

@@ -135,7 +135,7 @@ func bindRetirementFiles(ctx context.Context, dir int, kind retirementReceiptKin
 				observation = retirementFileChanged
 			}
 			if kind.decide(observation) == retirementRefuse {
-				return nil, fmt.Errorf("%w: content digest of %q differs from the unlink receipt", errRetirementUnknown, name)
+				return nil, fmt.Errorf("%w: content digest of %q (read through %q) differs from the unlink receipt", errRetirementUnknown, recorded.Name, name)
 			}
 			bound[i].Identity = witness.Identity
 			bound[i].Birth = witness.Birth

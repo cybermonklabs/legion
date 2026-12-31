@@ -3926,7 +3926,7 @@ func TestR175MovedSavedAliasCannotPoisonAnExistingReceipt(t *testing.T) {
 	lifecycleExists(t, filepath.Join(replacement, legacyDatabase), true)
 }
 
-func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) {
+func TestR175ConvertedRetryAfterItsMarkerCannotRetireReplacementWithCopiedToken(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("CODEGRAPH_DIR", "")
 	c, checkout, original, _ := retireFixture(t)
@@ -3944,10 +3944,11 @@ func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) 
 		t.Fatal(err)
 	}
 	pending := retirePendingFile(c, checkout)
+	matrixInterrupt(t, c, checkout, func() bool { return matrixExists(t, filepath.Join(original, retirementMarker)) })
 	record, err := readJSONFile[pendingIndexDeletion](pending)
 	witness := record.Removals[filepath.Base(original)]
-	if err != nil || len(record.RetryTargets) != 0 || witness.RequiredAlias != filepath.Base(alias) {
-		t.Fatalf("exclusive retry did not become the expected alias-bound receipt: %+v, %v", record, err)
+	if err != nil || len(record.RetryTargets) != 0 || witness.RequiredAlias != filepath.Base(alias) || witness.Marker == "" {
+		t.Fatalf("exclusive retry did not reach its marker as the expected alias-bound receipt: %+v, %v", record, err)
 	}
 	parked := filepath.Join(t.TempDir(), "parked-original")
 	if err := os.Rename(original, parked); err != nil {
@@ -3963,6 +3964,7 @@ func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) 
 		t.Fatalf("a copied directory token let a converted retry retire the replacement: %q, %v", body, err)
 	}
 	assertLegacyIndex(t, parked, true)
+	lifecycleExists(t, filepath.Join(parked, retirementMarker), true)
 	after, err := readJSONFile[pendingIndexDeletion](pending)
 	kept := after.Removals[filepath.Base(original)]
 	sameWitnesses := slices.EqualFunc(kept.Files, witness.Files, func(first, second legacyFile) bool {
