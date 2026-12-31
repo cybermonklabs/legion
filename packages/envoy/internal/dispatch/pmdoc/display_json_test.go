@@ -17,18 +17,18 @@ import (
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
-	tree := DisplayJSON(markdown, DisplayLatest)
+	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	want, err := json.Marshal(ReadForDisplay(markdown, DisplayLatest).toDisplayJSON())
 	if err != nil {
 		t.Fatalf("encode the display read: %v", err)
 	}
 	if !bytes.Equal(tree, want) {
-		t.Errorf("DisplayJSON =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
+		t.Errorf("DisplayJSONWithout =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}
-	if again := DisplayJSON(markdown, DisplayLatest); &again[0] != &tree[0] {
+	if again := DisplayJSONWithout(markdown, DisplayLatest, nil); &again[0] != &tree[0] {
 		t.Errorf("a second read of the same text built the tree again")
 	}
-	if DisplayJSON("", DisplayLatest) != nil {
+	if DisplayJSONWithout("", DisplayLatest, nil) != nil {
 		t.Errorf("an empty text was read as a tree")
 	}
 }
@@ -101,7 +101,7 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
 	const markdown = "Only this child reads this display tree."
-	tree := DisplayJSON(markdown, DisplayLatest)
+	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if len(tree) == 0 {
 		t.Fatal("the first display read returned no tree")
 	}
