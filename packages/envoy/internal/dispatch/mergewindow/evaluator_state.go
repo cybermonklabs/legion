@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -159,7 +159,9 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err != nil {
 		return nil, err
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.StackLendingEdge])
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edge model.StackLendingEdge, err error) {
+		return edge, row.Scan(&edge.Lower, &edge.Lender, &edge.Stack, &edge.Trunk)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +200,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
+	_, err := advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx)
+	return err
 }
 
 type repositoryToken struct {
