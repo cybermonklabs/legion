@@ -1,0 +1,100 @@
+package logging
+
+import (
+	"encoding/base64"
+	"encoding/json/jsontext"
+	"io"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/credentialform"
+)
+
+type credentialMask struct{ w io.Writer }
+
+func (m credentialMask) Write(line []byte) (int, error) {
+	masked, held := maskLine(string(line))
+	if !held {
+		return m.w.Write(line)
+	}
+	if _, err := io.WriteString(m.w, masked); err != nil {
+		return 0, err
+	}
+	return len(line), nil
+}
+
+func maskLine(line string) (masked string, held bool) {
+	mayHold := credentialform.MayHold(line) || strings.Contains(line, `\u`) || strings.Contains(line, `\/`)
+	var out strings.Builder
+	kept := 0
+	for at := 0; ; {
+		opening := strings.IndexByte(line[at:], '"')
+		if opening < 0 {
+			break
+		}
+		start := at + opening
+		at = stringEnd(line, start)
+		text, ok := "", false
+		if mayHold {
+			text, ok = maskText(line[start:at])
+		}
+		if isKey := line[at] == ':'; !ok && !isKey {
+			text, ok = maskBytes(line[start+1 : at-1])
+		}
+		if ok {
+			out.WriteString(line[kept:start])
+			quoted, _ := jsontext.AppendQuote(nil, text)
+			out.Write(quoted)
+			kept = at
+		}
+	}
+	if kept == 0 {
+		return line, false
+	}
+	out.WriteString(line[kept:])
+	return out.String(), true
+}
+
+func stringEnd(line string, start int) int {
+	for end := start + 1; ; end++ {
+		end += strings.IndexByte(line[end:], '"')
+		escapes := end
+		for line[escapes-1] == '\\' {
+			escapes--
+		}
+		if (end-escapes)%2 == 0 {
+			return end + 1
+		}
+	}
+}
+
+func maskText(quoted string) (masked string, held bool) {
+	text := quoted[1 : len(quoted)-1]
+	if strings.IndexByte(text, '\\') >= 0 {
+		unquoted, _ := jsontext.AppendUnquote(nil, quoted)
+		text = string(unquoted)
+	}
+	return credentialform.Mask(text)
+}
+
+func maskBytes(encoded string) (masked string, held bool) {
+	if len(encoded) < 8 || len(encoded)%4 != 0 || !isBase64(encoded) {
+		return "", false
+	}
+	text, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	if masked, held = credentialform.Mask(string(text)); !held {
+		return "", false
+	}
+	return base64.StdEncoding.EncodeToString([]byte(masked)), true
+}
+
+func isBase64(text string) bool {
+	for i := range len(text) {
+		if b := text[i]; (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '+' && b != '/' && b != '=' {
+			return false
+		}
+	}
+	return true
+}

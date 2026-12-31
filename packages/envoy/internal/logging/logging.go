@@ -59,9 +59,18 @@ func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Log
 // reads: time, severity and message, then the attributes. A top-level attribute that a caller names
 // time, level, msg, severity or message is written as attr_<name>, because JSON readers disagree on
 // an object that names a member twice.
+//
+// credentialform.Mark stands in the place of each credential of a known form in a string of the
+// line, whether the message, an attribute's key or any part of its value, bytes written as base64
+// included. The encoded line is what is masked, since only that holds what a value's own MarshalJSON
+// or a field deep in a struct writes. Each string is read decoded, since an escape can hide a part of
+// a credential, and by itself, since a PEM key whose end is cut off runs to the end of its own text.
+// Every other byte of the line stays as the encoder wrote it.
 func NewCloudHandler(w io.Writer) slog.Handler {
-	return cloudHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})}
+	return cloudHandler{Handler: slog.NewJSONHandler(credentialMask{w}, cloudOptions)}
 }
+
+var cloudOptions = &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr}
 
 type cloudHandler struct {
 	slog.Handler
