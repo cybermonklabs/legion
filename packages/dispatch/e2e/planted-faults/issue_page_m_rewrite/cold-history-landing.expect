@@ -1,7 +1,7 @@
 [
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_2082",
+    "target": "//packages/dispatch:e2e_full_shard_2083",
     "tests": [
       {
         "id": "e2e/issue-page-m.e2e.ts › /activity read cold opens Details with the history's heading at the top of its view › chromium › ",
@@ -11,7 +11,7 @@
   },
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_2076",
+    "target": "//packages/dispatch:e2e_full_shard_2081",
     "tests": [
       {
         "id": "e2e/issue-page-m.e2e.ts › t v from a load with Details shut opens Details with the history's heading at the top of its view › chromium › ",
