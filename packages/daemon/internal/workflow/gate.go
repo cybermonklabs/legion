@@ -571,7 +571,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	case handoverRefused:
 		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
 	case handoverQueued:
-		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
+		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key, fact.Mark.Seq)
 		if err != nil || pending {
 			return intake.Result{}, err
 		}

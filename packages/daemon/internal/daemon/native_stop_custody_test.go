@@ -148,8 +148,20 @@ func TestTheNativeRouteDropsLegacyPersonAttributionAfterAnInheritedStop(t *testi
 		Key: key, Tree: key, Project: "LEGION", Parent: record.ParentOf(parent), Title: key,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "A",
 		Phase: phase.Done, Status: "backlog", DispatchStatus: "in_progress", HandedOver: true,
-		Generation: 1, LastDispatchSeq: reading, StoppedBy: parent, StopSeq: stop,
+		Generation: 1, LastDispatchSeq: reading,
 	})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := records.MarkStopped(ctx, tx, []string{key}, parent); err != nil {
+			return err
+		}
+		_, err := records.HoldStopSeq(ctx, tx, key, parent, stop)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held := readIssue(t, pool, key); held == nil || held.StoppedBy != parent || held.StopSeq != stop {
+		t.Fatalf("premise: the database did not retain the stop from %s at %d: %+v", parent, stop, held)
+	}
 	if applied := appliedSeqIn(t, pool, key); applied >= stop {
 		t.Fatalf("premise: applied cursor %d reached the inherited stop at %d", applied, stop)
 	}

@@ -175,7 +175,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				var pending bool
 				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					pending, err = records.PersonHandoverPending(ctx, tx, whoParked)
+					pending, err = records.PersonHandoverPending(ctx, tx, whoParked, prepared.Mark.Seq)
 					return err
 				}); err != nil {
 					t.Fatalf("read the handover of %s: %v", whoParked, err)

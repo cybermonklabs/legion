@@ -762,6 +762,12 @@ func (e *statusWriteFailure) Error() string { return e.err.Error() }
 
 func (e *statusWriteFailure) Unwrap() error { return e.err }
 
+type statusReadFailure struct{ err error }
+
+func (e *statusReadFailure) Error() string { return e.err.Error() }
+
+func (e *statusReadFailure) Unwrap() error { return e.err }
+
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
 	if wrote.status {
@@ -891,6 +897,10 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 }
 
 func permanentRefusal(row record.OutboxRow, err error) bool {
+	var readFailure *statusReadFailure
+	if errors.As(err, &readFailure) {
+		return false
+	}
 	if messageRefused(row.Kind, err) {
 		return true
 	}
@@ -1244,7 +1254,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	issue, err := r.readStatusIssue(ctx, row.Issue, payload.Kind)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1270,7 +1280,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if issue, err = r.readStatusIssue(ctx, row.Issue, payload.Kind); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1281,6 +1291,14 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
 	}
 	return nil
+}
+
+func (r *outbox) readStatusIssue(ctx context.Context, key string, kind record.StatusRowKind) (dispatch.Issue, error) {
+	issue, err := r.dispatch.IssueRow(ctx, key)
+	if err != nil && kind == record.PersonHandoverStatusRow {
+		return issue, &statusReadFailure{err: err}
+	}
+	return issue, err
 }
 
 var closeRequestNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-close-request"))
@@ -1419,7 +1437,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil || !changed {
 			return err
 		}
-		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if read, err = r.readStatusIssue(ctx, row.Issue, payload.Kind); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -1450,6 +1468,7 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	}
 	if person != "" {
 		asker.Requester, asker.Person = record.RequesterPerson, person
+		asker.Operation = fmt.Sprintf("legion:outbox:%d:%d", row.ID, read.LastSeq)
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
 		Asker:            asker,
@@ -1480,15 +1499,18 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	person := ""
 	if payload.Kind == record.PersonHandoverStatusRow {
 		stopped, err := r.handoverStopped(ctx, row, read)
-		if err != nil || stopped {
-			return false, err
+		if err != nil {
+			return false, &statusReadFailure{err: err}
+		}
+		if stopped {
+			return false, nil
 		}
 	}
-	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
+	if payload.Kind == record.PersonHandoverStatusRow && (payload.ApprovalSeq > 0 || payload.ObservedStatus != "triage") {
 		var err error
 		person, err = r.handoverApprover(ctx, row, payload.ApprovalSeq, read)
 		if err != nil {
-			return false, err
+			return false, &statusReadFailure{err: err}
 		}
 		if person == "" {
 			r.log.Info("outbox: the approval no longer authorizes the handover", "row", row.ID, "issue", row.Issue, "approval", payload.ApprovalSeq)
@@ -1545,28 +1567,32 @@ func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq
 	if seq > read.LastSeq {
 		return "", fmt.Errorf("read %s at sequence %d before applying its approval at %d", row.Issue, read.LastSeq, seq)
 	}
-	events, err := r.dispatch.EventsAfter(ctx, row.Issue, seq-1)
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, max(0, seq-1))
 	if err != nil {
-		return "", fmt.Errorf("read the approval of %s at sequence %d: %w", row.Issue, seq, err)
+		return "", fmt.Errorf("read the approval history of %s before its handover: %w", row.Issue, err)
 	}
 	if len(events) == 0 || read.PrimaryArtifactID == "" {
 		return "", nil
 	}
-	fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, row.Issue, events[0])
-	if err != nil {
+	approval, later, err := intake.LatestArtifactReviewThrough(r.dispatchProject, row.Issue, read.PrimaryArtifactID, events, read.LastSeq)
+	if err != nil || !approval.PersonApproval() || (seq > 0 && approval.Mark.Seq != seq) {
 		return "", err
 	}
-	approval, ok := fact.(intake.DispatchArtifact)
-	if !ok || approval.Mark.Seq != seq || approval.ArtifactID != read.PrimaryArtifactID || !approval.PersonApproval() {
-		return "", nil
-	}
-	change, err := intake.NewestStatusChange(events[1:], read.LastSeq)
+	change, err := intake.NewestStatusChange(later, read.LastSeq)
 	if err != nil || change != nil {
 		return "", err
 	}
-	stopped, err := intake.StopNoticeBetween(events[1:], seq, read.LastSeq)
+	stopped, err := intake.StopNoticeBetween(later, approval.Mark.Seq, read.LastSeq)
 	if err != nil || stopped {
 		return "", err
+	}
+	current, err := r.dispatch.Approval(ctx, approval.ArtifactID)
+	if err != nil {
+		return "", fmt.Errorf("read the current approval of %s before its handover: %w", row.Issue, err)
+	}
+	if (current.Seq != 0 && current.Seq != approval.Mark.Seq) || !current.Stands() ||
+		current.ApprovedLatest() != approval.Version || current.By != approval.Actor || current.CarriesVersion != nil {
+		return "", nil
 	}
 	return approval.Actor.ID, nil
 }

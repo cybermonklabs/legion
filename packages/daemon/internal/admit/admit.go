@@ -763,7 +763,7 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
-	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
+	pending, err := a.store.PersonHandoverPending(ctx, tx, key, 0)
 	if err != nil || pending {
 		return err
 	}

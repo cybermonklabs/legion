@@ -460,7 +460,7 @@ func (r *busRig) handoverPending(key string) bool {
 	var pending bool
 	r.seed("a read of the handover of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pending, err = r.records.PersonHandoverPending(ctx, tx, key)
+		pending, err = r.records.PersonHandoverPending(ctx, tx, key, 0)
 		return err
 	})
 	return pending

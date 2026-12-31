@@ -145,22 +145,25 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 	var todo *intake.IssueHint
 	var replay []intake.IssueHint
 	for i, raw := range events {
+		seq, err := dispatch.EventSequence(raw)
+		if err != nil {
+			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
+		}
+		if seq > upTo {
+			break
+		}
 		var head struct {
 			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
 		}
-		if head.Seq > upTo {
-			break
-		}
 		switch {
-		case head.Seq == move && move > recorded.LastDispatchSeq:
-			todo = &intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true}
-		case head.Type == intake.StopReachedEventType && head.Seq > max(move, recorded.LastDispatchSeq):
-			replay = append(replay, intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq})
+		case seq == move && move > recorded.LastDispatchSeq:
+			todo = &intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: seq, Lifecycle: true}
+		case head.Type == intake.StopReachedEventType && seq > max(move, recorded.LastDispatchSeq):
+			replay = append(replay, intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: seq})
 		}
 	}
 	if len(replay) == 0 {
@@ -176,7 +179,7 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 }
 
 // todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
-// outdate each stop notice (issue.stopped) in its event log after the record and below that move.
+// outdate an inherited stop notice or a stop the root made in the same unread part of its log.
 // The listing records that move as the re-admission's sequence (TodoMoveSeq, then ReadmittedSeq),
 // and settleStopReached refuses a notice below it on the sequence alone. So the move must carry the
 // authority the workflow asks of a todo that resumes a stopped issue (workflow.StoppedTodoEvent: a
@@ -187,18 +190,29 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json.RawMessage, seq int64) (bool, error) {
 	var stoppedBy string
 	var move *intake.DispatchIssue
+	root := claim.IsTreeRoot(recorded.Key, recorded.Tree)
+	status, labelled := recorded.DispatchStatus, recorded.HandedOver
+	if status == "" {
+		status = recorded.Status
+	}
 	for i, raw := range events {
+		position, err := dispatch.EventSequence(raw)
+		if err != nil {
+			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
+		}
+		if position > seq {
+			break
+		}
+		if position <= recorded.LastDispatchSeq {
+			continue
+		}
 		var head struct {
-			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
 		}
-		if head.Seq <= recorded.LastDispatchSeq || head.Seq > seq {
-			continue
-		}
-		if head.Seq == seq {
+		if position == seq {
 			entries, err := decodeEventLog(w.dispatchProject, recorded.Key, events[i:i+1])
 			if err != nil {
 				return false, err
@@ -206,12 +220,27 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 			move = entries[0].issue
 			continue
 		}
+		if root && head.Type == "issue.updated" && stoppedBy == "" {
+			fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)
+			if err != nil {
+				return false, fmt.Errorf("decode the root status at %d of %s before its todo at %d: %w", position, recorded.Key, seq, err)
+			}
+			if issue, ok := fact.(intake.DispatchIssue); ok {
+				parked := dispatch.Parked(issue.Status) || issue.Status == "triage"
+				wasParked := dispatch.Parked(status) || status == "triage"
+				if labelled && !issue.HandedOver || issue.StatusChanged && parked && !wasParked && (labelled || issue.HandedOver) {
+					stoppedBy = recorded.Key
+				}
+				status, labelled = issue.Status, issue.HandedOver
+			}
+			continue
+		}
 		if head.Type != intake.StopReachedEventType || stoppedBy != "" {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)
 		if err != nil {
-			return false, fmt.Errorf("decode the stop notice at %d of %s before its todo at %d: %w", head.Seq, recorded.Key, seq, err)
+			return false, fmt.Errorf("decode the stop notice at %d of %s before its todo at %d: %w", position, recorded.Key, seq, err)
 		}
 		if stop, ok := fact.(intake.StopReached); ok && stop.By != "" {
 			stoppedBy = stop.By
@@ -360,15 +389,12 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of %s after its readmission at %d for a stop notice the listing would pass: %w", recorded.Key, recorded.ReadmittedSeq, err)
 	}
-	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
+	entries, err := decodeEventLogThrough(w.dispatchProject, recorded.Key, log, upTo)
 	if err != nil {
 		return nil, err
 	}
 	var events []intake.IssueHint
 	for i, entry := range entries {
-		if entry.seq > upTo {
-			break
-		}
 		if entry.seq <= recorded.ReadmittedSeq {
 			continue
 		}
@@ -448,16 +474,7 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
-	for i, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
-		if json.Unmarshal(raw, &head) == nil && head.Seq > upTo {
-			events = events[:i]
-			break
-		}
-	}
-	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, events)
+	entries, err := decodeEventLogThrough(w.dispatchProject, recorded.Key, events, upTo)
 	if err != nil {
 		return err
 	}

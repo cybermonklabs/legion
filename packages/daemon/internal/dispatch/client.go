@@ -687,17 +687,15 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 	}
 	last := after
 	for i, raw := range events {
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
+		seq, err := EventSequence(raw)
+		if err != nil {
 			return EventPage{}, &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
 		}
-		if event.Seq <= last {
-			return EventPage{}, &EventLogError{Event: i + 1, Seq: event.Seq,
-				Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, event.Seq, last)}
+		if seq <= last {
+			return EventPage{}, &EventLogError{Event: i + 1, Seq: seq,
+				Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, seq, last)}
 		}
-		last = event.Seq
+		last = seq
 	}
 	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
 }
@@ -706,6 +704,69 @@ type EventPage struct {
 	Events []json.RawMessage
 	Last   int64
 	More   bool
+}
+
+// EventSequence returns the exact sequence member used by the Dispatch event log.
+func EventSequence(raw json.RawMessage) (int64, error) {
+	member, err := EventMember(raw, "seq")
+	if err != nil {
+		return 0, err
+	}
+	var seq int64
+	if member == nil {
+		return 0, fmt.Errorf("the Dispatch event has no seq member")
+	}
+	if err := json.Unmarshal(member, &seq); err != nil {
+		var field *json.UnmarshalTypeError
+		if errors.As(err, &field) {
+			field.Field = "seq"
+		}
+		return 0, err
+	}
+	if seq <= 0 {
+		return 0, fmt.Errorf("the Dispatch event seq must be positive")
+	}
+	return seq, nil
+}
+
+// EventMember reads one exact top-level member and refuses a repeated occurrence.
+func EventMember(raw json.RawMessage, name string) (json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	open, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if open != json.Delim('{') {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the Dispatch event must be a JSON object")
+	}
+	var result json.RawMessage
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if key == name {
+			if result != nil {
+				return nil, fmt.Errorf("the Dispatch event repeats %q", name)
+			}
+			result = value
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("the Dispatch event has data after its JSON object")
+	}
+	return result, nil
 }
 
 func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {

@@ -120,8 +120,8 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	if err != nil || !found {
 		return dispatchEvent{}, found, err
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
+	event, err := decodeCanonicalDispatchEvent(raw)
+	if err != nil {
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
 	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
@@ -236,8 +236,8 @@ func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader
 	if !found {
 		return TaskCloseObservation{}, fmt.Errorf("Dispatch status event %d of %s is unavailable", source.EventID, snapshot.Issue)
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
+	event, err := decodeCanonicalDispatchEvent(raw)
+	if err != nil {
 		return TaskCloseObservation{}, fmt.Errorf("decode Dispatch status event %d: %w", source.EventID, err)
 	}
 	if event.ID != source.EventID || event.IssueKey != snapshot.Issue || event.Seq != source.Sequence {
@@ -334,8 +334,8 @@ func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages f
 	if !found {
 		return nil, fmt.Errorf("Dispatch todo event %d of %s is unavailable", source.EventID, local.Key)
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
+	event, err := decodeCanonicalDispatchEvent(raw)
+	if err != nil {
 		return nil, err
 	}
 	if event.ID != source.EventID || event.IssueKey != local.Key || event.Seq != source.Sequence ||
@@ -624,12 +624,16 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 			if after == through {
 				break
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			seq, err := dispatch.EventSequence(raw)
+			if err != nil {
 				return TaskReopenRecovery{}, err
 			}
-			if event.Seq > through {
+			if seq > through {
 				break
+			}
+			event, err := decodeDispatchEventAt(raw, seq)
+			if err != nil {
+				return TaskReopenRecovery{}, err
 			}
 			if event.ID <= 0 || event.IssueKey != issue || event.Seq <= after {
 				return TaskReopenRecovery{}, fmt.Errorf("Dispatch returned an invalid event while reading %s after revision %d", issue, after)
@@ -766,8 +770,8 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 			if after == through {
 				return TaskCloseObservation{}, nil
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			event, err := decodeCanonicalDispatchEvent(raw)
+			if err != nil {
 				return TaskCloseObservation{}, err
 			}
 			if event.ID <= 0 || event.IssueKey != result.Key || event.Seq != after+1 {
@@ -867,11 +871,18 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 			if after == through {
 				return nil
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			seq, err := dispatch.EventSequence(raw)
+			if err != nil {
 				return err
 			}
-			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
+			if seq != after+1 {
+				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			event, err := decodeDispatchEventAt(raw, seq)
+			if err != nil {
+				return err
+			}
+			if event.ID <= 0 || event.IssueKey != issue {
 				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 			}
 			after = event.Seq
@@ -905,15 +916,19 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 			if after == through {
 				break
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			seq, err := dispatch.EventSequence(raw)
+			if err != nil {
+				return nil, err
+			}
+			if seq != after+1 {
+				return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			event, err := decodeDispatchEventAt(raw, seq)
+			if err != nil {
 				return nil, err
 			}
 			if event.ID <= 0 || event.IssueKey != issue {
 				return nil, fmt.Errorf("Dispatch returned event %d of %s while reading the closed period of %s", event.ID, event.IssueKey, issue)
-			}
-			if event.Seq != after+1 {
-				return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 			}
 			after = event.Seq
 			switch event.Type {

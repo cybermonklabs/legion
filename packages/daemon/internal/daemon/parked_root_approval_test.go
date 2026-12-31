@@ -17,14 +17,26 @@ import (
 )
 
 type parkedApprovalTransport struct {
-	patches int
+	patches     int
+	beforePatch func()
+	keys        []string
+	replies     []int
 }
 
 func (trace *parkedApprovalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodPatch {
-		trace.patches++
+	if req.Method != http.MethodPatch {
+		return http.DefaultTransport.RoundTrip(req)
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	trace.patches++
+	if trace.patches == 1 && trace.beforePatch != nil {
+		trace.beforePatch()
+	}
+	trace.keys = append(trace.keys, req.Header.Get(dispatch.IdempotencyKeyHeader))
+	reply, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		trace.replies = append(trace.replies, reply.StatusCode)
+	}
+	return reply, err
 }
 
 func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
@@ -36,10 +48,16 @@ func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
 		explicitZero bool
 		queued       bool
 		keyed        bool
+		labelFirst   bool
+		retitle      bool
+		superseded   bool
 	}{
 		{name: "first label handover", status: "triage"},
 		{name: "historical keyed approval before later backlog", status: "backlog", laterPark: true, keyed: true},
 		{name: "first keyed approval handover", status: "backlog", keyed: true},
+		{name: "first keyed approval after parking a labelled proposal", status: "backlog", keyed: true, labelFirst: true},
+		{name: "first keyed approval with a concurrent retitle", status: "backlog", keyed: true, retitle: true},
+		{name: "an approval superseded by a change request", status: "backlog", keyed: true, superseded: true},
 		{name: "first approval handover", status: "backlog", queued: true},
 		{name: "first historical approval handover", status: "backlog"},
 		{name: "queued approval before later backlog", status: "backlog", laterPark: true, queued: true},
@@ -56,10 +74,15 @@ func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
 			if root.Status != "triage" {
 				t.Fatalf("premise: the unlabelled root was created at %s, want triage", root.Status)
 			}
-			if tc.status != "triage" {
-				r.setStatus(root.Key, tc.status)
+			if tc.labelFirst {
+				root = r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
+				root = r.setStatus(root.Key, tc.status)
+			} else {
+				if tc.status != "triage" {
+					r.setStatus(root.Key, tc.status)
+				}
+				root = r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
 			}
-			root = r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
 			if root.Status != tc.status {
 				t.Fatalf("premise: adding the label left the root at %s, want %s", root.Status, tc.status)
 			}
@@ -136,10 +159,25 @@ func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
 					t.Fatalf("premise: intent %d, person Todo %d, later person park %+v", intentSeq, todo.LastSeq, stop)
 				}
 			}
+			if tc.superseded {
+				r.requestChanges(root.PrimaryArtifactID, "Please explain the limit.")
+				current, err := wire.Approval(ctx, root.PrimaryArtifactID)
+				if err != nil || current.Seq <= intentSeq || current.State != "changes_requested" {
+					t.Fatalf("premise: the current decision did not supersede approval %d: %+v, %v", intentSeq, current, err)
+				}
+			}
 			if got := readIssue(t, pool, root.Key); got != nil {
 				t.Fatalf("premise: no intake populated a local stop record: %+v", got)
 			}
 			before, events := r.issue(root.Key), r.issueEvents(root.Key)
+			if tc.retitle {
+				trace.beforePatch = func() {
+					changed := r.patch(root.Key, asPerson, map[string]any{"title": "A clarified title"})
+					if changed.LastSeq != before.LastSeq+1 || changed.Status != before.Status {
+						t.Fatalf("premise: the retitle changed %s/%d to %s/%d", before.Status, before.LastSeq, changed.Status, changed.LastSeq)
+					}
+				}
+			}
 			var persisted record.OutboxRow
 			if err := pool.QueryRow(ctx, `select payload, created_at from outbox where id = $1`, row.ID).Scan(&persisted.Payload, &persisted.CreatedAt); err != nil {
 				t.Fatalf("reload handover row %d after Dispatch's writes: %v", row.ID, err)
@@ -155,11 +193,20 @@ func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
 				t.Fatalf("execute persisted handover %d: %v", row.ID, err)
 			}
 			after := r.issue(root.Key)
-			if tc.laterPark {
+			if tc.laterPark || tc.superseded {
 				if trace.patches != 0 || after.Status != tc.status || after.LastSeq != before.LastSeq {
 					t.Fatalf("stale handover sent %d PATCH requests and left %s at %s/%d, want %s/%d with no PATCH", trace.patches, root.Key, after.Status, after.LastSeq, tc.status, before.LastSeq)
 				}
 				requireEventsUnchanged(t, r.baseURL, root.Key, "executing the stale handover", events)
+				return
+			}
+			if tc.retitle {
+				if !slices.Equal(trace.replies, []int{http.StatusConflict, http.StatusOK}) ||
+					len(trace.keys) != 2 || trace.keys[0] == "" || trace.keys[1] == "" || trace.keys[0] == trace.keys[1] ||
+					after.Status != "todo" || after.LastSeq != before.LastSeq+2 {
+					t.Fatalf("retitled handover got replies %v with keys %v and left %s/%d, want one rejected and one accepted request",
+						trace.replies, trace.keys, after.Status, after.LastSeq)
+				}
 				return
 			}
 			if trace.patches != 1 || after.Status != "todo" || after.LastSeq <= before.LastSeq {

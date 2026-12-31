@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"math"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -16,16 +17,46 @@ type issueEvent struct {
 	Labels    []string
 }
 
-func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
-	return walkIssueStatusHistory(events, false)
+type historyEvent struct {
+	dispatchEvent
+	project string
 }
 
-func walkIssueStatusHistory(events []json.RawMessage, includeStops bool) iter.Seq2[issueEvent, error] {
+func decodeHistoryEventThrough(raw json.RawMessage, through int64) (historyEvent, bool, error) {
+	seq, err := dispatch.EventSequence(raw)
+	if err != nil || seq > through {
+		return historyEvent{}, false, err
+	}
+	event, err := decodeDispatchEventAt(raw, seq)
+	if err != nil {
+		return historyEvent{}, false, err
+	}
+	member, err := dispatch.EventMember(raw, "project")
+	if err != nil {
+		return historyEvent{}, false, err
+	}
+	var project string
+	if member != nil {
+		if err := json.Unmarshal(member, &project); err != nil || project == "" {
+			return historyEvent{}, false, fmt.Errorf("Dispatch event project must be a nonempty string")
+		}
+	}
+	return historyEvent{dispatchEvent: event, project: project}, true, nil
+}
+
+func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
+	return walkIssueStatusHistory(events, math.MaxInt64, false)
+}
+
+func walkIssueStatusHistory(events []json.RawMessage, through int64, includeStops bool) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
 		for i, raw := range events {
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			event, within, err := decodeHistoryEventThrough(raw, through)
+			if err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
+				return
+			}
+			if !within {
 				return
 			}
 			if includeStops && event.Type == StopReachedEventType {
@@ -59,16 +90,13 @@ func walkIssueStatusHistory(events []json.RawMessage, includeStops bool) iter.Se
 }
 
 // HandoverStopSequence finds a stop that still holds at the issue revision a handover read.
-// A park before the first legion label does not stop a Legion root.
+// A move between parked statuses, or a park before the first legion label, does not stop a Legion root.
 func HandoverStopSequence(events []json.RawMessage, through int64) (int64, error) {
 	var stop int64
 	var previous issueEvent
-	for event, err := range walkIssueStatusHistory(events, true) {
+	for event, err := range walkIssueStatusHistory(events, through, true) {
 		if err != nil {
 			return 0, err
-		}
-		if event.Seq > through {
-			break
 		}
 		if event.Type == StopReachedEventType {
 			stop = event.Seq
@@ -78,7 +106,8 @@ func HandoverStopSequence(events []json.RawMessage, through int64) (int64, error
 		labelled := dispatch.CarriesLegionLabel(event.Labels)
 		moved := previous.Status != "" && event.Status != previous.Status
 		switch {
-		case wasLabelled && !labelled, moved && (wasLabelled || labelled) && taskIssueParked(event.Status):
+		case wasLabelled && !labelled,
+			moved && (wasLabelled || labelled) && !taskIssueParked(previous.Status) && taskIssueParked(event.Status):
 			stop = event.Seq
 		case moved && event.Status == "todo" && event.ActorKind == "user":
 			stop = 0
@@ -86,4 +115,37 @@ func HandoverStopSequence(events []json.RawMessage, through int64) (int64, error
 		previous = event
 	}
 	return stop, nil
+}
+
+// LatestArtifactReviewThrough returns the document's last review and its later events through the captured revision.
+func LatestArtifactReviewThrough(project, key, artifactID string, events []json.RawMessage, through int64) (DispatchArtifact, []json.RawMessage, error) {
+	end := len(events)
+	for i := len(events) - 1; i >= 0; i-- {
+		event, within, err := decodeHistoryEventThrough(events[i], through)
+		if err != nil {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if !within {
+			end = i
+			continue
+		}
+		if event.Type != "artifact.approved" && event.Type != "artifact.changes_requested" {
+			continue
+		}
+		if event.project != "" && event.project != project {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq,
+				Err: fmt.Errorf("Dispatch review project %q disagrees with issue project %q", event.project, project)}
+		}
+		if !projectIssueKey(key, project) {
+			return DispatchArtifact{}, nil, nil
+		}
+		decoded, err := decodeDispatchIssueEnvelope(key, event.dispatchEvent)
+		if err != nil {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: err}
+		}
+		if review, ok := decoded.fact.(DispatchArtifact); ok && review.ArtifactID == artifactID {
+			return review, events[i+1 : end], nil
+		}
+	}
+	return DispatchArtifact{}, nil, nil
 }

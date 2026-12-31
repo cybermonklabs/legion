@@ -93,11 +93,12 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 	const root, child = nativeReadmitKey, "LEGION-209"
 	under := root
 	for _, tc := range []struct {
-		name     string
-		child    bool
-		recorded int64
-		log      func(key string) []json.RawMessage
-		want     bool
+		name           string
+		child          bool
+		recorded       int64
+		dispatchStatus string
+		log            func(key string) []json.RawMessage
+		want           bool
 	}{
 		{name: "the controller's todo of a root after a stop", want: false, log: func(key string) []json.RawMessage {
 			return []json.RawMessage{nativeStopNotice(key, 2, 14), nativeStatusMove(key, 3, nativeReadmitController, "todo", nativeReadmitControllerFields())}
@@ -108,6 +109,14 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 		}},
 		{name: "a person's todo of a root after a stop", want: true, log: func(key string) []json.RawMessage {
 			return []json.RawMessage{nativeStopNotice(key, 2, 14), nativeStatusMove(key, 3, nativeReadmitPerson, "todo", nil)}
+		}},
+		{name: "the daemon's todo of a root after the root itself was parked", dispatchStatus: "in_progress", log: func(key string) []json.RawMessage {
+			return []json.RawMessage{nativeStatusMove(key, 2, nativeReadmitPerson, "backlog", nil),
+				nativeStatusMove(key, 3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil)}
+		}},
+		{name: "the person's todo of a root after the root itself was parked", dispatchStatus: "in_progress", want: true, log: func(key string) []json.RawMessage {
+			return []json.RawMessage{nativeStatusMove(key, 2, nativeReadmitPerson, "backlog", nil),
+				nativeStatusMove(key, 3, nativeReadmitPerson, "todo", nil)}
 		}},
 		{name: "the controller's todo of a child after a stop", child: true, want: true, log: func(key string) []json.RawMessage {
 			return []json.RawMessage{nativeStopNotice(key, 2, 14), nativeStatusMove(key, 3, nativeReadmitController, "todo", nativeReadmitControllerFields())}
@@ -122,6 +131,9 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			recorded := record.Issue{Key: root, Tree: root, Project: "LEGION", Phase: phase.Done, Status: record.DoneStatus, HandedOver: true, LastDispatchSeq: 1}
+			if tc.dispatchStatus != "" {
+				recorded.Status, recorded.DispatchStatus, recorded.Phase = tc.dispatchStatus, tc.dispatchStatus, phase.Verifying
+			}
 			if tc.child {
 				recorded = record.Issue{Key: child, Tree: root, Parent: &under, Project: "LEGION", Phase: phase.Done, Status: "backlog", LastDispatchSeq: 1}
 			}
@@ -132,6 +144,71 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 			got, err := w.todoOutdatesStops(recorded, tc.log(recorded.Key), 3)
 			if err != nil || got != tc.want {
 				t.Fatalf("todoOutdatesStops(%s at %d, todo at 3) = %t, %v; want %t", recorded.Key, recorded.LastDispatchSeq, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestListingTodoProofIgnoresInvalidEventFieldsAfterTheCapture(t *testing.T) {
+	t.Parallel()
+	key := nativeReadmitKey
+	recorded := record.Issue{Key: key, Tree: key, Project: "LEGION", Phase: phase.Done,
+		Status: record.DoneStatus, HandedOver: true, LastDispatchSeq: 1}
+	events := []json.RawMessage{
+		nativeStopNotice(key, 2, 14),
+		nativeStatusMove(key, 3, nativeReadmitPerson, "todo", nil),
+		json.RawMessage(`{"seq":4,"type":17}`),
+	}
+	w := &workflowRuntime{dispatchProject: "LEGION"}
+	if resumes, err := w.todoOutdatesStops(recorded, events, 3); err != nil || !resumes {
+		t.Errorf("the person's Todo at 3 could not resume the stopped root: %t, %v", resumes, err)
+	}
+	if replay, err := stopsAfterTodo(recorded, events, 3, 3); err != nil || len(replay) != 0 {
+		t.Errorf("the listing at 3 read a future event: %+v, %v", replay, err)
+	}
+	if _, err := stopsAfterTodo(recorded, events, 3, 4); err == nil {
+		t.Error("the listing read accepted the invalid type at the captured revision")
+	}
+}
+
+func TestRecordedStopListingDecodesOnlyThroughItsCapture(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, kind string
+		recorded   record.Issue
+		event      json.RawMessage
+	}{
+		{
+			name: "a stopped root offers the person's Todo",
+			kind: "issue.updated",
+			recorded: record.Issue{Key: nativeReadmitKey, Tree: nativeReadmitKey,
+				StoppedBy: nativeReadmitKey, StopSeq: 2, LastDispatchSeq: 2},
+			event: nativeStatusMove(nativeReadmitKey, 3, nativeReadmitPerson, "todo", nil),
+		},
+		{
+			name: "a readmitted child offers the following stop",
+			kind: intake.StopReachedEventType,
+			recorded: record.Issue{Key: "LEGION-209", Tree: nativeReadmitKey,
+				Parent: record.ParentOf(nativeReadmitKey), ReadmittedSeq: 2, LastDispatchSeq: 2},
+			event: nativeStopNotice("LEGION-209", 3, 14),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &eventLogDispatch{logs: map[string][]json.RawMessage{
+				tc.recorded.Key: {tc.event, json.RawMessage(`{"seq":4,"type":17}`)},
+			}}
+			w := &workflowRuntime{dispatch: client, dispatchProject: "LEGION", pool: isolatedOutboxPool(t)}
+			read := w.listingHoldsStoppedTodo
+			if tc.recorded.Parent != nil {
+				read = w.listingPassesOwnStop
+			}
+			hints, err := read(t.Context(), tc.recorded, 3)
+			if err != nil || len(hints) != 1 || hints[0].Issue != tc.recorded.Key ||
+				hints[0].Kind != tc.kind || hints[0].Event != 1003 || hints[0].Revision != 3 {
+				t.Errorf("listing at 3 offered %+v, %v, want the stored %s at 3", hints, err, tc.kind)
+			}
+			if hints, err := read(t.Context(), tc.recorded, 4); err == nil || len(hints) != 0 {
+				t.Errorf("listing at 4 offered %+v, %v, want refusal of the in-range invalid type", hints, err)
 			}
 		})
 	}
