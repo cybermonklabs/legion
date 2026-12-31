@@ -45,6 +45,7 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/indexretirement/**"
+            - "**/internal/dispatch/duty/*.go"
             - "**/internal/dispatch/store/cmd/classcorpus/**"
             - "**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "**/internal/dispatch/store/internal/functionlist/**"
@@ -1853,6 +1854,7 @@ linters:
             - "**/internal/dispatch/**"
             - "!$test"
             - "!**/internal/dispatch/api/indexretirement/**"
+            - "!**/internal/dispatch/duty/*.go"
             - "!**/internal/dispatch/store/cmd/classcorpus/**"
             - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "!**/internal/dispatch/store/internal/functionlist/**"
@@ -2110,6 +2112,7 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
