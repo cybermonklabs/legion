@@ -9,7 +9,7 @@ import (
 )
 
 // RunSessionTuples drains session tuple marks for the process's lifetime (store.DrainSessionTuplesInBackground), at the pace
-// of the key fill while everything is public.
+// of the key fill while nobody is a limited member.
 func RunSessionTuples(ctx context.Context, database *store.Store) {
 	database.RunSessionTuplesInBackground(ctx, slog.Default(), clock.Real(), keyFillWait)
 }
