@@ -341,7 +341,7 @@ func TestOperatorRetryProjectionKeepsThePhaseWait(t *testing.T) {
 	for _, reader := range operatorReaders() {
 		t.Run(reader.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
-			token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+			token := exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 			route := "/legion/v1/operator/claims/" + string(token) + "/retry"
 			current := h.operator(http.MethodPost, route, nil)
 			if current.Code != http.StatusAccepted {
@@ -353,12 +353,14 @@ func TestOperatorRetryProjectionKeepsThePhaseWait(t *testing.T) {
 			if recorder.Code != http.StatusAccepted {
 				t.Fatalf("retry = %d; body %s", recorder.Code, recorder.Body)
 			}
-			got := wantOperatorClaimWire(t, recorder.Body.Bytes(), reader, supervise.StateFailed, "failed to start", false)
+			contract, _ := strconv.Atoi(reader.contract)
+			word, stored := exhaustedServedAt(contract)
+			got := wantOperatorClaimWire(t, recorder.Body.Bytes(), reader, supervise.ClaimState(stored), word, false)
 			if got.PhaseNotRestarted != baseline.PhaseNotRestarted {
 				t.Errorf("phaseNotRestarted = %q, want the current retry's %q", got.PhaseNotRestarted, baseline.PhaseNotRestarted)
 			}
-			if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "ses_tester" {
-				t.Errorf("the retry left %+v, want failed on ses_tester", after)
+			if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "ses_tester" {
+				t.Errorf("the retry left %+v, want exhausted on ses_tester", after)
 			}
 		})
 	}

@@ -38,7 +38,8 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	// The rig renders the OpenAPI document before it serves, as the dispatch command does.
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules, PrepareOpenAPI: true})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := apptest.ReadOnlyTable()

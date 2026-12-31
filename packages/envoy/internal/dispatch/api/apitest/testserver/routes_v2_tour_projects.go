@@ -289,7 +289,7 @@ func projectsTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/settings/new-issue",
+				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 					map[string]any{"label": "tour", "session": ""}, "alice")
 				if set.Code != http.StatusOK {
 					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())

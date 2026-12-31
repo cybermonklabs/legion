@@ -845,10 +845,10 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 				betweenReads = true
 				expireRegistration()
-				if final := machine.Claim(); final.State != supervise.StateFailed || final.Session != "" ||
+				if final := machine.Claim(); final.State != supervise.StateExhausted || final.Session != "" ||
 					final.Generation != initial.Generation || final.FailureCause != supervise.CauseNeverRegistered ||
 					final.Budgets.LaunchFailures != limit {
-					t.Fatalf("after the final registration deadline the launch is %+v, want failed without a target session and its launch budget spent", final)
+					t.Fatalf("after the final registration deadline the launch is %+v, want exhausted without a target session and its launch budget spent", final)
 				}
 				return nil
 			}

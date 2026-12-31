@@ -131,7 +131,7 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			createEventTables(t, pool)
 			fake := newFakeGitHub(t)
 			answerGitHub(t, fake, nil)
-			answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+			answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 			answerDeployRun900(t, fake)
 			state.prepare(t, ctx, pool, fake)
 			oweEnvelope(t, ctx, pool, "a merge", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
@@ -354,7 +354,7 @@ func TestAKeptEventThatNothingCanApplyIsGivenUp(t *testing.T) {
 		{"a merge whose head the database cannot store", func(t *testing.T, pool *store.Pool) {
 			oweMerge(t, pool)
 			refuseHeadValues(t, pool, 42)
-		}, func(t *testing.T, fake *fakeGitHub) { answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z") }, partPullRequest, true},
+		}, func(t *testing.T, fake *fakeGitHub) { answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z") }, partPullRequest, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -467,7 +467,7 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 		stored                       string
 	}{
 		{"a merged pull request", "/repos/acme/widgets/pulls/42", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, partPullRequest,
-			func(t *testing.T, fake *fakeGitHub) { answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z") },
+			func(t *testing.T, fake *fakeGitHub) { answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z") },
 			`select count(*) from delivery_pull_requests where number = 42`},
 		{"a deploy run", "/repos/acme/widgets/actions/runs/900", deployRun900Subject, deployRun900Payload, partDeployRun, answerDeployRun900,
 			`select count(*) from delivery_run_jobs where run_id = 900`},

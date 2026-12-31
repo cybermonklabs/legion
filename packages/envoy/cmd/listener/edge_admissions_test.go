@@ -146,3 +146,45 @@ func TestAClaimDuringRegistrationsIsAdmittedOnceTheLastOneEnded(t *testing.T) {
 	}
 	requireNames("where the entry names other projects", "INFRA", "PRIV")
 }
+
+func TestAWithdrawnAdmissionGivesBackTheOneItReplaced(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_admission_withdrawn"
+	theirs := []string{"PRIV"}
+	for _, row := range []struct {
+		name   string
+		before []string
+		act    func(*edgeAdmissions)
+		want   []string
+	}{
+		{"an earlier admission", []string{"INFRA"}, func(a *edgeAdmissions) { a.withdrawUnstored(sessionID) }, []string{"INFRA"}},
+		{"none", nil, func(a *edgeAdmissions) { a.withdrawUnstored(sessionID) }, nil},
+		{"a stored registration keeps its own", []string{"INFRA"}, func(a *edgeAdmissions) {
+			a.admitAt(sessionID, theirs, 2)
+			a.withdrawUnstored(sessionID)
+		}, theirs},
+		{"another registration under way keeps its own", []string{"INFRA"}, func(a *edgeAdmissions) {
+			defer a.admitUnstored(sessionID, []string{"OSS"})()
+			a.withdrawUnstored(sessionID)
+		}, []string{"OSS"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			admissions := &edgeAdmissions{}
+			if row.before != nil {
+				admissions.admitAt(sessionID, row.before, 1)
+			}
+			turn := admissions.held(sessionID)
+			ended := admissions.admitUnstored(sessionID, theirs)
+			row.act(admissions)
+			ended()
+			got, admitted := admissions.of(sessionID)
+			if !slices.Equal(got, row.want) || admitted != (row.want != nil) {
+				t.Errorf("the session is admitted %t with %v, want %v", admitted, got, row.want)
+			}
+			if slices.Equal(row.want, row.before) && admissions.held(sessionID) != turn {
+				t.Errorf("the admission given back has turn %d, want its own %d", admissions.held(sessionID), turn)
+			}
+		})
+	}
+}

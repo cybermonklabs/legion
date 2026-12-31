@@ -1,0 +1,143 @@
+-- 20261231060000_one_plan.up.sql: the functions that give a row its keys plan each statement once in a connection.
+-- PL/pgSQL plans a statement anew at each of its first five runs, so a connection's first saves pay for it again and again.
+-- PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
+-- when the table has grown, so these functions search the index from the start (enable_seqscan).
+-- The functions that pass keys on are not here: they write, and the triggers of others would run with these settings.
+-- The stamps of going_plan_rows and search_text_versions_spec are not here either. Each looks up a whole key, and another
+-- index serves only a part of it. While that part has about one row both cost the same, so the one plan can take that index
+-- and keep it when the part has many rows.
+-- This changes settings of functions. It changes no function's text and no trigger, and it locks no table.
+alter function public.agent_sessions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.answer_agreements_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_deletions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_retirements_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_reviews_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_version_counts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_version_forms_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifact_versions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.artifacts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.ask_block_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.ask_block_texts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.ask_blocks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.ask_followers_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.ask_rewrites_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.asks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.broadcasts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.check_result_retractions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.check_results_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.check_state_serials_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.check_state_sets_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.check_states_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_block_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_block_texts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_blocks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_deliveries_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_fallback_copies_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_list_marks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_mentions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_thread_follows_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comment_watermarks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.comments_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.decision_keeps_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.definitions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.delivery_intents_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.design_gate_changes_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.design_gate_publications_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.design_gates_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_recipient_keys(text, boolean) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text, boolean, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text, boolean, text, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text, text) set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_ask_block_authors_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_checkpoints_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_closed_edit_sources_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_conditional_edit_queue_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_guarded_ranges_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_pending_authors_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_refused_clients_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_retired_clients_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_room_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_snapshots_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.doc_updates_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_block_texts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_block_versions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_blocks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_edit_notices_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_indexed_versions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.document_search_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+do $$ begin
+  if to_regprocedure('public.embedding_issue_sources_row_security_stamp()') is not null then
+    alter function public.embedding_issue_sources_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+  end if;
+end $$;
+alter function public.embedding_window_states_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.embeddings_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.event_write_ids_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.events_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.file_text_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_events_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_plan_landings_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_plans_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_request_posts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_request_sources_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_requests_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_run_events_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_run_steps_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.going_runs_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.handoffs_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_components_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_external_links_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_facts_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_filings_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_links_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_role_holder_revisions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_role_holders_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_role_session_holders_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_sessions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issue_task_progress_rules_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.issues_never_appended_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.item_person_mentions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.kept_delivery_expiries_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.message_block_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.message_blocks_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.message_deliveries_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.message_send_request_keys_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.messages_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.outbox_role_copy_expiries_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.post_body_history_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.project_access_changes_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.push_waits_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.question_document_revisions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.question_owner_revisions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.question_version_revisions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.reference_excerpt_freshness_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.reference_excerpt_owed_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.request_key_steps_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.request_keys_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.route_roster_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+do $$ begin
+  if to_regprocedure('public.search_coverage_issues_row_security_stamp()') is not null then
+    alter function public.search_coverage_issues_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+  end if;
+end $$;
+alter function public.search_items_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.search_text_versions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.session_owners_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.session_titles_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_agent_pin_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_agent_read_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_agent_reply_read_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_agent_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_agent_thread_dismissed_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_ask_snooze_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_document_reads_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_issue_state_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.user_threads_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.word_questions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.workflow_run_launch_seals_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.workflow_run_launches_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.workflow_run_reports_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;
+alter function public.write_suggestions_row_security_stamp() set plan_cache_mode = force_generic_plan set enable_seqscan = off;

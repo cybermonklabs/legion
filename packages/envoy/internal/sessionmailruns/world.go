@@ -120,8 +120,9 @@ type world struct {
 	savesTake                                                                                             time.Duration
 	slowFor, lateFor                                                                                      time.Duration
 	lateUntil                                                                                             time.Time
+	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
-	longWait                                                                                              bool
+	longWait                                                                                              time.Duration
 
 	running
 	judge
@@ -258,9 +259,9 @@ func (w *world) faultAt(t time.Time) {
 
 func authority(world *Runs, rights string) native.ContextAuthority {
 	if slices.Contains(world.World.NamesNoProject, rights) {
-		return native.NewContextAuthority("person", false, nil, "agent-7", 7, "service:builder")
+		return native.NewContextAuthority("person", false, nil, "agent-7", 7, "service:builder", "")
 	}
-	return native.NewContextAuthority("named", false, world.World.Rights[rights], "agent-7", 7, "service:builder")
+	return native.NewContextAuthority("named", false, world.World.Rights[rights], "agent-7", 7, "service:builder", "")
 }
 
 func contextID(world *Runs, session, rights string) string {
@@ -331,6 +332,10 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	if !stands() || time.Now().Before(w.awayUntil) {
 		f.deaf = true
 		return
+	}
+	if !f.can(f.due) {
+		// A client whose pauses are random can make another call here than in the play that the fault was planned by.
+		f.due = ""
 	}
 	w.takes(f)
 	first := true

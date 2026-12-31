@@ -39,7 +39,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`).
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
@@ -56,20 +56,46 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
-  The daemon refuses such a file.
-  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  A report without an answer goes to the daemon in the middle of the turn too, one to two minutes after it was saved.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
+  A saved file that cannot be read holds an end back until the daemon has refused the file.
+  When no agent runs, the launcher itself sends the saved reports and the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, unless another report of that attempt counts by then, and the agent hears of a refusal that its command did not get in a turn of its own.
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
+  When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
+  The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
+- More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
+  Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
+  The lines are in unlinked files, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when the launcher can write nothing to it for 30 seconds.
+  (The kernel takes the next bytes only when there is room for some 30 KB of them, so a client that is behind must read that much in this time.)
+  At the end of the run each client has at least 5 seconds for the rest, and the end of the session is its last line, also when the journal cannot be saved.
+  The hub keeps at most 128 MiB of them, on the disk with the role's journal, and drops the oldest quarter at that size.
+  When that disk is full, it drops all but the newest quarter, and a line that still finds no room is lost and its number stays free: the agent goes on.
+  A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
+  A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
+  A compaction whose end the program did not send before it ended gets a line that says it failed.
+  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
+  The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
+  The hub believes a connection that says that it may write.
+  Every 20 seconds the runner asks the program a question that changes nothing and that the adapter before the program cannot answer alone, and after 30 seconds without an answer the clients see that the program does not answer.
+  A long tool call does not stop the answer, so only a program that hangs shows so.
+  When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
+  An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
+  A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
+  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.
+
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
-  The launcher reaches the files of a Claude Code conversation, the journal, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
   What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
@@ -77,12 +103,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
-  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
+  An agent that has ended a task wakes its issue's task pass by one idle report: a task of a plan, one that an import carried over, the notice after a relaunch and an agent run alike, and also where a restarted daemon learns that the turn ended.
+  The report goes out once the turn is over and the prompt's result is known.
+  Where the daemon retires the ended delivery itself, the report also waits until the retirement is written, since the pass that it wakes reads the row; a task of a plan stays pending, so its report waits for no such write.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
@@ -322,6 +350,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
+  On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -375,6 +404,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The branch belongs to the task and stays stable across plan edits.
   The brief names it: the branch of the task's id (`internal/taskbranch`) unless the task already holds an imported branch or a pull request, and each launch records the branch its brief named, so a renamed task keeps it.
+  A launch that takes over the process of one whose session was lost is bound before it has a brief, so it takes that launch's branch.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
 - Editing a plan preserves unaffected attempts.
@@ -672,7 +702,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
   So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
-  An App on `token_command` reads its installations as before.
+  An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and without `app_operations_url` the boot's key proof takes the owners its logins read released.
+  It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
+  an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
+  With `app_operations_url` the boot reads the login and lists the installations for the key proof through Cipher, and the rate reading lists them through Cipher too; a Cipher listing names every account the App is installed on, also those the broker does not release, so it changes the installation ids alone and never the kept list (`ownerListing` in `internal/appauth/appauth.go`).
+  Each lease still runs the command for its own owner, so a failed run and a narrowing refusal reach the bundles as before;
+  a new installation or an uninstall reaches them within about six minutes, an uninstall sooner where a lease of that owner runs first.
+  Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
@@ -833,6 +869,74 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
+
+`cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
+It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
+Then it ends each queued notice to the controller that this build no longer sends, as the daemon's first pass over its queue does.
+It takes the migrations from `store.Migrations`, as `Store.Migrate` does, so both run the same SQL.
+Each lost or changed row needs an entry in `reviewed.json`.
+An entry lets a row go where the same work, known by its identity (project, issue, generation, kind, subject, episode, text), stands somewhere after the move (`rows`, a condition that finds it).
+It can also let a row go that is only a cache, a flag or a reminder (`source`, with the fact in the source), or that the coordinator of the move retired (`decision`).
+Everything else holds: an entry that has none of the three, and each row that does not meet the condition of its entry.
+A hold refuses the store with the entry, the number of rows and the evidence that the move needs, and the coordinator of the move decides on it.
+So an entry for a new migration starts as a hold.
+
+`reviewed.json` also says which rows are the protected classes: live sessions, attempts, workspaces, pauses, queued starts, wait deadlines and valid evidence.
+Each line has a table, a condition, the line of the daemon's source from which the condition comes, and a control row.
+The report counts each class before and after, and a row that is added to a class needs an entry too, also in a table that the move makes, so a second start or a second attempt is refused.
+An entry compares agents as the daemon names them (`record.ClaimOrOwn`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
+A start that names no agent of its issue and project counts as no start, so an entry for an added start holds it.
+The check makes each start that a migration queues or changes again, from the store before the move (`owed_starts.sql` and `resumed_starts.sql`).
+The queued start must have the same value in every field, so its text, its agent and its obligation are the ones that the store held (`derived_after`, made by `deriveStarts`).
+A field with another value holds the start, and the finding names the field.
+An entry that keeps a queued start or the queued stop of a session also needs the new daemon to run it (`runnable_after`, made by `outboxRuns`).
+The check asks the daemon's own functions, each on the moved store: whether the row serves the current run and tree of the issue, whether the issue and its step still stand, and whether its agent can take it.
+A start or a stop is held if its result depends on Dispatch, on a person, on a setting, on a time limit or on the moment when the daemon acts.
+It is also held if it has a field that the check does not judge (`saysOnlyJudgedFields` in `waits.go`), so a new field of the daemon holds until someone reviews it.
+If the agent already holds an unread task of the same entry, the daemon sends that task in place of the start, so each field of it must be the one that the start gives (`isTheTaskOf` in `runnable.go`).
+A start may stay where the daemon makes it wait and a stored fact of the daemon ends that wait, for example until a slot is free.
+The condition must also find the control row, which the query adds to the table and nothing stores; otherwise the class is not counted, and the run cannot end with exit 0.
+The control row shows a wrong condition, and not one that is too narrow.
+At the end the check restores the dump again and compares it with the first restore, row by row.
+
+The daemon's own code then reads the moved copy, and changes nothing in it: the loader of the workflow core reads each issue with its obligations, and the converter of the task import (`daemon.ReadStagedTaskImport`) reads each issue that the import takes over.
+A refusal of that code is a finding that names the issue.
+The converter asks Dispatch nothing here, so what only an answer of Dispatch shows stays open.
+Exit 0 means that no loss was found, 3 that there are findings, and 2 that the check could not run, could not finish or did not judge a part of the store.
+It does not judge a task import that the new daemon has already finished, so a store that holds one never gets exit 0.
+It refuses a store that lacks a migration which `reviewed.json` does not hold, so a build with a new migration needs that review before a rehearsal can pass.
+The package's tests read the same list, so they fail in the pull request that adds the migration until it has its entry.
+A dump without any table is an empty store: the check takes the project from the record, which must name no version and no row and declare no version, and runs every migration and the boot.
+A version that the build does not know is refused unless the record declares it in `expected_versions`, a list of numbers, because only the deployment knows which database has one.
+The store must then hold each declared version.
+The record must name the one project of the store.
+The check reads the projects from every table with a column `project`, and from the issue of each protected row whose table has no such column.
+Two tables do not count: `dispatch_issues`, where the daemon keeps what Dispatch says of issues of other projects too, and `dispatch_issue_refills`, where a migration left a mark for each project of those issues.
+
+A dump is code: its triggers and functions run during a migration.
+So the check first copies the dump into a directory that only it can write to, hashes that copy, and uses nothing else.
+It reads the list of the copy, and refuses an object that no migration of the build makes.
+A user without special rights then restores the definitions alone, without a row, into a database of their own.
+They must be exactly those that the build's migrations make for the versions that the dump holds.
+The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
+Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
+It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.
+The run stops at the first group that differs (functions and types, then tables, then the rest), so the next run can name more.
+The superuser of `SCRATCH_DSN` makes only that user, the empty databases, and a login trigger in a database while it is restored.
+That trigger needs PostgreSQL 17 or later on the scratch server.
+The check does not start on a server that holds a database beside those of a fresh one.
+Each connection first asks the server for its identifier and start time, and closes if they are not those of the first one.
+So a server that restarted, or another one in its place, gets no statement that writes, and the run ends with exit 2.
+`pg_restore` opens its own connection, so the login trigger asks the same there: a server that restarted refuses the connection before its first statement, and another server does not hold the database with this run's random name.
+The check trusts whoever made the archive for the statements that `pg_restore` runs without listing them.
+It cannot close the network around that server: whoever starts the check must do that.
+
+Of the stored values it prints only project keys, issue keys, and the words that the migrations or `reviewed.json` name.
+Any other word appears as a number, with the query that finds it.
+
+These losses it cannot see: a row that a migration adds wrongly outside the protected classes, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
+The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.
+
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

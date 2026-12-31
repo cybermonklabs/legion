@@ -90,7 +90,7 @@ import {
 } from "./issue-page-h";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
@@ -902,6 +902,93 @@ for (const width of [1440, 1024]) {
       expect(heights).toEqual(heights.map(() => 44));
       await expect(menu).toBeInViewport({ ratio: 1 });
       await expect(entries.last(), "the last entry is cut off").toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const width of [390, 1366]) {
+  // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide a section's heading and the repository's box in Details take a press over 44 px`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const { one } = seeded.keys;
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${one}/conversation`);
+      await expectHeaderDrawn(page);
+      await expect(filterRow(page), "the page draws no row of views").toBeVisible();
+      await openDetails(page);
+      const tap = async (control: Locator, across: number, away: number) => {
+        await control.scrollIntoViewIfNeeded();
+        const box = await control.boundingBox();
+        if (box === null) throw new Error("Details lost a control");
+        await page.touchscreen.tap(box.x + box.width * across, box.y + box.height / 2 + away);
+      };
+
+      const heading = marginSectionDisclosure(page, "development");
+      let open = true;
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
+      const gap = await heading.evaluate((button) => {
+        const row = button.closest("section")?.getBoundingClientRect();
+        const sign = button.closest("h2")?.querySelector('[aria-hidden="true"]');
+        if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
+        return [
+          row.right - button.getBoundingClientRect().right,
+          row.right - sign.getBoundingClientRect().right,
+        ];
+      });
+      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
+        expect.closeTo(0, 0),
+        expect.closeTo(0, 0),
+      ]);
+      for (const across of [0.1, 0.98]) {
+        for (const away of [-21, 21]) {
+          await tap(heading, across, away);
+          open = !open;
+          await expect(
+            heading,
+            `a tap ${away} px from the heading's middle, ${across} of its width along, does not work it`
+          ).toHaveAttribute("aria-expanded", String(open));
+        }
+      }
+
+      const row = detailsRow(page, PROPERTY_LABELS.repository);
+      await row
+        .getByRole("button", {
+          exact: true,
+          name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
+        })
+        .tap();
+      const repository = row.getByRole("combobox", { exact: true, name: repoControlName(one) });
+      await expect(repository).toBeFocused();
+      for (const away of [-21, 21]) {
+        await tap(repository, 0.5, away);
+        await nextFrames(page);
+        await expect(
+          repository,
+          `a tap ${away} px from the middle of the repository's box takes the focus out of it`
+        ).toBeFocused();
+      }
+      const clear = row.getByRole("button", {
+        exact: true,
+        name: `Clear the repository of ${one}`,
+      });
+      await clear.scrollIntoViewIfNeeded();
+      expect(
+        await clear.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + 1));
+        }),
+        "the repository's box takes the presses on the top of the button under it"
+      ).toBe(true);
     } finally {
       await context.close();
     }
