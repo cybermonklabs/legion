@@ -117,7 +117,6 @@ test("rule 4: a heartbeat of a former connection or after the end changes nothin
       kind: "heartbeat",
       fence: old,
       mail: { state: "unknown", retry_after_ms: 3_000 },
-      regular: true,
     });
   }
 });
