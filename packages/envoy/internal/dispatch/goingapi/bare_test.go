@@ -123,6 +123,9 @@ func TestANewIssueKeepsTheProjectItsRowShowsAndHidesItsTitle(t *testing.T) {
 	if strings.Contains(string(raw), "SECRET") || !strings.Contains(string(raw), `"project":"FERRY"`) {
 		t.Errorf("the bare new issue reads %s, want its project and no words of its title", raw)
 	}
+	if kept := catalogue.BareObject(made, json.RawMessage(`{"project":"SECRET words"}`), bareHidden); strings.Contains(string(kept), "SECRET") {
+		t.Errorf("a new issue keeps words that are no project's key as its project: %s", kept)
+	}
 	made.Kept = ""
 	if kept := catalogue.BareObject(made, json.RawMessage(`{"project":"FERRY"}`), bareHidden); strings.Contains(string(kept), "FERRY") {
 		t.Errorf("a route that makes no kept issue keeps the member named project: %s", kept)

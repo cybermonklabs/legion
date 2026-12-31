@@ -15,12 +15,10 @@
 ["TestAnAnswerIsRenderedAsTheBarDrawsItsLinks"]	300
 ["TestAnAnswerLinksAnItemByItsDashboardPath"]	300
 ["TestAnAnswerWhoseLinksKeepTheirWordsRendersThem"]	300
-["TestPersonWritesRequireAnApprovedLanding"]	300
-["TestPersonWritesWithoutPlanTables"]	300
+["TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun"]	300
 ["TestPlainSpansReadsTextAsPlainDoes"]	300
 ["TestSuggestionsAreGradedWhereEachStands"]	300
-["TestTheCheckerMatchesAWriteToTheRequestThatMadeIt"]	300
-["TestTheCheckerReportsAMessageNoApprovedRowMade"]	300
 ["TestTheEvalSetHasItsShape"]	300
 ["TestTheLineCasesHoldEveryKindWithAThirdHeldOut"]	300
 ["TestTheSeededStoreHoldsTheSeed"]	300
+["TestTheWriteCheckCannotCheckABuildWithoutItsTables"]	300

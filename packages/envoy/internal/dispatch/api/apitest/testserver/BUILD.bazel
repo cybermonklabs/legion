@@ -152,6 +152,7 @@ go_library(
         "going_run_person.go",
         "going_run_records.go",
         "going_withdrawn.go",
+        "going_writes.go",
         "gone_subtree.go",
         "held_snapshot.go",
         "id_prefix.go",

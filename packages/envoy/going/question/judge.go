@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -112,37 +113,79 @@ func (l firstLook) listsAsks() bool {
 // generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
 func (l firstLook) generalOnly() bool { return l.general && !l.records }
 
-// lookAtSubject starts the judgment of whether the question asks what general knowledge answers,
-// what Dispatch or GitHub holds, or both. It reads only the request, so it runs beside the first
-// reads; the function it returns waits for it.
-func (a *answer) lookAtSubject(ctx context.Context) (func() error, error) {
-	state := a.state()
-	state.ThisIssue = a.request.Issue
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		return nil, err
-	}
+// lookAtSubject starts the answer's first typed decision, which reads the words alone and so runs
+// beside the first reads: whether the question asks what general knowledge answers, what Dispatch
+// or GitHub holds, or both, and in the same decision the questions of the request's Settle. The
+// function it returns waits for it and gives what Settle read. A run with no call to spare for it
+// reads the question as one about Dispatch, and Settle reads no answers.
+func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
 	for id, words := range knowledgeAspects {
 		questions[id] = noul("%s", words)
 	}
-	var found decisions
-	done := make(chan error, 1)
+	settle := a.request.Settle
+	asked := maps.Clone(questions)
+	if settle != nil {
+		for id, question := range settle.Questions {
+			if _, held := asked[id]; held {
+				return func() (Settled, error) {
+					return Settled{}, fmt.Errorf("question: the line's question %s has the id of a first question of the answer", id)
+				}
+			}
+			asked[id] = question
+		}
+	}
+	state := a.state()
+	state.ThisIssue = a.request.Issue
+	type looked struct {
+		found decisions
+		err   error
+	}
+	done := make(chan looked, 1)
 	go func() {
-		var err error
-		found, err = a.run.Decide(ctx, encoded, questions)
-		done <- err
+		encoded, err := firstState(state, settle)
+		if err != nil {
+			done <- looked{err: err}
+			return
+		}
+		found, err := a.decideRead(ctx, encoded, asked, doLook)
+		done <- looked{found, err}
 	}()
-	return func() error {
-		if err := <-done; err != nil {
-			return err
+	return func() (Settled, error) {
+		got := <-done
+		switch {
+		case errors.Is(got.err, errNoCall):
+			a.look.records = true
+		case got.err != nil:
+			return Settled{}, got.err
+		default:
+			if missed := misanswered(questions, got.found); missed != "" {
+				return Settled{}, fmt.Errorf("question: the decision model answered no %s", missed)
+			}
+			a.look.general, a.look.records = got.found.yes(aspectGeneral), got.found.yes(aspectRecords)
 		}
-		if missed := misanswered(questions, found); missed != "" {
-			return fmt.Errorf("question: the decision model answered no %s", missed)
+		if settle == nil {
+			return Settled{Answers: true}, nil
 		}
-		a.look.general, a.look.records = found.yes(aspectGeneral), found.yes(aspectRecords)
-		return nil
-	}, nil
+		return settle.Read(ctx, got.found)
+	}
+}
+
+func firstState(state judgeState, settle *Settle) (json.RawMessage, error) {
+	encoded, err := json.Marshal(state)
+	if err != nil || settle == nil || len(settle.State) == 0 {
+		return encoded, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range settle.State {
+		if _, held := fields[key]; !held {
+			fields[key] = value
+		}
+	}
+	return json.Marshal(fields)
 }
 
 func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop.Question {
@@ -231,7 +274,7 @@ func (a *answer) judgeGeneral(ctx context.Context, text string) error {
 			break
 		}
 	}
-	if len(judged) == 0 {
+	if len(judged) == 0 || !a.spare(0) {
 		return nil
 	}
 	questions := make(map[string]agentloop.Question, len(judged))

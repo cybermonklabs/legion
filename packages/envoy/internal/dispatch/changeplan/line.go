@@ -3,7 +3,9 @@ package changeplan
 import (
 	"context"
 	"encoding/json"
+	"maps"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -45,4 +47,37 @@ func ReadLine(ctx context.Context, decide Decide, request Request, survive Survi
 	}()
 	read := <-asked
 	return question.Reading{Writes: <-writes, Asked: read}
+}
+
+// LineAsk is the judgment of the first line as one typed decision, which a caller asks together
+// with questions of its own about the same words. State is what the questions read, the words as
+// request among it; Questions are those of the words' writes, which ReadWants asks, and
+// question.AsksQuestions; Read reads their answers into a reading, with a nil field for a part
+// whose answers are missing. Words that are an issue key or one quoted phrase have no Questions.
+type LineAsk struct {
+	State     map[string]any
+	Questions map[string]agentloop.Question
+	Read      func(found map[string]agentloop.Decision) question.Reading
+}
+
+// AskLine is the judgment of the first line of request's words as one typed decision.
+func AskLine(request Request) LineAsk {
+	if text.IsIssueKey(request.Words) || question.Quoted(request.Words) {
+		return LineAsk{Read: func(map[string]agentloop.Decision) question.Reading { return question.Reading{Finds: true} }}
+	}
+	p := wantsPlanner(request)
+	state, writes := p.intentAsk()
+	questions := maps.Clone(writes)
+	maps.Copy(questions, question.AsksQuestions())
+	return LineAsk{State: p.stated(state), Questions: questions, Read: func(found map[string]agentloop.Decision) question.Reading {
+		reading := question.Reading{Asked: question.ReadAsked(found)}
+		if misanswered(writes, found) != "" {
+			return reading
+		}
+		if asked, err := p.readIntent(found); err == nil {
+			wants := wantsOf(asked)
+			reading.Writes = &question.Writes{Create: wants.Create, Change: wants.Change}
+		}
+		return reading
+	}}
 }

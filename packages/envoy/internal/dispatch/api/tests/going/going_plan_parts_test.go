@@ -316,7 +316,7 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	writes, secrets, fixed := 0, 0, 0
+	writes, secrets, fixed, made := 0, 0, 0, 0
 	for _, operation := range catalogue.Operations() {
 		if !operation.Writes() {
 			continue
@@ -372,6 +372,12 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 		if strings.Contains(string(shown), partSecret) {
 			t.Errorf("%s: a reader who lost a source reads words of the row: %s", operation.Name, shown)
 		}
+		if operation.Kept == goingapi.KeptMade {
+			if spec, isText := body["spec"].(string); !isText || !strings.HasPrefix(spec, partSecret) {
+				t.Errorf("%s: the filled new issue holds the spec %v, want words a reader who lost a source must not read", operation.Name, body["spec"])
+			}
+			made++
+		}
 		bare, err := goingapi.ParseCall(core.RowWithoutWords(catalogue, row).Arguments)
 		if err != nil || bare.Method != operation.Method || bare.Path != target {
 			t.Errorf("%s: the bare call is %+v (%v), want its method and path kept", operation.Name, bare, err)
@@ -382,8 +388,8 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 			}
 		}
 	}
-	if writes == 0 || secrets == 0 || fixed == 0 {
-		t.Errorf("the walk saw %d writes, %d with words and %d fixed values kept; want some of each", writes, secrets, fixed)
+	if writes == 0 || secrets == 0 || fixed == 0 || made == 0 {
+		t.Errorf("the walk saw %d writes, %d with words, %d fixed values kept and %d new issues; want some of each", writes, secrets, fixed, made)
 	}
-	t.Logf("%d writes walked, %d with words, %d fixed top-level values kept", writes, secrets, fixed)
+	t.Logf("%d writes walked, %d with words, %d fixed top-level values kept, %d new issues with a spec", writes, secrets, fixed, made)
 }

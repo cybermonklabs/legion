@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -103,6 +104,7 @@ type catalogueReader struct {
 	known     map[string]map[string]map[string]string
 	answers   map[string]heldAnswer
 	rendered  map[string]bool
+	stopped   bool
 }
 
 func (a *answer) readCatalogue(ctx context.Context) error {
@@ -119,11 +121,17 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	var left []string
 	for tries := 0; tries < bound && r.used < bound && r.chars < readsChars; tries++ {
 		name, err := a.request.Reads.Choose(ctx, r, group, a.held(), left)
+		if r.stopped {
+			return nil
+		}
 		if err != nil || name == "" {
 			return err
 		}
 		left = append(left, name)
 		calls, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		if r.stopped {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -137,14 +145,13 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 		for _, note := range unsaid {
 			a.facts = append(a.facts, fmt.Sprintf("%s. So the read %q is of every one.", strings.TrimSuffix(note, "."), label))
 		}
-		for at, call := range calls {
-			if r.used >= bound {
-				if at > 0 {
-					a.facts = append(a.facts, r.unmade(operation, calls[at:], len(calls)))
-				}
-				return nil
+		switch {
+		case len(calls) > 1:
+			if err := r.readEach(ctx, operation, calls); err != nil {
+				return err
 			}
-			if err := r.readCall(ctx, operation, call); err != nil {
+		case len(calls) == 1 && r.used < bound:
+			if err := r.readCall(ctx, operation, calls[0]); err != nil {
 				return err
 			}
 		}
@@ -152,13 +159,47 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	return nil
 }
 
-func (r *catalogueReader) unmade(operation goingapi.Operation, left []goingapi.Call, of int) string {
-	labels := make([]string, len(left))
-	for at, call := range left {
-		labels[at] = fmt.Sprintf("%q", r.label(operation, call.Path))
+func (r *catalogueReader) readEach(ctx context.Context, operation goingapi.Operation, calls []goingapi.Call) error {
+	var labels, targets []string
+	for _, call := range calls {
+		target := call.Target(operation)
+		if _, read := r.answers[target]; !read && !r.rendered[target] && !slices.Contains(targets, target) {
+			labels, targets = append(labels, r.label(operation, call.Path)), append(targets, target)
+		}
 	}
-	return fmt.Sprintf("The question asks about each of %d records, and Dispatch made the read for only %d of them in this answer. "+
-		"Say so, and name the ones it did not read: %s.", of, of-len(left), strings.Join(labels, ", "))
+	if len(targets) > 0 {
+		reads, err := r.a.run.GetEach(ctx, labels, targets)
+		if err != nil {
+			return err
+		}
+		for at, read := range reads {
+			r.used++
+			r.keep(labels[at], targets[at], operation, read)
+		}
+	}
+	for _, call := range calls {
+		if err := r.readCall(ctx, operation, call); err != nil {
+			return err
+		}
+	}
+	r.sayEach(operation, calls)
+	return nil
+}
+
+func (r *catalogueReader) sayEach(operation goingapi.Operation, calls []goingapi.Call) {
+	pattern, first, second := strings.Split(operation.Pattern, "/"), strings.Split(calls[0].Path, "/"), strings.Split(calls[1].Path, "/")
+	for at := 1; at < min(len(pattern), len(first), len(second)); at++ {
+		member, placeholder := strings.CutPrefix(pattern[at], "{")
+		if !placeholder || first[at] == second[at] {
+			continue
+		}
+		collection := pattern[at-1]
+		if held := len(r.known[collection][strings.TrimSuffix(member, "}")]); held > len(calls) {
+			r.a.facts = append(r.a.facts, fmt.Sprintf("The question asks about each of the %d %s that Dispatch's reads hold, and Dispatch made the read %q for %d of them. "+
+				"Say so, with both numbers.", held, collection, r.label(operation, ""), len(calls)))
+		}
+		return
+	}
 }
 
 func (a *answer) held() string {
@@ -206,7 +247,12 @@ func (r *catalogueReader) Read(ctx context.Context, path string, values url.Valu
 }
 
 func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	return r.a.run.Decide(ctx, state, questions)
+	if r.stopped {
+		return nil, errNoCall
+	}
+	found, err := r.a.decideRead(ctx, state, questions, doCatalogue)
+	r.stopped = errors.Is(err, errNoCall)
+	return found, err
 }
 
 // Known gives up to forty of the records the reads so far hold of collection, by member.
@@ -231,16 +277,21 @@ func (r *catalogueReader) get(ctx context.Context, label, target string, operati
 	if err != nil {
 		return nil, 0, err
 	}
+	body, status := r.keep(label, target, operation, read)
+	return body, status, nil
+}
+
+func (r *catalogueReader) keep(label, target string, operation goingapi.Operation, read Read) ([]byte, int) {
 	if why := unreadWhy(read); why != "" {
 		r.a.unread(label, why)
 		r.answers[target] = heldAnswer{}
-		return nil, 0, nil
+		return nil, 0
 	}
 	if read.Status/100 == 2 {
 		r.hold(operation, read.Body)
 	}
 	r.answers[target] = heldAnswer{body: read.Body, status: read.Status}
-	return read.Body, read.Status, nil
+	return read.Body, read.Status
 }
 
 type heldAnswer struct {

@@ -28,7 +28,7 @@ var keptMembers = map[string]string{
 	"needs": "blocked_by", "blocked_by": "blocked_by", "needs_add": "blocked_by", "needs_remove": "blocked_by",
 }
 
-var keptMadeMembers = []string{"title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
+var keptMadeMembers = []string{"title", "spec", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
 
 func keptUnshown(operation goingapi.Operation, call goingapi.Call) error {
 	var unshown []string

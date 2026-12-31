@@ -116,6 +116,7 @@ function PanelBody({
     line: "search",
     login,
     onReturn: () => closePanel(),
+    opens: "panel",
     place: scope.place,
     typed: "",
     words: "",
@@ -143,7 +144,7 @@ function PanelBody({
     setRetry(undefined);
     if (taking.kind === "run") {
       keepRun(taking.run);
-      askOpenRun(taking.run.id);
+      askOpenRun(taking.run.id, "panel");
       return;
     }
     if (login === undefined) return;
@@ -169,7 +170,7 @@ function PanelBody({
             typed: taking.words,
           };
           keepRun(kept);
-          askOpenRun(made.id);
+          askOpenRun(made.id, "panel");
         },
         (error: unknown) => {
           setFailed(errorWords(error, START_FAILED));

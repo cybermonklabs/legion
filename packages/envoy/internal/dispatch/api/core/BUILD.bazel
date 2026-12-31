@@ -181,7 +181,6 @@ go_library(
         "going_read_rows.go",
         "going_read_sources.go",
         "going_read_type.go",
-        "going_reads.go",
         "going_routes.go",
         "going_run_place.go",
         "going_run_sources.go",
@@ -602,7 +601,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
-        "going_roster_passes_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",

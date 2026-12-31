@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -16,6 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. " +
 			"A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. " +
 			"For an untaken selected task, the issue's own proven daemon or a signed-in person sends an empty launch list and omits the team run.",
+		Going:   goingapi.Declared{Row: "Open a closed task of", Words: goingReleaseWords},
 		Handler: (&server{Server: s}).openTask, Resource: "open", Kind: core.KindSingletonForAPI, Key: "{task}",
 		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.TaskOpenInput{}},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: report.TaskRelease{}},

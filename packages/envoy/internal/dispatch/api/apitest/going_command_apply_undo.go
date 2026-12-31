@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -37,6 +38,29 @@ func CommandCall(t *testing.T, method, path string, body map[string]any) agentwi
 	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: CommandJSON(t, map[string]any{
 		"method": method, "path": path, "body": body,
 	})}
+}
+
+// ReadCall is the arguments of the dispatch tool's GET of path, its query split out as the worker
+// sends a read.
+func ReadCall(t testing.TB, path string) json.RawMessage {
+	t.Helper()
+	asked, err := url.Parse(path)
+	if err != nil {
+		t.Fatalf("the read %q: %v", path, err)
+	}
+	call := map[string]any{"method": http.MethodGet, "path": asked.EscapedPath()}
+	if values := asked.Query(); len(values) != 0 {
+		query := make(map[string]string, len(values))
+		for key := range values {
+			query[key] = values.Get(key)
+		}
+		call["query"] = query
+	}
+	body, err := json.Marshal(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
 }
 
 func CommandJSON(t *testing.T, value any) json.RawMessage {

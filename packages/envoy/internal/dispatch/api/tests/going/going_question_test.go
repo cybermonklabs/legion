@@ -281,6 +281,35 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 	}
 }
 
+func TestTheFirstLineAfterAStartIsDecidedOnceTheBarHasOpened(t *testing.T) {
+	t.Parallel()
+	const words = "bump the hull survey to P1"
+	script := func(warmed chan struct{}) *apitest.ScriptedDecisions {
+		return &apitest.ScriptedDecisions{Yes: []string{"op:priority"}, Picks: map[string]string{"wants": question.LineDo},
+			Opening: 1500 * time.Millisecond, Warmed: warmed}
+	}
+	line := func(w testserver.CommandWitness) api.GoingLineForTest {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: words,
+			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
+		return apitest.DecodeBody[api.GoingLineForTest](t, res)
+	}
+	cold := testserver.NewCommandWitness(t)
+	testserver.ScriptDecisions(t, cold.Server, script(nil))
+	if got := line(cold); got.Decided {
+		t.Fatalf("control: with no warm-up, the first line over a first connection that opens in 1.5 s is %+v, want ask, not decided", got)
+	}
+	warm := testserver.NewCommandWitness(t)
+	warmed := make(chan struct{}, 1)
+	testserver.ScriptDecisions(t, warm.Server, script(warmed))
+	apitest.RequireCommandStatus(t, "open the bar", apitest.DispatchRequest(t, warm.Alice, http.MethodGet, "/api/v1/going/capability", nil, ""), http.StatusOK)
+	testwait.Receive(t, "the warm-up of the decision model's connection", warmed)
+	if got := line(warm); got.Line != question.LineDo || !got.Decided {
+		t.Fatalf("the first line after the bar opened is %+v, want do, decided", got)
+	}
+}
+
 func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -299,6 +328,52 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(data->>'then', '') from going_run_events
 		where run_id = $1::uuid and name = 'reply'`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&then); err != nil || then != question.ThenPlan {
 		t.Fatalf("the reply says then %q (%v), want %q", then, err, question.ThenPlan)
+	}
+}
+
+// TestARunsReadsAndItsPlanRowsAreCallsOfOneTool: a run that answers a question and then plans a
+// change calls one tool, dispatch, for both: each read it saved names dispatch with the method GET
+// and a path, and each row of its plan names dispatch with the method of its write. The walk fails
+// when the run saved no read or planned no row, since it would then show nothing.
+func TestARunsReadsAndItsPlanRowsAreCallsOfOneTool(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
+		"", testserver.AgentWrites(writer))
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	w.Reaches(t, path, "waiting")
+	run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+	type call struct{ Tool, Method, Path string }
+	calls := func(query string) []call {
+		t.Helper()
+		rows, err := w.Db.Pool.Query(t.Context(), query, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[call])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	reads := calls(`select coalesce(body->'call'->>'tool', ''), coalesce(body->'call'->'arguments'->>'method', ''),
+		coalesce(body->'call'->'arguments'->>'path', '') from going_run_steps where run_id = $1::uuid and kind = 'tool' order by step`)
+	writes := calls(`select coalesce(change->>'tool', ''), coalesce(change->'arguments'->>'method', ''),
+		coalesce(change->'arguments'->>'path', '') from going_plan_rows where run_id = $1::uuid order by plan, row`)
+	if len(reads) == 0 || len(writes) == 0 {
+		t.Fatalf("the run saved the reads %+v and planned the rows %+v; want at least one of each", reads, writes)
+	}
+	for _, read := range reads {
+		if read.Tool != agentwire.ToolDispatch || read.Method != http.MethodGet || !strings.HasPrefix(read.Path, "/api/v2/") {
+			t.Errorf("the run saved the read %+v, want a GET of an /api/v2 path through %s", read, agentwire.ToolDispatch)
+		}
+	}
+	for _, write := range writes {
+		if write.Tool != agentwire.ToolDispatch || write.Method == http.MethodGet || !strings.HasPrefix(write.Path, "/api/v2/issues/"+issue) {
+			t.Errorf("the run planned the row %+v, want a write of %s through %s", write, issue, agentwire.ToolDispatch)
+		}
 	}
 }
 

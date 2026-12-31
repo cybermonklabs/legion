@@ -22,19 +22,22 @@ func (a *AgentListener) dispatchToolCall(
 	operation, _, err := a.S.GoingAPI.Resolve(call)
 	switch {
 	case err != nil:
-		return none, GoingAgentRefusal(apicode.AgentCallRefused, "%s", err.Error())
+		return none, GoingAgentRefusal(apicode.AgentBadRequest, "%s", err.Error())
 	case operation.Writes():
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved,
 			"a change waits for the person: propose %s as a row of a plan", operation.Name)
 	}
+	return a.plannerRead(ctx, request, caller, call.Target(operation))
+}
+
+func (a *AgentListener) unleasedRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
-		return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	path := call.Target(operation)
 	answer := a.serveRead(ctx, caller, path)
 	if refusal := a.keepWorkerRead(ctx, request, caller.Actor, before, path, answer); refusal != nil {
-		return none, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	return answer, nil
 }

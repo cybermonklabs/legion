@@ -20,9 +20,10 @@ import (
 )
 
 type blockEditsInput struct {
-	Version int              `json:"version" required:"true" minimum:"1" description:"The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED."`
-	Edits   []blockEditInput `json:"edits" required:"true" nullable:"false" minItems:"1" description:"The top-level blocks to replace, each named once, in any order."`
-	Actor   *model.Actor     `json:"actor"`
+	Version     int              `json:"version" required:"true" minimum:"1" description:"The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED."`
+	Edits       []blockEditInput `json:"edits" required:"true" nullable:"false" minItems:"1" description:"The top-level blocks to replace, each named once, in any order."`
+	DeleteCount *int64           `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the edits were made at; absent is 0. Edits made at another count are refused 409 and store nothing."`
+	Actor       *model.Actor     `json:"actor"`
 }
 
 type blockEditInput struct {
@@ -43,8 +44,9 @@ type editedBlock struct {
 }
 
 type blockEditsUndoBody struct {
-	Version int              `json:"version" required:"true"`
-	Edits   []blockEditInput `json:"edits" required:"true" nullable:"false"`
+	Version     int              `json:"version" required:"true"`
+	Edits       []blockEditInput `json:"edits" required:"true" nullable:"false"`
+	DeleteCount *int64           `json:"delete_count,omitempty"`
 }
 
 type writtenBlockRun struct {
@@ -150,7 +152,7 @@ func (s *server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
 	written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, rewrite.Markdown, actor, nil, false,
-		&model.EditPrecondition{Document: rewrite.Token})
+		core.DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
 		core.WriteError(w, r, apicode.DocumentVersionMoved, versionMovedWords(artifact.Name, input.Version, nil, true))
@@ -194,7 +196,7 @@ func (s *server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	s.Publish(r.Context(), core.AppendedEvents(event)...)
 	response := blockEditsResponse{Version: written.Version, Edits: make([]editedBlock, len(rewrite.Edits)),
-		Undo: blockEditsUndoBody{Version: written.Version.Number, Edits: undo}}
+		Undo: blockEditsUndoBody{Version: written.Version.Number, Edits: undo, DeleteCount: input.DeleteCount}}
 	for index, edit := range rewrite.Edits {
 		response.Edits[index] = editedBlock(edit)
 	}

@@ -132,6 +132,23 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	return result, nil
 }
 
+// Warm opens the connection that Decide uses to the endpoint, so that the first decision does not
+// wait for it. It asks HEAD of the decision path with no token and no body, so it sends no words
+// and makes no model call, and it reads nothing of the answer. An error changes nothing: the next
+// decision opens its own connection.
+func Warm(ctx context.Context, endpoint Endpoint) error {
+	head, err := http.NewRequestWithContext(ctx, http.MethodHead, strings.TrimSuffix(endpoint.BaseURL, "/")+decidePath, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultTransport.RoundTrip(head)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Body.Close()
+}
+
 func (req DecideRequest) validate() error {
 	switch {
 	case req.Bounds.Time <= 0:

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -101,34 +102,36 @@ func TestEveryRouteAnUndoCallsRefusesAPlanThatChanged(t *testing.T) {
 	mounts := catalogue.Mounts()
 	walked, leftOut, unpoliced := map[[2]string]bool{}, 0, 0
 	for _, operation := range catalogue.Operations() {
-		name := [2]string{operation.Undo.Method, operation.Undo.Pattern}
-		if !operation.Undo.Made() || walked[name] {
-			continue
-		}
-		walked[name] = true
-		route, held := byName[name]
-		if !held {
-			t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
-			continue
-		}
-		if _, own := catalogue.Named(name[0] + " " + name[1]); !own {
-			leftOut++
-		}
-		if !mounts[name] {
-			t.Errorf("%s %s reverses %s, and the catalogue does not mount it as a write the bar sends", name[0], name[1], operation.Name)
-		}
-		policed, refuses := api.PlanWritePolicyForTest(route, mounts)
-		if !policed {
-			unpoliced++
-			continue
-		}
-		if !refuses {
-			t.Errorf("%s %s reverses %s, and GOING_PLAN_CHANGED is not among its refusals", name[0], name[1], operation.Name)
-		}
-		without := maps.Clone(mounts)
-		delete(without, name)
-		if _, still := api.PlanWritePolicyForTest(route, without); still {
-			t.Errorf("the control: %s %s still refuses a plan that changed once the catalogue does not mount it", name[0], name[1])
+		for _, undo := range operation.Undo.Calls() {
+			name := [2]string{undo.Method, undo.Pattern}
+			if !undo.Made() || walked[name] {
+				continue
+			}
+			walked[name] = true
+			route, held := byName[name]
+			if !held {
+				t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
+				continue
+			}
+			if _, own := catalogue.Named(name[0] + " " + name[1]); !own {
+				leftOut++
+			}
+			if !mounts[name] {
+				t.Errorf("%s %s reverses %s, and the catalogue does not mount it as a write the bar sends", name[0], name[1], operation.Name)
+			}
+			policed, refuses := api.PlanWritePolicyForTest(route, mounts)
+			if !policed {
+				unpoliced++
+				continue
+			}
+			if !refuses {
+				t.Errorf("%s %s reverses %s, and GOING_PLAN_CHANGED is not among its refusals", name[0], name[1], operation.Name)
+			}
+			without := maps.Clone(mounts)
+			delete(without, name)
+			if _, still := api.PlanWritePolicyForTest(route, without); still {
+				t.Errorf("the control: %s %s still refuses a plan that changed once the catalogue does not mount it", name[0], name[1])
+			}
 		}
 	}
 	if len(walked) == 0 {
@@ -485,5 +488,35 @@ func TestThePersonsOwnActsWaitForThemWhateverTheirRouteSays(t *testing.T) {
 	}
 	if added, held := built.Named(goingAddedRoute); !held || added.Own != goingapi.OwnApproval {
 		t.Errorf("a route added with the approve scope is offered %t as %q, want an approval of the person's own", held, added.Own)
+	}
+}
+
+// TestTheGoingCatalogueOffersNoRouteOnlyADaemonOrASessionMayWrite: a route whose caller rule
+// takes any signed-in caller, but that refuses a caller without an issue daemon's or a session's
+// own proof, is left out of the catalogue, since a call the bar makes as the person never carries
+// that proof. A route whose own caller rule takes a person beside a daemon is not such a route.
+// The walk fails when no served route is such a route, since it then checks nothing.
+func TestTheGoingCatalogueOffersNoRouteOnlyADaemonOrASessionMayWrite(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	proofs := []apicode.Condition{apicode.RunReportCallerWrong, apicode.RunReportCallerProvesNoSession, apicode.UnsubscribeRequestNotTheSession}
+	mounts := catalogue.Mounts()
+	walked := 0
+	for _, route := range served {
+		if route.Caller.Kind != core.CallerSignedInForAPI ||
+			!slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return slices.Contains(proofs, refusal.Condition) }) {
+			continue
+		}
+		walked++
+		if mounts[[2]string{route.Method, route.Pattern}] {
+			t.Errorf("the catalogue offers %s %s, which refuses every caller without an issue daemon's or a session's own proof", route.Method, route.Pattern)
+		}
+	}
+	if walked == 0 {
+		t.Fatal("no served route refuses a caller for lack of an issue daemon's or a session's proof, so the walk checked nothing")
 	}
 }
