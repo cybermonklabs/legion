@@ -159,9 +159,8 @@ async function enter(bar: ReturnType<typeof openBar>, keys = "{Enter}"): Promise
 }
 
 function enterHint(): string | undefined {
-  return [...document.querySelectorAll("p")]
-    .map((line) => line.textContent ?? "")
-    .find((text) => text.startsWith("Enter "));
+  const line = hintLine();
+  return line?.startsWith("Enter ") ? line : undefined;
 }
 
 test("on a plan of five rows with two in view, Enter brings the first row not yet in view to the top with a line kept, sends nothing, and approves only once every row was in view and 600 ms after the last scroll", async () => {
@@ -409,11 +408,7 @@ function titleBox(): HTMLElement {
 }
 
 function hintLine(): string | undefined {
-  for (let at: Element | null = box(); at !== null; at = at.parentElement) {
-    const next = at.nextElementSibling;
-    if (next?.tagName === "P") return next.textContent ?? "";
-  }
-  return undefined;
+  return document.querySelector("[data-bar-hint]")?.textContent ?? undefined;
 }
 
 test("with Reject focused the hint says that Enter rejects, not that it approves, and Approve shows no Enter mark", async () => {
@@ -672,7 +667,7 @@ test("with no row ticked the hint says that no change is ticked instead of namin
     expect(ticks().filter((one) => (one as HTMLInputElement).checked)).toEqual([]);
     expect(enterHint()).toBeUndefined();
     expect(
-      [...document.querySelectorAll("p")].some(
+      [...document.querySelectorAll("p, span")].some(
         (line) => line.textContent === "No change is ticked."
       )
     ).toBe(true);
