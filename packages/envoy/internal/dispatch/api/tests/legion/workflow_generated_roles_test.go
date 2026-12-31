@@ -144,6 +144,62 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	}
 }
 
+// R2 and R13: in the default plan, whose tasks are those taskgraph.DefaultGraph makes of an
+// implementer, a reviewer and acceptance, the generated merger and retro wait for the architect's
+// acceptance as well as the independent review. After the review passes neither is ready; the
+// acceptance at the reviewed head makes one of each ready.
+func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	rig.SetPlan(t,
+		map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"},
+		map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
+		map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"reviewer"}})
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	finish := func(task string, worker testserver.TourCaller, facts report.Facts) {
+		t.Helper()
+		attempt := f.Take(t, task, f.Team)
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm "+task+" at the pull request's head", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
+			"readiness_revision": f.LaunchRevision(t, attempt),
+		}), http.StatusOK)
+		f.ReportFor(t, attempt, binding, worker, facts)
+	}
+	ready := func() []workflowstore.TaskSlot {
+		slots := generatedRoleSlots(f.Workflow(t), "implementer", "reviewer", "acceptance")
+		return slices.DeleteFunc(slots, func(slot workflowstore.TaskSlot) bool { return !slot.Ready })
+	}
+	finish("implementer", f.Worker(t, "session-default-implementer"), report.Facts{Summary: "The change is ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	finish("reviewer", f.Worker(t, "session-default-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	if pass := apitest.TaskAttemptIn(t, f.Workflow(t), apitest.TaskSlotIn(t, f.Workflow(t), "reviewer").Attempt); !pass.PassStands {
+		t.Fatalf("the independent review did not stand: %+v", pass)
+	}
+	if early := ready(); len(early) != 0 {
+		t.Fatalf("generated tasks %+v became ready while acceptance was pending", early)
+	}
+	architect := f.Worker(t, "session-default-architect")
+	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
+	after := ready()
+	roles := make([]string, 0, len(after))
+	for _, slot := range after {
+		roles = append(roles, slot.Role)
+	}
+	slices.Sort(roles)
+	if !slices.Equal(roles, []string{"merger", "retro"}) {
+		t.Fatalf("acceptance made generated tasks %+v ready, want one merger and one retro", after)
+	}
+}
+
 func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)

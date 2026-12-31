@@ -291,6 +291,57 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
 }
 
+// A task whose role neither its plan nor its repository defines was selected, and fails at its
+// launch: no process starts, and the architect's failed-launch notice carries the reason.
+func TestAnUndefinedTaskRoleFailsItsLaunchAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	const issue, task = custodyTestIssue, "check"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Limits.LaunchFailures = 1
+	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion"}
+	take, err := st.ReserveTaskTake(ctx, issue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{
+		bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task},
+		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits,
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "checker", Type: "testing"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err == nil {
+		t.Fatal("the launch of a task with an undefined role succeeded")
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("observe the failed task launch: %v", err)
+	}
+	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 0 {
+		t.Fatalf("the runtime started %d processes for a task with an undefined role", len(spawns))
+	}
+	var payload []byte
+	if err := st.Pool().QueryRow(ctx, `select payload from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, issue).Scan(&payload); err != nil {
+		t.Fatalf("read the failed-launch notice: %v", err)
+	}
+	var notice record.Notice
+	if err := json.Unmarshal(payload, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.Role != "checker" || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
+		!strings.Contains(notice.Failure.Detail, `task role "checker" is undefined for `+issue) {
+		t.Fatalf("the architect's notice is %+v with failure %+v, want the checker's refused launch and its reason", notice, notice.Failure)
+	}
+}
+
 type registrationRecoveryDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
