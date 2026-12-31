@@ -227,6 +227,9 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodeRolePassBusy: the listener serves as many role sends handed over by the role service as it
+	// takes at once. It stored nothing, and the role service hands the send over again.
+	CodeRolePassBusy = "role_pass_busy"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -273,6 +276,7 @@ var codes = map[string]struct{}{
 	CodeListenerStopping:          {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
+	CodeRolePassBusy:              {},
 }
 
 const (

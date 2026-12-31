@@ -552,9 +552,10 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `answer_unrecorded` | 503 | The registration's known-session record was not written, because a record was written since its admission or the store refused the write, so the record may name another principal |
 | `edge_release_failed` | 503 | The bus answered the release of a refused role's claim with a failure |
 | `legion_registry_unavailable` | 503 | The listener holds no usable open handle on the `legion_agents` bucket: it has not opened it, or it opened it and then could not move it to a new NATS connection; for the Legion routes and for a send whose target's Legion entry the private rule needs |
-| `listener_stopping` | 503 | A relay socket asked of a listener that is stopping, or a send or publish that a stopping listener refused before it sent anything (`errListenerStopping`, below) |
+| `listener_stopping` | 503 | A relay socket asked of a listener that is stopping, a role send that the role service hands to one, or a send or publish that a stopping listener refused before it sent anything (`errListenerStopping`, below) |
 | `relay_sockets_full` | 503 | A relay socket past the replica's cap |
 | `body_budget_full` | 503 | A webhook delivery whose body found no room in the webhook body budget within the route's wait for room |
+| `role_pass_busy` | 503 | A role send that the role service hands to a listener that already serves as many as it takes at once; nothing was stored |
 | `holder_condition_failed` | 409 | `POST /v1/roles/set-if-holder` found the role held by another session the caller may see |
 | `role_not_kept` | 404 | A role send with no `source_session` found no live holder, and nothing was kept |
 
