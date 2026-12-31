@@ -404,55 +404,26 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "a page of a subagent's record says what Oh My Pi copied into it: nothing for a task, and the whole session for one that is consulted",
+  "a page of a subagent's record says that Oh My Pi copied nothing into it for a task",
   async () => {
-    const secret = "What only the consulted session was asked.";
-    const delegate = "Start the two agents.";
-    let consults = false;
-    let thirdID = "";
-    const { open } = await startHost([], (turn, request) => {
-      const last = request.lastIndexOf(delegate);
-      if (last === -1 || request.includes('"tool_result"')) {
-        return { type: "text", text: `Answer ${turn}.` };
-      }
-      consults = request.includes("sourceSession");
-      return call("task", {
-        i: "Starting two agents",
-        context: "Each agent has a conversation of its own.",
-        tasks: [
-          { name: "Worker", task: "Say one word.", solutionSpace: "Any word." },
-          ...(consults
-            ? [
-                {
-                  name: "Sage",
-                  agent: "seance",
-                  sourceSession: thirdID,
-                  task: "Say what was asked.",
-                },
-              ]
-            : []),
-        ],
-      });
-    });
+    const delegate = "Start the agent.";
+    const { open } = await startHost([], (turn, request) =>
+      request.includes(delegate) && !request.includes('"tool_result"')
+        ? call("task", {
+            i: "Starting an agent",
+            context: "The agent has a conversation of its own.",
+            tasks: [{ name: "Worker", task: "Say one word.", solutionSpace: "Any word." }],
+          })
+        : { type: "text", text: `Answer ${turn}.` }
+    );
     const host = open();
-    await host.prompt(secret);
-    thirdID = (await host.session()).id;
-    await host.command({ type: "new_session" });
     const pageOf = await host.watchSubagents();
     await host.prompt(delegate);
     await host.says({ kind: "none" });
-    const { LEGION_TEST_OMP_ROW: release } = process.env;
-    const pinned = release === undefined ? "" : await Bun.file(release).text();
-    if (pinned.startsWith("github:cybermonklabs/oh-my-pi@")) expect(consults).toBe(true);
 
     const worker = await pageOf("Worker");
     expect(JSON.stringify(worker.frames)).toContain("Say one word.");
     expect(worker.transcriptSources).toEqual({ kind: "none" });
-    if (consults) {
-      const sage = await pageOf("Sage");
-      expect(JSON.stringify(sage.frames)).toContain(secret);
-      expect(sage.transcriptSources).toEqual({ kind: "sessions", sessions: [thirdID] });
-    }
     await host.end();
   }
 );

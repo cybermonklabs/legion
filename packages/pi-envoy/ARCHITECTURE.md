@@ -267,8 +267,8 @@ claude-envoy is the same design for Claude Code.
   A page of a record that the store does not have yet, and a page of a session that has no file, says `incomplete`, also where the session says `none`: without a header, or a file to compare its parent with, nothing shows what the record brings.
   The session's id stands in no such list, and the session's own statement takes nothing over from a subagent, whose result reaches it as a message.
   Every subagent's record has a `session_init` and is named for the agent, so neither counts against the record itself, and both still count against a parent behind it.
-  Oh My Pi copies a consulted session (`seance`) whole into the record, and the header names it twice: by its id as `parentSession` and by its path as `seanceSource`.
-  A record that moves to a file of its own can get the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
+  Oh My Pi releases before 19.9 could start a subagent on another session (`seance`). They copied that session whole into the record, and the header names it twice: by its id as `parentSession` and by its path as `seanceSource`.
+  Such a record that moved to a file of its own can have the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
   The statement belongs to the read that gave the page its rows and is made when the page is, so a record that is replaced in between never puts its statement on the old rows.
   The files behind a record are read once for as long as the record is held, since a consulted session can be long, and again when the session's id or its file changes, since the record's parent is compared with both.
 
