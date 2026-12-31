@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionmove"
@@ -83,6 +84,7 @@ func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 		t.Fatalf("the move ended with %d and\n%s", code, result)
 	}
 	m.requireStart(t, want)
+	m.awaitRefused(t, "the listener to end the delete whose answer was lost")
 	m.requireHandedOver(t, stood)
 
 	refused := s.count(t, refusals)
@@ -121,10 +123,7 @@ func TestARestartThatStandsStillDuringAMoveMakesNoConsumer(t *testing.T) {
 	m.moves(t)
 	testwait.Span(t, time.Until(at.Add(bus.SessionConsumerCallTimeout+time.Second)), "the restart stands still past its time limit")
 	s.listener.Signal(t, syscall.SIGCONT)
-	testwait.Until(t, "the listener to answer a registration again", func() (string, bool) {
-		answer := m.registers(t, m.Follows)
-		return answer.body, answer.status == http.StatusServiceUnavailable && strings.Contains(answer.body, `"path_elsewhere"`)
-	})
+	m.awaitRefused(t, "the listener to answer a registration again")
 	stays := s.mover(t, "stays")
 	stays.isServed(t, listenertest.Done, stays.Follows)
 	stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the move"))
@@ -323,12 +322,12 @@ func moveCases() []moveCase {
 		{name: "the consumer is gone and nobody noted its place", set: func(t *testing.T, m *mover) started {
 			m.stores(t, m.Follows)
 			m.mail(t, m.Follows, "kept")
-			return started{reason: native.FloorUnknownConsumerMissing, topics: []string{m.Follows}}
+			return started{source: native.StartSourceNone, reason: native.FloorUnknownConsumerMissing, topics: []string{m.Follows}}
 		}},
 		{name: "the note is of another log", set: func(t *testing.T, m *mover) started {
 			m.stores(t, m.Follows)
 			m.Note(t, bus.SessionResumeRecord{Floor: m.mail(t, m.Follows, "kept"), StreamID: "another-log", Since: time.Now()})
-			return started{reason: native.FloorUnknownStreamReplaced, topics: []string{m.Follows}}
+			return started{source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, topics: []string{m.Follows}}
 		}},
 		{name: "seen four days ago and its only message ended unread", set: func(t *testing.T, m *mover) started {
 			m.stores(t, m.Follows)
@@ -397,7 +396,7 @@ func moveCases() []moveCase {
 				if answer := m.unfollows(t, ends); answer.status != http.StatusOK {
 					t.Errorf("the end of a topic was answered %d %s", answer.status, answer.body)
 				}
-				if answer := m.registers(t, m.Follows, begins); answer.status != http.StatusServiceUnavailable || !strings.Contains(answer.body, `"path_elsewhere"`) {
+				if answer := m.registers(t, m.Follows, begins); !answer.elsewhere() {
 					t.Errorf("the start of a topic was answered %d %s", answer.status, answer.body)
 				}
 			}
@@ -463,7 +462,7 @@ func (m *mover) made(t *testing.T, delivered, confirmed int) {
 	t.Helper()
 	name := m.FixedName(t)
 	if m.names == consumernames.ModeFresh {
-		name += "-2"
+		name = consumernames.SessionPrefix + "~" + id.New()
 		m.Put(t, consumernames.SessionBucket, consumernames.Record{Key: m.ID, Current: name})
 	}
 	m.Consumer(t, name, delivered, confirmed)

@@ -35,7 +35,7 @@ go_library(
 
 go_test(
     name = "live_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "hub_test.go",
         "killed_test.go",

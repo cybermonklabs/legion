@@ -3,6 +3,7 @@ package live_test
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,9 +38,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(casesAtOnce)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 const (
+	casesAtOnce = 64
 	clientToken = "the-token-of-the-clients"
 	refusedHere = "notifications.team.a..b"
 	refusals    = `envoy_registrations_refused_total{cause="path_elsewhere"}`
@@ -334,9 +341,21 @@ func (m *mover) isServed(t testing.TB, rule listenertest.Rule, topics ...string)
 	}
 }
 
+func (r registered) elsewhere() bool {
+	return r.status == http.StatusServiceUnavailable && strings.Contains(r.body, `"path_elsewhere"`)
+}
+
+func (m *mover) awaitRefused(t testing.TB, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		answer := m.registers(t, m.Follows)
+		return answer.body, answer.elsewhere()
+	})
+}
+
 func (m *mover) isRefused(t testing.TB, when string) {
 	t.Helper()
-	if answer := m.registers(t, m.Follows); answer.status != http.StatusServiceUnavailable || !strings.Contains(answer.body, `"path_elsewhere"`) {
+	if answer := m.registers(t, m.Follows); !answer.elsewhere() {
 		t.Errorf("%s the registration of %s answered %d %s, want 503 path_elsewhere", when, m.ID, answer.status, answer.body)
 	}
 }

@@ -172,7 +172,7 @@ func (s *Hub) Mail(t testing.TB, subjects ...string) {
 // confirmed of it.
 func (s *Hub) Consumer(t testing.TB, name string, delivered, confirmed int) {
 	t.Helper()
-	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, FilterSubjects: []string{s.Follows, s.Follows + ".too"}, AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true}); err != nil {
+	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, FilterSubjects: []string{s.Follows, s.Follows + ".too"}, AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true, Metadata: map[string]string{consumernames.SessionIDMetadataKey: s.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if delivered == 0 {
