@@ -1059,15 +1059,32 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
+	trace := t.Name() == "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold"
+	var started time.Time
+	if trace {
+		started = time.Now()
+	}
 	name, err := maker(end, bounded)
 	if err != nil {
 		t.Fatalf("prepare template database %q: %v", key, err)
+	}
+	if trace {
+		now := time.Now()
+		t.Logf("outbox fixture phase=%q elapsed=%v at=%s template=%q", "shared template", now.Sub(started), now.UTC().Format(time.RFC3339Nano), name)
 	}
 	var resolveAgain func() (string, error)
 	if again != nil {
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
-	return clone(t, name, resolveAgain)
+	if trace {
+		started = time.Now()
+	}
+	database := clone(t, name, resolveAgain)
+	if trace {
+		now := time.Now()
+		t.Logf("outbox fixture phase=%q elapsed=%v at=%s template=%q", "case database", now.Sub(started), now.UTC().Format(time.RFC3339Nano), name)
+	}
+	return database
 }
 
 // makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new

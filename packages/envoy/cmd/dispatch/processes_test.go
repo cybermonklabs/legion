@@ -27,7 +27,17 @@ import (
 
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
+	trace := t.Name() == "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold"
+	var started time.Time
+	if trace {
+		started = time.Now()
+	}
 	server, url := testnats.Start(t)
+	if trace {
+		now := time.Now()
+		t.Logf("outbox fixture phase=%q elapsed=%v at=%s", "NATS server", now.Sub(started), now.UTC().Format(time.RFC3339Nano))
+		started = time.Now()
+	}
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -39,6 +49,10 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	durable := envoybustest.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
+	if trace {
+		now := time.Now()
+		t.Logf("outbox fixture phase=%q elapsed=%v at=%s", "streams and durable", now.Sub(started), now.UTC().Format(time.RFC3339Nano))
 	}
 	return server, url
 }
