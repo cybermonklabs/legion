@@ -76,11 +76,18 @@ func buildFlatCostFixture(t *testing.T) {
 		t.Fatalf("seed has %d issues. Growth at %d per issue must add exactly %d", smallIssues, flatCostSmallGrowth, flatCostAddedIssues)
 	}
 
-	fingerprint := flatCostFingerprint{Time: at, Small: fingerprintFlatCostTables(t, database)}
-	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_SMALL"))
-	growFlatCostFixture(t, database, flatCostAddedIssues)
-	fingerprint.Large = fingerprintFlatCostTables(t, database)
-	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_LARGE"))
+	fingerprint := flatCostFingerprint{Time: at}
+	t.Log("measure the original buffer assertion before logical restore")
+	requireFlatCost(t, database, clock, func(int) *store.Store {
+		logFlatCostRelationPages(t, "native small", database)
+		fingerprint.Small = fingerprintFlatCostTables(t, database)
+		clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_SMALL"))
+		growFlatCostFixture(t, database, flatCostAddedIssues)
+		logFlatCostRelationPages(t, "native large", database)
+		fingerprint.Large = fingerprintFlatCostTables(t, database)
+		clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_LARGE"))
+		return database
+	})
 	encoded, err := json.Marshal(fingerprint)
 	if err != nil {
 		t.Fatalf("encode the fixture fingerprint: %v", err)
@@ -109,6 +116,8 @@ func readRestoredFlatCostFixture(t *testing.T) {
 	large := clients.OpenRestored(t, flatCostFixturePath(t, "DISPATCH_FLAT_COST_LARGE"))
 	requireFlatCostFingerprint(t, "restored small fixture", small, fingerprint.Small)
 	requireFlatCostFingerprint(t, "restored large fixture", large, fingerprint.Large)
+	logFlatCostRelationPages(t, "restored small", small)
+	logFlatCostRelationPages(t, "restored large", large)
 	if *verifyFreshFlatCostFixture {
 		fresh := storetest.ClockAt(t, clients.OpenRestored(t, smallDump), fingerprint.Time)
 		growFlatCostFixture(t, fresh, flatCostAddedIssues)
@@ -126,6 +135,25 @@ func readRestoredFlatCostFixture(t *testing.T) {
 		}
 		return large
 	})
+}
+
+func logFlatCostRelationPages(t *testing.T, phase string, database *store.Store) {
+	t.Helper()
+	var pages string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select string_agg(format('%s=%s/%s', c.relname,
+			pg_relation_size(c.oid) / current_setting('block_size')::int, c.relpages),
+			', ' order by c.relname)
+		from pg_class c
+		left join pg_index i on i.indexrelid = c.oid
+		join pg_class h on h.oid = coalesce(i.indrelid, c.oid)
+		where h.oid in ('public.issues'::regclass, 'public.events'::regclass,
+			'public.priority_nodes'::regclass, 'public.priority_tuples'::regclass,
+			'public.priority_members'::regclass, 'public.project_access'::regclass)
+	`).Scan(&pages); err != nil {
+		t.Fatalf("read physical and estimated relation pages for %s: %v", phase, err)
+	}
+	t.Logf("%s actual/estimated relation pages: %s", phase, pages)
 }
 
 func flatCostFixturePath(t *testing.T, variable string) string {
