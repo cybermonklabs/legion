@@ -204,6 +204,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A new line about the records takes the place of one that no hook has shown, and once the records answer that one goes away and nothing is said, so nobody reads advice about a file that was put right (`placeStatusLine` in `src/codex/codex-delivery.ts`).
   A line that waited while its session was left goes before the next prompt there can show it, and what is still true is told again (`discardStatusLines` in `src/codex/codex-inbox.ts`, `sessionChanged` in `packages/envoy-client/src/host/records-outage.ts`).
+  The server reads a move from two files, each at its own time, so a line goes to the inbox of the session that it is about and not of the thread that runs, and it replaces a line of that inbox alone.
+  That is the session at the moment when the line is told, also where the line then waits behind a message (`status` in `src/envoy-channel-server.ts`).
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
   An entry whose ID tells no time counts by its words for a card alone, since a card carries marks and a person can have typed the same words.
@@ -246,9 +248,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.
+  A take that cannot be looked up keeps its notes for a later look, and holds back no other message (`clearShown` in `src/codex/codex-takes.ts`).
   A message that goes back from a hook, or that Codex's queue no longer holds and no row shows, says in its last line that it may be a repeat (`mayBeRepeat` in `src/codex/codex-inbox.ts`).
   A managed worker's message that Codex never admitted comes again without that line, since the handoff journal says that no turn had it.
-  One that was taken unread out of an older thread's queue says so only where the copy there did, and one that comes from the session before by a move never does, since that is another conversation.
+  One that was taken unread out of an older thread's queue says so only where the last line of the copy there did, since a message can quote that line, and one that comes from the session before by a move never does, since that is another conversation.
   One case can still show a card twice: in code mode, another plugin's hook on the same tool that has a limit of more than ten minutes and still runs after that time.
 
 - A person's message that Dispatch accepted just before Codex's server died, with no `codex queue` run on record, comes after the restart once, as a card and not as the person's prompt; a managed role keeps the accepted request, so there it comes as the prompt.

@@ -266,12 +266,14 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string, lineOf?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
-    { content, eventId, dispatchMessageId, identity, status, line, cameBy }: ChannelNotification,
+    notification: ChannelNotification,
     deliveryKey?: string,
   ): Promise<undefined> => {
+    const { content, eventId, dispatchMessageId, identity, status, session, line, cameBy } =
+      notification
     const item: CodexInboxItem = {
       content,
       ...(eventId === undefined ? {} : { eventId }),
@@ -281,7 +283,7 @@ export function codexCardNotifier(
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
-    await deliver(item, deliveryKey)
+    await deliver(item, deliveryKey, session)
   }
   return { notification: give, card: give }
 }
@@ -2199,8 +2201,12 @@ function startCodexThreadRuntime(
         bound.cwd,
         podSession ?? (() => id.id),
       )
-      const notifier = codexCardNotifier((item, key) =>
-        deliver(item, marker === undefined ? undefined : key),
+      const notifier = codexCardNotifier((item, key, session) =>
+        deliver(
+          item,
+          marker === undefined ? undefined : key,
+          podSession === undefined ? session : undefined,
+        ),
       )
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,

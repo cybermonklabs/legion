@@ -1787,7 +1787,8 @@ export function createClaudeRecordDelivery(
 
     async status(content, line) {
       if (input.stopping?.() === true) return
-      await show({ content, status: true, ...(line === undefined ? {} : { line }) })
+      const about = { session: input.identity.id, ...(line === undefined ? {} : { line }) }
+      await show({ content, status: true, ...about })
     },
 
     inbox: () => inbox.map(({ entry }) => entry),

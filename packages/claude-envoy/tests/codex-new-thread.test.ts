@@ -20,6 +20,7 @@ import {
   putInbox,
   recordQueued,
   takenBy,
+  waitingItems,
 } from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
@@ -27,7 +28,7 @@ import {
   readCodexSessionRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { roleStateFile } from "../src/session-identity"
+import { roleStateFile, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
   codexConversations,
   type Fate,
@@ -144,26 +145,50 @@ test.each([
   },
 )
 
-test("a session that a person goes back to hears again that its records are damaged", async () => {
-  const run = openConversation(FIRST)
-  const first = run.rollout({ made: 1 })
-  await run.start(first)
-  await run.kill()
-  appendFileSync(codexHostRecordsFile(run.state, FIRST), "damaged\n")
-  const clock = run.clockThatJumps()
-  await run.start(first, { preload: clock.preload })
-  clock.jump()
-  await run.until("the notice to wait for a hook", () => run.waiting() === 1)
-  const [earlier] = waitingFiles(run)
-  await run.record(run.rollout({ thread: NEXT, made: 2 }))
-  await run.until("the next session to register", run.subscribed)
+const REFUSED = "durable delivery is disconnected — Invalid complete host record JSON"
 
-  await run.sessionStart(first)
-  await run.until("a notice of this visit", () =>
-    waitingFiles(run).some((name) => name !== earlier),
-  )
-  expect(waitingFiles(run)).toHaveLength(1)
-})
+test.each([
+  [
+    "a new Codex's hook",
+    (run: Conversation, session: Rollout): Promise<void> => run.sessionStart(session),
+  ],
+  [
+    "the hand-off file, before it has read the session's record",
+    (run: Conversation, { thread }: Rollout): Promise<void> =>
+      writeSessionHandoff(sessionHandoffFile(run.state, process.pid), thread),
+  ],
+] as const)(
+  "a session that a person goes back to hears again, itself, that its records are damaged, where the server learns of it from %s",
+  async (_, goesBack) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await run.start(first)
+    await run.kill()
+    appendFileSync(codexHostRecordsFile(run.state, FIRST), "damaged\n")
+    const clock = run.clockThatJumps()
+    await run.start(first, { preload: clock.preload })
+    clock.jump()
+    await run.until("the notice to wait for a hook", () => run.waiting() === 1)
+    const [earlier] = waitingFiles(run)
+    await run.record(next)
+    await run.until("the next session to register", run.subscribed)
+
+    await goesBack(run, first)
+    await run.until("the damaged records to be refused again", () => run.timesLogged(REFUSED) === 2)
+    const before = run.registrations.length
+    const subject = legacyAgentSubject(NEXT)
+    await run.record(next)
+    await run.until("the next session to register again", () =>
+      run.registrations.slice(before).some(({ topics }) => topics.includes(subject)),
+    )
+    const newIn = async (thread: string): Promise<number> => {
+      const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
+      return waiting.filter(({ name }) => name !== earlier).length
+    }
+    expect({ back: await newIn(FIRST), left: await newIn(NEXT) }).toEqual({ back: 1, left: 0 })
+  },
+)
 
 async function moveHalfway(
   run: Conversation,

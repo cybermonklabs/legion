@@ -370,6 +370,7 @@ interface ChannelNotificationOf<Block> {
   readonly blocks?: readonly Block[]
   /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
   readonly status?: true
+  readonly session?: string
   readonly line?: StatusLine
   readonly carried?: string
   readonly inputUuid?: string
@@ -2219,9 +2220,11 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
       })
     },
     status(content, line) {
+      const session = input.identity.id
       return queued(async () => {
         if (input.stopping?.() === true) return
-        const shown = { content, status: true, ...(line === undefined ? {} : { line }) } as const
+        const about = { session, ...(line === undefined ? {} : { line }) }
+        const shown = { content, status: true, ...about } as const
         if (input.notifier.card !== undefined) await input.notifier.card(shown)
         else await input.notifier.notification(shown)
       })

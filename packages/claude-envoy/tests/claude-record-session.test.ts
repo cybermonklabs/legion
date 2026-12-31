@@ -779,7 +779,11 @@ async function removeRecords(file: string): Promise<() => Promise<void>> {
   }
 }
 
-const DOWN_LINE = { status: true, line: { of: "records", isOver: false } } as const
+const DOWN_LINE = {
+  status: true,
+  session: FIRST,
+  line: { of: "records", isOver: false },
+} as const
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
 
