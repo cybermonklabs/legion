@@ -70,7 +70,7 @@ func TestARedirectIsAnAnswerAndTheTokenGoesNoFurther(t *testing.T) {
 		reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", token), client, time.Second, 1<<10)
 		for method, ask := range map[string]func() (dispatchread.Answer, error){
 			http.MethodGet:  func() (dispatchread.Answer, error) { return reader.Get(t.Context(), "", path, nil) },
-			http.MethodPost: func() (dispatchread.Answer, error) { return reader.Post(t.Context(), "", path, []byte("{}"), 1<<10) },
+			http.MethodPost: func() (dispatchread.Answer, error) { return reader.Post(t.Context(), "", path, []byte("{}")) },
 		} {
 			answer, err := ask()
 			if err != nil || answer.Status != http.StatusTemporaryRedirect || followed.Load() != 0 {

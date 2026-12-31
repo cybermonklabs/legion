@@ -47,6 +47,11 @@ func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Acco
 	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: redirects.Refused(httpClient), clock: clk, timeout: timeout, limit: limit}
 }
 
+func (r Reader) Limited(limit int) Reader {
+	r.limit = limit
+	return r
+}
+
 func (r Reader) timeouts() clock.Timeouts {
 	if r.clock == nil {
 		return clock.Real()
@@ -64,22 +69,22 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	return r.request(ctx, commit, path, http.MethodGet, target, nil, r.limit)
+	return r.request(ctx, commit, http.MethodGet, target, path, nil)
 }
 
-// Post sends a JSON body with the same account, transport and time bound as Get.
-func (r Reader) Post(ctx context.Context, commit, path string, body []byte, limit int) (Answer, error) {
-	return r.request(ctx, commit, path, http.MethodPost, r.base+path, body, limit)
+// Post sends JSON with the same configured account and bounded answer rules as Get.
+func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
+	return r.request(ctx, commit, http.MethodPost, r.base+path, path, body)
 }
 
-func (r Reader) request(ctx context.Context, commit, path, method, target string, data []byte, limit int) (Answer, error) {
+func (r Reader) request(ctx context.Context, commit, method, target, path string, payload []byte) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
 	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
 		return Answer{}, fmt.Errorf("dispatchread: build the request: %w", err)
 	}
@@ -104,12 +109,12 @@ func (r Reader) request(ctx context.Context, commit, path, method, target string
 		code, _ := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)))
 		return Answer{}, fmt.Errorf("%w: dispatch answered %s %d with the code %q", ErrBrokerRefused, path, response.StatusCode, RefusalCode(code))
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)+1))
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w to %s: read its body: %w", ErrNoAnswer, path, err)
 	}
-	if len(body) > limit {
-		return Answer{}, fmt.Errorf("%w: dispatch's answer to %s is over %d bytes", ErrTooLong, path, limit)
+	if len(body) > r.limit {
+		return Answer{}, fmt.Errorf("%w: dispatch's answer to %s is over %d bytes", ErrTooLong, path, r.limit)
 	}
 	return Answer{Status: response.StatusCode, Body: body}, nil
 }

@@ -658,8 +658,10 @@ It needs two settings of the broker, and the broker refuses to start with one of
 
 The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
 
-While the writer hold is held the auth service refuses this login, so nothing is cut and an end that is stored then stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
-The brokers sign in again within half a minute after the release.
+While the writer hold is held the auth service refuses each new login of this kind.
+A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
+After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
+The brokers sign in again within a few seconds after the release, also where they had no connection left.
 
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
@@ -966,6 +968,8 @@ word that a connection holds none, where its program is too old for the new path
 are a keyed hash of the record's id, for a `person` and a `hold` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
+A connection of the operator, a session or a service without a label is cut with the first right that ends, whoever's it is, since nothing tells whose the connection is.
+Its program signs in again at once, but a running `envoy-infra` command stops with an error: start it again.
 
 The `path` label is made from the path's `link`. So after a new link a connection from before carries the
 old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the

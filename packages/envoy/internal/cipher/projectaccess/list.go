@@ -30,7 +30,7 @@ func (c *Client) AccessList(ctx context.Context, question accesswire.Question) (
 	if err != nil {
 		return accesswire.Answer{}, fmt.Errorf("projectaccess: encode the access-list question: %w", err)
 	}
-	response, err := c.read.Post(ctx, c.Commit, accessListPath, body, maxListAnswerBytes)
+	response, err := c.read.Limited(maxListAnswerBytes).Post(ctx, c.Commit, accessListPath, body)
 	if err != nil {
 		if errors.Is(err, dispatchread.ErrTooLong) {
 			return accesswire.Answer{}, fmt.Errorf("%w: %w", ErrListMalformed, err)

@@ -3,11 +3,11 @@
 # must fail: TestAccessListBoundsTheBase64AnswerBeforeReadingIt/body-limit
 --- a/packages/envoy/internal/cipher/dispatchread/dispatchread.go
 +++ b/packages/envoy/internal/cipher/dispatchread/dispatchread.go
-@@ -103,7 +103,7 @@
+@@ -109,7 +109,7 @@
  		code, _ := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)))
  		return Answer{}, fmt.Errorf("%w: dispatch answered %s %d with the code %q", ErrBrokerRefused, path, response.StatusCode, RefusalCode(code))
  	}
--	body, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)+1))
 +	body, err := io.ReadAll(response.Body)
  	if err != nil {
  		return Answer{}, fmt.Errorf("%w to %s: read its body: %w", ErrNoAnswer, path, err)

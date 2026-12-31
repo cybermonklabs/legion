@@ -3,12 +3,12 @@
 # must fail: TestAccessListPostsTheQuestionWithTheExistingIdentityAndClient
 --- a/packages/envoy/internal/cipher/dispatchread/dispatchread.go
 +++ b/packages/envoy/internal/cipher/dispatchread/dispatchread.go
-@@ -68,7 +68,7 @@
+@@ -74,7 +74,7 @@
  
- // Post sends a JSON body with the same account, transport and time bound as Get.
- func (r Reader) Post(ctx context.Context, commit, path string, body []byte, limit int) (Answer, error) {
--	return r.request(ctx, commit, path, http.MethodPost, r.base+path, body, limit)
-+	return r.request(ctx, commit, path, http.MethodGet, r.base+path, body, limit)
+ // Post sends JSON with the same configured account and bounded answer rules as Get.
+ func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
+-	return r.request(ctx, commit, http.MethodPost, r.base+path, path, body)
++	return r.request(ctx, commit, http.MethodGet, r.base+path, path, body)
  }
  
- func (r Reader) request(ctx context.Context, commit, path, method, target string, data []byte, limit int) (Answer, error) {
+ func (r Reader) request(ctx context.Context, commit, method, target, path string, payload []byte) (Answer, error) {

@@ -13,4 +13,4 @@
 +	return reader
  }
  
- func (r Reader) timeouts() clock.Timeouts {
+ func (r Reader) Limited(limit int) Reader {
