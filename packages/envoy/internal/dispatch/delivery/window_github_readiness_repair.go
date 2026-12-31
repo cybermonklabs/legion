@@ -93,7 +93,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			errs = append(errs, err)
 			continue
 		}
-		if wait > 0 {
+		if false && wait > 0 {
 			settleAt = earlierOf(settleAt, r.clock.Now().Add(time.Duration(wait*float64(time.Second))))
 			continue
 		}
