@@ -1578,8 +1578,9 @@ fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
         // somebody else's then, and the unit runs once more. So it comes to rest, though not always at once.
         let tries = if writes.is_empty() { 1 } else { 5 };
         let rests = (0..tries).any(|_| run(false).is_none());
-        // Where only the plug-in answers for the file, nobody saw what the unit read of it.
-        assert_eq!(rests, *path == "in", "{how}: nothing changed, and it started: {:?}", starts.borrow());
+        // Where only the plug-in answers for the file, nobody saw what the unit read of it. The unit writes it anew with the text that
+        // was there, and the second such run in a row counts as its own write (`same_again.rs`): it comes to rest too.
+        assert!(rests, "{how}: nothing changed, and it started: {:?}", starts.borrow());
     }
 }
 

@@ -188,8 +188,10 @@ fn an_output_that_its_run_links_to_its_own_input_costs_a_read_and_no_start() {
 /// links the new one, as a host does that puts the new output in its place: the input ends with as many names as it had.
 /// Where the run says by digest that it read what the input held before and holds again, the next run keeps the unit and
 /// the one after reads nothing. Where it says nothing, the times and the names of the input do not tell this apart from
-/// other bytes that stood at its path for a while, so each run starts the unit. An input that nobody may write and that was
-/// seen with more names has a rule of its own, which these runs do not decide: of it the run prints what the engine does.
+/// other bytes that stood at its path for a while, so the next run starts the unit. That one ends so too, with the same
+/// text: the second time in a row counts as the unit's own write (`same_again.rs`), and the run after keeps it. An input
+/// that nobody may write and that was seen with more names has a rule of its own, which these runs do not decide: of it
+/// the run prints what the engine does.
 #[test]
 fn an_output_linked_again_in_place_of_the_old_one_rests_where_its_run_says_what_it_read() {
     let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -218,7 +220,7 @@ fn an_output_linked_again_in_place_of_the_old_one_rests_where_its_run_says_what_
         } else {
             let why = "as many names as before, and nothing says what the run read";
             assert!(ran_without(&second["u"], "incomplete/changed", "in"), "rights {mode:o}: {why}: {second:?}");
-            assert!(ran_without(&ends["u"], "incomplete/changed", "in"), "rights {mode:o}: each run: {ends:?}");
+            assert_eq!(ends["u"], KEPT, "rights {mode:o}: the second such run in a row: {ends:?}");
         }
     }
 }
