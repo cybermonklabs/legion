@@ -41,18 +41,18 @@ func TestAFirstSessionUseReadsOnlyTheSuggestionsOfItsSession(t *testing.T) {
 	useSessionIn(t, database.Pool, "elsewhere", "BETA")
 	contentExec(t, database, `insert into write_suggestions
 		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
-		select 'issue', 'KEYCASE-1', 'user', 'carol', 'related', 0, offered.kind, offered.id, offered.issue
+		select 'issue', 'SEEDA-1', 'user', 'carol', 'related', 0, offered.kind, offered.id, offered.issue
 		from (
-			select 'ask', gen_random_uuid()::text, 'KEYCASE-2' from generate_series(1, 400)
+			select 'ask', gen_random_uuid()::text, 'SEEDB-2' from generate_series(1, 400)
 			union all select 'session', 'elsewhere', null from generate_series(1, 100)
-			union all values ('issue', 'KEYCASE-2', 'KEYCASE-2'), ('session', 'KEYCASE-2', null)
+			union all values ('issue', 'SEEDB-2', 'SEEDB-2'), ('session', 'SEEDB-2', null)
 		) offered (kind, id, issue)`)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze write_suggestions`); err != nil {
 		t.Fatalf("analyze write_suggestions: %v", err)
 	}
 	requireSuggestions(t, database.Pool, `ask SEEDA {SEEDB} false {} x400
-issue KEYCASE-2 SEEDA {SEEDB} false {} x1
-session KEYCASE-2 SEEDA {} true {} x1
+issue SEEDB-2 SEEDA {SEEDB} false {} x1
+session SEEDB-2 SEEDA {} true {} x1
 session elsewhere SEEDA {BETA} false {} x100`)
 
 	for _, index := range []struct {
@@ -86,7 +86,7 @@ session elsewhere SEEDA {BETA} false {} x100`)
 				}
 
 				readBefore, updatedBefore := touched()
-				useSessionIn(t, tx, "KEYCASE-2", "ALPHA")
+				useSessionIn(t, tx, "SEEDB-2", "ALPHA")
 				readAfter, updatedAfter := touched()
 
 				if read := readAfter - readBefore; read != index.read {
@@ -96,8 +96,8 @@ session elsewhere SEEDA {BETA} false {} x100`)
 					t.Errorf("the first use updated %d rows of write_suggestions, want 1", updated)
 				}
 				requireSuggestions(t, tx, `ask SEEDA {SEEDB} false {} x400
-issue KEYCASE-2 SEEDA {SEEDB} false {} x1
-session KEYCASE-2 SEEDA {ALPHA} false {} x1
+issue SEEDB-2 SEEDA {SEEDB} false {} x1
+session SEEDB-2 SEEDA {ALPHA} false {} x1
 session elsewhere SEEDA {BETA} false {} x100`)
 			})
 		}

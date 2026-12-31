@@ -291,6 +291,8 @@ type RowSecurityTable struct {
 	Upserted                        []string
 	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
+	issueKeyStamp                   bool
+	stampedByKind                   bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool

@@ -44,6 +44,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261231030000_quicker_stamps", RowSecurityQuickerStampsSQL, RowSecurityQuickerStampsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -147,7 +148,7 @@ func matchIssueListStamps(t *testing.T) {
 	}
 	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
-		stamp, err := RowSecurityClasses.stampSQL(table)
+		stamp, err := beforeQuickerStamps(RowSecurityClasses).stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,8 +192,8 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	database := openMigratedTestStore(t, last)
 	seedContentProjects(t, database)
 	write := func(body string) {
-		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
-		changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-2', '{"kind":"user","id":"dave"}', $1)`, body)
+		changeRow(t, database, `insert into messages (issue_key, author, body) values ('SEEDA-1', '{"kind":"user","id":"carol"}', $1)`, body)
+		changeRow(t, database, `insert into comments (issue_key, author, body) values ('SEEDB-2', '{"kind":"user","id":"dave"}', $1)`, body)
 	}
 	keys := func(body string) string {
 		t.Helper()

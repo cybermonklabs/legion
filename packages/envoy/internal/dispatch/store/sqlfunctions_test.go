@@ -220,9 +220,11 @@ func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
 		{"new.seen := exists (select from things);", Read},
 	} {
 		for _, name := range []string{"first", "second"} {
-			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
-			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
-				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
+			for _, header := range []string{"() returns trigger", "(new things, old things, tg_op text) returns things"} {
+				definition := "create function " + name + header + " language plpgsql as $f$ begin " + row.body + " return new; end $f$"
+				if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
+					t.Errorf("the %s function%s of %q: %v, %v, want %v", name, header, row.body, class, err, row.want)
+				}
 			}
 		}
 	}

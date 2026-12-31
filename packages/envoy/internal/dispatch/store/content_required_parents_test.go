@@ -15,10 +15,10 @@ const missingSourceProject = "SEEDB"
 var storeMissingSource = map[string]string{
 	"artifacts": `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDB', 'stored-later', 'Stored later', 'doc', '{"kind":"user","id":"carol"}')`,
-	"comments": `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
+	"comments": `insert into comments (id, issue_key, author, body) values ($1, 'SEEDB-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 	"issues": `insert into issues (key, project_key, number, title, rank, created_by)
 		values ($1, 'SEEDB', 900, 'Stored later', 'V', '{"kind":"user","id":"carol"}')`,
-	"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
+	"messages": `insert into messages (id, issue_key, author, body) values ($1, 'SEEDB-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 }
 
 // TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored writes rows that name a source that nobody stores, and stored
@@ -37,23 +37,23 @@ func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 	const otherMessage = "b3000000-0000-4000-8000-000000000002"
 	const missingUUID = "b9000000-0000-4000-8000-000000000009"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
-		($1, 'KEYCASE-1', 'SEEDA', 'required-parent-a', 'Required parent A', 'doc', '{"kind":"user","id":"carol"}'),
-		($2, 'KEYCASE-2', 'SEEDB', 'required-parent-b', 'Required parent B', 'doc', '{"kind":"user","id":"carol"}')`, document, otherDocument)
+		($1, 'SEEDA-1', 'SEEDA', 'required-parent-a', 'Required parent A', 'doc', '{"kind":"user","id":"carol"}'),
+		($2, 'SEEDB-2', 'SEEDB', 'required-parent-b', 'Required parent B', 'doc', '{"kind":"user","id":"carol"}')`, document, otherDocument)
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values
-		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required comment source A'),
-		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required comment source B')`, comment, otherComment)
+		($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'required comment source A'),
+		($2, 'SEEDB-2', '{"kind":"user","id":"carol"}', 'required comment source B')`, comment, otherComment)
 	contentExec(t, database, `insert into messages (id, issue_key, author, body) values
-		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required message source A'),
-		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required message source B')`, message, otherMessage)
+		($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'required message source A'),
+		($2, 'SEEDB-2', '{"kind":"user","id":"carol"}', 'required message source B')`, message, otherMessage)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('KEYCASE-1', 1, 'issue.updated', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
+		values ('SEEDA-1', 1, 'issue.updated', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	type source struct {
 		column, present, replacement, missing, table string
 	}
-	issueSource := source{"issue_key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}
+	issueSource := source{"issue_key", "SEEDA-1", "SEEDB-2", "SEEDB-900", "issues"}
 	documentSource := source{"artifact_id", document, otherDocument, missingUUID, "artifacts"}
 	checkDocumentSource := source{"check_artifact_id", document, otherDocument, missingUUID, "artifacts"}
 	messageSource := source{"message_id", message, otherMessage, missingUUID, "messages"}
@@ -88,7 +88,7 @@ func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 		{
 			table: "embedding_issue_sources", project: "SEEDA",
 			insert:  `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
-			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}},
+			sources: []source{{"key", "SEEDA-1", "SEEDB-2", "SEEDB-900", "issues"}},
 		},
 		{
 			table: "event_write_ids", project: "SEEDA",
@@ -172,13 +172,13 @@ func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key)
-		values ('ALPHA', 'KEYCASE-1', 'MISSING-ROOT')`)
+		values ('ALPHA', 'SEEDA-1', 'MISSING-ROOT')`)
 	contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, class, filer_issue, root_key)
-		values ('ALPHA', 'KEYCASE-1', now(), 'implementer', 'out_of_tree', 'MISSING-FILER', 'MISSING-ROOT')`)
+		values ('ALPHA', 'SEEDA-1', now(), 'implementer', 'out_of_tree', 'MISSING-FILER', 'MISSING-ROOT')`)
 	for _, table := range []string{"issue_facts", "issue_filings"} {
 		relation := pgx.Identifier{"public", table}.Sanitize()
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
-		contentExec(t, database, "update "+relation+" set root_key = 'KEYCASE-2'")
+		contentExec(t, database, "update "+relation+" set root_key = 'SEEDB-2'")
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA,SEEDB}")
 		contentExec(t, database, "update "+relation+" set root_key = 'MISSING-OTHER-ROOT'")
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
@@ -186,7 +186,7 @@ func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
 		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 1)
 	}
-	contentExec(t, database, `update issue_filings set filer_issue = 'KEYCASE-2'`)
+	contentExec(t, database, `update issue_filings set filer_issue = 'SEEDB-2'`)
 	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA,SEEDB}")
 	contentExec(t, database, `update issue_filings set filer_issue = 'MISSING-OTHER-FILER'`)
 	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
@@ -215,7 +215,7 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 		sequence int
 	}{
 		{"MISSING-HISTORY", 7},
-		{"KEYCASE-2", 7},
+		{"SEEDB-2", 7},
 		{"RETAINED-1", 9},
 		{"RETAINED-2", 7},
 		{"COMMENT-HISTORY", 7},

@@ -24,24 +24,24 @@ type manyChildren struct {
 
 var manyChildrenCases = []manyChildren{
 	{"replies on an issue", "messages", 1000,
-		`insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into messages (issue_key, author, body, in_reply_to) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
+		`insert into messages (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into messages (issue_key, author, body, in_reply_to) select 'SEEDA-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
 		[]string{"messages"}},
 	{"replies that quote", "messages", 1000,
-		`insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into messages (issue_key, author, body, in_reply_to, replies_to_quote) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid, 'words'`,
+		`insert into messages (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into messages (issue_key, author, body, in_reply_to, replies_to_quote) select 'SEEDA-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid, 'words'`,
 		[]string{"messages"}},
 	{"replies in a direct thread", "messages", 1000,
 		`insert into messages (id, target, author, body) values ($1, 'person:dave', '{"kind":"user","id":"carol"}', 'words')`,
 		`insert into messages (target, author, body, in_reply_to) select 'person:carol', '{"kind":"user","id":"erin"}', 'reply', $1::uuid`,
 		[]string{"messages"}},
 	{"replies to a comment", "comments", 1500,
-		`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into comments (issue_key, author, body, reply_to) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
+		`insert into comments (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into comments (issue_key, author, body, reply_to) select 'SEEDA-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
 		[]string{"comments"}},
 	{"comments under a question", "asks", 1000,
-		`insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into comments (issue_key, author, body, ask_id) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
+		`insert into asks (id, issue_key, author, question) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into comments (issue_key, author, body, ask_id) select 'SEEDA-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
 		[]string{"asks", "comments"}},
 	{"messages of a broadcast", "broadcasts", 200,
 		`insert into broadcasts (id, author, body, delivery) values ($1, '{"kind":"user","id":"carol"}', 'words', 'queue')`,
@@ -49,7 +49,7 @@ var manyChildrenCases = []manyChildren{
 		[]string{"messages", "broadcasts"}},
 	{"posts of a Going request", "going_requests", 200,
 		`insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now())`,
-		`with post as (insert into comments (issue_key, author, body) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'words' from generate_series(1, 200) returning id)
+		`with post as (insert into comments (issue_key, author, body) select 'SEEDA-1', '{"kind":"user","id":"dave"}', 'words' from generate_series(1, 200) returning id)
 			insert into going_request_posts (request_id, comment_id) select $1::uuid, id from post`,
 		[]string{"comments", "going_requests", "going_request_posts"}},
 	{"events that name a session", "agent_sessions", 1000,
@@ -260,8 +260,8 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)
-	plant(t, database, "handoffs", map[string]any{"id": refused, "issue_key": "KEYCASE-1", "phase": "first", "version": 1})
-	plant(t, database, "comments", map[string]any{"issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "handoffs", map[string]any{"id": refused, "issue_key": "SEEDA-1", "phase": "first", "version": 1})
+	plant(t, database, "comments", map[string]any{"issue_key": "SEEDA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	changeRow(t, database, fmt.Sprintf(`create function slow_handoff() returns trigger language plpgsql as $$
 		begin
 			perform pg_sleep(%f);

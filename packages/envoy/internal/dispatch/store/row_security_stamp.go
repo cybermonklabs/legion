@@ -9,6 +9,12 @@ import (
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
 	table := l[name]
+	if table.issueKeyStamp {
+		return l.issueKeyStampSQL(name)
+	}
+	if table.stampedByKind {
+		return l.eventStampSQL()
+	}
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
 		return "", err

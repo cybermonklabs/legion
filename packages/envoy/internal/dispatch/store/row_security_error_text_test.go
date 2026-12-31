@@ -18,7 +18,7 @@ var failedDeliveries = []failedDelivery{
 		name: "a message", table: "message_deliveries", where: "t.message_id = '{id}'",
 		source: []string{
 			`insert into messages (id, author, body, target) values ('{first}', '` + agentWrites + `', 'One.', 'role:reader')`,
-			`insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote) values ('{id}', 'KEYCASE-1', '` + carolWrites + `', 'Two.', 'role:reader', '{first}', 'One.')`,
+			`insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote) values ('{id}', 'SEEDA-1', '` + carolWrites + `', 'Two.', 'role:reader', '{first}', 'One.')`,
 		},
 		restamp:  []string{`update messages set edited_at = now() where id = '{first}'`, `update messages set edited_at = now() where id = '{id}'`},
 		pending:  `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{id}', 1, 'btw', 'reader', 'pending')`,

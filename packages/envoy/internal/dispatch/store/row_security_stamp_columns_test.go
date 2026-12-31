@@ -57,10 +57,11 @@ end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	for _, statement := range []string{
+		`insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDB-3', 'SEEDB', 3, 'no row names it', '00000000000000000003', '{"kind":"user","id":"dave"}')`,
 		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
-		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
+		`update request_key_steps set entry = '{"key":"SEEDA-1"}'`,
 		`update request_keys set recovery = jsonb_build_object('message_id', (select id from messages order by ctid limit 1))`,
 	} {
 		contentExec(t, database, statement)
@@ -76,9 +77,9 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		{"artifacts", map[string]any{"id": movedArtifact, "project_key": "SEEDB", "issue_key": nil, "session_id": nil, "slug": "moved", "name": "moved.md", "is_primary": false}},
 		{"artifacts", map[string]any{"id": sessionFile, "project_key": nil, "issue_key": nil, "session_id": "unplaced-session", "slug": "session", "name": "session.md", "is_primary": false, "created_by": json.RawMessage(other)}},
 		{"artifact_versions", map[string]any{"id": movedVersion, "artifact_id": movedArtifact, "authors": json.RawMessage("[" + writer + "]")}},
-		{"asks", map[string]any{"id": movedAsk, "issue_key": "KEYCASE-2", "artifact_id": nil}},
-		{"comments", map[string]any{"id": movedComment, "issue_key": "KEYCASE-2", "artifact_id": nil}},
-		{"messages", map[string]any{"id": movedMessage, "issue_key": "KEYCASE-2", "broadcast_id": unusedID}},
+		{"asks", map[string]any{"id": movedAsk, "issue_key": "SEEDB-2", "artifact_id": nil}},
+		{"comments", map[string]any{"id": movedComment, "issue_key": "SEEDB-2", "artifact_id": nil}},
+		{"messages", map[string]any{"id": movedMessage, "issue_key": "SEEDB-2", "broadcast_id": unusedID}},
 		{"definitions", map[string]any{"id": movedDefinition, "artifact_id": movedArtifact, "person": "dave"}},
 		{"broadcasts", map[string]any{"id": movedBroadcast, "author": json.RawMessage(other)}},
 		{"going_requests", map[string]any{"id": movedRequest, "project": "SEEDB"}},
@@ -90,20 +91,20 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		{"going_plan_rows", map[string]any{"run_id": movedRun}},
 		{"going_plan_rows", map[string]any{"plan": 2, "copied_project_keys": []string{"SEEDB"}}},
 		{"going_plan_rows", map[string]any{"row": 2, "copied_project_keys": []string{"SEEDB"}}},
-		{"check_results", map[string]any{"id": movedResult, "issue_key": "KEYCASE-2"}},
-		{"handoffs", map[string]any{"id": movedHandoff, "issue_key": "KEYCASE-2"}},
-		{"search_text_versions", map[string]any{"id": "KEYCASE-2", "project_key": "SEEDB"}},
+		{"check_results", map[string]any{"id": movedResult, "issue_key": "SEEDB-2"}},
+		{"handoffs", map[string]any{"id": movedHandoff, "issue_key": "SEEDB-2"}},
+		{"search_text_versions", map[string]any{"id": "SEEDB-2", "project_key": "SEEDB"}},
 		{"search_text_versions", map[string]any{"event_seq": 2, "project_key": "SEEDB"}},
-		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
-		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
-		{"request_key_steps", map[string]any{"id": 900000003, "idempotency_key": "moved-key", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
+		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "SEEDB-2", "project_key": nil, "artifact_id": nil}},
+		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"SEEDB-2"}`)}},
+		{"request_key_steps", map[string]any{"id": 900000003, "idempotency_key": "moved-key", "entry": json.RawMessage(`{"key":"SEEDB-2"}`)}},
 	} {
 		if err := cloneStoredRow(t, database, row.table, row.patch); err != nil {
 			t.Errorf("copy a row of %s into SEEDB: %v", row.table, err)
 		}
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
-	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	contentExec(t, database, `delete from search_coverage_issues where key = 'SEEDB-2'`)
 }
 
 func cloneStoredRow(t *testing.T, database *Store, table string, patch map[string]any) error {
@@ -153,7 +154,7 @@ var stampStates = map[string][]string{
 	"going_requests":          {`project = ''`},
 	"going_runs":              {`context = '{}'`},
 	"events":                  {`type = 'comment.created', issue_key = null, payload = '{}'`, `issue_key = null, payload = '{"id":"` + movedComment + `"}'`, `issue_key = null, actor = '{"kind":"user","id":"carol"}'`},
-	"going_events":            {`data = '{"kind":"issue","id":"KEYCASE-2"}'`, `name = 'item', data = '{"kind":"issue","id":"KEYCASE-1"}'`},
+	"going_events":            {`data = '{"kind":"issue","id":"SEEDB-2"}'`, `name = 'item', data = '{"kind":"issue","id":"SEEDA-1"}'`},
 	"going_plan_rows":         {`row = 3`},
 	"going_request_sources":   {`item_id = '` + movedComment + `'`},
 	"going_request_posts":     {`message_id = null`},
@@ -188,18 +189,18 @@ var stampStates = map[string][]string{
 var stampValues = map[string][]string{
 	"uuid": {movedArtifact, movedVersion, movedAsk, movedComment, movedMessage, movedDefinition, movedBroadcast, movedRequest, movedRun, movedResult, movedHandoff, sessionFile, unusedID},
 	"text": {
-		"SEEDB", "KEYCASE-2", "moved-session", "dave", "moved-key", "session", "issue", "comment", "comment_block", "message", "project", "event", "item",
+		"SEEDB", "SEEDB-2", "moved-session", "dave", "moved-key", "session", "issue", "comment", "comment_block", "message", "project", "event", "item",
 		"comments", "messages", "comment.created", "person:dave", "session:moved-session", "quoted", "credential",
 		movedArtifact, movedComment, movedMessage, "define:" + movedDefinition, "comment/" + movedComment + "#b1",
 		movedAsk + " again, so that",
 	},
 	"jsonb": {
 		`{"kind":"user","id":"dave","project":"SEEDB"}`, `[{"kind":"user","id":"dave","project":"SEEDB"}]`, `{"kind":"user","id":"dave"}`,
-		`{"project":"SEEDB"}`, `{"kind":"issue","id":"KEYCASE-2"}`, `{"id":"` + movedMessage + `"}`, `{"id":"` + movedComment + `"}`,
-		`{"message_id":"` + movedMessage + `"}`, `{"key":"KEYCASE-2"}`, `{"plan":"1"}`, `{}`,
+		`{"project":"SEEDB"}`, `{"kind":"issue","id":"SEEDB-2"}`, `{"id":"` + movedMessage + `"}`, `{"id":"` + movedComment + `"}`,
+		`{"message_id":"` + movedMessage + `"}`, `{"key":"SEEDB-2"}`, `{"plan":"1"}`, `{}`,
 	},
 	"boolean": {"true", "false"},
-	"text[]":  {`{SEEDB}`, `{KEYCASE-2}`, `{person:dave}`, `{dave}`, `{}`},
+	"text[]":  {`{SEEDB}`, `{SEEDB-2}`, `{person:dave}`, `{dave}`, `{}`},
 	"integer": {"2", "1"}, "bigint": {"900000001", "1"}, "smallint": {"2", "1"},
 	"double precision": {"2"}, "real": {"2"}, "numeric": {"2"}, "bytea": {`\x02`}, "tsvector": {"moved"}, "date": {"2026-03-04"},
 	"timestamp with time zone": {"2026-03-04T05:06:07Z", "2025-12-31T00:00:00Z"}, "interval": {"2 minutes"}, "xid8": {"900000001"}, "json": {`{"moved":true}`},
@@ -342,6 +343,11 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 						wrong = append(wrong, fmt.Sprintf("%s.%s has the type %s, for which stampValues holds no value", table, column.name, column.kind))
 						failed[column.name] = true
 						continue
+					}
+					if column.name == issueColumn(table) {
+						// Its foreign key, which this database lacks, lets no other value in, and the stamp relies on that. A table
+						// that holds one row for each issue may have one of SEEDB-2, so the row moves to the issue that none names.
+						values = []string{"SEEDB-3"}
 					}
 					if !reads[column.name] {
 						values = values[:min(len(values), 2)]

@@ -17,30 +17,30 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 		MoveNotApplicable: "No request changes an issue's project, so a row below an issue keeps the project it was written with.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer', 'url')`)
-			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'legacy-worker')`)
+			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('SEEDA-1', 'https://example.test/old-writer', 'url')`)
+			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('SEEDA-1', 'implementer', 'legacy-worker')`)
 			if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 				if _, err := tx.Exec(t.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
 					return err
 				}
 				_, err := tx.Exec(t.Context(), `with published as (
 					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, daemon_proven)
-					values ('KEYCASE-1', 'reviewer', 'modern-worker', 'modern-claim', true, true)
-				) insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'reviewer', 'modern-worker')`)
+					values ('SEEDA-1', 'reviewer', 'modern-worker', 'modern-claim', true, true)
+				) insert into issue_role_holders (issue_key, role, session) values ('SEEDA-1', 'reviewer', 'modern-worker')`)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 1, 'paragraph-task-markers-v1')`)
+			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('SEEDA-1', 1, 'paragraph-task-markers-v1')`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
-			contentExec(t, database, `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
-			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer-updated', 'url')`)
-			contentExec(t, database, `delete from issue_role_holders where issue_key = 'KEYCASE-1'`)
-			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'replacement-worker')`)
-			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'reviewer', 'modern-worker')`)
+			contentExec(t, database, `delete from issue_external_links where issue_key = 'SEEDA-1'`)
+			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('SEEDA-1', 'https://example.test/old-writer-updated', 'url')`)
+			contentExec(t, database, `delete from issue_role_holders where issue_key = 'SEEDA-1'`)
+			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('SEEDA-1', 'implementer', 'replacement-worker')`)
+			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('SEEDA-1', 'reviewer', 'modern-worker')`)
 			contentExec(t, database, `update issue_role_session_holders set claim = 'modern-claim', works_step = true, daemon_proven = true where session = 'modern-worker'`)
-			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 2, 'paragraph-task-markers-v1') on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`)
+			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('SEEDA-1', 2, 'paragraph-task-markers-v1') on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			for _, table := range tables {
@@ -64,23 +64,23 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-				('KEYCASE-3', 'GAMMA', 3, 'filing root', '00000000000000000003', '{"kind":"user","id":"carol"}'),
-				('KEYCASE-4', 'BETA', 4, 'filer issue', '00000000000000000004', '{"kind":"user","id":"carol"}')`)
-			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-3')`)
-			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'KEYCASE-1', '2026-01-02', 'implementer', 'KEYCASE-4', 'out_of_tree', 'KEYCASE-3')`)
-			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-1')`)
+				('GAMMA-3', 'GAMMA', 3, 'filing root', '00000000000000000003', '{"kind":"user","id":"carol"}'),
+				('BETA-4', 'BETA', 4, 'filer issue', '00000000000000000004', '{"kind":"user","id":"carol"}')`)
+			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'SEEDA-1', 'GAMMA-3')`)
+			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'SEEDA-1', '2026-01-02', 'implementer', 'BETA-4', 'out_of_tree', 'GAMMA-3')`)
+			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('SEEDB-2', 'blocked_by', 'SEEDA-1')`)
 		},
 		Move: func(t *testing.T, database *Store) {
-			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-4') on conflict (project_key, issue_key) do update set root_key = excluded.root_key`)
-			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'KEYCASE-1', '2026-01-02', 'implementer', 'KEYCASE-2', 'out_of_tree', 'KEYCASE-4') on conflict (issue_key) do update set filer_issue = excluded.filer_issue, root_key = excluded.root_key`)
-			contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-2'`)
-			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-3')`)
+			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'SEEDA-1', 'BETA-4') on conflict (project_key, issue_key) do update set root_key = excluded.root_key`)
+			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'SEEDA-1', '2026-01-02', 'implementer', 'SEEDB-2', 'out_of_tree', 'BETA-4') on conflict (issue_key) do update set filer_issue = excluded.filer_issue, root_key = excluded.root_key`)
+			contentExec(t, database, `delete from issue_links where issue_key = 'SEEDB-2'`)
+			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('SEEDB-2', 'blocked_by', 'GAMMA-3')`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
-			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key, work_hours, written_build) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-3', 2, 'older-build') on conflict (project_key, issue_key) do update set work_hours = excluded.work_hours, written_build = excluded.written_build`)
-			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key, written_build) values ('ALPHA', 'KEYCASE-1', '2026-01-03', 'implementer', 'KEYCASE-4', 'out_of_tree', 'KEYCASE-3', 'older-build') on conflict (issue_key) do update set filed_at = excluded.filed_at, written_build = excluded.written_build`)
-			contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-2'`)
-			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key, created_at) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-1', '2026-01-03')`)
+			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key, work_hours, written_build) values ('ALPHA', 'SEEDA-1', 'GAMMA-3', 2, 'older-build') on conflict (project_key, issue_key) do update set work_hours = excluded.work_hours, written_build = excluded.written_build`)
+			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key, written_build) values ('ALPHA', 'SEEDA-1', '2026-01-03', 'implementer', 'BETA-4', 'out_of_tree', 'GAMMA-3', 'older-build') on conflict (issue_key) do update set filed_at = excluded.filed_at, written_build = excluded.written_build`)
+			contentExec(t, database, `delete from issue_links where issue_key = 'SEEDB-2'`)
+			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key, created_at) values ('SEEDB-2', 'blocked_by', 'SEEDA-1', '2026-01-03')`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			facts, filings, target := "{GAMMA,SEEDA}", "{BETA,GAMMA,SEEDA}", "SEEDA"

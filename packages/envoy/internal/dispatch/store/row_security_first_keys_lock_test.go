@@ -50,10 +50,10 @@ func requireFilled(t *testing.T, database *Store, table string, want int) {
 
 func plantReplyToAnOldMessage(t *testing.T, database *Store, beside func()) {
 	t.Helper()
-	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
+	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "SEEDA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
 		"created_at": "2026-01-01T00:01:00Z"})
 	changeRow(t, database, `insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote)
-		values ($1, 'KEYCASE-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
+		values ($1, 'SEEDA-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
 	beside()
 	changeRow(t, database, `update messages set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, firstKeysTwo),
@@ -90,7 +90,7 @@ func firstKeysPairs() []firstKeysPair {
 		{
 			name: "the deletion of a comment and the relay of its delivery", table: "comments", rows: 1,
 			plant: func(t *testing.T, database *Store) {
-				plant(t, database, "comments", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old comment"})
+				plant(t, database, "comments", map[string]any{"id": firstKeysOne, "issue_key": "SEEDA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old comment"})
 				plant(t, database, "comment_deliveries", map[string]any{"comment_id": firstKeysOne, "target": "session:reader", "attempt": 1, "delivery": "btw", "state": "pending"})
 			},
 			otherHolds: firstKeysStatement{`select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, []any{firstKeysOne}},
@@ -103,12 +103,12 @@ func firstKeysPairs() []firstKeysPair {
 			name: "a document that settles two questions and the search worker that indexes them", table: "asks", rows: 2,
 			plant: func(t *testing.T, database *Store) {
 				for _, id := range []string{firstKeysOne, firstKeysTwo} {
-					plant(t, database, "asks", map[string]any{"id": id, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "question": "An old question?", "state": "open"})
+					plant(t, database, "asks", map[string]any{"id": id, "issue_key": "SEEDA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "question": "An old question?", "state": "open"})
 				}
 			},
 			change: question(firstKeysOne),
 			otherWrites: firstKeysStatement{upsertSearchItemsQuery, []any{
-				[]string{"ask", "ask"}, []string{firstKeysTwo, firstKeysOne}, []string{"SEEDA", "SEEDA"}, []string{"KEYCASE-1", "KEYCASE-1"},
+				[]string{"ask", "ask"}, []string{firstKeysTwo, firstKeysOne}, []string{"SEEDA", "SEEDA"}, []string{"SEEDA-1", "SEEDA-1"},
 				[]string{firstKeysCarol, firstKeysCarol}, []time.Time{time.Unix(0, 0), time.Unix(0, 0)}, []string{"ask", "ask"},
 				[]string{firstKeysTwo, firstKeysOne}, []string{"", ""}, []string{"An old question?", "An old question?"}, []string{"", ""},
 			}},
@@ -216,12 +216,12 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 var rowsWithSecondProjects = map[string]map[string]any{
 	"check_results":        {"commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
 	"definitions":          {"ask_id": firstKeysOne},
-	"events":               {"type": "issue.updated", "issue_key": "KEYCASE-1", "actor": map[string]any{"kind": "user", "id": "carol"}},
+	"events":               {"type": "issue.updated", "issue_key": "SEEDA-1", "actor": map[string]any{"kind": "user", "id": "carol"}},
 	"going_plan_rows":      {"state": "waiting"},
 	"going_plans":          {"plan": 1, "step": 1, "state": "waiting"},
 	"going_request_posts":  {"message_id": firstKeysOne},
 	"going_runs":           {"kind": "new_issue", "level": "fast", "line": "ask", "mode": "ask", "state": "queued"},
-	"messages":             {"issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}},
+	"messages":             {"issue_key": "SEEDA-1", "author": map[string]any{"kind": "user", "id": "carol"}},
 	"search_text_versions": {"kind": "issue", "project_key": "ALPHA", "body_from": "row"},
 }
 

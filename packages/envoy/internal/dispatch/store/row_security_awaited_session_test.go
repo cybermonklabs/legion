@@ -74,19 +74,19 @@ var sessionEntries = []sessionEntry{
 		inserts: []string{`insert into session_titles (session_id, title, titled_at, writer_actor) values ('{session}', 'A title', now(), '` + agentWrites + `')`}},
 	{name: "the agent's error text on a message", table: "message_deliveries", where: "t.message_id = '{id}'",
 		inserts: []string{
-			`insert into messages (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
+			`insert into messages (id, issue_key, author, body) values ('{id}', 'SEEDB-2', '` + carolWrites + `', 'Words.')`,
 			`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{id}', 1, 'btw', '{session}', 'sent')`,
 			`update message_deliveries set state = 'failed', error = 'Words of the agent.', error_author = '` + agentWrites + `' where message_id = '{id}'`,
 		}},
 	{name: "the agent's error text on a comment", table: "comment_deliveries", where: "t.comment_id = '{id}'",
 		inserts: []string{
-			`insert into comments (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
+			`insert into comments (id, issue_key, author, body) values ('{id}', 'SEEDB-2', '` + carolWrites + `', 'Words.')`,
 			`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('{id}', 'session:{session}', 1, 'btw', 'sent')`,
 			`update comment_deliveries set state = 'failed', error = 'Words of the agent.', error_author = '` + agentWrites + `' where comment_id = '{id}'`,
 		}},
 	{name: "the agent's answer in a definition", table: "definitions",
 		inserts: []string{
-			`insert into asks (id, issue_key, author, question) values (md5('{id}')::uuid, 'KEYCASE-2', '` + carolWrites + `', 'Which lane?')`,
+			`insert into asks (id, issue_key, author, question) values (md5('{id}')::uuid, 'SEEDB-2', '` + carolWrites + `', 'Which lane?')`,
 			`insert into definitions (id, person, ask_id, words, writer, agent_question) values ('{id}', 'carol', md5('{id}')::uuid, '{lane}', '{session}', 'What is a lane?')`,
 			`update definitions set agent_answer = 'Words of the agent.', agent_answered_at = now() where id = '{id}'`,
 		}},
@@ -94,7 +94,7 @@ var sessionEntries = []sessionEntry{
 		inserts: []string{`insert into session_owners (session_id, login) values ('{session}', 'carol')`}},
 	{name: "a suggestion that names the agent", table: "write_suggestions", reached: true,
 		inserts: []string{`insert into write_suggestions (id, source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
-			values ('{id}', 'issue', 'KEYCASE-1', 'user', 'carol', 'related', 0, 'session', '{session}')`}},
+			values ('{id}', 'issue', 'SEEDA-1', 'user', 'carol', 'related', 0, 'session', '{session}')`}},
 	{name: "a person's settings for the agent", table: "events", where: "t.type = 'user_agent_state.updated' and t.payload ->> 'session_id' = '{session}'", reached: true,
 		inserts: []string{`insert into events (seq, notify, type, actor, payload) values (1, false, 'user_agent_state.updated', '` + carolWrites + `', '{"login":"carol","session_id":"{session}"}')`}},
 }
@@ -114,6 +114,19 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
 	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
+}
+
+// keyReaders are the functions in which a table's stamp reads the sources of its keys: the stamp itself, or for events one
+// function for each kind.
+func keyReaders(table string) []string {
+	if table != "events" {
+		return []string{table + "_row_security_stamp"}
+	}
+	names := []string{"events_row_security_keys_" + eventsOfEveryKind, "events_row_security_keys_" + eventsOfNoKind}
+	for _, kind := range eventKinds {
+		names = append(names, "events_row_security_keys_"+kind.name)
+	}
+	return names
 }
 
 func (e sessionEntry) id(side, at int) string {
@@ -255,8 +268,8 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 			t.Fatal(err)
 		}
 		const waits = "if awaited and "
-		if strings.Count(stamp, waits) != 1 {
-			t.Fatalf("the stamp of %s waits at %d places for a session without its project, want one", table, strings.Count(stamp, waits))
+		if want := len(keyReaders(table)); strings.Count(stamp, waits) != want {
+			t.Fatalf("the stamp of %s waits at %d places for a session without its project, want %d", table, strings.Count(stamp, waits), want)
 		}
 		changeRow(t, database, strings.NewReplacer(waits, "if false and ", "if answer_awaited and ", "if false and ").Replace(stamp))
 	}
@@ -305,7 +318,9 @@ func TestEachReadOfASessionsRowIsJudged(t *testing.T) {
 	database := openTestStore(t)
 	judged := maps.Clone(sessionReadsWithoutAnEntry)
 	for _, entry := range sessionEntries {
-		judged[entry.table+"_row_security_stamp"] = entry.name
+		for _, reader := range keyReaders(entry.table) {
+			judged[reader] = entry.name
+		}
 	}
 	rows, err := database.Pool.Query(t.Context(), `select distinct proname::text from pg_proc
 		where pronamespace = 'public'::regnamespace and prosrc ~ '\m(agent_sessions|dispatch_(title_)?writer_keys)\M' order by 1`)

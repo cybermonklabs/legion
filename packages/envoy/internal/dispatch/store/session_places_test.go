@@ -390,7 +390,7 @@ func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) 
 		plant(t, database, "messages", map[string]any{"id": id, "target": "session:s-none", "body": "a direct message",
 			"author": map[string]any{"kind": "session", "id": "old writer"}})
 	}
-	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "KEYCASE-1", "body": "on an issue",
+	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "SEEDA-1", "body": "on an issue",
 		"author": map[string]any{"kind": "session", "id": "old commenter"}})
 	if err := database.fillSource(t.Context(), sourceRow{table: "messages", id: alone}); err != nil {
 		t.Fatal(err)

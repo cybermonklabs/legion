@@ -299,9 +299,18 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 }
 
 func (w *sqlWalker) readPLpgSQLBody(body string) error {
-	rewritten, err := rowtypeDeclarationsAsRecord(body)
+	source, err := asTriggerRoutine(body)
 	if err != nil {
 		return err
+	}
+	return w.readPLpgSQL(source, body)
+}
+
+// asTriggerRoutine is a CREATE FUNCTION of a trigger function that holds body.
+func asTriggerRoutine(body string) (string, error) {
+	rewritten, err := rowtypeDeclarationsAsRecord(body)
+	if err != nil {
+		return "", err
 	}
 	// A dollar-quoted string ends at the first copy of its tag, so the tag is one the text it
 	// quotes, the closing tag's own dollar sign included, holds nowhere but at its end.
@@ -309,7 +318,7 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	for strings.Index(rewritten+tag, tag) != len(rewritten) {
 		tag = tag[:len(tag)-1] + "_$"
 	}
-	return w.readPLpgSQL("create function walked_body() returns trigger language plpgsql as "+tag+rewritten+tag, body)
+	return "create function walked_body() returns trigger language plpgsql as " + tag + rewritten + tag, nil
 }
 
 // dollarQuotedBody answers where body stands in statement as the content of the routine's AS
@@ -422,9 +431,20 @@ func rowtypeDeclarationsAsRecord(body string) (string, error) {
 }
 
 // readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
-// reports a record default the tree leaves out and walks the rest of the tree.
+// reports a record default the tree leaves out and walks the rest of the tree. libpg_query has no
+// catalog, so it takes an argument whose type is one name for a scalar, as in the f(new events)
+// that pg_get_functiondef prints, and refuses the routine at an assignment to one of its fields. A
+// trigger function's NEW and OLD are records, so a refused body is read once more as one's.
 func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	tree, err := parsePLpgSQLJSON(source)
+	argumentsKnown := err == nil
+	if err != nil && !isFatalParserError(err) {
+		trigger, rewriteErr := asTriggerRoutine(body)
+		if rewriteErr != nil {
+			return rewriteErr
+		}
+		tree, err = parsePLpgSQLJSON(trigger)
+	}
 	if err != nil {
 		if isFatalParserError(err) {
 			return err
@@ -448,8 +468,9 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	}
 	// An ALIAS FOR binds a name to another datum and adds none, so the routine's names cannot be
 	// read from its datums: a routine whose body holds the word alias anywhere, comments and
-	// strings included, gets no integer variables.
-	if holdsWholeName(strings.ToLower(body), "alias") {
+	// strings included, gets no integer variables. Nor does one read as a trigger function, whose
+	// datums lack the arguments.
+	if !argumentsKnown || holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
 	}
 	outer, outerTree := w.integerVars, w.plpgsqlTree

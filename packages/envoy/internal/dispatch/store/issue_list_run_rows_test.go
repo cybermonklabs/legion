@@ -19,21 +19,21 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 			Seed: func(t *testing.T, database *Store) {
 				seedContentProjects(t, database)
 				contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-					('KEYCASE-3', 'SEEDA', 3, 'read by its event', '00000000000000000003', '{"kind":"user","id":"carol"}'),
-					('KEYCASE-4', 'SEEDB', 4, 'read by its event', '00000000000000000004', '{"kind":"user","id":"dave"}')`)
-				appendListedIssueEvents(t, database, "KEYCASE-3", "KEYCASE-4")
+					('SEEDA-3', 'SEEDA', 3, 'read by its event', '00000000000000000003', '{"kind":"user","id":"carol"}'),
+					('SEEDB-4', 'SEEDB', 4, 'read by its event', '00000000000000000004', '{"kind":"user","id":"dave"}')`)
+				appendListedIssueEvents(t, database, "SEEDA-3", "SEEDB-4")
 			},
 			WriteOld: func(t *testing.T, database *Store) {
 				contentExec(t, database, `update issues set title = title || ' renamed'`)
-				appendListedIssueEvents(t, database, "KEYCASE-1", "KEYCASE-2")
+				appendListedIssueEvents(t, database, "SEEDA-1", "SEEDB-2")
 				contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-					('KEYCASE-5', 'SEEDA', 5, 'never appended', '00000000000000000005', '{"kind":"user","id":"carol"}'),
-					('KEYCASE-6', 'SEEDB', 6, 'never appended', '00000000000000000006', '{"kind":"user","id":"dave"}')`)
+					('SEEDA-5', 'SEEDA', 5, 'never appended', '00000000000000000005', '{"kind":"user","id":"carol"}'),
+					('SEEDB-6', 'SEEDB', 6, 'never appended', '00000000000000000006', '{"kind":"user","id":"dave"}')`)
 			},
 			Verify: func(t *testing.T, database *Store, phase string) {
-				folds, appended, never := [2]string{"KEYCASE-1,KEYCASE-3", "KEYCASE-2,KEYCASE-4"}, [2]string{"KEYCASE-3", "KEYCASE-4"}, [2]string{"KEYCASE-1", "KEYCASE-2"}
+				folds, appended, never := [2]string{"SEEDA-1,SEEDA-3", "SEEDB-2,SEEDB-4"}, [2]string{"SEEDA-3", "SEEDB-4"}, [2]string{"SEEDA-1", "SEEDB-2"}
 				if phase == "old-write" {
-					folds, appended, never = [2]string{"KEYCASE-1,KEYCASE-3,KEYCASE-5", "KEYCASE-2,KEYCASE-4,KEYCASE-6"}, folds, [2]string{"KEYCASE-5", "KEYCASE-6"}
+					folds, appended, never = [2]string{"SEEDA-1,SEEDA-3,SEEDA-5", "SEEDB-2,SEEDB-4,SEEDB-6"}, folds, [2]string{"SEEDA-5", "SEEDB-6"}
 				}
 				requireIssuesKeyed(t, database, "issue_folds", "key", folds)
 				requireIssuesKeyed(t, database, "issue_last_event", "key", appended)
@@ -57,7 +57,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 			},
 			Verify: func(t *testing.T, database *Store, _ string) {
 				for _, table := range []string{"workflow_run_launches", "workflow_run_reports"} {
-					requireIssuesKeyed(t, database, table, "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
+					requireIssuesKeyed(t, database, table, "issue_key", [2]string{"SEEDA-1", "SEEDB-2"})
 				}
 			},
 		},
@@ -71,7 +71,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 				contentExec(t, database, `insert into workflow_run_launch_seals (issue_key, run_id, launch) select key, md5(key)::uuid, 1 from issues`)
 			},
 			Verify: func(t *testing.T, database *Store, _ string) {
-				requireIssuesKeyed(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
+				requireIssuesKeyed(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"SEEDA-1", "SEEDB-2"})
 			},
 		},
 	}

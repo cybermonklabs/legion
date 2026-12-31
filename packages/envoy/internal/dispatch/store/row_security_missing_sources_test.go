@@ -32,7 +32,7 @@ func storedKeys(t *testing.T, database *Store, table, where string) string {
 func TestARowWithoutAnOwnerIsClosedWhileItsSourceIsMissing(t *testing.T) {
 	t.Parallel()
 	const document = "b1000000-0000-4000-8000-000000000001"
-	const comment = `insert into comments (id, issue_key, author, body) values ('` + missingPost + `', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Stored later.')`
+	const comment = `insert into comments (id, issue_key, author, body) values ('` + missingPost + `', 'SEEDA-1', '{"kind":"user","id":"carol"}', 'Stored later.')`
 	const version = `insert into artifact_versions (id, artifact_id, number, markdown) values ('` + missingPost + `', '` + document + `', 9, '')`
 	again := func(table string) string { return "update " + table + " set project_key = project_key" }
 	for table, row := range map[string]struct {
@@ -106,7 +106,7 @@ func TestACopyNeverKeepsTheMarkOfAMissingSource(t *testing.T) {
 		values ('`+request+`', '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now(), now())`)
 	contentExec(t, database, `insert into going_request_posts (request_id, comment_id) values ('`+request+`', '`+missingPost+`')`)
 	contentWant(t, database, `select coalesce(target_project_keys::text, 'none yet') || ' ' || copied_project_keys::text from going_requests`, "none yet {NULL}")
-	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+missingPost+`', 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'Stored later.')`)
+	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+missingPost+`', 'SEEDB-2', '{"kind":"user","id":"carol"}', 'Stored later.')`)
 	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{SEEDB} {SEEDB}")
 	requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts"})
 }
@@ -165,10 +165,10 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 				database = openTestStore(t)
 			}
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
+			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'SEEDA-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
 			contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
-				values ('KEYCASE-1', 1, 'role.undelivered', '{"kind":"system","id":"dispatch"}', '{"event_id": 900000001}', false)`)
-			for index, issue := range []string{"KEYCASE-1", "KEYCASE-2"} {
+				values ('SEEDA-1', 1, 'role.undelivered', '{"kind":"system","id":"dispatch"}', '{"event_id": 900000001}', false)`)
+			for index, issue := range []string{"SEEDA-1", "SEEDB-2"} {
 				post := fmt.Sprintf("b3000000-0000-4000-8000-00000000000%d", index+2)
 				contentExec(t, database, `insert into messages (id, issue_key, author, body, target) values ($1, $2, '{"kind":"user","id":"carol"}', 'To a role.', 'role:tester')`, post, issue)
 				contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"carol"}', 'To a role.')`, post, issue)
@@ -187,10 +187,10 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 			for _, row := range []struct{ table, where, want string }{
 				{"messages", "t.author ->> 'id' = 'dispatch-outbox'", "SEEDA - - {*}"},
 				{"events", "t.type = 'role.undelivered'", "SEEDA - - {*}"},
-				{"events", "t.type = 'message.delivery' and t.issue_key = 'KEYCASE-1'", "SEEDA - - {}"},
-				{"events", "t.type = 'comment.delivery' and t.issue_key = 'KEYCASE-1'", "SEEDA - - {}"},
-				{"events", "t.type = 'message.delivery' and t.issue_key = 'KEYCASE-2'", "SEEDB - - {}"},
-				{"events", "t.type = 'comment.delivery' and t.issue_key = 'KEYCASE-2'", "SEEDB - - {}"},
+				{"events", "t.type = 'message.delivery' and t.issue_key = 'SEEDA-1'", "SEEDA - - {}"},
+				{"events", "t.type = 'comment.delivery' and t.issue_key = 'SEEDA-1'", "SEEDA - - {}"},
+				{"events", "t.type = 'message.delivery' and t.issue_key = 'SEEDB-2'", "SEEDB - - {}"},
+				{"events", "t.type = 'comment.delivery' and t.issue_key = 'SEEDB-2'", "SEEDB - - {}"},
 			} {
 				if held := storedKeys(t, database, row.table, row.where); held != row.want {
 					t.Errorf("the row of %s where %s holds %q, want %q", row.table, row.where, held, row.want)

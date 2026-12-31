@@ -390,8 +390,8 @@ func contentSearchRecordKeyCase() rowSecurityKeyCase {
 		Tables: []string{"search_records", "search_opened_hits"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version) values ('40000000-0000-4000-8000-000000000001', '2026-01-02', '/api/v2/search-results', 'user', 'carol', 'surface-client', 'needle words', false, '{"projects":["ALPHA","BETA"],"number_project":"ALPHA","project_count":3}', true, 10, 0, 1, false, 'surface-shape', '{issue}', '{KEYCASE-1}', '[]', 12, 'ok', 'surface-pipeline')`)
-			contentExec(t, database, `insert into search_opened_hits (search_id, rank, kind, item_id) values ('40000000-0000-4000-8000-000000000001', 1, 'issue', 'KEYCASE-1')`)
+			contentExec(t, database, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version) values ('40000000-0000-4000-8000-000000000001', '2026-01-02', '/api/v2/search-results', 'user', 'carol', 'surface-client', 'needle words', false, '{"projects":["ALPHA","BETA"],"number_project":"ALPHA","project_count":3}', true, 10, 0, 1, false, 'surface-shape', '{issue}', '{SEEDA-1}', '[]', 12, 'ok', 'surface-pipeline')`)
+			contentExec(t, database, `insert into search_opened_hits (search_id, rank, kind, item_id) values ('40000000-0000-4000-8000-000000000001', 1, 'issue', 'SEEDA-1')`)
 		},
 		Move: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update search_records set filters = '{"projects":["GAMMA"],"project_count":1}', caller_id = 'dave'`)
@@ -413,7 +413,7 @@ func contentSearchRecordKeyCase() rowSecurityKeyCase {
 				words = "updated needle words"
 			}
 			contentWant(t, database, `select words from search_records`, words)
-			contentWant(t, database, `select item_id from search_opened_hits`, "KEYCASE-1")
+			contentWant(t, database, `select item_id from search_opened_hits`, "SEEDA-1")
 		},
 	}
 }

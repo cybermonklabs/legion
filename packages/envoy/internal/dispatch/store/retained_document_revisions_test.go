@@ -53,7 +53,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000008"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'canceled-removal', 'Canceled removal', 'doc', '{"kind":"user","id":"carol"}')`, document)
+		values ($1, 'SEEDA-1', 'SEEDA', 'canceled-removal', 'Canceled removal', 'doc', '{"kind":"user","id":"carol"}')`, document)
 	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
 	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
 	ctx := t.Context()
@@ -247,13 +247,13 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	database := openMigratedTestStore(t, release)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+		values ($1, 'SEEDA-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
 	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
 	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
 	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
 	contentExec(t, database, `delete from artifacts where id = $1`, document)
 	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
+		select 'SEEDA-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
@@ -279,11 +279,11 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	)
 	for _, document := range []string{stored, removed, lost} {
 		contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-			values ($1::uuid, 'KEYCASE-1', 'SEEDA', 'document-' || right($1::uuid::text, 2), 'Document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+			values ($1::uuid, 'SEEDA-1', 'SEEDA', 'document-' || right($1::uuid::text, 2), 'Document', 'doc', '{"kind":"user","id":"carol"}')`, document)
 		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
 		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
 	}
-	contentExec(t, database, `select question_owner_bump('KEYCASE-2', null)`)
+	contentExec(t, database, `select question_owner_bump('SEEDB-2', null)`)
 	contentExec(t, database, `delete from artifact_versions where artifact_id = any($1::uuid[])`, []string{removed, lost})
 	contentExec(t, database, `delete from artifacts where id = any($1::uuid[])`, []string{removed, lost})
 	contentExec(t, database, `delete from question_document_removals where artifact_id = $1`, lost)
@@ -296,7 +296,7 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	retainedRevisionKeys(t, database, stored, "SEEDA", "")
 	retainedRevisionKeys(t, database, removed, "", "deployment")
 	retainedRevisionKeys(t, database, lost, NobodyTarget, "")
-	contentWant(t, database, `select string_agg(distinct coalesce(project_key, '-') || ' ' || coalesce(owner, '-'), ', ') from question_owner_revisions where issue_key = 'KEYCASE-2'`, "SEEDB -")
+	contentWant(t, database, `select string_agg(distinct coalesce(project_key, '-') || ' ' || coalesce(owner, '-'), ', ') from question_owner_revisions where issue_key = 'SEEDB-2'`, "SEEDB -")
 	for _, table := range retainedDocumentRevisionTables {
 		_, check, found := RowSecurityKeyCheck(RowSecurityClasses, table)
 		if !found {
@@ -316,7 +316,7 @@ func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000004"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'proof-document', 'Proof document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+		values ($1, 'SEEDA-1', 'SEEDA', 'proof-document', 'Proof document', 'doc', '{"kind":"user","id":"carol"}')`, document)
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -405,7 +405,7 @@ func TestRetainedDocumentRevisionExpectedKeysIgnoreForgedOutputs(t *testing.T) {
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000006"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'independent-document', 'Independent document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+		values ($1, 'SEEDA-1', 'SEEDA', 'independent-document', 'Independent document', 'doc', '{"kind":"user","id":"carol"}')`, document)
 	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
 	contentExec(t, database, `delete from artifacts where id = $1`, document)
 	ctx := t.Context()
@@ -454,13 +454,13 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 			defer cancel()
 			var document string
 			if err := database.Pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-				values ('KEYCASE-1', 'SEEDA', 'concurrent-document', 'Concurrent revision document', 'doc', $1, '{"kind":"user","id":"carol"}') returning id::text`, scenario.primary).Scan(&document); err != nil {
+				values ('SEEDA-1', 'SEEDA', 'concurrent-document', 'Concurrent revision document', 'doc', $1, '{"kind":"user","id":"carol"}') returning id::text`, scenario.primary).Scan(&document); err != nil {
 				t.Fatal(err)
 			}
 			contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
 			before := retainedRevisionSums(t, database, document)
 			var ownerBefore int64
-			if err := database.Pool.QueryRow(ctx, `select coalesce(sum(weight), 0)::bigint from question_owner_revisions where issue_key = 'KEYCASE-1'`).Scan(&ownerBefore); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select coalesce(sum(weight), 0)::bigint from question_owner_revisions where issue_key = 'SEEDA-1'`).Scan(&ownerBefore); err != nil {
 				t.Fatal(err)
 			}
 			holder, err := database.Pool.Begin(ctx)
@@ -537,8 +537,8 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 			if scenario.primary {
 				wantOwner++
 			}
-			contentWant(t, database, `select coalesce(sum(weight), 0)::text from question_owner_revisions where issue_key = 'KEYCASE-1'`, fmt.Sprint(wantOwner))
-			contentWant(t, database, `select count(*)::text from question_owner_revisions where issue_key = 'KEYCASE-1' and owner = 'deployment'`, "0")
+			contentWant(t, database, `select coalesce(sum(weight), 0)::text from question_owner_revisions where issue_key = 'SEEDA-1'`, fmt.Sprint(wantOwner))
+			contentWant(t, database, `select count(*)::text from question_owner_revisions where issue_key = 'SEEDA-1' and owner = 'deployment'`, "0")
 			contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
 		})
 	}

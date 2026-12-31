@@ -68,30 +68,30 @@ func TestIssueSessionsKnownParentRecomputeKeepsExactFirstTime(t *testing.T) {
 	seedContentProjects(t, database)
 	ctx := t.Context()
 	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-		('KEYCASE-1', 1, 'comment.created', '{"kind":"session","id":"exact-pair"}', '{}', false, '2026-10-01 09:00:00+00'),
-		('KEYCASE-1', 2, 'comment.created', '{"kind":"session","id":"exact-pair"}', '{}', false, '2026-10-01 10:00:00+00'),
-		('KEYCASE-2', 1, 'comment.created', '{"kind":"session","id":"other-pair"}', '{}', false, '2026-10-01 11:00:00+00')`)
+		('SEEDA-1', 1, 'comment.created', '{"kind":"session","id":"exact-pair"}', '{}', false, '2026-10-01 09:00:00+00'),
+		('SEEDA-1', 2, 'comment.created', '{"kind":"session","id":"exact-pair"}', '{}', false, '2026-10-01 10:00:00+00'),
+		('SEEDB-2', 1, 'comment.created', '{"kind":"session","id":"other-pair"}', '{}', false, '2026-10-01 11:00:00+00')`)
 	want := map[issueSessionKey]time.Time{
-		{issue: "KEYCASE-1", session: "exact-pair"}: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC),
-		{issue: "KEYCASE-2", session: "other-pair"}: time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC),
+		{issue: "SEEDA-1", session: "exact-pair"}: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC),
+		{issue: "SEEDB-2", session: "other-pair"}: time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC),
 	}
 	requireSameIssueSessions(t, "initial pairs", readIssueSessions(t, ctx, database), want)
-	contentExec(t, database, `update events set created_at = '2026-10-01 12:00:00+00' where issue_key = 'KEYCASE-1' and seq = 1`)
-	want[issueSessionKey{issue: "KEYCASE-1", session: "exact-pair"}] = time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	contentExec(t, database, `update events set created_at = '2026-10-01 12:00:00+00' where issue_key = 'SEEDA-1' and seq = 1`)
+	want[issueSessionKey{issue: "SEEDA-1", session: "exact-pair"}] = time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	requireSameIssueSessions(t, "oldest event moved later", readIssueSessions(t, ctx, database), want)
-	contentExec(t, database, `delete from events where issue_key = 'KEYCASE-1' and seq = 2`)
-	want[issueSessionKey{issue: "KEYCASE-1", session: "exact-pair"}] = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	contentExec(t, database, `delete from events where issue_key = 'SEEDA-1' and seq = 2`)
+	want[issueSessionKey{issue: "SEEDA-1", session: "exact-pair"}] = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	requireSameIssueSessions(t, "oldest remaining event deleted", readIssueSessions(t, ctx, database), want)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			values ('KEYCASE-1', 3, 'comment.created', '{"kind":"session","id":"transient-pair"}', '{}', false, '2026-10-01 08:00:00+00');
-			delete from events where issue_key = 'KEYCASE-1' and seq = 3`)
+			values ('SEEDA-1', 3, 'comment.created', '{"kind":"session","id":"transient-pair"}', '{}', false, '2026-10-01 08:00:00+00');
+			delete from events where issue_key = 'SEEDA-1' and seq = 3`)
 		return err
 	}); err != nil {
 		t.Fatalf("insert and delete an event while its issue remains: %v", err)
 	}
 	requireSameIssueSessions(t, "same-transaction insert and delete", readIssueSessions(t, ctx, database), want)
-	contentExec(t, database, `delete from events where issue_key = 'KEYCASE-1'`)
-	delete(want, issueSessionKey{issue: "KEYCASE-1", session: "exact-pair"})
+	contentExec(t, database, `delete from events where issue_key = 'SEEDA-1'`)
+	delete(want, issueSessionKey{issue: "SEEDA-1", session: "exact-pair"})
 	requireSameIssueSessions(t, "last event deleted", readIssueSessions(t, ctx, database), want)
 }

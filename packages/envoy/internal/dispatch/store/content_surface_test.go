@@ -529,7 +529,7 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into messages (id, target, author, body) values ('30000000-0000-4000-8000-000000000001', 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'copied source'), ('30000000-0000-4000-8000-000000000002', 'person:dave', '{"kind":"user","id":"carol"}', 'owner source')`)
 			contentExec(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote) values ($1, 'person:eve', '{"kind":"user","id":"carol","project":"BETA"}', 'copied reply', '30000000-0000-4000-8000-000000000001', 'copied source'), ('30000000-0000-4000-8000-000000000004', 'person:eve', '{"kind":"user","id":"carol"}', 'owner reply', '30000000-0000-4000-8000-000000000002', 'owner source')`, reply)
 			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'conversation', 'indexed-file', 'indexed file', 'doc', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
-			contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'comment words')`, comment)
+			contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'comment words')`, comment)
 			contentExec(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, comment)
 			contentExec(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, reply)
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $1::text), false, 1)`, reply)
@@ -538,7 +538,7 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 				('message', $1::text, '2026-01-02', 'message', $1::text, 'reply marker', 'copied reply', to_tsvector('simple', 'copied reply')),
 				('document', $2::text, '2026-01-02', 'document', $2::text, 'file marker', 'indexed words', to_tsvector('simple', 'indexed words'))`, reply, file)
 			contentExec(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery, source_relation, source_id) values ('carol', 'surface-copy', 'surface-digest', 'POST', '/api/v2/messages', jsonb_build_object('message_id', $1::text), 'messages', $1::text)`, reply)
-			contentExec(t, database, `insert into request_key_steps (login, idempotency_key, entry) values ('carol', 'surface-copy', '{"key":"KEYCASE-1","step":"copied step"}')`)
+			contentExec(t, database, `insert into request_key_steps (login, idempotency_key, entry) values ('carol', 'surface-copy', '{"key":"SEEDA-1","step":"copied step"}')`)
 		},
 		Move: func(t *testing.T, database *Store) {
 			contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'indexed words', '[{"kind":"user","id":"carol","project":"GAMMA"}]')`, file)
@@ -594,7 +594,7 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update near_copy_checks set outcome = 'passed', reason = null, spec = null,
-				issue_key = 'KEYCASE-1', candidates = '[]'
+				issue_key = 'SEEDA-1', candidates = '[]'
 				where id = '42000000-0000-4000-8000-000000000001' and outcome = 'refused'`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
@@ -602,7 +602,7 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 				from near_copy_checks where id = '42000000-0000-4000-8000-000000000001'`, "SEEDA user carol near-copy title control")
 			want := "refused refused spec control <none>"
 			if phase == "old-write" {
-				want = "passed <none> KEYCASE-1"
+				want = "passed <none> SEEDA-1"
 			}
 			contentWant(t, database, `select outcome || ' ' || coalesce(spec, '<none>') || ' ' || coalesce(issue_key, '<none>')
 				from near_copy_checks where id = '42000000-0000-4000-8000-000000000001'`, want)
@@ -620,7 +620,7 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 func seedContentProjects(t *testing.T, database *Store) {
 	t.Helper()
 	contentExec(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'alpha control', 'carol'), ('BETA', 'beta control', 'carol'), ('GAMMA', 'gamma control', 'carol'), ('SEEDA', 'seed alpha', 'carol'), ('SEEDB', 'seed beta', 'carol')`)
-	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-1', 'SEEDA', 1, 'catalog source control', '00000000000000000001', '{"kind":"user","id":"carol"}'), ('KEYCASE-2', 'SEEDB', 2, 'other source control', '00000000000000000002', '{"kind":"user","id":"dave"}')`)
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-1', 'SEEDA', 1, 'catalog source control', '00000000000000000001', '{"kind":"user","id":"carol"}'), ('SEEDB-2', 'SEEDB', 2, 'other source control', '00000000000000000002', '{"kind":"user","id":"dave"}')`)
 }
 
 func contentExec(t *testing.T, database *Store, statement string, args ...any) {
@@ -762,7 +762,7 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 }
 
 func contentSeedOverrides(table string) map[string]string {
-	issue := "'KEYCASE-1'"
+	issue := "'SEEDA-1'"
 	artifact := "(select id from artifacts order by id limit 1)"
 	message := "(select id from messages order by id limit 1)"
 	comment := "(select id from comments order by id limit 1)"
@@ -790,14 +790,14 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_role_holders":          {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_role_session_holders":  {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
-		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
+		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'SEEDB-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null", "agent_answer": "null", "agent_answered_at": "null"},
 		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
-		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
+		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"SEEDA-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
 		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
 		"going_request_posts":         {"comment_id": "null", "message_id": message},
 		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
-		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
+		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"SEEDA-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
 		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},

@@ -31,10 +31,10 @@ func storeOldChain(t *testing.T, database *Store, table string, length int, newe
 		from generate_series(1, $1::int) n order by ` + order
 	if table == "check_results" {
 		changeRow(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, ref_key)
-			values ($1, 'KEYCASE-1', 'SEEDA', 'verification', 'verification.md', 'doc', '{"kind":"user","id":"carol"}', 'KEYCASE-1/verification')`, chainDocument)
+			values ($1, 'SEEDA-1', 'SEEDA', 'verification', 'verification.md', 'doc', '{"kind":"user","id":"carol"}', 'SEEDA-1/verification')`, chainDocument)
 		insert = `insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
 				role, commit_sha, carried_from, verdict, actor, created_at)
-			select md5('chain-' || n)::uuid, case n when 1 then 'KEYCASE-2' else 'KEYCASE-1' end, 'KEYCASE-1', '` + chainDocument + `', 'chain', 1, 'x',
+			select md5('chain-' || n)::uuid, case n when 1 then 'SEEDB-2' else 'SEEDA-1' end, 'SEEDA-1', '` + chainDocument + `', 'chain', 1, 'x',
 				'tester', lpad(to_hex(n), 40, '0'), case when n > 1 then lpad(to_hex(n - 1), 40, '0') end, 'pass',
 				'{"kind":"user","id":"carol"}', '2026-01-01'::timestamptz + n * interval '1 minute'
 			from generate_series(1, $1::int) n order by ` + order

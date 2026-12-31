@@ -55,7 +55,7 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 			database := openTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
-			plant(t, database, "events", map[string]any{"type": "issue.updated", "issue_key": "KEYCASE-2", "seq": 1, "actor": placed("the holder"), "created_at": "2020-01-01T00:00:00Z"})
+			plant(t, database, "events", map[string]any{"type": "issue.updated", "issue_key": "SEEDB-2", "seq": 1, "actor": placed("the holder"), "created_at": "2020-01-01T00:00:00Z"})
 			said := 0
 			id := func(post, index int) string { return fmt.Sprintf("9f000000-0000-4000-8000-%06d%06d", post+1, index+1) }
 			for post, at := range posts {
@@ -63,7 +63,7 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 					stored := map[string]any{"id": id(post, index), "author": carol, "body": "Can this ship?"}
 					delivery := map[string]any{at.column: id(post, index), "attempt": 1, "delivery": "steer", "session_id": "the addressee", "state": "failed"}
 					if at.post == "comments" {
-						stored["issue_key"], delivery["target"] = "KEYCASE-1", "role:tester"
+						stored["issue_key"], delivery["target"] = "SEEDA-1", "role:tester"
 					} else {
 						stored["target"] = "person:dave"
 					}
@@ -80,7 +80,7 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 						event := map[string]any{"type": at.event, "actor": written.actor, "payload": payload}
 						if at.post == "comments" {
 							said++
-							event["issue_key"], event["seq"] = "KEYCASE-1", said
+							event["issue_key"], event["seq"] = "SEEDA-1", said
 						}
 						plant(t, database, "events", event)
 					}
@@ -152,17 +152,17 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 			for _, statement := range []string{
 				`insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"carol"}', 'Can this ship?', 'person:dave')`,
 				`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
-				`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+				`insert into comments (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
 				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values ($1, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'No active model')`,
 				`insert into events (type, issue_key, seq, actor, payload, notify)
-					select kind || '.delivery', case kind when 'comment' then 'KEYCASE-1' end, 1000 + row_number() over (), '{"kind":"session","id":"the writer"}',
+					select kind || '.delivery', case kind when 'comment' then 'SEEDA-1' end, 1000 + row_number() over (), '{"kind":"session","id":"the writer"}',
 						jsonb_build_object(kind || '_id', $1::text, 'target', 'role:tester', 'attempt', 1, 'state', 'failed', 'error', words), false
 					from unnest(array['message', 'comment']) kind, unnest(array['No active model', null]) words`,
 			} {
 				contentExec(t, database, statement, "9f000000-0000-4000-8000-000000000001")
 			}
 			for _, statement := range []string{
-				`insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.')`,
+				`insert into messages (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.')`,
 				`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'btw', 'the addressee', 'failed', 'No active model')`,
 				`insert into events (type, seq, actor, payload, notify)
 					values ('message.delivery', 2000, '{"kind":"session","id":"the writer"}', jsonb_build_object('message_id', $1::text, 'attempt', 1, 'state', 'failed', 'error', 'No active model'), false)`,
@@ -197,7 +197,7 @@ func plantErrorTexts(t *testing.T, database *Store, count int) {
 		`insert into messages (id, author, body, target) select ` + post + `, '{"kind":"user","id":"carol"}', 'Can this ship?', 'person:dave' from generate_series(1, $1::int) n`,
 		`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
 			select ` + post + `, 1, 'steer', 'the addressee', 'failed', 'Words ' || n from generate_series(1, $1::int) n`,
-		`insert into comments (id, issue_key, author, body) select ` + post + `, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?' from generate_series(1, $1::int) n`,
+		`insert into comments (id, issue_key, author, body) select ` + post + `, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'Can this ship?' from generate_series(1, $1::int) n`,
 		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error)
 			select ` + post + `, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'Words ' || n from generate_series(1, $1::int) n`,
 		`insert into events (type, actor, payload, notify, seq)

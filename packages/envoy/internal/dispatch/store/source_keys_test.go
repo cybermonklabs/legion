@@ -18,7 +18,7 @@ import (
 
 const oldSources = `
 	insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, created_by, ref_key) values
-		('9d000000-0000-4000-8000-000000000001', 'KEYCASE-1', 'SEEDA', null, 'old', 'old.md', 'doc', '{"kind":"user","id":"carol"}', 'KEYCASE-1/old'),
+		('9d000000-0000-4000-8000-000000000001', 'SEEDA-1', 'SEEDA', null, 'old', 'old.md', 'doc', '{"kind":"user","id":"carol"}', 'SEEDA-1/old'),
 		('9d000000-0000-4000-8000-000000000002', null, 'SEEDB', null, 'guide', 'guide.md', 'doc', '{"kind":"user","id":"carol"}', 'SEEDB/guide'),
 		('9d000000-0000-4000-8000-000000000003', null, null, 's-old', 'notes', 'notes.txt', 'file', '{"kind":"session","id":"s-old","project":"SEEDB"}', 's-old/notes');
 	insert into artifact_versions (id, artifact_id, number, authors) values
@@ -26,16 +26,16 @@ const oldSources = `
 		('9d000000-0000-4000-8000-000000000012', '9d000000-0000-4000-8000-000000000002', 1, '[{"kind":"user","id":"carol"}]'),
 		('9d000000-0000-4000-8000-000000000013', '9d000000-0000-4000-8000-000000000003', 1, '[{"kind":"session","id":"s-old","project":"SEEDB"}]');
 	insert into asks (id, issue_key, artifact_id, author, question) values
-		('9d000000-0000-4000-8000-000000000021', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
+		('9d000000-0000-4000-8000-000000000021', 'SEEDA-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000022', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
 	insert into comments (id, issue_key, artifact_id, author, body) values
-		('9d000000-0000-4000-8000-000000000031', 'KEYCASE-2', null, '{"kind":"user","id":"carol"}', 'on an issue'),
+		('9d000000-0000-4000-8000-000000000031', 'SEEDB-2', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000032', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
 	insert into messages (id, issue_key, target, author, body) values
-		('9d000000-0000-4000-8000-000000000041', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
+		('9d000000-0000-4000-8000-000000000041', 'SEEDA-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000042', null, 'session:s-reader', '{"kind":"session","id":"s-old","project":"SEEDB"}', 'a direct message');
 	insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor) values
-		('9d000000-0000-4000-8000-000000000051', 'KEYCASE-1', 'KEYCASE-1', '9d000000-0000-4000-8000-000000000001', 'c-one', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"carol"}');
+		('9d000000-0000-4000-8000-000000000051', 'SEEDA-1', 'SEEDA-1', '9d000000-0000-4000-8000-000000000001', 'c-one', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"carol"}');
 	insert into events (seq, type, actor, payload, notify, created_at) values
 		(1, 'session.updated', '{"kind":"session","id":"s-old","project":"SEEDB","origin":{"session_title":"An old title"}}', '{}', false, '2026-01-01');
 	insert into session_titles (session_id, title, titled_at) values ('s-old', 'An old title', '2026-01-01');`

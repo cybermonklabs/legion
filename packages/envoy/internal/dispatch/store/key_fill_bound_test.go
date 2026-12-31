@@ -262,7 +262,7 @@ func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testin
 		store             func(*testing.T, *Store)
 	}{
 		{"in the walk", "handoffs", "true", func(t *testing.T, database *Store) {
-			plant(t, database, "handoffs", map[string]any{"issue_key": "KEYCASE-1", "phase": "first", "version": 1})
+			plant(t, database, "handoffs", map[string]any{"issue_key": "SEEDA-1", "phase": "first", "version": 1})
 		}},
 		{"in the pages of followers", "messages", "new.in_reply_to is not null", func(t *testing.T, database *Store) {
 			quoting.store(t, database, true)

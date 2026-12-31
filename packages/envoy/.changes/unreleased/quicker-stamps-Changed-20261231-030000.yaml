@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Saves spend less time on the triggers that store each row's project, above all the first save on a new connection. Questions, comments and 13 other kinds of rows take their project out of their issue's key and read no issue for it, and the trigger of `events` loads only the part that the kind of event needs.
+time: 2026-12-31T03:00:00Z
+custom:
+  Issue: INFRA-10022

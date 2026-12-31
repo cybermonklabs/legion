@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var keepsRowKeys = regexp.MustCompile(`_row_security_(stamp|propagate)$|^dispatch_`)
+var keepsRowKeys = regexp.MustCompile(`_row_security_(stamp|propagate|keys_\w+)$|^dispatch_`)
 
 func functionsRunBy(t *testing.T, database *Store, work func(*Store) error) []string {
 	t.Helper()

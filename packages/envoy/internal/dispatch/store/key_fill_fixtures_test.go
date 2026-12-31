@@ -21,7 +21,8 @@ const (
 	keyFillLargeScale = 1000
 	keyFillPosts      = 15 * contracts.GoingSearchMax
 	keyFillWords      = `repeat(md5(n::text), 12)`
-	keyFillIssue      = `'FILL-' || n`
+	keyFillIssue      = `'SEEDA-' || (3000000 + n)`
+	keyFillFirstIssue = `'SEEDA-3000001'`
 	keyFillProject    = `'F' || n`
 )
 
@@ -55,13 +56,13 @@ func keyFillSource(relation, place string) string { return keyFillID("source-"+r
 
 func keyFillSourceRows() []keyFillClone {
 	sources := []keyFillClone{
-		{relation: "issues", rows: keyFillLargeScale, row: map[string]string{"key": keyFillIssue, "number": `3000000 + n`}},
+		{relation: "issues", rows: keyFillLargeScale, row: map[string]string{"key": keyFillIssue, "project_key": `'SEEDA'`, "number": `3000000 + n`}},
 		{relation: "projects", row: map[string]string{"key": keyFillProject}},
-		{relation: "artifacts", row: map[string]string{"id": keyFillSource("artifacts", "n"), "slug": `'source-' || n`, "ref_key": `'KEYCASE-1/source-' || n`, "is_primary": `false`, "role": `null`}},
+		{relation: "artifacts", row: map[string]string{"id": keyFillSource("artifacts", "n"), "slug": `'source-' || n`, "ref_key": `'SEEDA-1/source-' || n`, "is_primary": `false`, "role": `null`}},
 		{relation: "artifact_versions", row: map[string]string{"id": keyFillSource("artifact_versions", "n"), "artifact_id": keyFillSource("artifacts", "n"), "number": `1`}},
 		{relation: "events", row: map[string]string{"id": `3000000 + n`, "seq": `3000000 + n`}},
 		{relation: "going_plan_rows", row: map[string]string{"row": `2000000 + n`}},
-		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'KEYCASE-1'`, "issue_key": `'KEYCASE-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
+		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'SEEDA-1'`, "issue_key": `'SEEDA-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
 	}
 	for _, relation := range []string{"asks", "comments", "messages", "check_results", "definitions", "going_requests"} {
 		row := map[string]string{"id": keyFillSource(relation, "n")}
@@ -82,7 +83,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	event := map[string]string{
 		"id":          `nextval('events_id_seq')`,
 		"seq":         `(select coalesce(max(held.seq), 0) from public.events held) + n`,
-		"issue_key":   `'KEYCASE-1'`,
+		"issue_key":   `'SEEDA-1'`,
 		"artifact_id": `null`,
 		"project_key": `null`,
 		"type":        `'message.created'`,
@@ -133,7 +134,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "doc_ask_block_authors":
 		fixture.row = map[string]string{"block_id": `'fill-' || n`}
 	case "artifacts":
-		fixture.row = map[string]string{"id": keyFillID("artifacts", "n"), "slug": `'fill-' || n`, "ref_key": `'KEYCASE-1/fill-' || n`, "is_primary": `false`, "role": `null`}
+		fixture.row = map[string]string{"id": keyFillID("artifacts", "n"), "slug": `'fill-' || n`, "ref_key": `'SEEDA-1/fill-' || n`, "is_primary": `false`, "role": `null`}
 		fixture.named = []keyFillClone{{relation: "artifact_versions", rows: 1, row: map[string]string{
 			"id":          keyFillID("newest-version", "n"),
 			"artifact_id": keyFillID("artifacts", fmt.Sprint(place)),
@@ -160,13 +161,13 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 2
 	case "issue_filings":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
-		fixture.dearest = map[string]string{"root_key": `'FILL-1'`}
+		fixture.dearest = map[string]string{"root_key": keyFillFirstIssue}
 		fixture.sources = 3
 	case "issue_links":
 		fixture.row = map[string]string{"target_key": keyFillIssue}
 		fixture.sources = 2
 	case "search_text_versions_spec":
-		fixture.row = map[string]string{"id": `'KEYCASE-1'`, "event_seq": `2000000 + n`}
+		fixture.row = map[string]string{"id": `'SEEDA-1'`, "event_seq": `2000000 + n`}
 
 	case "legion_event_cursors", "legion_settings":
 		fixture.row = map[string]string{"project": keyFillProject}
@@ -188,7 +189,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "comment_block_state":
 		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n")}
 	case "comment_list_marks":
-		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n"), "issue_key": `'KEYCASE-1'`, "artifact_id": `null`}
+		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n"), "issue_key": `'SEEDA-1'`, "artifact_id": `null`}
 		fixture.guard = "comment_list_marks_guard"
 		fixture.clear = fmt.Sprintf(`delete from public.comment_list_marks held using generate_series(1, %d) n where held.comment_id = %s`, keyFillDearest, keyFillSource("comments", "n"))
 	case "comments":
@@ -267,7 +268,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "check_results":
 		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n")}
 		fixture.dearest = map[string]string{
-			"check_issue_key": `'FILL-1'`,
+			"check_issue_key": keyFillFirstIssue,
 			"carried_from":    keyFillCommit("1"),
 			"created_at":      `now() + interval '1 day'`,
 			"event_seq":       `null`,
@@ -281,7 +282,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			"source_ask_id":         keyFillSource("asks", "1"),
 			"suggested_kind":        `'comment'`,
 			"suggested_id":          keyFillSource("comments", "1"),
-			"suggested_issue_key":   `'FILL-1'`,
+			"suggested_issue_key":   keyFillFirstIssue,
 			"suggested_project_key": `'SEEDB'`,
 		}
 		fixture.sources = 5
@@ -308,14 +309,14 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "request_keys":
 		fixture.row = map[string]string{"idempotency_key": `'fill-timing-' || n`, "path": `'/api/v2/messages/' || ` + keyFillWords, "recovery": `jsonb_build_object('message_id', ` + keyFillSource("messages", "n") + `)`}
 		fixture.dearest = map[string]string{
-			"recovery":        `jsonb_build_object('message_id', ` + keyFillSource("messages", "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'broadcast_id', (select held.id from public.broadcasts held limit 1), 'artifact_id', ` + keyFillSource("artifacts", "1") + `, 'version', 1, 'definition_id', ` + keyFillSource("definitions", "1") + `, 'issue', jsonb_build_object('key', 'FILL-1'), 'answer', jsonb_build_object('issue', 'FILL-2', 'project', 'SEEDB'))`,
+			"recovery":        `jsonb_build_object('message_id', ` + keyFillSource("messages", "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'broadcast_id', (select held.id from public.broadcasts held limit 1), 'artifact_id', ` + keyFillSource("artifacts", "1") + `, 'version', 1, 'definition_id', ` + keyFillSource("definitions", "1") + `, 'issue', jsonb_build_object('key', ` + keyFillFirstIssue + `), 'answer', jsonb_build_object('issue', 'SEEDA-3000002', 'project', 'SEEDB'))`,
 			"source_relation": `'check_results'`,
 			"source_id":       keyFillSource("check_results", "1"),
 		}
 		fixture.named = []keyFillClone{{relation: "request_key_steps", rows: scale, row: map[string]string{
 			"id":                    `2000000 + n`,
 			"idempotency_key":       fmt.Sprintf(`'fill-timing-%d'`, place),
-			"entry":                 `jsonb_build_object('key', 'KEYCASE-1', 'step', n)`,
+			"entry":                 `jsonb_build_object('key', 'SEEDA-1', 'step', n)`,
 			"project_key":           `'SEEDA'`,
 			"owner":                 `null`,
 			"parties":               `null`,
@@ -329,7 +330,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 10 + scale
 		fixture.scaled = true
 	case "request_key_steps":
-		fixture.row = map[string]string{"id": `1000000 + n`, "idempotency_key": `'fill-step-' || n`, "entry": `jsonb_build_object('key', 'KEYCASE-1', 'step', ` + keyFillWords + `)`}
+		fixture.row = map[string]string{"id": `1000000 + n`, "idempotency_key": `'fill-step-' || n`, "entry": `jsonb_build_object('key', 'SEEDA-1', 'step', ` + keyFillWords + `)`}
 		fixture.beside = []keyFillClone{{relation: "request_keys", row: map[string]string{
 			"idempotency_key": `'fill-step-' || n`,
 			"recovery":        `jsonb_build_object('message_id', ` + keyFillSource("messages", "n") + `)`,
@@ -357,8 +358,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"row": `2000000 + n`}
 	case "going_runs":
 		fixture.dearest = map[string]string{
-			"context":   `jsonb_build_object('issue', 'KEYCASE-1', 'project', 'SEEDB')`,
-			"issues":    fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale),
+			"context":   `jsonb_build_object('issue', 'SEEDA-1', 'project', 'SEEDB')`,
+			"issues":    fmt.Sprintf(`(select jsonb_agg('SEEDA-' || (3000000 + place)) from generate_series(1, %d) place)`, scale),
 			"continues": `(select held.id from public.going_runs held limit 1)`,
 		}
 		fixture.sources = 3 + scale

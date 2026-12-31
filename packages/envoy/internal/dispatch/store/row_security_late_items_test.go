@@ -32,11 +32,11 @@ func storeInOrder(t *testing.T, database *Store, perTransaction int, statements 
 }
 
 var copiedItems = map[string]struct{ table, insert string }{
-	"ask":     {"asks", `insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
-	"comment": {"comments", `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
+	"ask":     {"asks", `insert into asks (id, issue_key, author, question) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'a word')`},
+	"comment": {"comments", `insert into comments (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'a word')`},
 	"document": {"artifacts", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDA', gen_random_uuid()::text, 'A document', 'doc', '{"kind":"user","id":"carol"}')`},
-	"message": {"messages", `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
+	"message": {"messages", `insert into messages (id, issue_key, author, body) values ($1, 'SEEDA-1', '{"kind":"user","id":"carol"}', 'a word')`},
 }
 
 var wholeTextKinds = []string{"ask", "comment", "document", "message"}

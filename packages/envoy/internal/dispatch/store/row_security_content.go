@@ -306,6 +306,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	markQuickerStamps(RowSecurityClasses, true)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

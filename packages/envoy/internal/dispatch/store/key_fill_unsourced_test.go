@@ -26,7 +26,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)
-	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
+	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"SEEDA-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
 	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
@@ -442,8 +442,8 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	const document, comment = "9f000000-0000-4000-8000-0000000000d1", "9f000000-0000-4000-8000-0000000000c1"
-	plant(t, database, "artifacts", map[string]any{"id": document, "issue_key": "KEYCASE-1", "project_key": "SEEDA", "slug": "spec", "name": "spec.md", "kind": "doc", "ref_key": "KEYCASE-1/spec"})
-	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "KEYCASE-1", "body": "a comment"})
+	plant(t, database, "artifacts", map[string]any{"id": document, "issue_key": "SEEDA-1", "project_key": "SEEDA", "slug": "spec", "name": "spec.md", "kind": "doc", "ref_key": "SEEDA-1/spec"})
+	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "SEEDA-1", "body": "a comment"})
 	for kind, id := range map[string]string{"document": document, "comment": comment} {
 		plant(t, database, "embeddings", map[string]any{"kind": kind, "id": id, "text_snapshot": "words", "content_hash": "hash"})
 	}

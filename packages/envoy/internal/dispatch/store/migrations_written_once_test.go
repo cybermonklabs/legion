@@ -18,8 +18,8 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 		changeRow(t, database, `insert into events (type, actor, payload, notify, seq)
 			values ('user_agent_state.updated', '{"kind":"user","id":"carol"}', '{"login":"carol","session_id":"nobody"}', false, 1)`)
 		changeRow(t, database, `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
-			values ('issue', 'KEYCASE-1', 'user', 'carol', 'related', 1, 'session', 'nobody')`)
-		changeRow(t, database, `insert into issue_sessions (issue_key, session_id, first_at) values ('KEYCASE-1', 'nobody', now())`)
+			values ('issue', 'SEEDA-1', 'user', 'carol', 'related', 1, 'session', 'nobody')`)
+		changeRow(t, database, `insert into issue_sessions (issue_key, session_id, first_at) values ('SEEDA-1', 'nobody', now())`)
 	}
 	tables := []string{"events", "write_suggestions", "issue_sessions"}
 	for _, stage := range []struct {

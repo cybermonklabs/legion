@@ -29,8 +29,8 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 		"issue.unjudged": `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
-				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
-					$1, '{"kind":"user","id":"carol"}', '{"issue":"KEYCASE-2"}', false) returning *)
+				insert into events (issue_key, seq, type, actor, payload, notify) values ('SEEDA-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'SEEDA-1'),
+					$1, '{"kind":"user","id":"carol"}', '{"issue":"SEEDB-2"}', false) returning *)
 			select to_jsonb(stored) from stored`, kind), want)
 	}
 }
@@ -42,7 +42,7 @@ func TestTheEventOfASupersededResultBelongsToBothResults(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	const later, earlier, neighbour = "31000000-0000-4000-8000-000000000001", "31000000-0000-4000-8000-000000000002", "31000000-0000-4000-8000-000000000003"
-	for id, issue := range map[string]string{later: "KEYCASE-1", earlier: "KEYCASE-2", neighbour: "KEYCASE-1"} {
+	for id, issue := range map[string]string{later: "SEEDA-1", earlier: "SEEDB-2", neighbour: "SEEDA-1"} {
 		contentExec(t, database, `with document as (
 				insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 				select key, project_key, 'check-' || $1::text, 'Verification', 'doc', '{"kind":"user","id":"carol"}' from issues where key = $2 returning id)
@@ -54,7 +54,7 @@ func TestTheEventOfASupersededResultBelongsToBothResults(t *testing.T) {
 		neighbour: `{"subject_project":"SEEDA","target_project_keys":["SEEDA"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
-				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
+				insert into events (issue_key, seq, type, actor, payload, notify) values ('SEEDA-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'SEEDA-1'),
 					'result.superseded', '{"kind":"user","id":"carol"}', jsonb_build_object('result_id', $1::text, 'supersedes', $2::text), false) returning *)
 			select to_jsonb(stored) from stored`, later, supersedes), want)
 	}

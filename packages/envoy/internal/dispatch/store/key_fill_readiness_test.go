@@ -51,7 +51,7 @@ func TestAGoingRequestAndItsPostBothTakeKeys(t *testing.T) {
 				seedContentProjects(t, database)
 				installStamps(t, database, order...)
 				changeRow(t, database, `insert into comments (id, issue_key, author, body)
-					values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'a quoted comment')`, comment)
+					values ($1, 'SEEDB-2', '{"kind":"user","id":"carol"}', 'a quoted comment')`, comment)
 				plant(t, database, "going_requests", map[string]any{"id": request, "project": home.project, "author": map[string]any{"kind": "user", "id": "carol"}})
 				plant(t, database, "going_request_posts", map[string]any{"request_id": request, "comment_id": comment})
 				keyRows(t, database, RowSecurityClasses, order...)

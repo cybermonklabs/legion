@@ -424,7 +424,7 @@ func TestAFillCountsSeveralRowsBelowSeveralSources(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		select ('b1000000-0000-4000-8000-00000000000' || n)::uuid, 'KEYCASE-1', 'SEEDA', 'several-' || n, 'Several', 'doc', '{"kind":"user","id":"carol"}' from generate_series(1, 2) n`)
+		select ('b1000000-0000-4000-8000-00000000000' || n)::uuid, 'SEEDA-1', 'SEEDA', 'several-' || n, 'Several', 'doc', '{"kind":"user","id":"carol"}' from generate_series(1, 2) n`)
 	const below = ` from artifacts, generate_series(1, 2) n where slug like 'several-%'`
 	contentExec(t, database, `insert into doc_retired_clients (artifact_id, client) select id, n`+below)
 	contentExec(t, database, `insert into comment_list_marks (artifact_id, comment_id, seq) select id, gen_random_uuid(), n`+below)
