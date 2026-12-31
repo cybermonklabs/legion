@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 func (r *liveRig) checkOperatorToken() error {
@@ -151,7 +151,7 @@ func (r *liveRig) checkPodBaseline() error {
 	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
 		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
 	}
-	stateHome := rolestart.StateHome(claim.Agent(claim.RoleArchitect))
+	stateHome := launcher.RoleStateHome(string(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
 		ompsessions.StorageVariable: ompsessions.SQLStorage,

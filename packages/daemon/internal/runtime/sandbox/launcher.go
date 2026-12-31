@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -420,7 +421,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
 		Directory:  l.workspace,
-		Executable: rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), l.spec.Generation), Model: l.spec.Model,
+		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
 	}
@@ -485,7 +486,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
 	}
 	slot := l.slot()
-	claudeDir, stateHome := "", rolestart.StateHome(slot)
+	claudeDir, stateHome := "", launcher.RoleStateHome(string(slot))
 	if l.runsClaude() {
 		claudeDir = rolestart.ClaudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp

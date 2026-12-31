@@ -674,7 +674,7 @@ func (l launch) agentArgv(agent []string) []string {
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
 		slot := l.slot()
-		envoy, legion = pluginRoots(rolestart.PluginGenDir(rolestart.StateHome(slot), l.spec.Generation))
+		envoy, legion = pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	resumed := true
@@ -699,7 +699,7 @@ func (l launch) agentArgv(agent []string) []string {
 
 func (l launch) claudeArgv() []string {
 	slot := l.slot()
-	claude := rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), l.spec.Generation)
+	claude := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,

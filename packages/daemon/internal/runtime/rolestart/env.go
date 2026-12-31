@@ -35,7 +35,7 @@ func RoleEnvironment(slot claim.Agent) []string {
 		"XDG_CONFIG_HOME=" + ConfigHome,
 		"XDG_CACHE_HOME=" + ScratchRoot + "/cache",
 		"XDG_DATA_HOME=" + ScratchRoot + "/data",
-		"XDG_STATE_HOME=" + StateHome(slot),
+		"XDG_STATE_HOME=" + launcher.RoleStateHome(string(slot)),
 		"TMPDIR=" + ScratchRoot + "/tmp",
 		"GOCACHE=" + goBuildCache,
 		"GOMODCACHE=" + goModCache,
@@ -43,14 +43,9 @@ func RoleEnvironment(slot claim.Agent) []string {
 	}
 }
 
-// StateHome is the slot's XDG_STATE_HOME.
-func StateHome(slot claim.Agent) string {
-	return ScratchRoot + "/state/" + string(slot)
-}
-
 // ClaudeConfigDir is the slot's Claude Code configuration directory.
 func ClaudeConfigDir(slot claim.Agent) string {
-	return StateHome(slot) + "/claude"
+	return launcher.RoleStateHome(string(slot)) + "/claude"
 }
 
 // WorkspaceDir is the directory of the issue's working copy of the repository on the tree.

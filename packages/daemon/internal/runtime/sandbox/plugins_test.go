@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -43,7 +44,7 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 		t.Fatalf("an installing launch's agent command is %q, want /bin/sh -c <script> %s 0 ...", agent, wantStartName)
 	}
 	script := agent[2]
-	stateHome := rolestart.StateHome(claim.Agent(claim.RoleTester))
+	stateHome := launcher.RoleStateHome(string(claim.RoleTester))
 	genDir := rolestart.PluginGenDir(stateHome, spec.Generation)
 	for _, want := range []string{
 		spec.Plugins.PiLegion, spec.Plugins.PiEnvoy, genDir, "/g*",
@@ -113,7 +114,7 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 		t.Errorf("the wrapped agent argv is %q, want the Claude command %q", got, want)
 	}
 	slot, _ := spec.Claim.Slot()
-	if binary := rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), spec.Generation); !slices.Contains(agent[5:], binary) {
+	if binary := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation); !slices.Contains(agent[5:], binary) {
 		t.Errorf("the wrapped agent argv %q does not name the generation's Claude Code %s", agent[5:], binary)
 	}
 	script := agent[2]
