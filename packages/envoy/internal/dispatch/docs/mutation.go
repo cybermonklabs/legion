@@ -2639,11 +2639,11 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(storable)
+	markdown, offsets, layout, err := documentRenderingWithLayout(storable)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: storable, markdown: markdown, offsets: offsets, schema: schema, otherTree: storable != tree}, nil
+	return renderedTree{tree: storable, markdown: markdown, offsets: offsets, layout: layout, schema: schema, otherTree: storable != tree}, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {

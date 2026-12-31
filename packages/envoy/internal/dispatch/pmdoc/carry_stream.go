@@ -1,0 +1,469 @@
+package pmdoc
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type carryPiece struct {
+	text     string
+	from, to int
+	base     bool
+	flips    []uint32
+}
+
+// CarryStream is a rendering as borrowed pieces. Its surviving typed ids are read only where a
+// caller asks for them (TypedIDs), once its pieces compare equal: a comparison that tells two
+// renderings apart builds no set of ids at all.
+type CarryStream struct {
+	pieces  []carryPiece
+	Took    bool
+	units   []blockCarryUnit
+	removed map[string]int
+}
+
+// TypedIDs is the exact set of the stream's surviving typed ids: each typed block the census holds,
+// less the ones a case took out, an id that two blocks carry surviving while either does.
+func (s CarryStream) TypedIDs() map[string]struct{} {
+	held := make(map[string]int)
+	for _, block := range s.units {
+		for _, node := range block.unit.nodes {
+			held[node.id]++
+			for _, reading := range node.removes().admittedReadings {
+				held[reading]++
+			}
+		}
+	}
+	ids := make(map[string]struct{}, len(held))
+	for id, count := range held {
+		if count > s.removed[id] {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids
+}
+
+// Equal compares windows across both piece lists. It assumes nothing about block or piece
+// boundaries, and uses no digest or document-sized temporary allocation.
+func (s CarryStream) Equal(other CarryStream) bool {
+	a, b := carryCursor{pieces: s.pieces}, carryCursor{pieces: other.pieces}
+	for {
+		x, y := a.window(), b.window()
+		if len(x) == 0 || len(y) == 0 {
+			return len(x) == len(y)
+		}
+		n := min(len(x), len(y))
+		if x[:n] != y[:n] {
+			return false
+		}
+		a.advance(n)
+		b.advance(n)
+	}
+}
+
+type carryCursor struct {
+	pieces              []carryPiece
+	index, offset, flip int
+}
+
+func (c *carryCursor) window() string {
+	for c.index < len(c.pieces) && c.offset == len(c.pieces[c.index].text) {
+		c.index++
+		c.offset = 0
+		c.flip = 0
+	}
+	if c.index == len(c.pieces) {
+		return ""
+	}
+	p := c.pieces[c.index]
+	end := len(p.text)
+	if c.flip < len(p.flips) {
+		at := int(p.flips[c.flip])
+		if at == c.offset {
+			return flippedCarryMarker(p.text[at])
+		}
+		end = at
+	}
+	return p.text[c.offset:end]
+}
+
+func (c *carryCursor) advance(n int) {
+	c.offset += n
+	if flips := c.pieces[c.index].flips; c.flip < len(flips) && int(flips[c.flip]) < c.offset {
+		c.flip++
+	}
+}
+
+func flippedCarryMarker(marker byte) string {
+	switch marker {
+	case '-':
+		return "*"
+	case '*':
+		return "-"
+	case '.':
+		return ")"
+	case ')':
+		return "."
+	}
+	panic("a recorded carry marker is not a list marker")
+}
+
+// String materialises a stream for diagnostics and tests.
+func (s CarryStream) String() string {
+	var b strings.Builder
+	cursor := carryCursor{pieces: s.pieces}
+	for part := cursor.window(); len(part) > 0; part = cursor.window() {
+		b.WriteString(part)
+		cursor.advance(len(part))
+	}
+	return b.String()
+}
+
+func (s CarryStream) closesFrontmatter() bool {
+	first, valid, hyphens := true, true, 0
+	cursor := carryCursor{pieces: s.pieces}
+	for part := cursor.window(); len(part) > 0; part = cursor.window() {
+		for index := range len(part) {
+			value := part[index]
+			if value == '\n' {
+				if !first && valid && hyphens == 3 {
+					return true
+				}
+				first, valid, hyphens = false, true, 0
+			} else if valid && hyphens < 3 && value == '-' {
+				hyphens++
+			} else if hyphens != 3 || value != ' ' && value != '\t' {
+				valid = false
+			}
+		}
+		cursor.advance(len(part))
+	}
+	return !first && valid && hyphens == 3
+}
+
+func carryReferenceEscaped(labels footnoteLabelSet, label string) bool {
+	return label != "" && len(label) <= 4*labels.longestRuneCount &&
+		(!strings.Contains(label, "[") || labels.hasBracket) && labels.refersTo(label)
+}
+
+func (unit *carryUnit) labelDirty(before, after footnoteLabelSet) bool {
+	for _, label := range unit.extra().refs {
+		if carryReferenceEscaped(before, label) != carryReferenceEscaped(after, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *CarryStream) base(text string, from, to int) {
+	if len(s.pieces) > 0 {
+		last := &s.pieces[len(s.pieces)-1]
+		if last.base && last.to+2 == from {
+			last.to = to
+			last.text = text[last.from:to]
+			return
+		}
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	s.pieces = append(s.pieces, carryPiece{text: text[from:to], from: from, to: to, base: true})
+}
+
+func (s *CarryStream) variant(text string) {
+	if len(s.pieces) > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	s.pieces = append(s.pieces, carryPiece{text: text})
+}
+
+func (s *CarryStream) kept(text string, from, to int, cut carryCut, middle string) {
+	s.base(text, from, from+int(cut.prefix))
+	if middle != "" {
+		s.pieces = append(s.pieces, carryPiece{text: middle})
+	}
+	if cut.suffix > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: text[to-int(cut.suffix) : to]})
+	}
+}
+
+func (s *CarryStream) flipped(text string, from, to int, flips []uint32) {
+	if len(s.pieces) > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	s.pieces = append(s.pieces, carryPiece{text: text[from:to], flips: flips})
+}
+
+func (s *CarryStream) patched(block string, flips []uint32, escapes []carryEscape, labels footnoteLabelSet) {
+	if len(s.pieces) > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	s.appendUnescaped(block, flips, escapes, labels)
+}
+
+func (s *CarryStream) appendUnescaped(text string, flips []uint32, escapes []carryEscape, labels footnoteLabelSet) {
+	cursor, fi, ei := 0, 0, 0
+	for {
+		for ei < len(escapes) && carryReferenceEscaped(labels, escapes[ei].label) {
+			ei++
+		}
+		hasFlip, hasSkip := fi < len(flips), ei < len(escapes)
+		if !hasFlip && !hasSkip {
+			break
+		}
+		if hasFlip && (!hasSkip || int(flips[fi]) < escapes[ei].at) {
+			at := int(flips[fi])
+			if at > cursor {
+				s.pieces = append(s.pieces, carryPiece{text: text[cursor:at]})
+			}
+			s.pieces = append(s.pieces, carryPiece{text: flippedCarryMarker(text[at])})
+			cursor = at + 1
+			fi++
+		} else {
+			at := escapes[ei].at
+			if at > cursor {
+				s.pieces = append(s.pieces, carryPiece{text: text[cursor:at]})
+			}
+			cursor = at + 1
+			ei++
+		}
+	}
+	if cursor < len(text) {
+		s.pieces = append(s.pieces, carryPiece{text: text[cursor:]})
+	}
+}
+
+const (
+	actionReadings   uint8 = 1
+	actionAttributes uint8 = 2
+	actionMarkShift        = 2
+	actionDrop       uint8 = 16
+)
+
+func carrySlot(action uint8) int {
+	return int(action&(actionReadings|actionAttributes) | action>>actionMarkShift&uint8(CheckSubjectMark|CheckProgramMark))
+}
+
+func carryActions(node carryNode, opts CarryOptions) uint8 {
+	if node.isAsk() && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.id] {
+		return actionDrop
+	}
+	var action uint8
+	if opts.Mask&CarryReading != 0 && node.closesWithReadings && (node.typ == "decision" || opts.Answered[node.id]) {
+		action |= actionReadings
+	}
+	if opts.Mask&CarryAttributes != 0 && node.serverAttrs {
+		action |= actionAttributes
+	}
+	if opts.Mask&CarryCheckMarks != 0 && opts.Version && node.marks != 0 {
+		if approved, held := opts.ApprovedMarks[node.id]; held {
+			action |= uint8(node.marks&^approved) << actionMarkShift
+		}
+	}
+	return action
+}
+
+func (unit *carryUnit) vector(opts CarryOptions, removed map[string]int) (string, bool, bool) {
+	vector := make([]byte, len(unit.nodes))
+	took, drop := false, false
+	for index, node := range unit.nodes {
+		if node.parent >= 0 && vector[node.parent]&actionDrop != 0 {
+			vector[index] = actionDrop
+			continue
+		}
+		action := carryActions(node, opts)
+		vector[index] = action
+		took = took || action != 0
+		if action&actionDrop != 0 {
+			node.dropIDs(func(id string) { removed[id]++ })
+			if index == 0 && unit.root {
+				drop = true
+			}
+		} else if action&actionReadings != 0 {
+			for _, id := range node.removes().readingIDs {
+				removed[id]++
+			}
+		}
+	}
+	return string(vector), took, drop
+}
+
+// CarryStream selects the writings and composes the structures recorded by the render or splice
+// that made l. It reads no Yjs block or ProseMirror node, calls no renderer or parser, and retains
+// no cache indexed by carry options. A whole-render case answers CarryWholeError with its cause.
+// The enclosing operation's schema check must guard these schema-dependent facts.
+func (l *Layout) CarryStream(text string, opts CarryOptions) (answer CarryStream, err error) {
+	defer recoverPanic(&answer, &err, "composing an approval carry")
+	var stream CarryStream
+	if l == nil || len(l.ends) == 0 {
+		return stream, fmt.Errorf("carry has no layout")
+	}
+	if want := int(l.ends[len(l.ends)-1]) + 1; len(text) != want && (text != "" || len(l.ends) != 1 || l.flags[0]&blockEmptyParagraph == 0) {
+		return stream, fmt.Errorf("carry layout does not describe its rendering")
+	}
+	if cause := l.wholeCause; cause != "" {
+		return stream, &CarryWholeError{Cause: cause}
+	}
+	units, held := l.carryUnits()
+	if !held {
+		return stream, &CarryWholeError{Cause: causeNoCarryCensus}
+	}
+	stream.units = units
+	removed := make(map[string]int)
+	var labels []string
+	labelsChanged := false
+	if opts.Mask&CarryAnswer != 0 {
+		var drops []string
+		for _, held := range units {
+			for _, node := range held.unit.nodes {
+				if !node.isAsk() || !opts.ApproverAnswered[node.id] {
+					continue
+				}
+				ancestorDropped := false
+				for parent := node.parent; parent >= 0; parent = held.unit.nodes[parent].parent {
+					if held.unit.nodes[parent].isAsk() && opts.ApproverAnswered[held.unit.nodes[parent].id] {
+						ancestorDropped = true
+						break
+					}
+				}
+				if !ancestorDropped {
+					drops = append(drops, node.removes().defs...)
+				}
+			}
+		}
+		if len(drops) > 0 {
+			for _, held := range units {
+				labels = append(labels, held.unit.extra().defs...)
+			}
+			for _, drop := range drops {
+				if at := slices.Index(labels, drop); at >= 0 {
+					labels = slices.Delete(labels, at, at+1)
+				}
+			}
+			labelsChanged = true
+		}
+	}
+	escaped := l.footnotes
+	if labelsChanged {
+		escaped = footnoteLabelsOf(labels)
+	}
+	var markers listMarkers
+	at, survivors, firstIndex := 0, 0, -1
+	browserDrops := false
+	for index, flags := range l.flags {
+		var unit *carryUnit
+		if at < len(units) && int(units[at].block) == index {
+			unit = units[at].unit
+			at++
+		}
+		key, took, drop := "", false, false
+		if unit != nil {
+			key, took, drop = unit.vector(opts, removed)
+		}
+		stream.Took = stream.Took || took
+		if drop {
+			continue
+		}
+		if firstIndex < 0 {
+			firstIndex = index
+		}
+		survivors++
+		browserDrops = browserDrops || unit != nil && unit.browserDrops
+		other := markers.next(flags & blockMarkerClass)
+		flip := other != (flags&blockOtherListMarker != 0)
+		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes, escaped)
+		if unit != nil && unit.extra().leading != nil && (index == 0) != (survivors == 1) {
+			variant := unit.extra().leading
+			if variant.err != nil {
+				return CarryStream{}, variant.err
+			}
+			if !dirty {
+				stream.variant(variant.text)
+			} else {
+				stream.patched(variant.text, nil, variant.escapes, escaped)
+			}
+			continue
+		}
+		if !took && !flip && !dirty {
+			stream.base(text, l.start(index), int(l.ends[index]))
+			continue
+		}
+		if unit == nil {
+			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
+		}
+		switch {
+		case unit.extra().record != nil:
+			selected := selectCarryRecord(unit.extra().record, key)
+			if len(stream.pieces) > 0 {
+				stream.pieces = append(stream.pieces, carryPiece{text: "\n\n"})
+			}
+			composer := carryComposer{stream: &stream, labels: escaped}
+			composer.compose(selected, "", other, false)
+			if composer.err != nil {
+				return CarryStream{}, composer.err
+			}
+		case unit.simple && !flip:
+			slot := 0
+			if len(key) > 0 {
+				slot = carrySlot(key[0])
+			}
+			cut, variant := unit.variant(slot)
+			if variant.err != nil {
+				return CarryStream{}, variant.err
+			}
+			if variant.blank {
+				return CarryStream{}, &CarryWholeError{Cause: causeBlankEmptyCode}
+			}
+			switch {
+			case cut.how == carryOwn && !dirty:
+				stream.base(text, l.start(index), int(l.ends[index]))
+			case cut.how == carryOwn:
+				stream.patched(text[l.start(index):l.ends[index]], nil, unit.extra().escapes, escaped)
+			case cut.how == carryKept:
+				stream.kept(text, l.start(index), int(l.ends[index]), cut, variant.text)
+			case !dirty:
+				stream.variant(variant.text)
+			default:
+				stream.patched(variant.text, nil, variant.escapes, escaped)
+			}
+		case !took && !unit.flipOpaque:
+			if flip && !dirty {
+				stream.flipped(text, l.start(index), int(l.ends[index]), unit.flip)
+			} else {
+				var flips []uint32
+				if flip {
+					flips = unit.flip
+				}
+				stream.patched(text[l.start(index):l.ends[index]], flips, unit.extra().escapes, escaped)
+			}
+		default:
+			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
+		}
+	}
+	stream.removed = removed
+	if survivors == 0 || survivors == 1 && l.flags[firstIndex]&blockEmptyParagraph != 0 {
+		stream.pieces = nil
+		return stream, nil
+	}
+	stream.pieces = append(stream.pieces, carryPiece{text: "\n"})
+	if firstIndex >= 0 {
+		for _, held := range units {
+			if int(held.block) != firstIndex {
+				continue
+			}
+			if held.unit.rule {
+				first := stream.pieces[0]
+				stream.pieces[0] = carryPiece{text: "---"}
+				if len(first.text) > 3 {
+					first.text = first.text[3:]
+					first.base = false
+					stream.pieces = slices.Insert(stream.pieces, 1, first)
+				}
+				if browserDrops || stream.closesFrontmatter() {
+					stream.pieces[0].text = "***"
+				}
+			}
+			break
+		}
+	}
+	return stream, nil
+}

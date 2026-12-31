@@ -44,7 +44,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
 		if keepsTurn, err = repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (bool, error) {
-			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text, pmdoc.ServedSchema())
 			if err != nil || restored {
 				return restored, err
 			}

@@ -60,7 +60,6 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
-	layout             *pmdoc.Layout
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
 	parked             []byte
