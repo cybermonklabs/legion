@@ -388,9 +388,7 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const offered = isClosed
-    ? []
-    : offeredActions({ ...root, resolved: thread.resolved }, actionFailure);
+  const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -717,7 +715,7 @@ export function ThreadCard({
                 )}
               </p>
             ) : null}
-            {thread.resolved &&
+            {root.resolved &&
             (!terminalSuggestion || !decisionRead.isPending) &&
             !resolutionIsDecision &&
             root.resolved_by !== null &&
