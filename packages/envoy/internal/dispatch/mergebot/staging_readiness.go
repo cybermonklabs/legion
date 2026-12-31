@@ -17,12 +17,13 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 }
 
 // waitAtConclusion is staging s's wait at the conclusion of push's completed run for a fact the
-// merge window still owes, such as a member's checks that it has not read at its head. At most
-// every StagingWaitMark it records the wait, from which the run's verdict budget counts again
-// (stagingVerdictClock): no part of the wait counts against the members, and a read that fails
-// after the wait still has its budget. It returns errPeerReadPending.
+// merge window still owes, such as a member's checks that it has not read at its head, or an
+// evaluation of the window's current input that the window has not published. It records the wait
+// at its first step and then at most every StagingWaitMark, and the run's verdict budget counts
+// again from that record (stagingVerdictClock): no part of the wait counts against the members,
+// and a read that fails after the wait still has its budget. It returns errPeerReadPending.
 func (b *Bot) waitAtConclusion(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) error {
-	if dbNow.Sub(stagingVerdictClock(push)) < StagingWaitMark {
+	if !push.WaitedAt.IsZero() && dbNow.Sub(stagingVerdictClock(push)) < StagingWaitMark {
 		return errPeerReadPending
 	}
 	if _, err := b.Stagings.RecordStagingWait(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {

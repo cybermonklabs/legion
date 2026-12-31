@@ -666,12 +666,17 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 While the run waits at its conclusion for a fact the window still owes, such as a member's
-unread checks, the bot records the wait on the push (`waited_at`, at most every 3 minutes,
-`StagingWaitMark`), and the verdict budget counts from the later of the completion and that
-record. So a wait for the window counts against no member, however long it lasts, and a read
-that fails after the wait, or while the bot cannot judge readiness because a new window pass has
-not published its evaluation, still has the budget less the time since the last record (under 3 minutes plus one step) before the staging stalls. Reads that
-fail for 30 minutes after the last recorded wait end the staging `stalled`, as before.
+unread checks, the bot records the wait on the push (`waited_at`, at the first step of the wait
+and then at most every 3 minutes, `StagingWaitMark`), and the verdict budget counts from the
+later of the completion and that record. A staging whose push holds a recorded wait also keeps
+waiting, and recording, while the bot holds no evaluation of the window's current input: the
+window has not published it, for example while GitHub refuses its Checks-write token, so the bot
+can judge no readiness. So a wait for the window counts against no member, however long it
+lasts. A read of the run that fails after the wait still has the budget less the time since the
+last record (under 3 minutes plus one step) before the staging stalls, and reads that fail for
+30 minutes after the last recorded wait end the staging `stalled`, as before. A staging that has
+recorded no wait keeps the 30-minute budget from its completion while the window publishes no
+evaluation.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, latest recorded wait, the number of the push's
