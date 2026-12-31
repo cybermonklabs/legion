@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 )
 
 const fixtureTestRegion = "example"
@@ -438,6 +440,111 @@ func TestPublishFixtureRefusesBucketWhoseSeedReceiptsCannotBeListed(t *testing.T
 	}
 	if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash); !errors.Is(err, storage.ErrObjectNotExist) {
 		t.Errorf("index after the refused fixture: %v, want it missing", err)
+	}
+}
+
+// Ruling 208: two first seeders of one chain both find neither an index nor a seed receipt in a bucket,
+// and the first create of the index wins. The second create, made only if the index does not exist,
+// fails its precondition. That failure refuses the bucket: the second seeder makes no further index
+// request, and the winner's index stays the only index version.
+func TestPublishFixtureRefusesCreateLostToConcurrentFirstSeed(t *testing.T) {
+	for _, arm := range []struct{ name, loserCommit string }{
+		{name: "other_commit", loserCommit: strings.Repeat("c", 40)},
+		{name: "same_commit", loserCommit: objectTestCommit},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			serveFixtureObjectList(fake)
+			engine := objectTestEngine()
+			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+			engineStore := t.TempDir()
+			winnerGeneration, loserGeneration := objectTestGeneration, objectTestOtherGeneration
+			sealFixtureGeneration(t, engineStore, winnerGeneration, objectTestCommit)
+			sealFixtureGeneration(t, engineStore, loserGeneration, arm.loserCommit)
+
+			indexName := objectTestIndexName()
+			indexPath := "/storage/v1/b/" + objectTestBucket + "/o/" + indexName
+			listing := fake.handleRequest
+			type seed struct {
+				publication FixturePublication
+				err         error
+				generation  int64
+				body        []byte
+			}
+			winner := make(chan seed, 1)
+			indexReads := 0
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || r.URL.Path != indexPath || r.URL.Query().Get("alt") != "media" {
+					return listing(w, r)
+				}
+				fake.mu.Lock()
+				indexReads++
+				read := indexReads
+				fake.mu.Unlock()
+				if read != 2 {
+					return listing(w, r)
+				}
+				response := httptest.NewRecorder()
+				fake.mu.Lock()
+				fake.serveLocked(response, r)
+				fake.mu.Unlock()
+				publication, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, winnerGeneration, &engine)
+				fake.mu.Lock()
+				generation := fake.live[indexName]
+				winner <- seed{publication: publication, err: err, generation: generation, body: fake.objects[indexName][generation]}
+				fake.mu.Unlock()
+				for key, values := range response.Header() {
+					w.Header()[key] = values
+				}
+				w.WriteHeader(response.Code)
+				_, _ = response.Body.WriteTo(w)
+				return true
+			}
+
+			loser, loserErr := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, loserGeneration, &engine)
+			var won seed
+			select {
+			case won = <-winner:
+			default:
+				t.Fatalf("second seeder never reached the index read inside its index update: %+v, %v", loser, loserErr)
+			}
+			if won.err != nil || won.publication.Buckets[fixtureTestRegion] != "ok" || won.generation <= 0 {
+				t.Fatalf("control: winning first seeder = %+v, %v with index generation %d; want it to create the index", won.publication, won.err, won.generation)
+			}
+
+			fake.mu.Lock()
+			versions := len(fake.objects[indexName])
+			live := fake.live[indexName]
+			liveBody := fake.objects[indexName][live]
+			requests := slices.Clone(fake.requests)
+			fake.mu.Unlock()
+			if versions != 1 || live != won.generation || !bytes.Equal(liveBody, won.body) {
+				t.Errorf("index after the race has %d versions and live generation %d; want only the winner's generation %d with its bytes", versions, live, won.generation)
+			}
+			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+			if err != nil || index.Engine.Hash != engine.Hash || len(index.Entries) != 1 ||
+				index.Entries[0].Generation != winnerGeneration || index.Entries[0].Commit != objectTestCommit {
+				t.Errorf("index after the race = %+v, %v; want only %s at %s", index, err, winnerGeneration, objectTestCommit)
+			}
+			var creates []int
+			for i, request := range requests {
+				if request == (storageTestRequest{kind: "upload", name: indexName, generation: "0"}) {
+					creates = append(creates, i)
+				}
+			}
+			if len(creates) != 2 {
+				t.Fatalf("%d index writes made only if the index does not exist in %v; want the winner's and the second seeder's", len(creates), requests)
+			}
+			for _, request := range requests[creates[1]+1:] {
+				if request.name == indexName {
+					t.Errorf("second seeder made index request %+v after its create", request)
+				}
+			}
+			var apiErr *googleapi.Error
+			if loserErr == nil || !errors.As(loserErr, &apiErr) || apiErr.Code != http.StatusPreconditionFailed || !strings.Contains(loserErr.Error(), objectTestBucket) {
+				t.Errorf("second seeder = %+v, %v; want a refusal of %s that carries the precondition failure of its create", loser, loserErr, objectTestBucket)
+			}
+		})
 	}
 }
 
