@@ -152,8 +152,7 @@ var (
 )
 
 var (
-	listenerRelayReceiptWait = listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait)
-	listenerRelayPauseFirst  = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
+	listenerRelayPauseFirst = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
 )
 
 type relayEvent uint8
@@ -906,7 +905,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        listenerRelayPauseFirst,
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
-		receiptWait:       listenerRelayReceiptWait,
+		receiptWait:       listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait),
 		replyReadWait:     relayReplyReadWait,
 		doneRangesBound:   relayDoneRangesBound,
 		acknowledgedKept:  relayAcknowledgedKept,

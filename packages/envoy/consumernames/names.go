@@ -36,28 +36,24 @@ const (
 )
 
 type Config struct {
-	Store             Store
-	Server            Server
-	Prefix            func(logical string) string
-	Fixed             func(logical string) string
-	Metadata          func(logical string) map[string]string
-	Adopt             func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
-	Floor             func(*jetstream.ConsumerInfo) uint64
-	StreamID          func(ctx context.Context) (string, error)
-	RecordFloor       func(ctx context.Context, logical string, floor uint64) (uint64, error)
-	MissingRecord     func(ctx context.Context, logical string) error
-	Owner             string
-	Observe           func(Operation, Outcome)
-	Now               func() time.Time
-	SettleAge         time.Duration
-	Poll              time.Duration
-	CreateBound       time.Duration
-	CheckKey          func(logical string) error
-	NativeFirstCreate bool
-	NoDelete          bool
-	Reserved          func(ctx context.Context, logical string, op Op) error
-	Found             func(ctx context.Context, info *jetstream.ConsumerInfo)
-	FoundNone         func(ctx context.Context)
+	Store       Store
+	Server      Server
+	Prefix      func(logical string) string
+	Fixed       func(logical string) string
+	Metadata    func(logical string) map[string]string
+	Adopt       func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	Floor       func(*jetstream.ConsumerInfo) uint64
+	StreamID    func(ctx context.Context) (string, error)
+	RecordFloor func(ctx context.Context, logical string, floor uint64) (uint64, error)
+	Owner       string
+	Observe     func(Operation, Outcome)
+	Now         func() time.Time
+	SettleAge   time.Duration
+	Poll        time.Duration
+	CreateBound time.Duration
+	CheckKey    func(logical string) error
+	Found       func(ctx context.Context, info *jetstream.ConsumerInfo)
+	FoundNone   func(ctx context.Context)
 }
 
 type StepError struct {
@@ -82,13 +78,6 @@ func stepError(logical string, operation Operation, physical string, err error) 
 		return err
 	}
 	return &StepError{Logical: logical, Operation: operation, Physical: physical, Err: err}
-}
-
-func (n *Names) reserved(ctx context.Context, sel Selection) error {
-	if n.cfg.Reserved == nil {
-		return nil
-	}
-	return n.cfg.Reserved(ctx, sel.Logical, *sel.Record.Op)
 }
 
 type Names struct {
@@ -133,10 +122,9 @@ func (s Selection) with(record Record, revision uint64) Selection {
 }
 
 type CreateRequest struct {
-	Create     CreateFunc
-	First      func(ctx context.Context) (Start, error)
-	Lower      uint64
-	ExactFirst bool
+	Create CreateFunc
+	First  func(ctx context.Context) (Start, error)
+	Lower  uint64
 }
 
 const MaxConflicts = 16
@@ -282,12 +270,6 @@ func (n *Names) read(ctx context.Context, logical string) (Selection, error) {
 	case err == nil:
 		return sel.with(record, revision), nil
 	case errors.Is(err, ErrNoRecord):
-		if n.cfg.MissingRecord != nil {
-			if err := n.cfg.MissingRecord(ctx, logical); err != nil {
-				n.observe(OperationSelect, OutcomeRefused)
-				return sel, err
-			}
-		}
 		return sel, nil
 	default:
 		n.observeErr(OperationSelect, err)
@@ -408,9 +390,6 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
-		return start, nil
-	}
 	if b := sel.State.Boundary; b > 0 {
 		switch {
 		case start.Native == NativeAll:
@@ -430,9 +409,6 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 		n.observeErr(operation, err)
 		return next, err
 	}
-	if err := n.reserved(ctx, next); err != nil {
-		return next, err
-	}
 	return n.launch(ctx, next, create, operation)
 }
 
@@ -448,9 +424,6 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 	next, err := n.write(ctx, sel, record)
 	if err != nil {
 		n.observeErr(OperationReplace, err)
-		return next, err
-	}
-	if err := n.reserved(ctx, next); err != nil {
 		return next, err
 	}
 	if start == 0 {
@@ -474,9 +447,6 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 		case errors.Is(err, ErrConsumerLimit):
 			record := sel.Record.clone()
 			switch {
-			case n.cfg.NoDelete:
-				n.observe(operation, OutcomeLimit)
-				return sel, stepError(sel.Logical, operation, op.Candidate, err)
 			case attempt == 0:
 				record = n.settleRetired(ctx, sel.Logical, record, true)
 			case op.Kind == OpReplace && op.Old != "" && !predecessorDeleted:
@@ -550,11 +520,7 @@ func (n *Names) reserveFresh(ctx context.Context, sel Selection, record Record, 
 	retry := *sel.Record.Op
 	retry.Candidate, retry.Native, retry.ReservedAt, retry.Owner, retry.CreateWithin = FreshName(n.cfg.Prefix(sel.Logical)), native, n.cfg.Now(), n.cfg.Owner, n.cfg.CreateBound
 	record.Op = &retry
-	next, err := n.write(ctx, sel, record)
-	if err != nil {
-		return next, err
-	}
-	return next, n.reserved(ctx, next)
+	return n.write(ctx, sel, record)
 }
 
 func (n *Names) abandonCandidate(record Record, op Op) Record {
