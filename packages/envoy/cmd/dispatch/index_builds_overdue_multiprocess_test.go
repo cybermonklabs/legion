@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,7 +99,7 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, a process that runs no build job writes the overdue
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
 // check, two seconds apart, and builds nothing; the reads are told apart by the read marker
-// (declareReadMarker). The read interval's default, api.IndexBuildOverdueEvery, is an hour, and
+// (declareReadMarker). The read interval's default, platform.IndexBuildOverdueEvery, is an hour, and
 // dispatchd-test settings gives that default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
 // subtest alert filters holds the deployment's overdue filter to the overdue line.
 func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) {
@@ -126,8 +126,8 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	if built := process.linesMatching(logLine(owedIndexBuildingLine)); len(built) != 0 {
 		t.Errorf("a process that runs no build job logged %q; want no build", rawLines(built))
 	}
-	if api.IndexBuildOverdueEvery != time.Hour {
-		t.Errorf("api.IndexBuildOverdueEvery is %s; want the read interval's default, 1h", api.IndexBuildOverdueEvery)
+	if platform.IndexBuildOverdueEvery != time.Hour {
+		t.Errorf("platform.IndexBuildOverdueEvery is %s; want the read interval's default, 1h", platform.IndexBuildOverdueEvery)
 	}
 	code, out, errOut := runReleaseCommand(t, nil, "settings")
 	if code != 0 {

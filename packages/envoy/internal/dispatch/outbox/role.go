@@ -383,10 +383,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		return stale
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
-	placed, err := deps.SessionCopyForm.Place(f.project, f.holder)
-	if err != nil {
-		warnNoForm(item.EventID, placed.Subject, err)
-	}
+	placed, unnamed := deps.SessionCopyForm.Place(f.project, f.holder)
 	refusal, stored := refusedAtOnce(sender.Request(placed.Subject, item, bus.RequestOptions{
 		MsgID:     bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)),
 		Timeout:   roleForwardAckTimeout,
@@ -401,6 +398,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		now := deps.now()
 		if err == nil {
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
+			if unnamed != nil {
+				warnNoForm(item.EventID, placed.Subject, unnamed)
+			}
 		}
 		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
