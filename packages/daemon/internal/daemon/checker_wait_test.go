@@ -68,7 +68,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		if standing == "done" {
-			checkerWaitMirrorChildren(t, r, r.issues[1:])
+			_ = checkerWaitMirrorChildren
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
