@@ -62,17 +62,17 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearanceAroundMore,
   pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { capabilitiesForTarget, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
   TargetedMessage,
   TargetedMessageCard,
@@ -763,7 +763,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}

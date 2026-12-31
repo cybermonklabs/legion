@@ -216,7 +216,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	}
 	serve := func(what, key string, priorities ...string) {
 		t.Helper()
-		patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadTestIssue(t, handler, key).AdvancesRevision})
+		patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadIssue(t, handler, key, "alice").AdvancesRevision})
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
