@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,6 +22,9 @@ type blockWorkScope struct {
 
 func (c *blockWorkScope) countWholeLocked(site, cause string) {
 	c.write.wholeWork++
+	if cause != "" && !slices.Contains(c.write.wholeCauses, cause) {
+		c.write.wholeCauses = append(c.write.wholeCauses, cause)
+	}
 	c.service.blockWork().wholeDocument(site, cause)
 }
 

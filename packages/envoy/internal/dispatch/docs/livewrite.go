@@ -81,7 +81,9 @@ type liveWrite struct {
 	touchedUnplaced    bool
 	touchedChildren    bool
 	scope              *blockWorkScope
+	agentEdit          bool
 	wholeWork          int
+	wholeCauses        []string
 	forkTreeReads      uint64
 	loadCounted        bool
 }
@@ -758,6 +760,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			s.catchUps.request(write.artifactID, catchUpAsked)
 		}
 	}()
+	defer s.logAgentEdit(write)
 	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
 	defer s.measureWindow(write)

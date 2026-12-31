@@ -2185,6 +2185,17 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
+	if live := joinedLiveWrite(ctx, artifactID); live != nil {
+		live.startAgentEdit()
+	}
+	outcome, err := s.applyOps(ctx, tx, artifactID, ops, actor, precondition)
+	if err == nil && outcome.Changed {
+		noteAgentEdit(ctx, artifactID)
+	}
+	return outcome, err
+}
+
+func (s *Service) applyOps(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	working := s.stillWorkingIn(ctx)
 	if !precondition.ChecksContent() {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, working)

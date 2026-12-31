@@ -110,6 +110,9 @@ var subcommands = []subcommand{
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{name: agentEditShareLabel, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return agentEditShare(ctx, args, env.get("DATABASE_URL"), os.Stdin, stdout)
+	}},
 	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

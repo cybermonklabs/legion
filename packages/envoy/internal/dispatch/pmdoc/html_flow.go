@@ -247,6 +247,24 @@ func htmlValueEnd(char byte) bool {
 	return false
 }
 
+// HTMLBlockStartOutlivingABlankLine is the kind, 1 to 5 as CommonMark numbers them, of the first HTML
+// block that a line of value opens and that a blank line does not end, or 0 where no line opens one.
+// Such a block takes in the blocks written after it.
+func HTMLBlockStartOutlivingABlankLine(value string) int {
+	for line := value; line != ""; {
+		switch kind := htmlFlowKind(line, 0); kind {
+		case ast.HTMLBlockType1, ast.HTMLBlockType2, ast.HTMLBlockType3, ast.HTMLBlockType4, ast.HTMLBlockType5:
+			return int(kind)
+		}
+		end := htmlLineEnd(line)
+		if end < 0 {
+			return 0
+		}
+		line = line[end+1:]
+	}
+	return 0
+}
+
 func htmlLineEnd[T string | []byte](line T) int {
 	for index := range len(line) {
 		if line[index] == '\n' || line[index] == '\r' {
