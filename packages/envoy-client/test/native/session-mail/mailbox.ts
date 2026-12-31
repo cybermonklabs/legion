@@ -54,6 +54,7 @@ export class Mailbox {
       }
       if (
         entry.type === "copy" &&
+        entry.hidden !== true &&
         !this.ledger.gone(entry) &&
         maySee(entry.copy, scope) &&
         !this.ledger.refused(session, entry.seq)

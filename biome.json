@@ -219,6 +219,7 @@
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
                       "!../task-subagent-address",
+                      "!./call-bound",
                       "!./hand-over",
                       "!./follows",
                       "!./host",
