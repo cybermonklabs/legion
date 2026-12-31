@@ -77,7 +77,7 @@ func (r *BranchRulesReader) read(ctx context.Context, repo windowRepo, branch st
 	}
 	rules := mergewindow.GitHubReadinessRules{Ref: branch, Required: result.Required, Reviews: mergewindow.ReviewRules(result.Reviews),
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: result.CheckApps, MergeQueue: result.MergeQueue,
-			MergeMethods: result.MergeMethods, Version: result.Version}}
+			MergeMethods: result.MergeMethods, Version: result.ETag}}
 	if scope == "" || result.ETag == "" {
 		r.forget(key)
 		return rules, nil
