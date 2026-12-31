@@ -288,14 +288,26 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
 		return err == nil && AnsweredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
-		answer, err := kv.requestStream(ctx, subject, request)
-		if err != nil {
-			return subjectsPage{}, err
-		}
-		page, err := decodeSubjectsPage(answer.Data)
-		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
-		return page, err
+		return AskTwice(func() (subjectsPage, error) {
+			answer, err := kv.requestStream(ctx, subject, request)
+			if err != nil {
+				return subjectsPage{}, err
+			}
+			page, err := decodeSubjectsPage(answer.Data)
+			eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+			if err != nil || AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
+				return page, err
+			}
+			return page, page.refuseCrossed("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+keys)
+		})
 	})
+}
+
+func (page subjectsPage) refuseCrossed(stream, filter string) error {
+	if err := RefuseCrossed(stream, page.Config.Name); err != nil {
+		return err
+	}
+	return RefuseCrossed(filter, slices.Collect(maps.Keys(page.State.Subjects))...)
 }
 
 func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {

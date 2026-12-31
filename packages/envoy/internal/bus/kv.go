@@ -976,13 +976,22 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 	return message.Sequence, nil
 }
 
+// UpdateWithin writes value where last is still the newest revision of key. An acknowledgement that is not above
+// last is ErrCrossed. jetstream.KeyValue gives back only the sequence, so an acknowledgement of another stream with a
+// higher one passes.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
-			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+			return admittedWrite(sends, func() (uint64, error) {
+				revision, err := kv.watch.Update(sends, key, value, last)
+				if err == nil && revision <= last {
+					return 0, fmt.Errorf("%w: acknowledged at %d, not above %d", ErrCrossed, revision, last)
+				}
+				return revision, err
+			})
 		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
@@ -1381,7 +1390,13 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
-		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+		return AskTwice(func() (jetstream.Stream, error) {
+			stream, err := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+			if err != nil {
+				return nil, err
+			}
+			return stream, RefuseCrossed("KV_"+kv.Bucket(), stream.CachedInfo().Config.Name)
+		})
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()

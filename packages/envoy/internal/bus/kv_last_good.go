@@ -67,6 +67,8 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 }
 
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
 	page, err := kv.subjectsPageAt(ctx, key, 0)
 	if err == nil {
 		err = AnsweredByLeader(page.Cluster, page.Config.Replicas)
@@ -89,17 +91,29 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 			NextFor string `json:"next_by_subj"`
 		}{from, subject}
 	}
-	var stored struct {
-		Message struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs"`
-			Data     []byte `json:"data"`
-		} `json:"message"`
+	type stored struct {
+		Subject  string `json:"subject"`
+		Sequence uint64 `json:"seq"`
+		Header   []byte `json:"hdrs"`
+		Data     []byte `json:"data"`
 	}
-	if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &stored); err != nil {
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
+	message, err := AskTwice(func() (stored, error) {
+		var answer struct {
+			Message stored `json:"message"`
+		}
+		if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &answer); err != nil {
+			return stored{}, err
+		}
+		if err := RefuseCrossed(subject, answer.Message.Subject); err != nil {
+			return stored{}, err
+		}
+		return answer.Message, refuseOlder(from, answer.Message.Sequence)
+	})
+	if err != nil {
 		return LeaderEntry{}, err
 	}
-	message := stored.Message
 	_, replaces := ClientHeader(message.Header, nats.ExpectedLastSubjSeqHdr)
 	if _, marks := ClientHeader(message.Header, kvOperationHeader); !replaces || marks {
 		return LeaderEntry{Kind: LeaderServerWritten, Revision: message.Sequence}, nil

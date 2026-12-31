@@ -92,10 +92,16 @@ type recreatedStreams struct {
 }
 
 func (s recreatedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	if s.recreated.Load() {
-		name = s.other
+	if !s.recreated.Load() {
+		return s.JetStream.Stream(ctx, name)
 	}
-	return s.JetStream.Stream(ctx, name)
+	stream, err := s.JetStream.Stream(ctx, s.other)
+	if err != nil {
+		return nil, err
+	}
+	info := *stream.CachedInfo()
+	info.Config.Name = name
+	return staleStream{Stream: stream, info: &info}, nil
 }
 
 func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {

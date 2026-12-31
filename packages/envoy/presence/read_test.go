@@ -3,6 +3,7 @@
 package presence_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -354,6 +355,47 @@ func TestReadSessionBesideAMemberThatDoesNotLead(t *testing.T) {
 		require.Len(t, session.Entries, 1)
 		require.Equal(t, written.Revision, session.Entries[0].Revision)
 	})
+}
+
+func TestReadSessionRefusesACrossedAnswer(t *testing.T) {
+	r := startRigOnOneServer(t)
+	const get, info, empty = "$JS.API.STREAM.MSG.GET.", "$JS.API.STREAM.INFO.", "EMPTY"
+	testnats.CreateStreamOn(t, r.conn, natsgo.StreamConfig{Name: empty, Subjects: []string{"empty.>"}})
+	r.write(t, "ses_other", "p1")
+	written := r.write(t, "ses_asked", "p1")
+	for name, row := range map[string]struct{ api, other string }{
+		"a record of another session":         {get, ""},
+		"a page of another session's keys":    {info, ""},
+		"an empty page of a stream beside it": {info, empty},
+	} {
+		for others, refused := range map[int]bool{1: false, 2: true} {
+			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
+				left := others
+				relay := testnats.StartPublishRewriteRelayOn(t, r.url, row.api+presenceStream, func(request []byte) ([]byte, error) {
+					if row.other != "" || left == 0 {
+						return request, nil
+					}
+					left--
+					return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+				})
+				if row.other != "" {
+					relay.Misdirect(0, others, row.api+row.other)
+				}
+				js, _ := connectJetStream(t, relay.URL(), "")
+				session, err := presence.ReadSession(testnats.Context(t), js, "ses_asked")
+				if refused {
+					var outage *presence.Outage
+					require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+					require.ErrorIs(t, err, bus.ErrCrossed)
+				} else {
+					require.NoError(t, err)
+					require.Len(t, session.Entries, 1)
+					require.Equal(t, written.Revision, session.Entries[0].Revision)
+				}
+				require.Equal(t, 2, relay.Sent())
+			})
+		}
+	}
 }
 
 func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
