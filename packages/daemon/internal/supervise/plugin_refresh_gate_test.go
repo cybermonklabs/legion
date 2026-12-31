@@ -307,6 +307,7 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 	}
 	gate.wantAsks(t, "the relaunch held for the turn", refreshAsks{asked: 1, granted: 1, released: 1})
 
+	h.oweNextTask()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -332,6 +333,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 		t.Fatal("no relaunch waits for the turn: the claim in a turn was decided where it stood")
 	}
 
+	h.oweNextTask()
 	gate.refusing(true)
 	h.must(StreamTurnEnd{Claim: h.token})
 
