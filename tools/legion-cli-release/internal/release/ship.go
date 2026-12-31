@@ -3,8 +3,10 @@ package release
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,6 +86,49 @@ func (a *application) shipCheck(ctx context.Context, assets, version, wantedTarg
 			return err
 		}
 	}
+	if slices.Contains(names, "envoy") {
+		if err := a.checkEnvoySessions(ctx, work); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(a.stdout, "Verified that envoy finds a host process and is sessionless without one on %s\n", platform)
+		return err
+	}
+	return nil
+}
+
+func (a *application) checkEnvoySessions(ctx context.Context, work string) error {
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		return err
+	}
+	host := filepath.Join(work, "omp")
+	if err := copyFile(shell, host, 0o755); err != nil {
+		return err
+	}
+	unset := []string{
+		"ENVOY_AGENT_SOCKET", "OMP_SESSION_ID", "AGENT_SESSION_OMP_ID", "ENVOY_SESSION_ID",
+		"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "DISPATCH_SESSION_ID",
+	}
+	for _, label := range binaryCopies("envoy") {
+		binary := filepath.Join(work, label)
+		for _, probe := range []struct {
+			where, code, command string
+			args                 []string
+			host                 bool
+		}{
+			{"under a host", "UNKNOWN_IDENTITY", host, []string{"-c", `"$1" session view --self --json; exit $?`, "omp", binary}, true},
+			{"from a plain process", "NO_SESSION", binary, []string{"session", "view", "--self", "--json"}, false},
+		} {
+			stdout, stderr, err := a.runner.RunCaptured(ctx, unset, probe.command, probe.args...)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(stderr, []byte(`"code":"`+probe.code+`"`)) {
+				return fmt.Errorf("%s session view --self --json %s should exit 1 with %s: %v; stderr %q", label, probe.where, probe.code, err, stderr)
+			}
+			if probe.host && (len(stdout) != 0 || !bytes.Contains(stderr, []byte("ENVOY_AGENT_SOCKET"))) {
+				return fmt.Errorf("%s under a host should leave stdout empty and name ENVOY_AGENT_SOCKET on stderr: stdout %q, stderr %q", label, stdout, stderr)
+			}
+		}
+	}
 	return nil
 }
 
@@ -156,8 +201,12 @@ func verifyAssetDirectory(dir string) error {
 	return nil
 }
 
+func binaryCopies(name string) [2]string {
+	return [2]string{"github/legion-cli/bin/" + name, "npm/package/bin/" + name}
+}
+
 func (a *application) checkBinaryCopies(ctx context.Context, work, name, version string, platform target) error {
-	labels := []string{"github/legion-cli/bin/" + name, "npm/package/bin/" + name}
+	labels := binaryCopies(name)
 	var contents [][]byte
 	for _, label := range labels {
 		binary := filepath.Join(work, label)

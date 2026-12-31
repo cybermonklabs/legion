@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -160,6 +162,64 @@ func TestShipCheckDarwinTranslation(t *testing.T) {
 			same(t, checked, true)
 			if tc.code == 0 {
 				same(t, out, "Verified SHA256SUMS in "+dir+"\nVerified alpha 1.2.3 in both darwin/amd64 archives\n")
+			}
+		})
+	}
+}
+
+func TestShipCheckEnvoySession(t *testing.T) {
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Skip("the fixture reads its parent from Linux procfs")
+	}
+	cpu := "x64"
+	if runtime.GOARCH == "arm64" {
+		cpu = "arm64"
+	}
+	fixture := os.Getenv("LEGION_SHIP_FIXTURE")
+	if !filepath.IsAbs(fixture) {
+		fixture = filepath.Join(os.Getenv("TEST_SRCDIR"), fixture)
+	}
+	program := get(t, fixture)
+	for _, tc := range []struct {
+		name, binary, message string
+		status                int
+	}{
+		{name: "both copies", binary: "envoy"},
+		{name: "envoy unlisted", binary: "alpha"},
+		{name: "host ignored", binary: "envoy", status: 1, message: "UNKNOWN_IDENTITY"},
+		{name: "missing socket", binary: "envoy", status: 1, message: "ENVOY_AGENT_SOCKET"},
+		{name: "host stdout", binary: "envoy", status: 1, message: "unexpected output"},
+		{name: "plain seen as host", binary: "envoy", status: 1, message: "NO_SESSION"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, dir, seen := fixtureRepo(t, fmt.Sprintf(`{%q:%s}`, tc.binary, alpha)), t.TempDir(), t.TempDir()
+			t.Setenv("LEGION_TEST_SHIP_FAILURE", tc.name)
+			t.Setenv("LEGION_TEST_SHIP_SESSIONS", seen)
+			for _, name := range []string{
+				"ENVOY_AGENT_SOCKET", "OMP_SESSION_ID", "AGENT_SESSION_OMP_ID", "ENVOY_SESSION_ID",
+				"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "DISPATCH_SESSION_ID",
+			} {
+				t.Setenv(name, "inherited")
+			}
+			fixtureTar(t, filepath.Join(dir, "legion-cli-linux-"+runtime.GOARCH+".tar.gz"), map[string]tarMember{
+				"legion-cli/bin/" + tc.binary: {program, 0o755},
+			})
+			fixtureTar(t, filepath.Join(dir, "sjawhar-legion-cli-linux-"+cpu+"-1.2.3.tgz"), map[string]tarMember{
+				"package/bin/" + tc.binary: {program, 0o755},
+				"package/package.json":     {strings.ReplaceAll(linuxX64Manifest, "x64", cpu), 0o644},
+			})
+			writeAssetSums(t, dir)
+			runCommand(t, repo, processRunner{os.Stderr}, tc.status, tc.message,
+				"ship-check", "--target", "linux/"+runtime.GOARCH, dir, "1.2.3")
+			if tc.status != 0 {
+				return
+			}
+			want := []string{}
+			if tc.binary == "envoy" {
+				want = []string{"legion-cli-host", "legion-cli-plain", "package-host", "package-plain"}
+			}
+			if got := directoryFiles(t, seen); !slices.Equal(got, want) {
+				t.Fatalf("packed session probes recorded %q, want %q", got, want)
 			}
 		})
 	}
