@@ -1032,6 +1032,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, events, finish, writerClass string
 		otherPartFails, attempt           bool
+		secondRunsAgain                   bool
 		verdict                           StagingVerdict
 		leftTest, leftLog                 string
 	}{
@@ -1078,7 +1079,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		{name: "malformed_worker_detail", events: bepBuildFailure(target, "worker", `{"worker":{"code":"PREPARE_FAILURE","spawnExitCode":null}}`),
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "writer_with_no_class", events: prepare, verdict: StagingSplits},
-		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, verdict: StagingSplits},
+		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, secondRunsAgain: true},
 		{name: "writer_hint_only", events: bepBuildFailure(target, "cache", `{"message":"spawn.REMOTE_CACHE_EVICTED"}`),
 			writerClass: rigEvictionClass, verdict: StagingSplits},
 		{name: "wrong_detail_category", events: bepBuildFailure(target, "cache", `{"spawn.REMOTE_CACHE_EVICTED":{}}`),
@@ -1132,14 +1133,22 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 				t.Fatalf("cancels %v after the first run; want no retry", stagings.cancels)
 			}
 			r.finishSecondRun(b, stagings, func() { runs = append(runs, fail()) }, named...)
-			if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 1 || len(stagings.cancels) != 0 {
-				t.Fatalf("ends %v, pushes %v, cancels %v; want %s after the second run, without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
-			}
 			results := r.jr.kinds(BuildResult)
 			if len(results) != len(runs) {
 				t.Fatalf("results %+v; want one for each of the %d runs", results, len(runs))
 			}
-			for i, parts := range runs {
+			judged := len(runs)
+			if tc.secondRunsAgain {
+				if len(stagings.ended) != 0 || len(stagings.pushes) != 2 || stagings.pushes[1].Reason != PushRunsAgain ||
+					!slices.Equal(stagings.pushes[1].Named, named) || stagings.pushes[1].NamedOf != 1 || results[1].Result != "none" {
+					t.Fatalf("ends %v, pushes %v, results %+v; want the second run, with no test attempt beside the eviction, to run again with the same named tests",
+						stagings.ended, stagings.pushes, results)
+				}
+				judged = 1
+			} else if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 1 || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v, pushes %v, cancels %v; want %s after the second run, without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
+			}
+			for i, parts := range runs[:judged] {
 				if results[i].Result != "failed" ||
 					!slices.ContainsFunc(results[i].FailedParts, func(part BuildFailedPart) bool {
 						return part.Job == parts[0] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
@@ -1149,8 +1158,8 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 					t.Fatalf("results %+v; want the original red record for %s", results, target)
 				}
 			}
-			parts := runs[1]
-			results = results[1:]
+			parts := runs[len(runs)-1]
+			results = results[len(results)-1:]
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
 				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
