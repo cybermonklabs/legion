@@ -95,7 +95,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		f.queues[sessionID] = queue[1:]
 		f.mu.Unlock()
 
-		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) {
+		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) || !f.cfg.sides.of(roleframe.RoleOf(forward.item)).listener() {
 			refreshed, ok := refreshStaleRoleForward(f.cfg, forward)
 			if !ok {
 				f.release()

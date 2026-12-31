@@ -1,0 +1,230 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/roleservice/server"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	sidesRole    = "INFRA.reviewer"
+	sidesSmall   = "INFRA.small"
+	sidesHolder  = "ses_sides_holder"
+	sidesOther   = "ses_sides_other"
+	sidesProcess = "process-one"
+)
+
+type sidesRig struct {
+	*privateRig
+	admin       *natsgo.Conn
+	serviceLogs *logtest.Buffer
+}
+
+func onListener(names ...string) roles.Group {
+	return roles.Group{Side: roles.GroupListener, Roles: names}
+}
+
+func onService(names ...string) roles.Group {
+	return roles.Group{Side: roles.GroupService, Roles: names}
+}
+
+func movingFrom(from roles.GroupSide, names ...string) roles.Group {
+	return roles.Group{Side: roles.GroupMoving, From: from, StartedAt: time.Now(), Roles: names}
+}
+
+func newSidesRig(t *testing.T, small, rest roles.Group) *sidesRig {
+	t.Helper()
+	hub, url := testnats.Start(t)
+	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
+	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}}
+	rig.admin = testnats.Connect(t, url)
+	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
+	rolestoretest.Serve(t, rig.admin, small, rest)
+	rig.startService(t)
+	rig.followSides(t)
+	return rig
+}
+
+func (r *sidesRig) startService(t *testing.T) {
+	t.Helper()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("a-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	values, err := server.ReadSettings([]string{"NATS_URLS=" + r.url, "NATS_SERVICE_TOKEN_FILE=" + token, "ENVOY_ROLE_LISTEN_ADDR=" + address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() {
+		ended <- server.Run(ctx, values, func() {}, slog.New(slog.NewJSONHandler(r.serviceLogs, nil)))
+	}()
+	t.Cleanup(func() {
+		stop()
+		if err := testwait.Receive(t, "the role service to end", ended); err != nil {
+			t.Errorf("the role service: %v", err)
+		}
+	})
+	testwait.Until(t, "the role service to be ready", func() (string, bool) {
+		response, err := http.Get("http://" + address + "/readyz")
+		if err != nil {
+			return err.Error(), false
+		}
+		defer response.Body.Close()
+		return response.Status, response.StatusCode == http.StatusOK
+	})
+}
+
+func (r *sidesRig) followSides(t *testing.T) {
+	t.Helper()
+	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sides.start(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	followed := sides.follow(ctx)
+	t.Cleanup(func() {
+		stop()
+		<-followed
+	})
+	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, newRoleLists(r.deps.registry, sides)
+	r.deps.roleSendsTooLarge = newRoleSendsTooLarge(r.met)
+	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
+	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
+	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
+	r.rebuildRoutes()
+}
+
+func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {
+	t.Helper()
+	token := "sides-token-of-" + session
+	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
+	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = ciphertoken.ProjectScopeNamed, projects, time.Now().UnixMilli()
+	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:outside@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Authority = authority
+	r.broker.Says(token, answer)
+	return token
+}
+
+func (r *sidesRig) register(t *testing.T, session, process string, projects ...string) string {
+	t.Helper()
+	token := r.signedIn(t, session, projects...)
+	requireStatus(t, r.subscribe(t, token, session), http.StatusOK, "the registration of "+session)
+	return token
+}
+
+func (r *sidesRig) lease(t *testing.T, role string) native.RoleLeaseRead {
+	t.Helper()
+	name, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{sidesHolder, sidesOther} {
+		read, err := r.deps.sides.service.holder(testwait.Context(t), &roleCaller{
+			Kind: native.RoleCallerSession, Identity: session, Session: session,
+			Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
+		}, name)
+		if err != nil {
+			t.Fatalf("read the lease of %s: %v\n%s", role, err, r.serviceLogs)
+		}
+		if read.Holder != nil {
+			return read
+		}
+	}
+	return native.RoleLeaseRead{}
+}
+
+func (r *sidesRig) claimAtListener(t *testing.T, role string) store.RoleClaim {
+	t.Helper()
+	entry, err := r.harness.client.JS().GetLastMsg("KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return store.RoleClaim{}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entry.Data) == 0 {
+		return store.RoleClaim{Revision: entry.Sequence}
+	}
+	claim, err := store.DecodeRoleClaim(entry.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim.Revision = entry.Sequence
+	return claim
+}
+
+func (r *sidesRig) publish(t *testing.T, token, session, role, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"topic": contracts.RoleTopicPrefix + role, "source_session": session, "message": "for the holder", "idempotency_key": key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.call(t, http.MethodPost, token, "/v1/messages/publish", string(body))
+}
+
+func (r *sidesRig) claimRole(t *testing.T, token, path string, fields map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.call(t, http.MethodPost, token, path, string(body))
+}
+
+func requireTryAgain(t *testing.T, answer *httptest.ResponseRecorder, act, code, prefix, why string) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusServiceUnavailable, act)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("%s: %v", act, err)
+	}
+	if refusal.Code != code || !strings.HasPrefix(refusal.Error, prefix) || !strings.Contains(refusal.Error, why) || !strings.Contains(refusal.Error, "Nothing was stored or changed") {
+		t.Errorf("%s answered %q with code %q, want code %q, the opening %q and the reason %q", act, refusal.Error, refusal.Code, code, prefix, why)
+	}
+	if seconds, err := strconv.Atoi(answer.Header().Get("Retry-After")); err != nil || seconds < 1 {
+		t.Errorf("%s names the time to wait as %q, want a number of seconds", act, answer.Header().Get("Retry-After"))
+	}
+}
