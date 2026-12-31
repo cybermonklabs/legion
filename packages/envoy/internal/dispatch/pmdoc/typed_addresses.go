@@ -234,6 +234,7 @@ func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context in
 	written := string(r.b.Bytes()[from:])
 	if !fused && addresses.needALink(written, from) {
 		linked := &typedAddresses{openingSigns: signsThatOpenAPair(nodes, context.tableCell, false)}
+		escapes := r.carryEscapesFrom(from)
 		r.b.Truncate(from)
 		r.writeWithAddresses(linked, nodes, prefix, context, spelling)
 		if r.linkAddressesThatTakeAnEscape(linked, from, context.tableCell) {
@@ -241,6 +242,8 @@ func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context in
 		}
 		r.b.Truncate(from)
 		r.b.WriteString(written)
+		r.cutCarryEscapes(from)
+		r.moveCarryEscapes(escapes, from, from+len(written), 0)
 	}
 	if last := len(addresses.found) - 1; last >= 0 {
 		if _, end, taken := addresses.takenBy(last, written, from); end+len(taken) == len(written) && !strings.Contains(taken, `\`) {
@@ -281,7 +284,9 @@ func (a *typedAddresses) takenBy(index int, written string, from int) (start, en
 
 func (r *renderer) linkAddressesThatTakeAnEscape(addresses *typedAddresses, from int, tableCell bool) bool {
 	written, copied := string(r.b.Bytes()[from:]), 0
+	escapes := r.carryEscapesFrom(from)
 	r.b.Truncate(from)
+	r.cutCarryEscapes(from)
 	for index, address := range addresses.found {
 		start, end, taken := addresses.takenBy(index, written, from)
 		if !strings.ContainsAny(taken, `\&`) {
@@ -290,6 +295,7 @@ func (r *renderer) linkAddressesThatTakeAnEscape(addresses *typedAddresses, from
 		if marksHoldAWord(written[:start], written[end:]) {
 			return false
 		}
+		r.moveCarryEscapes(escapes, from+copied, from+start, r.b.Len()-from-copied)
 		r.b.WriteString(written[copied:start])
 		if escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 			r.b.WriteByte('\\')
@@ -305,6 +311,7 @@ func (r *renderer) linkAddressesThatTakeAnEscape(addresses *typedAddresses, from
 		}
 		copied = end
 	}
+	r.moveCarryEscapes(escapes, from+copied, from+len(written), r.b.Len()-from-copied)
 	r.b.WriteString(written[copied:])
 	return true
 }

@@ -1,6 +1,9 @@
 package pmdoc
 
-import "math"
+import (
+	"math"
+	"unsafe"
+)
 
 type splicer struct {
 	l          *Layout
@@ -16,6 +19,7 @@ type splicer struct {
 	keptLabels bool
 	atLabels   int
 	atCharges  int
+	census     censusSplice
 }
 
 func (s *splicer) takeTouched() touchedBlock {
@@ -139,6 +143,9 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	r.otherListMarker = other
 	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
+	if s.census.held {
+		r.beginCarryBlock()
+	}
 	r.rowLines, r.copied = nil, 0
 	if old >= 0 && s.was != nil && node.Type == "table" {
 		before, err := s.was(old)
@@ -153,6 +160,10 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
 		return false
 	}
+	if s.census.held {
+		own := r.b.Bytes()[start:]
+		s.census.render(old, index, carryUnitOf(index, written, r, unsafe.String(unsafe.SliceData(own), len(own))))
+	}
 	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})
 	}
@@ -161,6 +172,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 }
 
 func (s *splicer) carry(old int) {
+	s.census.keep(old, len(s.next.ends)-1)
 	if !s.keptLabels {
 		labels, at := s.l.labelsFrom(s.atLabels, old)
 		s.atLabels = at
