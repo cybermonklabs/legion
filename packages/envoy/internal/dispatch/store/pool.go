@@ -116,8 +116,10 @@ type Pool struct {
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
-	closed       bool
-	healthClosed bool
+	closed            bool
+	healthClosed      bool
+	repeatBacklog     atomic.Int64
+	repeatBacklogRead atomic.Bool
 }
 
 // Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
@@ -1173,10 +1175,12 @@ const HNSWFreezeConnections = 1
 
 // IndexBuildConnections is the pool the background index builds of a process whose roles include
 // worker take their connections from (the pool table's row "background index builds"): the owed
-// index build (BuildOwedIndexes), the search index build (BuildSearchIndexes) and the
-// meaning-vector index build (BuildMeaningVectorIndexes) each hold two through a build, the session
-// that holds its key and the lock watch that reads what that session waits for, and each takes its
-// session before it takes its key and reads the others', so all three can hold theirs at once. In
+// index build (BuildOwedIndexes) and the search index build (BuildSearchIndexes) each hold two
+// through a build, the session that holds its key and the lock watch that reads what that session
+// waits for, and the meaning graph pass (BuildMeaningVectorIndexes) holds one, the session that
+// holds its key and starts its builds, so all three can hold theirs at once. The graph builds that
+// the pass starts, up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS, and their lock watches are more
+// than a pool of a fixed size can hold, so they run on the shared pool (graphPassReserve). In
 // such a process the shared pool's setting counts these, set or not, so the shared pool is the
 // setting less these (PoolRow.indexBuildsShare), and like the HNSW freeze's connection the pool is the
 // same at every test budget. A store whose roles do not include worker opens no such pool: its
@@ -1212,10 +1216,12 @@ const HealthRetirementConnections = healthRetirementAllowance
 // connection of its own beside the migration's, to read what the migration's backend waits for, and
 // closes it when the migration's statement returns. And a concurrent index build that a stopping
 // worker process leaves running keeps its backend past the process (buildOutlivingContext): one for
-// each of the search, meaning-vector and owed index builds, each kept to one at a time by the key
-// the backend holds. So a deployment declares the last two to the infra component's connection
-// budget as process kinds of their own (otherProcesses): the lock watch once, since one migration
-// runs at a time, and the outlived builds three times.
+// each of the search and owed index builds, each kept to one at a time by the key the backend
+// holds, and up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS for the meaning graphs, which
+// MeaningGraphBuildsKey keeps to the builds of one pass. So a deployment declares the last two to
+// the infra component's connection budget as process kinds of their own (otherProcesses): the lock
+// watch once, since one migration runs at a time, and the outlived builds four times at the default
+// of one graph build CPU.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -1253,15 +1259,27 @@ var productionPoolSizes = PoolLimits{
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
 // deadlock, the floor ScaledPoolSizes keeps it at:
 //
-//   - Shared, 2: a caller that holds a connection asks for no second one on the same context
-//     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
-//     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the index retirement (RetireIndexes) and, in a process whose roles do
-//     not include worker, the background index builds, whose lock watch reads on a second while
-//     their statement runs on the first; in a worker process those builds take both from their own
-//     pool (IndexBuildConnections). The watch runs independently while a statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (indexBuildWatchConn), so two connections serve every caller.
+//   - Shared, 3: a caller that holds a connection asks for no second one on the same context
+//     (poolguard.ErrNestedAcquire), except these. The decisions step holds one for its session lock
+//     and waits, until it is served, for another for each statement or transaction of its pass
+//     (docs.DecisionStep, acquireStepConn); a process runs one step. The files backfill
+//     (files.BackfillRows) does the same for its lock, in a command of its own that builds no graph.
+//     An index build's lock watch, and a holder's diagnosis after a timed-out wait, wait for theirs
+//     only within a bound (indexBuildWatchConn), and a watch then keeps it until the statement
+//     ends. A search's helper waits a few milliseconds (meaningArmsAcquireWait), and the inbox read
+//     gives its second connection up where its first half ends before it has one (inbox.Read).
+//     The meaning graph builds of a worker process (BuildMeaningVectorIndexes) can hold theirs for
+//     hours: one for each build in flight, at most 2 × DISPATCH_MEANING_GRAPH_BUILD_CPUS, and one
+//     for each build's lock watch. Together they leave two connections of the pool to all other
+//     callers (graphPassReserve), one for the decisions step's lock and one for whoever has a
+//     statement to run: in a pool too small for a watch beside each build the builds run without
+//     one, and in a smaller pool fewer of them are in flight. The pass waits for a build's
+//     connection only within a bound, and a pass that can start nothing, for want of a connection or
+//     because a key it probes is held, ends once nothing of its own is in flight. So at three
+//     connections the graphs build one at a time, and no caller waits for them to end: each is
+//     served once a caller that asks for no second connection gives its own back.
+//     The pass's own session, and the sessions and lock watches of the other background index
+//     builds, come from a pool of their own there (IndexBuildConnections).
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - DocumentChecks, 1: a check or a fetch takes no lock and no other connection (DocumentChecksPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
@@ -1284,7 +1302,7 @@ var productionPoolSizes = PoolLimits{
 //     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
-var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
@@ -1321,7 +1339,7 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
 // 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
-// (LeaseCallers.Complete). The shared pool's minimum, 2, is the pool its setting's floor opens in
+// (LeaseCallers.Complete). The shared pool's minimum, 3, is the pool its setting's floor opens in
 // every process, and the background index builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
@@ -1618,12 +1636,14 @@ func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
 
 // IndexBuilds is the pool the background index builds of a process whose roles include worker take
 // their session and their lock watch from (IndexBuildConnections): two connections each for the
-// owed index build, the search index build and the meaning-vector index build, each held for a
-// whole build, which can run for hours. On the shared pool they would hold connections every
+// owed index build and the search index build, and one for the meaning graph pass, each held for a
+// whole build or pass, which can run for hours. On the shared pool they would hold connections every
 // request reads through for that whole time. It refuses where the roles do not include worker,
-// whose builds take both from the shared pool. Like the rooms pool it is outside the nested-acquire
-// guard: a build holds its session while its lock watch takes a second connection of this pool,
-// and nothing that holds one of these waits for a connection of the shared pool.
+// whose builds take all of theirs from the shared pool. Like the rooms pool it is outside the
+// nested-acquire guard: a build holds its session while its lock watch takes a second connection of
+// this pool. The meaning graph pass holds its session while it waits for a shared connection for a
+// build, but only within the store's Timeout, and no holder of a shared connection waits for one of
+// these, so the two pools cannot deadlock.
 func (p *Pool) IndexBuilds() (*pgxpool.Pool, error) {
 	return p.separate(&p.indexBuilds, indexBuildsPool, nil)
 }
@@ -1913,10 +1933,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
-	for _, request := range p.requests {
-		separates = append(separates, request.pool)
-	}
+	separates := p.separatePoolsLocked()
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1943,6 +1960,29 @@ func (p *Pool) Close() {
 	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
 	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
 	p.healthRetirementsDone.Wait()
+}
+
+func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
+	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	for _, request := range p.requests {
+		pools = append(pools, request.pool)
+	}
+	return pools
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
+	}
 }
 
 // Config returns a copy of the pool's configuration.

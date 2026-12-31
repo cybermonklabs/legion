@@ -97,7 +97,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 7, others, "the example includes the migration lock watch, the index builds that outlive their worker, versions and operator reads")
+	require.Equal(t, 8, others, "the example includes the migration lock watch, the index builds that outlive their worker, versions and operator reads")
 	require.Greater(t, server+others, today, "the example's account exceeds the original instance's available connections")
 	budget := &DispatchConnectionBudgetArgs{MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles}
 	for _, p := range b.OtherProcesses {
