@@ -1472,10 +1472,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				writeBusUnavailable(w, err)
 				return
 			}
-			if !shown || !page.selects(entry) {
-				continue
-			}
-			if !page.holds() {
+			if !shown {
 				continue
 			}
 			roles, err := hold.roles(scope.roles(held[entry.SessionID]))
@@ -1488,7 +1485,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			result = append(result, info)
+			if page.selects(entry) && page.holds() {
+				result = append(result, info)
+			}
 		}
 		page.writeHeader(w)
 		writeJSON(w, http.StatusOK, result)
