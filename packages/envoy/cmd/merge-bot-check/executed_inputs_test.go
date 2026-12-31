@@ -406,8 +406,9 @@ func TestExecutedInputsLooksUpNoNamePastALink(t *testing.T) {
 // also through a link to one, and a link whose target passes through a regular file (plain/../x).
 // Such a name is left out where a script names it and refused as an entry, and the rest of the
 // inventory is still written. Two links to their own directory, which a script names together,
-// cannot make the scan go on: each file is scanned once from each directory it is reached in. An
-// absolute link is refused by name, also when its target is inside the checkout.
+// cannot make the scan go on: a file is read once for each resolved directory and extension it is
+// reached with. An entry that is an absolute link is refused with the link's name, also when its
+// target is inside the checkout.
 func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
 	t.Parallel()
 	root := writeCheckout(t, map[string]string{
@@ -460,6 +461,46 @@ func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
 			}
 			if err != nil || !slices.Equal(got.Files, tc.files) || len(got.Data) != 0 {
 				t.Fatalf("inventory %+v, err %v; want Files %v and no data", got, err, tc.files)
+			}
+		})
+	}
+}
+
+// A file reached through a directory link is read from where the link leads: its relative names
+// are joined to the resolved directory of the name, as the system joins ../ there. A Python file
+// reached by a .sh name or a name with no extension is read as shell for that name and as Python
+// for its own name. Reading a file once per resolved directory and extension must not lose a name
+// that a read from each name finds.
+func TestExecutedInputsFollowsAScriptFromWhereItsLinkLeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, entry, link, target string
+		files                     map[string]string
+		want                      []string
+	}{
+		{"a directory link and a parent step", "bazel/stage.sh", "bazel/shared", "../scripts", map[string]string{
+			"bazel/stage.sh": "#!/bin/sh\nbash bazel/shared/run.sh\n",
+			"scripts/run.sh": "#!/bin/sh\n. \"$(dirname \"$0\")/../lib/common.sh\"\n",
+			"lib/common.sh":  "#!/bin/sh\n",
+		}, []string{"bazel/shared/run.sh", "bazel/stage.sh", "lib/common.sh", "scripts/run.sh"}},
+		{"a shell name for a Python file beside it", "bazel/stage.sh", "bazel/run.sh", "run.py", map[string]string{
+			"bazel/stage.sh":  "#!/bin/sh\nbazel/run.sh\n",
+			"bazel/run.py":    "import helper\n",
+			"bazel/helper.py": "X = 1\n",
+		}, []string{"bazel/helper.py", "bazel/run.py", "bazel/run.sh", "bazel/stage.sh"}},
+		{"an entry with no extension for a Python file beside it", "bazel/run", "bazel/run", "run.py", map[string]string{
+			"bazel/run.py":    "import helper\n",
+			"bazel/helper.py": "X = 1\n",
+		}, []string{"bazel/helper.py", "bazel/run", "bazel/run.py"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeCheckout(t, tc.files)
+			if err := os.Symlink(tc.target, filepath.Join(root, filepath.FromSlash(tc.link))); err != nil {
+				t.Fatal(err)
+			}
+			if got := inventory(t, root, tc.entry); !slices.Equal(got.Files, tc.want) {
+				t.Fatalf("Files %v, want %v", got.Files, tc.want)
 			}
 		})
 	}
