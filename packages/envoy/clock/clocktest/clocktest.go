@@ -187,6 +187,7 @@ func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, do
 			default:
 			}
 			c.mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
 			continue
 		}
 		f, own, due := next.f, next.own, next.at
