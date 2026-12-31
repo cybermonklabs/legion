@@ -101,14 +101,27 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				var proofsBefore map[apitest.DpopProof]bool
 				var ownersBefore map[string]bool
 				var sessionsBefore map[string]string
+				var beforeDetached, beforeRelay, stamp, beforeFingerprint, beforeWitness time.Duration
+				var afterDetached, afterRelay, afterFingerprint, afterWitness time.Duration
 				if write {
+					began := time.Now()
 					testserver.AwaitBackgroundWrites(t, tour.Served)
+					beforeDetached = time.Since(began)
+					began = time.Now()
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+					beforeRelay = time.Since(began)
+					began = time.Now()
 					if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 						t.Fatalf("stamp the personal tokens' last use: %v", err)
 					}
-					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+					stamp = time.Since(began)
+					began = time.Now()
+					before = apitest.DatabaseFingerprint(t, tour.Database)
+					beforeFingerprint = time.Since(began)
+					began = time.Now()
+					proofsBefore, ownersBefore = apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
+					beforeWitness = time.Since(began)
 				}
 				response := measure.serve(tour, sending)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
@@ -117,15 +130,26 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}
 				if write {
+					began := time.Now()
 					testserver.AwaitBackgroundWrites(t, tour.Served)
+					afterDetached = time.Since(began)
+					began = time.Now()
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+					afterRelay = time.Since(began)
+					began = time.Now()
 					after := apitest.DatabaseFingerprint(t, tour.Database)
+					afterFingerprint = time.Since(began)
+					began = time.Now()
 					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
 					for _, problem := range apitest.RefusedWriteProblems(before, after,
 						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
 						tour.ExpectedTie(request.As.Token)) {
 						t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
 					}
+					afterWitness = time.Since(began)
+					t.Logf("TOUR_REFUSAL_COST test=%q tables=%d before_detached_ns=%d before_relay_ns=%d stamp_ns=%d before_fingerprint_ns=%d before_witness_ns=%d after_detached_ns=%d after_relay_ns=%d after_fingerprint_ns=%d after_witness_ns=%d",
+						t.Name(), len(after), beforeDetached.Nanoseconds(), beforeRelay.Nanoseconds(), stamp.Nanoseconds(), beforeFingerprint.Nanoseconds(), beforeWitness.Nanoseconds(),
+						afterDetached.Nanoseconds(), afterRelay.Nanoseconds(), afterFingerprint.Nanoseconds(), afterWitness.Nanoseconds())
 				}
 			})
 		}
