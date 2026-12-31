@@ -39,11 +39,10 @@ func (f StreamFill) Reached(percent int64) bool {
 // Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
 // reaches the hub for a repair, under its file-local bus allowance.
 type Publisher struct {
-	GitHub    *githubapp.Client
-	Bus       *bus.Client
-	Readers   map[string]Reader
-	Now       func() time.Time
-	RawStream string
+	GitHub  *githubapp.Client
+	Bus     *bus.Client
+	Readers map[string]Reader
+	Now     func() time.Time
 }
 
 func (p *Publisher) now() time.Time {
@@ -55,9 +54,6 @@ func (p *Publisher) now() time.Time {
 
 // CopyStream names the stream whose positions receipt recovery uses.
 func (p *Publisher) CopyStream() string {
-	if p.RawStream != "" {
-		return p.RawStream
-	}
 	return cievidence.CopiesStream
 }
 

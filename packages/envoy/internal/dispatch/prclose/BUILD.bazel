@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/store",

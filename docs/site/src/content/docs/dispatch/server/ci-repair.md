@@ -273,10 +273,6 @@ A read's claim covers the object's later receipts, but receipts of one object th
 Four rows a request is a ceiling on the search, not a number of receipts each read needs: where one object's receipts or receipts the pass cannot read fill the rows, the pass reads fewer objects than it may send requests.
 Each status of a query counts once.
 Of the objects that a list asks for together, only the one that the list goes out for counts.
-The objects of the legacy scan inside the retained range come after those of the proven prefixes, because they are younger, and the scan has a bound of its own: at most 128 rows for each account in a pass, and at most `CIRepairReadsPerPass` reads, both halved while a proven prefix waits.
-Its rows do not count against those of the proven prefixes.
-Before it reads any object, it asks the broker for each candidate's copy at its exact sequence, and reads only an object whose copy it proved absent.
-Each account's scan stops at the first copy it can prove neither present nor absent, and the cursor stays before that receipt.
 A lookup or token mint that the deadline, the budget or a rate limit refuses leaves the receipt that needed it owed, and the last stops the installation's reads for the pass.
 The pass checks the ceiling before it mints a repository's token, so a repository whose installation is known to be at the ceiling costs its lookup and no token.
 A later repository that names another installation, as after a reinstall, ends the account's reads of that kind for the pass, lost objects or owed ones.
@@ -296,8 +292,6 @@ At 300 ms an answer, an installation's reads go out at about 200 a minute, so `C
 The place of a range is where the next pass begins in it: the first receipt that is still owed.
 The pass asks the database for it after the reads of every installation, also when a deploy cuts the pass, and writes it only while its process holds the reconcile's lease.
 So no place passes a receipt that no loop reached, whether its installation ran out of requests or its limit was full.
-Inside the retained range, a read the budget refused stops the cursor only when the pass also met a copy it could prove neither present nor absent; otherwise the cursor passes the receipt, which waits for the next round.
-A pass there that met such a copy and could not move its cursor goes back to the start of the range when an earlier receipt still waits for its read.
 A receipt whose read failed in another way, or whose repository the pass could not read, does not hold the place: it waits until the range comes round again, and the range is not finished before that.
 A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim.
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).

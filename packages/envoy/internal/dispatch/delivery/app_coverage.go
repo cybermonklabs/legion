@@ -24,8 +24,7 @@ const AppCheckInterval = time.Hour
 const appCheckLimit = time.Minute
 
 // AppCoverage warns of each repository that a project defaults to and that no live installation of
-// the App covers. The failure that it notes for the pass (githubreads.NoteFailure) names the same
-// repositories, so GET /healthz answers them under delivery_reconcile.
+// the App covers.
 type AppCoverage struct {
 	pool      *store.Pool
 	client    *githubapp.Client
@@ -123,7 +122,7 @@ func (c *AppCoverage) check(ctx context.Context) {
 			"repositories_without_app", strings.Join(missing, ","), "count", len(missing))
 		causes = append(causes, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
 	}
-	githubreads.NoteFailure(ctx, errors.Join(causes...))
+	githubreads.NoteFailure(ctx, githubreads.OfKind(githubreads.Refused, errors.Join(causes...)))
 }
 
 func onAccount(defaults []string, account string) []string {

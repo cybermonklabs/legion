@@ -40,7 +40,7 @@ func TestAClaimFromBeforeTheClaimLeaseIsReadOnceMore(t *testing.T) {
 			}
 			storetest.WithBuildDeadline(earlier)
 			defer earlier.Pool.Close()
-			return earlier.MigrateThrough(context.Background(), beforeClaimLease)
+			return storetest.MigrateThrough(context.Background(), earlier, beforeClaimLease)
 		})
 	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{store: database}, acme)
@@ -305,7 +305,7 @@ func TestAnotherKindsAnswerDoesNotKeepALapsedClaim(t *testing.T) {
 	rig.receive(contracts.GithubCheckSuite, "lease-suite", 1)
 	suite := receiptDebt{object: lanerepair.Object{Kind: contracts.GithubCheckSuite, Repo: acme.name + "/app", HeadSHA: headSHA(70000),
 		ID: 70000}, epoch: rig.epoch, rawSeq: 1, receiptSeq: 1001, delivery: "lease-suite"}
-	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through, false); err != nil || !claimed {
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through); err != nil || !claimed {
 		t.Fatalf("claim the check suite through %d: %t, %v; want the claim", through, claimed, err)
 	}
 	rig.ageClaims(CIRepairClaimLease + time.Minute)

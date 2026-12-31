@@ -39,11 +39,9 @@ func bytesHeld(t *testing.T, js natsgo.JetStreamContext) int {
 //     lost objects at theirs after one read, all needs go that the pass can send.
 //   - While no publish goes through, each pass stores the 30 answers that its limit has room for. Those of
 //     the passes before wait in the outbox, and a pass that publishes them still reads 30 objects.
-//   - The scan of the other missed copies ends at the limit too and leaves its place, so the next pass reads
-//     the object after the last one.
 //
 // Controls: an answer of a lost object counts at its publish; an answer that waited counts in the pass that
-// publishes it; each limit stops all reads; the scan does not ask for the limit; nothing counts.
+// publishes it; each limit stops all reads; nothing counts.
 func TestAPassEndsEachKindOfReadAtItsBytes(t *testing.T) {
 	t.Parallel()
 	t.Run("lists", func(t *testing.T) {
@@ -132,21 +130,6 @@ func TestAPassEndsEachKindOfReadAtItsBytes(t *testing.T) {
 			if waiting := rig.count(`select count(*) from ci_repair_outbox`); waiting != pass.waiting {
 				t.Errorf("after pass %d %d answers wait, want %d\n%s", i+1, waiting, pass.waiting, rig.logs)
 			}
-		}
-	})
-
-	t.Run("the scan of the other missed copies", func(t *testing.T) {
-		t.Parallel()
-		rig := newCIAllowanceRepairRig(t, []exactCIReceipt{
-			{raw: 4, receipt: 7, id: 91, guid: "allowance-first"},
-			{raw: 5, receipt: 8, id: 92, guid: "allowance-second"},
-		}, 0, 4, 5)
-		rig.step.ReadsPerPass, rig.step.answerBytes = CIRepairReadsPerPass, 1
-		for claimed := 1; claimed <= 2; claimed++ {
-			if err := rig.pass(t); err != nil {
-				t.Fatal(err)
-			}
-			requireCIAllowanceDebts(t, rig, claimed, 0)
 		}
 	})
 }

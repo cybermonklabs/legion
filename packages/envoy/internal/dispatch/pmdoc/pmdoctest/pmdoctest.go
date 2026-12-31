@@ -48,6 +48,20 @@ func CalloutKindCreatableSince(t testing.TB, since int) pmdoc.BlockSchema {
 	return schema
 }
 
+// CalloutKindDefault is CalloutKindCreatableSince(t, since) with kind as the kind of a callout that names none.
+func CalloutKindDefault(t testing.TB, since int, kind string) pmdoc.BlockSchema {
+	t.Helper()
+	schema := CalloutKindCreatableSince(t, since)
+	for _, typ := range schema.Types {
+		for index := range typ.Attributes {
+			if attribute := &typ.Attributes[index]; typ.Name == "callout" && attribute.Name == "kind" {
+				attribute.Default = kind
+			}
+		}
+	}
+	return schema
+}
+
 // CalloutContentSchema is the served block schema with the callout's content rule set to content.
 func CalloutContentSchema(t testing.TB, content pmdoc.BlockContentRule) pmdoc.BlockSchema {
 	t.Helper()

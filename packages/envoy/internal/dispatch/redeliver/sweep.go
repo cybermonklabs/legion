@@ -293,7 +293,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	}
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
-		githubreads.NoteFailure(ctx, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339)))
+		githubreads.NoteFailure(ctx, githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339))))
 	}
 	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 	return report, nil

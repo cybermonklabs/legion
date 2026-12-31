@@ -25,11 +25,12 @@ Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first ans
 Dispatch knows the first sender by its session or by its personal token.
 A repeated mark of a question answers `404` once its sender no longer sees the question.
 The repeat of a stopped command run reads the run anew.
+The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
 Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
-The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
+The kept refusal of a result or a carry, and the kept answer of each dry run of one, gives them its status with the code `ANSWER_NOT_KEPT`, because it can tell that a hidden parent has such a check.
 A kept `404` keeps its words for everybody.
 A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
 A limited member never sees every project, so these rules hold for them while no project is private too.
@@ -78,6 +79,7 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
@@ -133,7 +135,7 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
-They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.

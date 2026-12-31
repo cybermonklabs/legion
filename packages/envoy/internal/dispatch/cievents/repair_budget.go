@@ -1051,14 +1051,12 @@ func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (m
 }
 
 type readJob struct {
-	debt     receiptDebt
-	row      lossReceipt
-	from     *lossWalk
-	interior bool
-	at       int
-	retry    bool
-	sent     bool
-	err      error
+	debt  receiptDebt
+	row   lossReceipt
+	from  *lossWalk
+	retry bool
+	sent  bool
+	err   error
 }
 
 func endsThePass(err error) bool {
@@ -1070,7 +1068,7 @@ func endsThePass(err error) bool {
 func (s *RepairStep) noteRead(ctx context.Context, sc *accountScan, j *readJob, sent bool, err error) {
 	j.sent, j.err = sent, err
 	over, full := endsThePass(err), stopsItsLimit(err)
-	j.retry = over || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
+	j.retry = over || full || errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 	if sent && err == nil && j.debt.object.Kind == contracts.GithubWorkflowRun {
 		sc.reads.noteAttempt(j.debt.object.ID, j.debt.object.Attempt)
 	}

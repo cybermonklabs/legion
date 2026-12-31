@@ -212,8 +212,8 @@ func TestACommitsOwedSuiteIsReadThoughA404WasTheLastAnswer(t *testing.T) {
 		}
 	}
 	r.awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, r.lastSequence(testnatsstream.NotificationsStream))
-	if !r.storedRun(kept).held {
-		t.Errorf("the record lacks run %d of the listed suite: %+v", kept, r.head(sha))
+	if run := r.readRun(kept); run.readAt == nil {
+		t.Errorf("the record holds run %d of the listed suite without a read: %+v", kept, run)
 	}
 }
 
@@ -305,7 +305,6 @@ func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
 
 	stop := r.startDedicated()
 	status := ciEnvelope(contracts.GithubStatusKind, "old-status", receiptStatusBody(sha, "ci/old", "success", at))
-	status.Topic = contracts.GitHubCICopyReferenceStreamSubject(status.Topic)
 	if ack, err := r.js.PublishMsg(ciMessage(t, status)); err != nil || ack.Stream != cievidence.CopiesStream {
 		t.Fatalf("publish the old status: %+v, %v", ack, err)
 	}

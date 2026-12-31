@@ -56,19 +56,13 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 		t.Fatalf("the server ran %d delivery reconcile passes, want the first alone: %s", len(passes), rawLines(passes))
 	}
 	entry := answer.reads[string(githubreads.DeliveryReconcile)]
-	if entry.State != "failed" || entry.Cause == nil {
-		t.Fatalf("/healthz's %s after the first pass is %q, want failed with a cause: %s", githubreads.DeliveryReconcile, entry.State, answer.body)
-	}
-	for _, named := range []string{"acme/gone", "the App installation on Frozen is suspended", "frozen/tools"} {
-		if !strings.Contains(*entry.Cause, named) {
-			t.Errorf("/healthz's %s cause does not name %q: %s", githubreads.DeliveryReconcile, named, *entry.Cause)
-		}
-	}
-	if strings.Contains(strings.ToLower(*entry.Cause), "acme/widgets") {
-		t.Errorf("/healthz's %s cause names acme/widgets, which the App covers: %s", githubreads.DeliveryReconcile, *entry.Cause)
+	if want := (githubreads.Failure{Kind: githubreads.Refused}).Public(); entry.State != "failed" || entry.Cause == nil || *entry.Cause != want {
+		t.Fatalf("/healthz's %s after the first pass is %q, want failed with the cause %q: %s", githubreads.DeliveryReconcile, entry.State, want, answer.body)
 	}
 
+	failed := logLine("dispatch: a GitHub read failed", "read", string(githubreads.DeliveryReconcile), "kind", string(githubreads.Refused))
 	for _, want := range []lineWant{
+		failed.holding("cause", "acme/gone").holding("cause", "the App installation on Frozen is suspended").holding("cause", "frozen/tools"),
 		logLine("dispatch: delivery reconcile skipped a repository it holds no token for", "repositories_without_app", "acme/gone", "count", "1"),
 		logLine("dispatch: delivery reconcile skipped a repository whose App installation is suspended", "account", "Frozen", "defaults_unchecked", "frozen/tools"),
 	} {

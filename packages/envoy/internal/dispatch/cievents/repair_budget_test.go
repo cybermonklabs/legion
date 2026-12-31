@@ -239,7 +239,7 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if stalled {
 			select {
 			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 			}
 			http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
 			return
@@ -856,7 +856,7 @@ func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last 
 			t.Fatalf("read message %d: %v", seq, err)
 		}
 		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: envoybustest.StreamEpoch(info.Created), StreamSeq: seq,
-			PublishedAt: stored.Time, CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {}})
+			PublishedAt: stored.Time})
 		if err != nil {
 			t.Fatalf("decode message %d: %v", seq, err)
 		}
@@ -864,6 +864,23 @@ func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last 
 		answers = append(answers, msg)
 	}
 	return info.State.LastSeq, answers
+}
+
+func (rig *budgetRig) passUntilAnswered(account string, answers int) {
+	rig.t.Helper()
+	ctx, cancel := context.WithCancel(rig.t.Context())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rig.step.Run(ctx, time.Now().Add(time.Minute))
+	}()
+	testwait.Until(rig.t, fmt.Sprintf("%d stored answers of %s", answers, account), func() (int, bool) {
+		stored := rig.storedAnswers(account)
+		return stored, stored == answers
+	})
+	cancel()
+	<-ended
 }
 
 func (rig *budgetRig) startProcess() {
@@ -888,8 +905,8 @@ func (rig *budgetRig) startProcess() {
 		t.Fatal(err)
 	}
 	rig.client, rig.metrics = client, metrics.New()
-	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers(),
-		RawStream: cievidence.CopiesStream}, DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers()},
+		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
 }
 
 func (rig *budgetRig) seen(a *budgetAccount) {
@@ -2154,9 +2171,9 @@ func TestAReleasedClaimIsNotKeptByAReceiptArrivingAcrossTheRelease(t *testing.T)
 
 // An installation's reads that are ready go while a later lookup of the same installation waits.
 // acme's 5 receipts of a repository whose installation Dispatch knows come before 5 of a repository
-// whose lookup GitHub holds past the 3 s pass. The pass reads the 5 known objects while the lookup
+// whose lookup GitHub holds until the pass ends. The pass reads the 5 known objects while the lookup
 // waits, and the other 5 receipts stay owed. The control: a pass that looked up every repository of
-// the installation before its first read would spend its 3 s on the lookup and read nothing.
+// the installation before its first read would wait for the lookup and read nothing.
 func TestReadyReadsDoNotWaitForALaterLookup(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 5, late: 5, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
@@ -2166,7 +2183,7 @@ func TestReadyReadsDoNotWaitForALaterLookup(t *testing.T) {
 	rig.github.stalled = acme.name + "/" + lateRepo
 	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(3*time.Second))
+	rig.passUntilAnswered(acme.name, acme.objects)
 	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
 		t.Errorf("with the later lookup stalled the pass read %d of the %d ready objects, want all", got, acme.objects)
 	}
@@ -2748,10 +2765,10 @@ func lockWaitIn(ctx context.Context, pool *store.Pool, bound time.Duration) {
 }
 
 // One installation whose lookup stalls does not hold up another's reads in the same proven range.
-// aardvark's repository is not in the installation cache and GitHub holds its lookup past the
-// pass; widgets' window is seen. The pass, 3 s long, reads widgets' objects while aardvark's
-// lookup waits, and aardvark's receipts stay owed. The control: a pass that named every
-// installation before any read would spend its 3 s on aardvark's lookup and read nothing.
+// aardvark's repository is not in the installation cache and GitHub holds its lookup until the
+// pass ends; widgets' window is seen. The pass reads widgets' objects while aardvark's lookup
+// waits, and aardvark's receipts stay owed. The control: a pass that named every installation
+// before any read would wait for aardvark's lookup and read nothing.
 func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
@@ -2763,7 +2780,7 @@ func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	rig.github.stalled = aardvark.name
 	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(3*time.Second))
+	rig.passUntilAnswered(widgets.name, widgets.objects)
 	if got := rig.github.taken()[widgets.name].reads; got != widgets.objects {
 		t.Errorf("with aardvark's lookup stalled, widgets read %d of its %d objects, want all", got, widgets.objects)
 	}

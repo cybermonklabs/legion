@@ -14,14 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
 const (
-	lossReceiptScanLimit   = 128
 	lossReceiptRowsPerRead = 4
 	lossRangesPerPass      = 8
 )
@@ -95,7 +93,6 @@ type lossCursor struct {
 	id, epoch, first, last, watermark  int64
 	earliest, observed, receiptThrough time.Time
 	receiptEpoch                       int64
-	phase                              string
 	after                              lossPosition
 }
 
@@ -111,22 +108,9 @@ type lossReceipt struct {
 }
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
-	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,
+	earliest_at, observed_at, after_raw, after_receipt, after_guid,
 	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery
 	where phase in ('waiting', 'ready') order by stream_epoch, first_seq, id`
-
-type interiorCursor struct {
-	epoch, through int64
-	after          lossPosition
-}
-
-const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coalesce(c.after_raw,0),
-	coalesce(c.after_receipt,0), coalesce(c.after_guid,'')
-	from ci_event_positions p left join ci_loss_interior_scan c using (stream_epoch)
-	where p.durable=$1 and p.worker=0 and p.stream_epoch > 0 and exists (
-		select 1 from ci_receipt_debts d where d.stream_epoch=p.stream_epoch
-		and d.raw_stream=$2
-		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
@@ -204,29 +188,6 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p`
 
-const firstReceiptLeftOut = `select r.raw_seq, coalesce(r.receipt_seq,0) from ci_receipt_debts r
-	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $7
-		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
-		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
-		and split_part(r.repo, '/', 1) = $8 and case when r.kind = 'status' then $10::boolean else $9::boolean end
-	order by 1, 2 limit 1`
-
-func (s *RepairStep) pageUnderLimits(ctx context.Context, r *installationReads, in *interiorScan, epoch, first, last int64, after lossPosition,
-	limit int) ([]lossReceipt, error) {
-	full := r.full()
-	if full != (gitHubLimits{}) {
-		left, err := collect(ctx, s.Pool, firstReceiptLeftOut, func(at *lossPosition) []any { return []any{&at.raw, &at.receipt} },
-			epoch, first, last, after.raw, after.receipt, after.guid, s.Publisher.CopyStream(), r.account, full.rest, full.graphQL)
-		if err != nil {
-			return nil, err
-		}
-		for _, at := range left {
-			in.leaveOut(at)
-		}
-	}
-	return s.receiptPage(ctx, r.account, epoch, first, last, after, limit, full)
-}
-
 func (s *RepairStep) receiptPage(ctx context.Context, account string, epoch, first, last int64, after lossPosition, limit int,
 	full gitHubLimits, unreadable ...string) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, (*lossReceipt).columns,
@@ -302,48 +263,6 @@ func (r *lossReceipt) columns() []any {
 		&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable, &r.claimed}
 }
 
-func resumeAfter(scans []*interiorScan, after lossPosition) (next lossPosition, complete bool) {
-	complete = true
-	for _, sc := range scans {
-		handled := sc.handled()
-		if sc.end && handled == len(sc.page) && !sc.leftOut {
-			continue
-		}
-		at := after
-		if handled > 0 {
-			r := sc.page[handled-1]
-			at = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
-		}
-		if sc.leftOut {
-			at = earlierPosition(at, sc.leftAt)
-		}
-		if complete {
-			next, complete = at, false
-		} else {
-			next = earlierPosition(next, at)
-		}
-	}
-	return next, complete
-}
-
-func earlierPosition(a, b lossPosition) lossPosition {
-	switch {
-	case a.raw != b.raw:
-		if a.raw < b.raw {
-			return a
-		}
-		return b
-	case a.receipt != b.receipt:
-		if a.receipt < b.receipt {
-			return a
-		}
-		return b
-	case a.guid == b.guid:
-		return a
-	}
-	return lossPosition{raw: a.raw, receipt: a.receipt}
-}
-
 func rewindLossCursors(ctx context.Context, tx pgx.Tx, epoch int64, released []lossPosition) error {
 	if len(released) == 0 {
 		return nil
@@ -352,7 +271,7 @@ func rewindLossCursors(ctx context.Context, tx pgx.Tx, epoch int64, released []l
 	for i, p := range released {
 		raws[i], receipts[i], guids[i] = p.raw, p.receipt, p.guid
 	}
-	if _, err := tx.Exec(ctx, `update ci_loss_recovery l set after_raw = e.raw, after_receipt = e.receipt, after_guid = ''
+	_, err := tx.Exec(ctx, `update ci_loss_recovery l set after_raw = e.raw, after_receipt = e.receipt, after_guid = ''
 		from (
 			select distinct on (r.id) r.id, p.raw, p.receipt, p.guid
 			from ci_loss_recovery r join unnest($2::bigint[], $3::bigint[], $4::text[]) as p(raw, receipt, guid)
@@ -361,15 +280,6 @@ func rewindLossCursors(ctx context.Context, tx pgx.Tx, epoch int64, released []l
 			order by r.id, p.raw, p.receipt, p.guid
 		) e
 		where l.id = e.id and (l.after_raw, l.after_receipt, l.after_guid) >= (e.raw, e.receipt, e.guid)`,
-		epoch, raws, receipts, guids); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `update ci_loss_interior_scan c set after_raw = e.raw, after_receipt = e.receipt, after_guid = ''
-		from (
-			select p.raw, p.receipt, p.guid from unnest($2::bigint[], $3::bigint[], $4::text[]) as p(raw, receipt, guid)
-			order by p.raw, p.receipt, p.guid limit 1
-		) e
-		where c.stream_epoch = $1 and (c.after_raw, c.after_receipt, c.after_guid) >= (e.raw, e.receipt, e.guid)`,
 		epoch, raws, receipts, guids)
 	return err
 }
@@ -379,9 +289,6 @@ type lossWork struct {
 	coveredAt time.Time
 	accounts  []rangeAccount
 	heads     []lossHead
-	stream    bus.NotificationStreamState
-	interior  *interiorCursor
-	share     bool
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context, p *repairPass) error {
@@ -400,48 +307,32 @@ func (s *RepairStep) recoverLoss(ctx context.Context, p *repairPass) error {
 	for _, sc := range scans {
 		err = errors.Join(err, sc.err)
 	}
-	if work.interior != nil {
-		err = errors.Join(err, s.settleInterior(ctx, work, scans))
-	}
 	return errors.Join(err, ctx.Err(), s.storePass(ctx, p, work, scans))
 }
 
 func (s *RepairStep) lossOwed(ctx context.Context, p *repairPass) (work lossWork, err error) {
 	copyStream := s.Publisher.CopyStream()
-	legacy := copyStream == bus.Stream
+	var purge bool
+	if err := s.Pool.QueryRow(ctx, `select exists (select 1 `+uncapturedPurgeGaps+`
+		and g.stream_epoch = (select stream_epoch from ci_event_positions where durable = $1 and worker = 0))`,
+		copyPositionKey(copyStream)).Scan(&purge); err != nil {
+		return work, err
+	}
 	var stream bus.NotificationStreamState
-	if !legacy {
-		var purge bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select 1 `+uncapturedPurgeGaps+`
-			and g.stream_epoch = (select stream_epoch from ci_event_positions where durable = $1 and worker = 0))`,
-			copyPositionKey(copyStream)).Scan(&purge); err != nil {
+	if purge {
+		stream, err = s.Publisher.Bus.CIStreamInfo(ctx, copyStream)
+		if err != nil {
 			return work, err
 		}
-		if purge {
-			var err error
-			stream, err = s.Publisher.Bus.CIStreamInfo(ctx, copyStream)
-			if err != nil {
-				return work, err
-			}
-			if err := s.captureRecordedPurges(ctx, stream); err != nil {
-				return work, err
-			}
+		if err := s.captureRecordedPurges(ctx, stream); err != nil {
+			return work, err
 		}
 	}
 	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
-		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
+		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed,
 			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
 	})
-	if err != nil {
-		return work, err
-	}
-	var interior []interiorCursor
-	if legacy {
-		interior, err = collect(ctx, s.Pool, pendingInterior, func(c *interiorCursor) []any {
-			return []any{&c.epoch, &c.through, &c.after.raw, &c.after.receipt, &c.after.guid}
-		}, copyPositionKey(copyStream), bus.Stream)
-	}
-	if err != nil || len(cursors) == 0 && len(interior) == 0 {
+	if err != nil || len(cursors) == 0 {
 		return work, err
 	}
 	if s.streamRoom(ctx, &p.lostStop) != nil {
@@ -453,20 +344,13 @@ func (s *RepairStep) lossOwed(ctx context.Context, p *repairPass) (work lossWork
 			return work, err
 		}
 	}
-	work.stream, work.share = stream, len(cursors) != 0
-	if len(interior) != 0 && interior[0].epoch == stream.Epoch && stream.FirstSeq > 0 &&
-		stream.FirstSeq <= stream.LastSeq && stream.LastSeq <= math.MaxInt64 {
-		work.interior = &interior[0]
-	}
-	err = s.readyRanges(ctx, &work, cursors, legacy)
+	err = s.readyRanges(ctx, &work, stream, cursors)
 	return work, err
 }
 
-func (s *RepairStep) readyRanges(ctx context.Context, work *lossWork, cursors []lossCursor, legacy bool) error {
+func (s *RepairStep) readyRanges(ctx context.Context, work *lossWork, stream bus.NotificationStreamState, cursors []lossCursor) error {
 	var receipts receiptCoverage
 	var readCoverage bool
-	stream := work.stream
-	work.coveredAt = stream.Now
 	for _, c := range cursors {
 		if stream.Epoch != c.epoch {
 			if err := s.unknownLoss(ctx, c, "stream_identity_changed"); err != nil {
@@ -474,44 +358,27 @@ func (s *RepairStep) readyRanges(ctx context.Context, work *lossWork, cursors []
 			}
 			continue
 		}
-		if !legacy {
-			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
-				continue
-			}
-			if !readCoverage {
-				var err error
-				receipts, err = s.readReceiptCoverage(ctx)
-				if err != nil {
-					return err
-				}
-				readCoverage, work.coveredAt = true, receipts.coveredAt
-			}
-			ready, err := s.dedicatedReceiptsReady(ctx, c, receipts)
+		if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
+			continue
+		}
+		if !readCoverage {
+			var err error
+			receipts, err = s.readReceiptCoverage(ctx)
 			if err != nil {
 				return err
 			}
-			if !ready {
-				continue
-			}
-		} else if c.phase == "waiting" {
-			ready, err := s.legacyReceiptsReady(ctx, c, stream)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				continue
-			}
+			readCoverage, work.coveredAt = true, receipts.coveredAt
+		}
+		ready, err := s.dedicatedReceiptsReady(ctx, c, receipts)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			continue
 		}
 		work.ranges = append(work.ranges, c)
 	}
 	return nil
-}
-
-func (work lossWork) through() int64 {
-	if work.interior.through == 0 {
-		return int64(work.stream.LastSeq)
-	}
-	return work.interior.through
 }
 
 func (s *RepairStep) scansOf(ctx context.Context, p *repairPass, work *lossWork, due []owed) ([]*accountScan, error) {
@@ -519,7 +386,7 @@ func (s *RepairStep) scansOf(ctx context.Context, p *repairPass, work *lossWork,
 	of := func(account string) *accountScan {
 		if scans[account] == nil {
 			scans[account] = &accountScan{reads: s.installationOf(ctx, p, account), ready: work.ranges, reached: map[int64]bool{},
-				scanned: map[int64]int{}, known: map[headKey]*knownHead{}, runs: map[runsWindow][]owedRun{}}
+				scanned: map[int64]int{}, known: map[lossHead]*knownHead{}, runs: map[runsWindow][]owedRun{}}
 		}
 		return scans[account]
 	}
@@ -547,24 +414,11 @@ func (s *RepairStep) scansOf(ctx context.Context, p *repairPass, work *lossWork,
 		sc := of(account)
 		sc.heads = append(sc.heads, h)
 	}
-	if c := work.interior; c != nil {
-		inside, insideErr := s.accountsOf(ctx, []lossCursor{{epoch: c.epoch, first: int64(work.stream.FirstSeq), last: work.through(), after: c.after}})
-		err = errors.Join(err, insideErr)
-		for _, a := range inside {
-			of(a.account).interior = &interiorScan{}
-		}
-		if insideErr != nil {
-			work.interior = nil
-		}
-	}
 	all := make([]*accountScan, 0, len(scans))
 	for _, sc := range scans {
 		for limit := range sc.walks[forOldest] {
 			sc.walks[forOpenHead][limit] = s.walkHeads(sc, repairLimit(limit))
 			sc.walks[forOldest][limit] = s.walkRanges(sc, repairLimit(limit))
-		}
-		if sc.interior != nil {
-			sc.openInterior = func() { s.openInterior(ctx, sc, *work) }
 		}
 		all = append(all, sc)
 	}
@@ -722,281 +576,6 @@ func (s *RepairStep) storePlaces(ctx context.Context, tx pgx.Tx, work lossWork, 
 	return nil
 }
 
-type interiorState int
-
-const (
-	insideWaits interiorState = iota
-	insideGoes
-	insideDone
-)
-
-type interiorScan struct {
-	page         []lossReceipt
-	states       []interiorState
-	proofs       []bus.SequenceResult
-	proofIndex   []int
-	proved       []int64
-	end          bool
-	next         int
-	given, most  int
-	firstUnknown int
-	leftOut      bool
-	leftAt       lossPosition
-
-	retryBefore        int
-	unknownConstrained bool
-	databaseFailed     bool
-	err                error
-}
-
-func (in *interiorScan) leaveOut(at lossPosition) {
-	at.guid = ""
-	if in.leftOut {
-		at = earlierPosition(in.leftAt, at)
-	}
-	in.leftOut, in.leftAt = true, at
-}
-
-func (in *interiorScan) handled() int {
-	handled := slices.IndexFunc(in.states, func(state interiorState) bool { return state != insideDone })
-	if handled < 0 {
-		handled = len(in.page)
-	}
-	if in.unknownConstrained {
-		handled = min(handled, in.retryBefore)
-	}
-	return handled
-}
-
-func (in *interiorScan) present(i int) bool {
-	return in.proofIndex[i] < 0 || in.proofs[in.proofIndex[i]].Presence == bus.SequencePresent
-}
-
-func (in *interiorScan) job(i int) *readJob {
-	return &readJob{debt: in.page[i].receiptDebt, interior: true, at: i}
-}
-
-func (in *interiorScan) mark(j *readJob, state interiorState) {
-	if j.at < 0 {
-		return
-	}
-	if in.states[j.at] = state; state == insideWaits {
-		in.next = min(in.next, j.at)
-	}
-}
-
-func (in *interiorScan) ended(j *readJob) {
-	if !j.retry {
-		in.mark(j, insideDone)
-	}
-	var databaseErr *receiptDatabaseError
-	in.databaseFailed = in.databaseFailed || errors.As(j.err, &databaseErr)
-	if j.err != nil && !j.sent && j.at >= 0 {
-		in.retryBefore = min(in.retryBefore, j.at)
-	}
-}
-
-func (s *RepairStep) openInterior(ctx context.Context, sc *accountScan, work lossWork) {
-	in, r, c := sc.interior, sc.reads, *work.interior
-	first, last, through, scan := int64(work.stream.FirstSeq), int64(work.stream.LastSeq), work.through(), lossReceiptScanLimit
-	in.most = r.allowance
-	if work.share {
-		scan, in.most = scan/2, max(1, in.most/2)
-	}
-	page, err := s.pageUnderLimits(ctx, r, in, c.epoch, first, through, c.after, scan)
-	if err == nil && s.knownLimitFull(r, page) {
-		page, err = s.pageUnderLimits(ctx, r, in, c.epoch, first, through, c.after, scan)
-	}
-	if err != nil {
-		in.databaseFailed, in.err = true, err
-		return
-	}
-	in.page, in.states, in.end = page, make([]interiorState, len(page)), len(page) < scan
-	in.retryBefore, in.firstUnknown, in.proved = len(page), len(page), []int64{}
-	var selected int
-	if in.proofIndex, selected = selectInteriorReceipts(page, r.seen, last); selected == 0 {
-		return
-	}
-	targets := make([]bus.SequenceTarget, selected)
-	for i, row := range page {
-		if index := in.proofIndex[i]; index >= 0 {
-			targets[index] = bus.SequenceTarget{Sequence: uint64(row.rawSeq), ReceiptSequence: uint64(row.receiptSeq)}
-		}
-	}
-	in.proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.Stream, bus.SequenceBinding{Epoch: c.epoch}, targets)
-	if cause := ctx.Err(); cause != nil {
-		in.err = cause
-		for _, proof := range in.proofs {
-			if errors.Is(proof.Err, cause) {
-				in.err = proof.Err
-				break
-			}
-		}
-		return
-	}
-	for i, index := range in.proofIndex {
-		if index >= 0 && in.proofs[index].Presence == bus.SequenceUnknown {
-			in.firstUnknown, in.unknownConstrained = i, true
-			break
-		}
-	}
-	for i, row := range page[:in.firstUnknown] {
-		if !in.present(i) {
-			in.proved = append(in.proved, row.rawSeq)
-		}
-	}
-}
-
-func (s *RepairStep) nextInside(ctx context.Context, sc *accountScan) *readJob {
-	in, r := sc.interior, sc.reads
-	if in == nil || in.err != nil {
-		return nil
-	}
-	for ; in.next < len(in.page); in.next++ {
-		i, row := in.next, in.page[in.next]
-		if in.states[i] != insideWaits {
-			continue
-		}
-		if ctx.Err() != nil || r.halted() || !r.mayReadLost() || in.given >= in.most {
-			return nil
-		}
-		if i == in.firstUnknown {
-			in.err = in.proofs[in.proofIndex[i]].Err
-			return nil
-		}
-		seen := r.seen[receiptObjectKey(row.object)]
-		switch {
-		case row.skippable || row.claimed && !seen:
-			if err := s.skipLossReceipt(ctx, row.receiptDebt); err != nil {
-				in.databaseFailed, in.err = true, err
-				return nil
-			}
-		case seen, in.present(i):
-		case r.fullFlag(limitOf(row.object.Kind)).Load(), row.object.Kind == contracts.GithubStatusKind && sc.statusesWait:
-			in.leaveOut(lossPosition{raw: row.rawSeq, receipt: row.receiptSeq})
-		case r.repos[row.object.Repo] == repoUnreadable:
-			in.retryBefore = min(in.retryBefore, i)
-		default:
-			return in.job(i)
-		}
-		in.states[i] = insideDone
-	}
-	return nil
-}
-
-func (sc *accountScan) statusInside() *readJob {
-	in, r := sc.interior, sc.reads
-	for i := in.next; i < in.firstUnknown && in.given < in.most; i++ {
-		row := in.page[i]
-		if in.states[i] == insideWaits && row.object.Kind == contracts.GithubStatusKind && !row.skippable && !row.claimed &&
-			!r.seen[receiptObjectKey(row.object)] && !in.present(i) && r.repos[row.object.Repo] != repoUnreadable {
-			return in.job(i)
-		}
-	}
-	return nil
-}
-
-func (s *RepairStep) settleInterior(ctx context.Context, work lossWork, scans []*accountScan) error {
-	c, first, through := *work.interior, int64(work.stream.FirstSeq), work.through()
-	var probeErr error
-	var unknownConstrained, databaseFailed bool
-	var inside []*interiorScan
-	for _, sc := range scans {
-		in := sc.interior
-		if in == nil {
-			continue
-		}
-		inside, probeErr = append(inside, in), errors.Join(probeErr, in.err)
-		unknownConstrained = unknownConstrained || in.unknownConstrained
-		databaseFailed = databaseFailed || in.databaseFailed
-	}
-	if ctx.Err() != nil || unknownConstrained && databaseFailed {
-		return probeErr
-	}
-	for _, in := range inside {
-		in.unknownConstrained = unknownConstrained
-	}
-	next, complete := resumeAfter(inside, c.after)
-	if complete && probeErr == nil {
-		through = 0
-	} else if next == c.after && unknownConstrained && c.after != (lossPosition{}) {
-		var wrap bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select 1 from ci_receipt_debts
-			where stream_epoch=$1 and raw_stream=$2 and raw_seq between $3 and $4
-				and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
-				and (raw_seq,coalesce(receipt_seq,0),delivery_guid) <= ($5,$6,$7))`,
-			c.epoch, s.Publisher.CopyStream(), first, through,
-			c.after.raw, c.after.receipt, c.after.guid).Scan(&wrap); err != nil {
-			return errors.Join(probeErr, err)
-		}
-		if wrap {
-			next = lossPosition{}
-		}
-	}
-	if next == c.after && (probeErr != nil || through == c.through) {
-		return probeErr
-	}
-	_, err := s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
-		(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
-		on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
-		after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
-		c.epoch, through, next.raw, next.receipt, next.guid)
-	return errors.Join(probeErr, err)
-}
-
-func (s *RepairStep) knownLimitFull(r *installationReads, page []lossReceipt) bool {
-	if len(page) == 0 || r.installation != 0 {
-		return false
-	}
-	owner, name, _ := strings.Cut(page[0].object.Repo, "/")
-	id, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
-	if !known {
-		return false
-	}
-	rest, graphQL := s.limitFull(r, id, githubrate.Core), s.limitFull(r, id, githubrate.GraphQL)
-	return rest || graphQL
-}
-
-func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool, through int64) ([]int, int) {
-	indexes := make([]int, len(page))
-	count := 0
-	for i, r := range page {
-		indexes[i] = -1
-		key := receiptObjectKey(r.object)
-		if r.skippable || r.claimed || seen[key] || r.rawSeq <= 0 || r.receiptSeq <= r.rawSeq || r.receiptSeq > through {
-			continue
-		}
-		indexes[i] = count
-		count++
-	}
-	return indexes, count
-}
-
-func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
-	if stream.Now.IsZero() || !c.earliest.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) ||
-		stream.FirstSeq > uint64(c.last)+1 || stream.LastSeq < uint64(c.watermark) {
-		return false, s.unknownLoss(ctx, c, CIReceiptWindowIncomplete)
-	}
-	consumer, err := s.Publisher.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
-	if err != nil {
-		return false, err
-	}
-	if !consumer.Exists || consumer.NumPending != 0 || consumer.NumAckPending != 0 {
-		return false, nil
-	}
-	after, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
-	if err != nil {
-		return false, err
-	}
-	if after.Epoch != c.epoch {
-		return false, s.unknownLoss(ctx, c, "stream_identity_changed")
-	}
-	if after.Now.IsZero() || !c.earliest.After(after.Now.Add(-contracts.GitHubCIReceiptTTL)) || after.FirstSeq > uint64(c.last)+1 {
-		return false, s.unknownLoss(ctx, c, CIReceiptWindowIncomplete)
-	}
-	return s.markLossReady(ctx, c)
-}
-
 type receiptCoverage struct {
 	stream       bus.NotificationStreamState
 	epochChanged bool
@@ -1056,11 +635,6 @@ func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r
 		receipt_covered_at=greatest(receipt_covered_at,$2), receipt_covered_epoch=$3
 		where id=$1 and phase in ('waiting','ready') and receipt_covered_epoch=$4`,
 		c.id, r.coveredAt, state.Epoch, c.receiptEpoch)
-	return err == nil && tag.RowsAffected() != 0, err
-}
-
-func (s *RepairStep) markLossReady(ctx context.Context, c lossCursor) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready' where id=$1 and phase='waiting'`, c.id)
 	return err == nil && tag.RowsAffected() != 0, err
 }
 
