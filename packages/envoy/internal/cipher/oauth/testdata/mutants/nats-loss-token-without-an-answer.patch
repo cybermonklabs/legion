@@ -3,7 +3,7 @@
 # must fail: TestWithoutContactNoTokenNamesThePrivateProject
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -975,6 +975,9 @@
+@@ -979,6 +979,9 @@
  }
  
  func dispatchUnreachable(err error) error {

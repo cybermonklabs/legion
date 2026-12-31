@@ -389,10 +389,10 @@ func (m googleMachine) Token(context.Context) (string, string, error) {
 
 func (googleMachine) Describe() string { return signInMachine }
 
-// tokenTap keeps the access token of the last answer that passes, which the client does not show.
+// tokenTap keeps the last answer that passes with an access token, which the client does not show.
 type tokenTap struct {
-	mu    sync.Mutex
-	token string
+	mu     sync.Mutex
+	answer map[string]any
 }
 
 func (tap *tokenTap) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -406,21 +406,19 @@ func (tap *tokenTap) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
-	var answer struct {
-		AccessToken string `json:"access_token"`
-	}
-	if json.Unmarshal(raw, &answer) == nil && answer.AccessToken != "" && strings.HasSuffix(r.URL.Path, cipherclient.TokenPath) {
+	var answer map[string]any
+	if json.Unmarshal(raw, &answer) == nil && answer["access_token"] != nil && strings.HasSuffix(r.URL.Path, cipherclient.TokenPath) {
 		tap.mu.Lock()
 		defer tap.mu.Unlock()
-		tap.token = answer.AccessToken
+		tap.answer = answer
 	}
 	return resp, nil
 }
 
-func (tap *tokenTap) last() string {
+func (tap *tokenTap) last() map[string]any {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
-	return tap.token
+	return tap.answer
 }
 
 // signedInBox is what the helper of a machine holds on which person is signed in at broker.
@@ -511,9 +509,14 @@ func TestALimitedMembersOwnSignInGivesNoToken(t *testing.T) {
 			if err != nil || authority == nil {
 				t.Fatalf("the sign-in's authority on this machine = %+v, %v; want the launcher credential of the trade", authority, err)
 			}
-			token := tap.last()
+			traded := tap.last()
+			token, _ := traded["access_token"].(string)
 			if token == "" {
 				t.Fatal("the trade of the sign-in answered no token")
+			}
+			required, said := traded[oauthwire.ExtraProjectsRequired]
+			if said != c.limited || said && required != true {
+				t.Errorf("the answer of the sign-in says %s: %v (there: %t), want it true for a limited member and absent for any other", oauthwire.ExtraProjectsRequired, required, said)
 			}
 			if answer := broker.introspectedAs(t, token); answer.Active == c.limited {
 				t.Errorf("the token of the sign-in introspects active %t, want %t", answer.Active, !c.limited)
