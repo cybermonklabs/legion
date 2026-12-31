@@ -24,6 +24,7 @@ export const TREE_WORDS = {
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
+    notFound: "The row saved before is not in the tree; your later words stay here, not saved.",
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",

@@ -33,6 +33,7 @@ import {
   rowHolds,
   type StoredNode,
   sameWords,
+  saysMore,
   storedAddress,
   storedFrom,
   storedRowId,
@@ -496,16 +497,19 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
         continue;
       }
       if (line?.create === undefined) continue;
-      const made = landedRow(now.treeNow.current, line, login, lines());
+      const place = placeOf(line);
+      const made =
+        place === undefined
+          ? undefined
+          : landedRow(now.treeNow.current, line, place.row, login, lines());
       if (made !== undefined) {
         patch(key, { failed: undefined, stored: made, ...savedAs(line.create) });
         now.onCreated?.(key, made);
         goOn(key, wait.again);
         continue;
       }
-      if (line.text.trim() !== line.create.text.trim()) {
-        patch(key, { create: undefined });
-        save(key);
+      if (saysMore(line, line.create)) {
+        patch(key, { create: undefined, failed: TREE_WORDS.notes.notFound });
         continue;
       }
       const waiting = lines().filter((each) => each.parent === key || each.after === key);

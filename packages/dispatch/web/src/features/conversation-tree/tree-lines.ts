@@ -119,6 +119,12 @@ export function sameWords(line: LineWords, written: LineWords): boolean {
   return line.text === written.text && (line.negative ?? "") === (written.negative ?? "");
 }
 
+export function saysMore(line: LineWords, written: LineWords): boolean {
+  const { negative = "", text } = line;
+  if (text.trim() === "") return false;
+  return text.trim() !== written.text.trim() || negative.trim() !== (written.negative ?? "").trim();
+}
+
 export function rowHolds(row: TreeRow, words: LineWords): boolean {
   const negative = row.node.attributes.negative_control ?? "";
   return row.text === words.text.trim() && negative.trim() === (words.negative ?? "").trim();
@@ -391,18 +397,21 @@ const STORED_KIND: Readonly<Record<LineKind, StoredNode["kind"]>> = {
 export function landedRow(
   tree: AssembledTree,
   line: Line,
+  parent: string | null,
   login: string | undefined,
   lines: readonly Line[]
 ): StoredNode | undefined {
-  const words = line.create?.text.trim();
-  if (words === undefined || login === undefined) return undefined;
+  const { create } = line;
+  if (create === undefined || login === undefined) return undefined;
   const kind = STORED_KIND[line.kind];
+  const level = (id: string | null) => (id === null ? null : nodeRowOf(id));
   const claimed = new Set(
     lines.flatMap((each) => (each.stored === undefined ? [] : [storedRowId(each.stored)]))
   );
   let found: TreeRow | undefined;
   for (const row of tree.rows.values()) {
-    if (row.kind === "answer" || row.node.kind !== kind || row.text !== words) continue;
+    if (row.kind === "answer" || row.node.kind !== kind || !rowHolds(row, create)) continue;
+    if (level(row.parent) !== level(parent)) continue;
     if (claimed.has(row.id) || row.by?.kind !== "user" || row.by.id !== login) continue;
     const before = found?.at ?? null;
     const newer =
