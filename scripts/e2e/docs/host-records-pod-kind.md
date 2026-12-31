@@ -238,7 +238,9 @@ A cleanup after a signal starts at once when the first command it runs under a d
 Each case that checks this start also checks that the cleanup never stops:
 no two of its commands under a deadline start 5 seconds or more apart, and the run ends within 5 seconds of the last one.
 These bounds leave room for a loaded machine and still catch a delay of a few seconds before, between or after the cleanup's steps.
-The run must also end within 20 seconds of the signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
+Each case that sends a signal also checks that the call it stops had started before the signal and that its stand-in process is stopped.
+No bound applies to the whole run, so a loaded machine slows a case without failing it:
+a cleanup that waits for the call's deadline starts late, and the test kills a run still going 45 seconds after it begins to wait for the run's end, which then fails its status check.
 The test checks that:
 
 - the image preflight makes six reads for both hosts, three for Oh My Pi and four for Claude Code, each of the image ID with `--cpus 1 --memory 512m` and a 120-second deadline;

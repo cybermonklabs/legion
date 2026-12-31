@@ -265,7 +265,7 @@ interrupt() {
     tenths=$((tenths + 1))
   done
   sleep 0.5
-  sent=$SECONDS
+  started_before=$(lines "$fx/docker.log" "$pattern")
   sent_ms=$(date +%s%3N)
   case $target in
     group) kill "-$signal" -- "-$pid" 2>/dev/null || true ;;
@@ -273,7 +273,6 @@ interrupt() {
     burst) for _ in $(seq 200); do kill "-$signal" "$pid" 2>/dev/null || break; done ;;
   esac
   finish
-  took=$((SECONDS - sent))
 }
 
 stop_to_cleanup() {
@@ -314,9 +313,10 @@ call_started() {
 
 cleanup_timing() {
   local what=$1
+  check "$what: the call it stops started before the signal ($started_before such calls, want 1 or more)" \
+    "$([ "$started_before" -gt 0 ] && echo true || echo false)"
+  check "$what: the call's process is stopped" "$(stopped "$fx/hung.pids")"
   stop_to_cleanup "$what" "$sent_ms" signal
-  check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
-    "$([ "$took" -lt 20 ] && echo true || echo false)"
 }
 
 part_full() {
@@ -573,7 +573,6 @@ part_term_pid_driver() {
   interrupt '|run --rm --name first-message-pod-[0-9]*-driver ' pid TERM
   check "TERM to the PID alone during the driver: exits 143" "$(is "$status" 143)"
   cleanup_timing "TERM to the PID alone during the driver"
-  check "TERM to the PID alone during the driver: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
   check "TERM to the PID alone during the driver: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
   check "TERM to the PID alone during the driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
   check "TERM to the PID alone during the driver: the work directory is gone" "$(no_work_dir)"
@@ -587,7 +586,6 @@ part_term_burst_driver() {
   check "$what: exits 143" "$(is "$status" 143)"
   cleanup_timing "$what"
   check "$what: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
-  check "$what: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
   check "$what: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
   check "$what: the cluster is gone" "$(empty_dir "$fx/clusters")"
   check "$what: the work directory is gone" "$(no_work_dir)"
@@ -600,7 +598,6 @@ part_int_probe() {
     interrupt '|run --rm .*--userns=host ' "$target" INT
     check "INT to the $target during the captured /dev probe: exits 130" "$(is "$status" 130)"
     cleanup_timing "INT to the $target during the captured /dev probe"
-    check "INT to the $target during the captured /dev probe: the probe's process is stopped" "$(stopped "$fx/hung.pids")"
     check "INT to the $target during the captured /dev probe: the probe container is removed" "$(empty_dir "$fx/containers")"
     check "INT to the $target during the captured /dev probe: the cluster is gone" "$(empty_dir "$fx/clusters")"
     check "INT to the $target during the captured /dev probe: no captured output file is left" "$(empty_dir "$fx/tmp")"
@@ -612,14 +609,11 @@ part_probe_hang_child() {
   setup probe-hang-child real-create
   short=2
   echo hang-child >"$fx/fault.probe"
-  began=$SECONDS
   run_case
-  took=$((SECONDS - began))
-  probe_ms=$(call_started -dev-probe)
+  probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child keeps its output open" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child keeps its output open: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
-  check "a probe whose child keeps its output open: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
-    "$([ "$took" -lt 20 ] && echo true || echo false)"
+  check "a probe whose child keeps its output open: the probe started (its bounded call at ${probe_ms:-UNKNOWN}ms)" "$([ -n "$probe_ms" ] && echo true || echo false)"
   check "a probe whose child keeps its output open: the deadline stopped the call's whole process group" "$(stopped "$fx/children.pids")"
   check "a probe whose child keeps its output open: names the probe and its deadline" \
     "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
@@ -630,14 +624,11 @@ part_probe_stubborn_child() {
   setup probe-stubborn-child real-create
   short=2
   echo stubborn-child >"$fx/fault.probe"
-  began=$SECONDS
   run_case
-  took=$((SECONDS - began))
-  probe_ms=$(call_started -dev-probe)
+  probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child ignores TERM" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child ignores TERM: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
-  check "a probe whose child ignores TERM: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
-    "$([ "$took" -lt 20 ] && echo true || echo false)"
+  check "a probe whose child ignores TERM: the probe started (its bounded call at ${probe_ms:-UNKNOWN}ms)" "$([ -n "$probe_ms" ] && echo true || echo false)"
   check "a probe whose child ignores TERM: the deadline killed the call's whole process group" "$(stopped "$fx/children.pids")"
   check "a probe whose child ignores TERM: names the probe and its deadline" \
     "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
@@ -676,20 +667,31 @@ part_registrations_read() {
 part_outer_timeout() {
   setup outer-timeout
   echo hang >"$fx/fault.driver"
-  launcher=("$real_timeout" 8)
+  launcher=("$real_timeout" 300)
+  start
   began=$SECONDS
-  began_ms=$(date +%s%3N)
-  run_case
-  took=$((SECONDS - began))
-  check "under timeout 8 bash <script>, a hung driver: timeout reports its deadline" "$(is "$status" 124)"
-  check "under timeout 8 bash <script>, a hung driver: the run ends before the driver's ${short}s stand-in deadline would end it (${took}s, want under 25s)" "$([ "$took" -lt 25 ] && echo true || echo false)"
-  stop_to_cleanup "under timeout 8 bash <script>, a hung driver" "$((began_ms + 8000))" "outer timeout's TERM"
-  check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
-  check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one listing of PostgreSQL)" \
+  until [ "$(lines "$fx/docker.log" '|run --rm --name first-message-pod-[0-9]*-driver ')" -gt 0 ] || [ $((SECONDS - began)) -ge 20 ]; do
+    sleep 0.1
+  done
+  sleep 0.5
+  sent_ms=$(date +%s%3N)
+  kill -ALRM "$pid" 2>/dev/null || true
+  finish
+  what='under timeout bash <script>, a hung driver at the deadline (ALRM to timeout)'
+  driver_ms=$(call_started '-driver --network ')
+  lead=UNKNOWN
+  [ -z "$driver_ms" ] || lead=$((sent_ms - driver_ms))
+  check "$what: timeout reports its deadline" "$(is "$status" 124)"
+  check "$what: the driver started before the deadline (${lead}ms before it, want over 0ms)" \
+    "$([ -n "$driver_ms" ] && [ "$driver_ms" -lt "$sent_ms" ] && echo true || echo false)"
+  check "$what: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
+  stop_to_cleanup "$what" "$sent_ms" "outer timeout's TERM"
+  check "$what: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
+  check "$what: cleanup ran once (one listing of PostgreSQL)" \
     "$(is "$(lines "$fx/docker.log" '|ps -aq --no-trunc --filter name=^/first-message-pod-pg-')" 1)"
-  check "under timeout 8 bash <script>, a hung driver: no container remains" "$(empty_dir "$fx/containers")"
-  check "under timeout 8 bash <script>, a hung driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
-  check "under timeout 8 bash <script>, a hung driver: the work directory is gone" "$(no_work_dir)"
+  check "$what: no container remains" "$(empty_dir "$fx/containers")"
+  check "$what: the cluster is gone" "$(empty_dir "$fx/clusters")"
+  check "$what: the work directory is gone" "$(no_work_dir)"
 }
 
 part_outer_timeout_status() {

@@ -305,6 +305,22 @@ no_capture_file() { if compgen -G "$fx/tmp/kind-sandbox-capture.*" >/dev/null; t
 
 reads_made() { lines "$fx/docker.log" '|run --rm --name host-records-read-'; }
 
+stopped() {
+  local p alive
+  if [ ! -s "$1" ]; then
+    echo "UNKNOWN: no process was recorded in $1" >&2
+    echo false
+    return
+  fi
+  for _ in $(seq 30); do
+    alive=
+    while read -r p; do if kill -0 "$p" 2>/dev/null; then alive=$p; fi; done <"$1"
+    if [ -z "$alive" ]; then echo true; return; fi
+    sleep 0.1
+  done
+  echo false
+}
+
 stop_to_cleanup() {
   local what=$1 stop=$2 name=$3 at rest first='' last='' gap longest=0 shown=UNKNOWN
   if [ -n "$stop" ] && [ -s "$fx/started.log" ]; then
@@ -334,9 +350,10 @@ stop_to_cleanup() {
 
 cleanup_timing() {
   local what=$1
+  check "$what: the call it stops started before the signal ($started_before such calls, want 1 or more)" \
+    "$([ "$started_before" -gt 0 ] && echo true || echo false)"
+  check "$what: the call's process is stopped" "$(stopped "$fx/hung.pids")"
   stop_to_cleanup "$what" "$sent_ms" signal
-  check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
-    "$([ "$took" -lt 20 ] && echo true || echo false)"
 }
 
 part_preflight() {
@@ -600,11 +617,10 @@ part_term_pg() {
     tenths=$((tenths + 1))
   done
   sleep 0.5
-  sent=$SECONDS
+  started_before=$(lines "$fx/docker.log" '|run -d --name host-records-pg-')
   sent_ms=$(date +%s%3N)
   kill -TERM -- "-$pid" 2>/dev/null || true
   finish
-  took=$((SECONDS - sent))
   check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
   cleanup_timing "TERM during the PostgreSQL start"
   check "TERM during the PostgreSQL start: no container remains" "$(empty_dir "$fx/containers")"
@@ -654,11 +670,10 @@ part_term_pid() {
       tenths=$((tenths + 1))
     done
     sleep 0.5
-    sent=$SECONDS
+    started_before=$(lines "$fx/docker.log" "$pattern")
     sent_ms=$(date +%s%3N)
     kill -TERM "$pid" 2>/dev/null || true
     finish
-    took=$((SECONDS - sent))
     check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
     cleanup_timing "TERM to the PID alone during $what"
     check "TERM to the PID alone during $what: no container remains" "$(empty_dir "$fx/containers")"
@@ -680,14 +695,13 @@ part_term_read() {
       tenths=$((tenths + 1))
     done
     sleep 0.5
-    sent=$SECONDS
+    started_before=$(reads_made)
     sent_ms=$(date +%s%3N)
     case $target in
       pid) kill -TERM "$pid" 2>/dev/null || true ;;
       group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
     esac
     finish
-    took=$((SECONDS - sent))
     check "TERM to the $target during an image read: exits 143" "$(is "$status" 143)"
     cleanup_timing "TERM to the $target during an image read"
     check "TERM to the $target during an image read: the reader container is removed" "$(empty_dir "$fx/containers")"
@@ -712,11 +726,10 @@ part_term_burst() {
       tenths=$((tenths + 1))
     done
     sleep 0.5
-    sent=$SECONDS
+    started_before=$(lines "$fx/docker.log" "$pattern")
     sent_ms=$(date +%s%3N)
     for _ in $(seq 200); do kill -TERM "$pid" 2>/dev/null || break; done
     finish
-    took=$((SECONDS - sent))
     check "$what: exits 143" "$(is "$status" 143)"
     cleanup_timing "$what"
     check "$what: no container remains" "$(empty_dir "$fx/containers")"

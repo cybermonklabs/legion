@@ -94,11 +94,13 @@ Bazel runs the parts in six targets, `//scripts:first_message_pod_kind_test_part
 The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 An interrupted call's deadline is the stand-in's 30 seconds.
 A cleanup starts at once when the first command it runs under a deadline starts within 5 seconds of the stop, as the stand-in `timeout` records it.
-The stop is the signal, the stand-in deadline of a hung `/dev` probe, or the TERM of an outer `timeout 8`.
+The stop is the signal, the stand-in deadline of a hung `/dev` probe, or the TERM of an outer `timeout`.
 Each case that checks this start also checks that the cleanup never stops:
 no two of its commands under a deadline start 5 seconds or more apart, and the run ends within 5 seconds of the last one.
 These bounds leave room for a loaded machine and still catch a delay of a few seconds before, between or after the cleanup's steps.
-The run must also end within 20 seconds of a signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
+Each case that sends a signal also checks that the call it stops had started before the signal and that its stand-in process is stopped, and each hung `/dev` probe case checks that the probe started.
+No bound applies to the whole run, so a loaded machine slows a case without failing it:
+a cleanup that waits for the call's deadline starts late, and the test kills a run still going 45 seconds after it begins to wait for the run's end, which then fails its status check.
 The test checks that:
 
 - a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers and the `/dev` probe's gone by an exact-name listing, gives the work directory back with one `chown` container that has 1 CPU, 512 MiB, no network, the work directory as its one mount and a deadline of 600 seconds, deletes the cluster and the work directory, and leaves no captured output file;
@@ -113,16 +115,18 @@ The test checks that:
 
 - with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130, starts the cleanup at once and leaves no probe process, container, cluster, captured output file or work directory;
 
-- a `/dev` probe whose own child keeps the output open past the deadline ends the run soon after that deadline, starts the cleanup at once after it, and the child is stopped with it;
+- a `/dev` probe whose own child keeps the output open past the deadline fails the run, starts the cleanup at once after that deadline, and the child is stopped with it;
 
-- a `/dev` probe whose own child ignores TERM ends the run soon after its deadline and starts the cleanup at once after it, and a TERM to the script's process ID alone during that probe exits 143 and starts the cleanup at once;
+- a `/dev` probe whose own child ignores TERM fails the run and starts the cleanup at once after its deadline, and a TERM to the script's process ID alone during that probe exits 143 and starts the cleanup at once;
   in both, the call's whole process group is killed, that child included, and no container or captured output file is left;
-  the run ends within 20 seconds of its start, well before the child's own 60 seconds would end it;
 
 - a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
 
-- under `timeout 8 bash first-message-pod-kind.sh`, a hung driver ends with `timeout`'s status 124 after one cleanup, which starts at once after `timeout`'s TERM and leaves no container, cluster or work directory;
-  the run ends within 25 seconds of its start, before the driver's 30-second stand-in deadline would end it;
+- under `timeout 300 bash first-message-pod-kind.sh`, a hung driver ends with `timeout`'s status 124 after one cleanup, which starts at once after `timeout`'s TERM and leaves no container, cluster or work directory;
+  the test sends `timeout` an ALRM half a second after the driver starts, or 20 seconds after the run starts if the driver has not started by then;
+  `timeout` takes that ALRM as its deadline, as it takes the ALRM of its own timer: it sends TERM to the script and then to the script's process group;
+  the driver must have started before that ALRM, and its process must be stopped;
+  no bound applies to the whole run, since the test kills a run still going 45 seconds after the ALRM, and such a run fails the status check;
   under `timeout 60`, a failed driver keeps its status 3, and the cleanup runs once;
 
 - a work directory that cannot be removed holds no credential file;
