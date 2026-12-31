@@ -54,9 +54,10 @@ The person whose token, sign-in or login it is has to send each of the first thr
 
 - Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
   That second route refuses a credential that lists projects, an administrator's own included.
-  A personal token that lists projects also makes a writing token only with `projects`, and gives a token without them no scope that it does not hold: both are `400 PROJECTS_REQUIRED`.
   The token's owner then sees in Settings who revoked it and when.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
+  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
