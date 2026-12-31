@@ -122,6 +122,12 @@ func (c *campaign) room(ctx context.Context, runs []string) (campaignRoom, error
 			*free -= reserve[line]
 		}
 	}
+	if len(c.claimingJobs()) == 0 {
+		c.st.RoomBefore = campaignAsk{}
+		for line, l := range room.Lines {
+			c.st.RoomBefore[line] = l.Free
+		}
+	}
 	return room, nil
 }
 
@@ -179,8 +185,9 @@ func (c *campaign) storeShort(j *campaignJob, room campaignRoom) (*campaignShort
 	return &campaignShort{Line: quotaStorage, Free: free, Needed: c.taking(plan, plan.LeastS).RoomBytes, From: from}, nil
 }
 
-// shortOf is the first line that has no room for ask beside what each Job under way asks for and has not
-// taken yet, nil where every line has. storeFor holds a counted run's volumes and claims, whose size it
+// shortOf is the first line that has no room for ask beside the Jobs under way, nil where every line has.
+// The quota alone does not say how much of its use is theirs, so a line leaves the lesser of what is free
+// now and what was free before the first of them, less what they all ask for. storeFor holds a counted run's volumes and claims, whose size it
 // chooses, so they are checked here in the dry run alone.
 func (c *campaign) shortOf(j *campaignJob, ask campaignAsk, room campaignRoom) *campaignShort {
 	storage, claims := c.storageLeft(j, room)
@@ -197,9 +204,11 @@ func (c *campaign) shortOf(j *campaignJob, ask campaignAsk, room campaignRoom) *
 			}
 			free = map[string]float64{quotaStorage: storage, quotaClaims: claims}[line]
 		default:
+			whole := max(c.st.RoomBefore[line], l.Free)
 			for _, o := range c.claimingJobs() {
-				free -= max(o.Asks[line]-room.Used[o.Name][line], 0)
+				whole -= o.Asks[line]
 			}
+			free = min(free, whole)
 		}
 		if ask[line] > free {
 			return &campaignShort{Line: line, Free: free, Needed: ask[line], From: l.From}
@@ -356,122 +365,4 @@ func quotaRoom(quotas []kubeQuota) (map[string]campaignRoomLine, error) {
 		}
 	}
 	return lines, nil
-}
-
-// usedBy is what the objects of each of runs take of the quota now, by the names that run-job --own-names
-// gives them.
-func (k kubeCampaignCluster) usedBy(ctx context.Context, runs []string) (map[string]campaignAsk, error) {
-	used := map[string]campaignAsk{}
-	take := func(name string, ask campaignAsk) {
-		run := campaignClaimRun(name, runs)
-		if run == "" {
-			return
-		}
-		if used[run] == nil {
-			used[run] = campaignAsk{}
-		}
-		for line, v := range ask {
-			used[run][line] += v
-		}
-	}
-	var pods struct {
-		Items []kubePodRequests `json:"items"`
-	}
-	if err := k.list(ctx, "pods", &pods); err != nil {
-		return nil, err
-	}
-	for _, p := range pods.Items {
-		if p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
-			continue
-		}
-		ask, err := p.ask()
-		if err != nil {
-			return nil, err
-		}
-		take(p.Metadata.Name, ask)
-	}
-	var services struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-	if err := k.list(ctx, "services", &services); err != nil {
-		return nil, err
-	}
-	for _, s := range services.Items {
-		take(s.Metadata.Name, campaignAsk{quotaServices: 1})
-	}
-	return used, nil
-}
-
-func (k kubeCampaignCluster) list(ctx context.Context, kind string, into any) error {
-	out, err := k.kubectl(ctx, "get", kind, "-o", "json")
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal([]byte(out), into); err != nil {
-		return fmt.Errorf("kubectl get %s: %w", kind, err)
-	}
-	return nil
-}
-
-type kubePodRequests struct {
-	Metadata struct {
-		Name string `json:"name"`
-	} `json:"metadata"`
-	Spec struct {
-		Containers     []kubeContainerRequests `json:"containers"`
-		InitContainers []kubeContainerRequests `json:"initContainers"`
-	} `json:"spec"`
-	Status struct {
-		Phase string `json:"phase"`
-	} `json:"status"`
-}
-
-type kubeContainerRequests struct {
-	RestartPolicy string `json:"restartPolicy"`
-	Resources     struct {
-		Requests map[string]string `json:"requests"`
-	} `json:"resources"`
-}
-
-// ask is what the pod takes of the quota: its containers and sidecars together, or its largest plain init
-// container, which runs before them.
-func (p kubePodRequests) ask() (campaignAsk, error) {
-	ask, first := campaignAsk{quotaPods: 1}, campaignAsk{}
-	add := func(into campaignAsk, c kubeContainerRequests, join func(a, b float64) float64) error {
-		for name, v := range c.Resources.Requests {
-			line, ok := quotaLine(name)
-			if !ok {
-				continue
-			}
-			n, err := parseQuotaAmount(line, v)
-			if err != nil {
-				return fmt.Errorf("the pod %s's request of %s: %w", p.Metadata.Name, name, err)
-			}
-			into[line] = join(into[line], n)
-		}
-		return nil
-	}
-	sum := func(a, b float64) float64 { return a + b }
-	for _, c := range p.Spec.Containers {
-		if err := add(ask, c, sum); err != nil {
-			return nil, err
-		}
-	}
-	for _, c := range p.Spec.InitContainers {
-		into, join := first, math.Max
-		if c.RestartPolicy == "Always" {
-			into, join = ask, sum
-		}
-		if err := add(into, c, join); err != nil {
-			return nil, err
-		}
-	}
-	for line, v := range first {
-		ask[line] = max(ask[line], v)
-	}
-	return ask, nil
 }

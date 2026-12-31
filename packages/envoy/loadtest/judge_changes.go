@@ -54,6 +54,21 @@ func readNamedChanges(path string) ([]namedChange, error) {
 }
 
 func namedChangesHeld(ctx context.Context, repo string, run reportRun, changes []namedChange) ([]heldChange, error) {
+	return heldChanges(run, changes, func(c namedChange, build string) (bool, error) {
+		var stderr strings.Builder
+		cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", c.Commit, build)
+		cmd.Dir, cmd.Stderr = repo, &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if err == nil || errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return err == nil, nil
+		}
+		return false, fmt.Errorf("the named change %s: git merge-base --is-ancestor %s %s in %s: %v: %s",
+			c.Name, c.Commit, build, cmp.Or(repo, "the current directory"), err, strings.TrimSpace(stderr.String()))
+	})
+}
+
+func heldChanges(run reportRun, changes []namedChange, holds func(c namedChange, build string) (bool, error)) ([]heldChange, error) {
 	build := run.ServerCommit
 	var out []heldChange
 	for _, c := range changes {
@@ -64,20 +79,11 @@ func namedChangesHeld(ctx context.Context, repo string, run reportRun, changes [
 			}
 			return nil, fmt.Errorf("the named change %s: the run names no Dispatch build commit (judge-input.json's run.server_commit) to read its commit %s against%s", c.Name, c.Commit, why)
 		}
-		var stderr strings.Builder
-		cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", c.Commit, build)
-		cmd.Dir, cmd.Stderr = repo, &stderr
-		err := cmd.Run()
-		var exit *exec.ExitError
-		switch {
-		case err == nil:
-			out = append(out, heldChange{namedChange: c, BuildCommit: build, Held: true})
-		case errors.As(err, &exit) && exit.ExitCode() == 1:
-			out = append(out, heldChange{namedChange: c, BuildCommit: build})
-		default:
-			return nil, fmt.Errorf("the named change %s: git merge-base --is-ancestor %s %s in %s: %v: %s",
-				c.Name, c.Commit, build, cmp.Or(repo, "the current directory"), err, strings.TrimSpace(stderr.String()))
+		held, err := holds(c, build)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, heldChange{namedChange: c, BuildCommit: build, Held: held})
 	}
 	return out, nil
 }

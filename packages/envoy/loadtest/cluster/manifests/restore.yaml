@@ -8,12 +8,14 @@
 # its /work and runs loadgen restore there. For the copy's Postgres pod loadgen restore receives
 # the DSN on the exec's standard input. The pod reads the run's login Secret as secretKeyRef env
 # for SQL commands on either database mode.
-# Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
-# pod runs the copy's readiness queries and prepare and shape's SQL commands.
-# Rendered with no dump as the restore identity, it restores a replay manifest's seed (prepare
-# --seed-manifest): its loadgen restore waits for the seed's parts, which the issue pod's carrier
-# (cluster.sh seed-carry) copies into /work/seed, and joins them in /work, which cluster.sh sizes
-# for the parts and their joined dump, as it sizes the pod's storage beside it.
+# Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount and no
+# token of it), the same pod runs the copy's readiness queries and prepare and shape's SQL commands.
+# Rendered with a seed's image besides (# @seedfiles), its init container seed-files, which runs that
+# image, copies the replay manifest and the seed's parts of /seed-image into /inputs, and the pod
+# restores the seed (prepare --seed-manifest). cluster.sh sizes /inputs for the parts and their
+# joined dump, and the pod's storage beside it. Rendered with the campaign's SQL in its place
+# (# @campaignsql), it runs the mark, the guard and the SQL before the multiply of a seed's copy,
+# files of a ConfigMap mounted read-only at /sql.
 # A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline and is
 # replaced where its node evicts it; cluster.sh
 # deletes it once its work ends, and down deletes it by the run label. cluster.sh fills every
@@ -51,9 +53,31 @@ spec:
         # @end
     spec:
       serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
+      # @nodump
+      automountServiceAccountToken: false
+      # @end
       enableServiceLinks: false
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
+      # @seedfiles
+      initContainers:
+        - name: seed-files
+          image: __SEED_FILES_IMAGE__
+          imagePullPolicy: Always
+          command: [cp, -R, /seed-image/seed, /inputs/]
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: __RESTORE_EPHEMERAL__
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: __RESTORE_EPHEMERAL__
+          volumeMounts:
+            - name: inputs
+              mountPath: /inputs
+      # @end
       containers:
         - name: restore
           image: __PG_IMAGE__
@@ -90,6 +114,15 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            # @seedfiles
+            - name: inputs
+              mountPath: /inputs
+            # @end
+            # @campaignsql
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+            # @end
             # @dump
             - name: dump
               mountPath: /dump
@@ -99,6 +132,16 @@ spec:
         - name: work
           emptyDir:
             sizeLimit: __RESTORE_WORK__
+        # @seedfiles
+        - name: inputs
+          emptyDir:
+            sizeLimit: __SEED_INPUTS__
+        # @end
+        # @campaignsql
+        - name: sql
+          configMap:
+            name: __CAMPAIGN_SQL_CONFIGMAP__
+        # @end
         # @dump
         - name: dump
           csi:
