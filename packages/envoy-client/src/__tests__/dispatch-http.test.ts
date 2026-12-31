@@ -570,59 +570,32 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("the plugins' read of a session's answers, the one with targeted_comments, asks the v1 route, with an abort signal", async () => {
-    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
+  test("a session's answers up to a number of characters are one page of the new route, and at a cut one read of the old route", async () => {
+    const from = "2026-10-24T00:00:00Z";
+    const list = { session_id: "session-1", total: 0, items: [] };
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse({ ...list, from, to: null, limit: 200, offset: 0 }),
+      jsonResponse({ ...list, since: from }),
+    ]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
-    const controller = new AbortController();
 
-    await expect(
-      client.sessionAnswers("session-1", {
-        since: "2026-10-24T00:00:00Z",
-        maxChars: 8000,
-        commandOutcomes: true,
-        targetedComments: true,
-        signal: controller.signal,
-      })
-    ).resolves.toEqual(body);
-    await expect(client.sessionAnswers("session-1")).resolves.toEqual(body);
-
+    expect(await client.sessionAnswers("session-1", { since: from, maxChars: 8000 })).toEqual({
+      ...list,
+      since: from,
+    });
+    expect(await client.sessionAnswersAtCut("session-1", { maxChars: 8000 }, {})).toEqual({
+      ...list,
+      since: from,
+    });
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true&targeted_comments=true",
-      "/api/v1/agents/session-1/answers",
-    ]);
-    const signal = requests[0]?.init.signal;
-    expect(signal?.aborted).toBe(false);
-    controller.abort();
-    expect(signal?.aborted).toBe(true);
-    expect(requests[1]?.init.signal?.aborted).toBe(false);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
-    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await client.sessionAnswers("session-1", { commandOutcomes: true, targetedComments: true });
-    await client.sessionAnswers("session-1", { targetedComments: false });
-
-    expect(requests.map((request) => [...new URL(request.url).searchParams])).toEqual([
-      [
-        ["command_outcomes", "true"],
-        ["targeted_comments", "true"],
-      ],
-      [["targeted_comments", "false"]],
+      "/api/v2/agents/session-1/answers?command_outcomes=true&from=2026-10-24T00%3A00%3A00Z&max_chars=8000&limit=200&offset=0",
+      "/api/v1/agents/session-1/answers?command_outcomes=true&max_chars=8000",
     ]);
   });
 
@@ -2341,7 +2314,8 @@ test("reads every page of what people wrote to a session, an answer and a declin
     to: null,
   });
 
-  expect((await client.allSessionAnswers("session-1")) as unknown).toEqual({
+  expect((await client.sessionAnswers("session-1")) as unknown).toEqual({
+    session_id: "session-1",
     since: from,
     total: 201,
     items,
@@ -3843,7 +3817,7 @@ describe("a path value that is empty", () => {
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{".."}/state',
       ],
-      [() => client.sessionAnswers(" \t"), '/api/v1/agents/{" \\t"}/answers'],
+      [() => client.sessionAnswers(" \t"), '/api/v2/agents/{" \\t"}/answers'],
     ] as const) {
       const refusal = await call().then(
         () => undefined,
@@ -3872,8 +3846,8 @@ describe("a path value that is empty", () => {
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{"../"}/state',
       ],
-      [() => client.sessionAnswers(".//"), '/api/v1/agents/{".//"}/answers'],
-      [() => client.sessionAnswers("\u0085"), '/api/v1/agents/{"\u0085"}/answers'],
+      [() => client.sessionAnswers(".//"), '/api/v2/agents/{".//"}/answers'],
+      [() => client.sessionAnswers("\u0085"), '/api/v2/agents/{"\u0085"}/answers'],
     ] as const) {
       const refusal = await call().then(
         () => undefined,
