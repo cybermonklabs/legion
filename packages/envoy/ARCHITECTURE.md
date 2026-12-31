@@ -18,6 +18,7 @@ The four share one module, which pins their dependency versions, and one image; 
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
+  It also takes the call `list`, by which a session says what it follows, and tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
@@ -41,6 +42,39 @@ The four share one module, which pins their dependency versions, and one image; 
 - `internal/catchup/mailrules` holds the rules of session mail as pure functions: which topics a session has, which mail it lacks, what counts as lost, and what a receipt changes.
   Its import guard (`checks/subject-order/depguard.yml`) allows no store, connection or clock, so that a model in its tests can play every order of events with a loss in each store.
   What a caller could not read is a fact of its own, never an empty value: a rule that takes an unread store for an empty one loses mail and says nothing.
+
+- The packages of the read service that keep the sessions' lists are cut by what each may know.
+  `internal/catchup/mailrules` decides, and imports no store, connection or clock.
+  One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
+  `internal/catchup/forms` turns stored values into those of the rules and back.
+  `internal/catchup/topics` judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
+  `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
+  `internal/catchup/duties` does what one replica at a time does for all sessions.
+  `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
+  `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
+
+- A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
+  A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
+  Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
+  Until then no call decides by that list, unless the entry is a mere renewal.
+  A loss is noted in the session's record before the list goes on, so a stop between two writes can tell a loss twice and never hides one.
+  A number of a store counts only under the identity of the store under which it was read.
+
+- Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
+  It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
+  `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
+  Each of its passes also finishes the entries that still stand in a copy as being written after 5 seconds: such a copy looks as young as its entry, so its age asks for no renewal.
+  `duty.lists` compares every list with the log after the log or the records have a new identity.
+
+- The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`):
+
+  | Store | What it may read | What it may write |
+  | --- | --- | --- |
+  | `envoy_presence` | `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name, and the service's own record by a direct get | The presences and the service's own record |
+  | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
+  | The log, `ENVOY_NOTIFICATIONS` | Its state, and single messages at the leader | `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` |
+  | The mailboxes, `ENVOY_MAILBOXES` | Its state, and single messages at the leader | Nothing |
+  | `envoy_fanout`, `envoy_private_projects`, `envoy_transfers` | The state of each, and single values at the leader | Nothing |
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
@@ -1817,7 +1851,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
-- The read service signs in with one token as `catchup-store`, whose grant writes the sessions' presences, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
+- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
   Only the login that answers, `catchup-answer`, still needs a hub with one account.
   With a layout step, `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
   The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
@@ -1854,6 +1888,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
   No consumer call on it crosses there, since the create of a consumer under a free name could change fan-out's reader of the bucket, so `presence` lists the sessions with no consumer.
+  `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
 - The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
@@ -1896,11 +1931,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
-  The read service of the heartbeats has no gate.
-  It writes and removes a presence on no condition and reads none, so the fault cannot touch one.
-  Its own record is the only thing that it reads, and the only one that it writes on a condition.
+  The read service asks its gate before it takes a list, before it answers for a session's mail and before it compares the lists.
+  The renewal of the lists asks no gate, since a list that is not renewed for 72 hours is gone.
+  A heartbeat's presence asks none either: the service writes and removes it on no condition, so the fault cannot touch it.
+  The service's own record, which it writes on a condition, needs none.
   If the hub wrongly answers that there is none, the service counts anew, and absences are unknown for 300 seconds; if the hub refuses the write, the record gets older and the alert `envoy_catchup_away` fires.
-  A service that stores or serves session mail needs the gate.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 

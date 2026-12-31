@@ -1,0 +1,77 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "lists",
+    srcs = [
+        "compare.go",
+        "groups.go",
+        "id.go",
+        "last.go",
+        "lists.go",
+        "missing.go",
+        "names.go",
+        "read.go",
+        "record.go",
+        "renew.go",
+        "settle.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/lists",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/forms",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "lists_test",
+    size = "small",
+    srcs = [
+        "groups_test.go",
+        "missing_test.go",
+        "names_test.go",
+        "record_live_test.go",
+        "renew_live_test.go",
+        "rig_test.go",
+        "settle_live_test.go",
+        "write_live_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":lists"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/jsonobject",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "lists_natslive_test",
+    size = "small",
+    of = "lists_test",
+    args = ["-test.parallel=4"],
+    deadline = 60,
+    tag = "natslive",
+)

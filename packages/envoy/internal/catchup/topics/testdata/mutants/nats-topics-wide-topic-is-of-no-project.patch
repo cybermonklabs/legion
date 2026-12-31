@@ -1,0 +1,16 @@
+# nats-topics-wide-topic-is-of-no-project: a topic that matches messages of every project is refused to a limited member as one of no project.
+# package: ./internal/catchup/topics/
+# must fail: TestWhatAFollowedTopicLeavesOut
+# must fail: TestEachReasonOfATopic/everything
+# must fail: TestEachReasonOfATopic/every_project
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -50,7 +50,7 @@
+ 		OwnSubagent:            subagent && parent == session,
+ 		Allowed:                allowed,
+ 		ProjectAccess:          accessTo(others, private),
+-		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
++		NoProjectTopic:         namesNone,
+ 		ReachesNoProject:       namesNone || len(others) > 0,
+ 		ReachesPrivateProjects: namesNone,
+ 	}

@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "duties",
+    srcs = [
+        "comparison.go",
+        "keep.go",
+        "renewal.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/duties",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "duties_test",
+    size = "small",
+    srcs = [
+        "comparison_live_test.go",
+        "comparison_test.go",
+        "keep_live_test.go",
+        "renewal_live_test.go",
+        "rig_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":duties"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/jsonobject",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "duties_natslive_test",
+    size = "small",
+    of = "duties_test",
+    args = ["-test.parallel=4"],
+    deadline = 60,
+    tag = "natslive",
+)
