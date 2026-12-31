@@ -536,6 +536,9 @@ func openVerdictTimePullRequest(r *verdictRig, n int, head string) error {
 	if err := r.h.TryOpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main"); err != nil {
 		return err
 	}
+	if n == 7 {
+		return fmt.Errorf("planted control: settling #%d failed", n)
+	}
 	if err := r.h.TrySettle(n, head); err != nil {
 		return err
 	}
