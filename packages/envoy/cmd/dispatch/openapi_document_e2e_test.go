@@ -212,6 +212,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				deferred := maps.Clone(settings)
 				deferred["DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST"] = "1"
 				again, _ := startOpenAPILive(t, deferred, true)
+				again.awaitLinesQueuedSoFarAt(t, host)
 				if renders, _ := openAPIRenders(again.Output.String()); renders != 0 {
 					t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
 				}
@@ -222,10 +223,10 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					if tag := answer.header.Get("ETag"); tag != row.tag {
 						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
 					}
-				}
-				again.WaitForOutput(t, "dispatch: rendered the /api/v2 OpenAPI document")
-				if renders, beforeListening := openAPIRenders(again.Output.String()); renders != 1 || beforeListening != 0 {
-					t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times, %d before it listened; want once, after", renders, beforeListening)
+					again.awaitLinesQueuedSoFarAt(t, host)
+					if renders, beforeListening := openAPIRenders(again.Output.String()); renders != 1 || beforeListening != 0 {
+						t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after the request with Accept-Encoding %q, the process had rendered its document %d times, %d before it listened; want once, after", row.encoding, renders, beforeListening)
+					}
 				}
 			} else {
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
