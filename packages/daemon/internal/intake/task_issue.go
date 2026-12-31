@@ -98,13 +98,16 @@ func (p taskLifecyclePayload) labelsTriageIssue() bool {
 	return p.Status == "triage" && slices.Contains(p.Changed, "labels") && dispatch.CarriesLegionLabel(p.Labels)
 }
 
-func taskIssueParked(status string) bool {
+// TaskIssueParked reports whether status is one of the parked statuses, backlog, icebox and triage:
+// Dispatch's stop rule reads a move into one of them from a status outside them as a park
+// (api/core issue_stop_fanout.go stopCauseOf).
+func TaskIssueParked(status string) bool {
 	return dispatch.Parked(status) || status == "triage"
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
-		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -486,7 +489,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
 	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
 	// (R36). The actor it keeps decides who may clear the stop.
-	change.Parked = taskIssueParked(payload.Status)
+	change.Parked = TaskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
@@ -518,11 +521,12 @@ type TaskMissedEvent struct {
 
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers, in
 // sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo) and each
-// issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
-// it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
-// stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
-// does (settleStopReached).
+// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo), each other
+// move to a status outside the parked statuses, which ends a park so that the next park is a
+// new stop, and each issue.stopped notice. It drops none: the issue worker takes each at its own event
+// (R36), so a stop it missed still ends the run that stop reached, and a later move resumes only what
+// it resumes. A stored move to todo proves no run, so it outdates no notice: only a readmission the
+// daemon proved does (settleStopReached).
 func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
 	var missed []TaskMissedEvent
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
@@ -538,7 +542,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel || fact.StatusChanged && !TaskIssueParked(fact.Status) {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
@@ -675,7 +679,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 						return TaskReopenRecovery{}, err
 					}
 					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
-					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
+					clearsClose := change.Reopened || authorized && TaskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
 					}
@@ -1053,6 +1057,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 	}
 	if !handoff(ctx, hint, complete) {
+		logMessage(c.spec.Logger, slog.LevelInfo, "intake: the issue worker cannot take the Dispatch notification now; returned it to JetStream", message,
+			"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "retry_after", c.spec.NakDelay)
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true

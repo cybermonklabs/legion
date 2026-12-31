@@ -88,7 +88,9 @@ type idleRigPlan struct {
 	RefuseRead                  string               `json:"refuseRead,omitempty"`
 	AnswerRelease               bool                 `json:"answerRelease,omitempty"`
 	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
+	AnswerPodUpdate             bool                 `json:"answerPodUpdate,omitempty"`
 	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
+	TurnOnMessage               bool                 `json:"turnOnMessage,omitempty"`
 	WithholdRole                bool                 `json:"withholdRole,omitempty"`
 	ImageContract               int                  `json:"imageContract,omitempty"`
 }
@@ -104,7 +106,10 @@ type idleRigWorkspaceAnswer struct {
 	Env   []string `json:"env"`
 }
 
-var idleRigReleaseAsk = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
+var (
+	idleRigReleaseAsk   = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
+	idleRigPodUpdateAsk = regexp.MustCompile(`round: \\?"(pod:[^"\\]+)\\?"`)
+)
 
 type idleRigAgents struct {
 	t    *testing.T
@@ -247,18 +252,34 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	generation := filepath.Join(shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
 	a.mu.Lock()
 	dir := a.private[idleRigKey(request.Pod, request.Role)]
-	a.mu.Unlock()
-	if dir == "" {
-		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
-		return
+	var tasks []string
+	for key, slotDir := range a.private {
+		pod, slot, _ := strings.Cut(key, "/")
+		if pod == request.Pod && strings.HasPrefix(slot, "task-") {
+			tasks = append(tasks, slotDir)
+		}
 	}
-	path := filepath.Join(dir, shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
-	token, err := os.ReadFile(path)
+	a.mu.Unlock()
+	var token []byte
+	err := errors.New("no launcher private directory")
+	if dir != "" {
+		token, err = os.ReadFile(filepath.Join(dir, generation))
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+		var found []string
+		for _, slotDir := range tasks {
+			if held, readErr := os.ReadFile(filepath.Join(slotDir, generation)); readErr == nil {
+				token, found = held, append(found, slotDir)
+			}
+		}
+		if len(found) != 1 {
+			http.Error(w, fmt.Sprintf("no launcher private directory of %s holds %s: %v; task slots holding it: %v",
+				idleRigKey(request.Pod, request.Role), generation, err, found), http.StatusNotFound)
+			return
+		}
 	}
 	writeIdleRigJSON(w, map[string]string{"token": strings.TrimSpace(string(token))})
 }
@@ -890,18 +911,25 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 			return
 		}
 		go p.answerRelease(item.text())
+		go p.turnOnMessage()
 	}
 	p.reply(msg, idleRigRelayDone)
 }
 
 func (p *idleRigRoleProcess) answerRelease(text string) {
-	asked := idleRigReleaseAsk.FindStringSubmatch(text)
-	if asked == nil {
+	release, pod := idleRigReleaseAsk.FindStringSubmatch(text), idleRigPodUpdateAsk.FindStringSubmatch(text)
+	if release == nil && pod == nil {
 		return
 	}
 	plan, err := p.plan()
-	if err != nil || !plan.AnswerRelease {
+	if err != nil {
 		return
+	}
+	asked := release
+	if release == nil || !plan.AnswerRelease {
+		if asked = pod; pod == nil || !plan.AnswerPodUpdate {
+			return
+		}
 	}
 	if plan.PushOnRelease {
 		if err := p.push(); err != nil {
@@ -913,6 +941,21 @@ func (p *idleRigRoleProcess) answerRelease(text string) {
 		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation, Round: asked[1],
 	}, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: answer the release's ask %s: %v\n", asked[1], err)
+	}
+}
+
+func (p *idleRigRoleProcess) turnOnMessage() {
+	plan, err := p.plan()
+	if err != nil || !plan.TurnOnMessage || !plan.StayInTurn {
+		return
+	}
+	p.turnMu.Lock()
+	defer p.turnMu.Unlock()
+	if p.inTurn.Swap(true) {
+		return
+	}
+	if err := p.write(shimwire.AgentStart{}); err != nil {
+		fmt.Fprintf(os.Stderr, "idle rig role process: start the turn a message wakes for %s: %v\n", p.session, err)
 	}
 }
 

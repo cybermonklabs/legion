@@ -419,6 +419,7 @@ type Deps struct {
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
+	PutSend                 func(ctx context.Context, token claim.Token, d Delivery, start int64) error
 	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -3452,11 +3453,19 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if cause == runtime.DeathMissingCheckout {
 		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
 	}
-	if !m.claim.DeathCharged {
-		m.claim.DeathCharged = true
-		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
-			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
+	if m.claim.DeathCharged {
+		return m.queueEndedTaskProcess(ctx)
+	}
+	m.claim.DeathCharged = true
+	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+	if m.claim.State != StateQueued && slices.Contains(unready, m.claim.State) {
+		if Charges(o) {
+			m.claim.PendingCause = ""
 		}
+		return m.finishTaskLaunchFailure(ctx, o)
+	}
+	if m.chargeDeath(o) {
+		return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)
 }

@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  Legion now takes a park from Dispatch only when Dispatch's status just before
+  the park was outside the parked statuses, and takes it at the park's own event
+  with that event's mover. A park read from the issue's log, a listing, or a read
+  now names the mover, the status role and the managing parent's park, as the
+  delivered event does. Previously a park after a missed move to todo could keep an
+  earlier stop and its actor, and a managing parent could not resume a child that it
+  parked.
+time: 2026-12-30T18:43:10Z
+custom:
+  Issue: INFRA-6469

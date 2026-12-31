@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,40 @@ func RetroWakeTaskID(id string) string { return retroWakeTaskPrefix + id }
 func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskPrefix) }
 
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
+
+// OutboxDeliveryPrefix begins the ID of a delivery that an outbox start row gives; the ID ends in the row's id.
+const OutboxDeliveryPrefix = "outbox:"
+
+// ErrSendStopped refuses the send of a start row's task while the claim's stop mark stands at or after the claim's
+// last start: the fence that refuses the claim's launch (Store.CheckLaunch) refuses the send as well.
+var ErrSendStopped = errors.New("a stop recorded at or after the claim's last start fences the send of its task")
+
+func (m *Machine) sendFence(d Delivery) int64 {
+	id, outbox := strings.CutPrefix(strings.TrimPrefix(d.ID, retroWakeTaskPrefix), OutboxDeliveryPrefix)
+	row, err := strconv.ParseInt(id, 10, 64)
+	if !outbox || err != nil || row <= 0 {
+		return 0
+	}
+	return max(row, m.claim.LastStartRow)
+}
+
+func (m *Machine) putSend(ctx context.Context) (stopped bool, err error) {
+	start := m.sendFence(*m.claim.Pending)
+	if m.deps.PutSend == nil || start == 0 {
+		return false, m.putPending(ctx)
+	}
+	d := m.forStore(*m.claim.Pending)
+	err = m.writeDelivery(ctx, m.withOwedEvents(func(ctx context.Context) error {
+		stopped = false
+		err := m.deps.PutSend(ctx, m.claim.Token, d, start)
+		if errors.Is(err, ErrSendStopped) {
+			stopped = true
+			return nil
+		}
+		return err
+	}))
+	return stopped, m.saved(m.writeFailed("PutDelivery", err))
+}
 
 type WorkRevision uint64
 
@@ -1355,9 +1390,16 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	prompted.TaskLaunch = d.TaskLaunch
 	live := m.issued
 	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
-	if err := m.putPending(ctx); err != nil {
+	stopped, err := m.putSend(ctx)
+	if err != nil {
 		m.issued = live
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		return nil
+	}
+	if stopped {
+		m.issued = live
+		m.log.Info("supervise: a stop recorded at or after the claim's last start fences this send; the prompt was not sent, and the task waits for a start written after the stop",
+			"delivery", d.ID, "lastStartRow", m.claim.LastStartRow)
 		return nil
 	}
 	prompt := m.composePrompt(d)

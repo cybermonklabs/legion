@@ -132,6 +132,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
 	w.attachPodPass(supervision)
+	w.attachFreezer(supervision.supervisor)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 

@@ -98,6 +98,9 @@ func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, plant func(trac
 	}
 	if plant != nil {
 		f.Runtime = plant(trackedRuntime{Runtime: f.Runtime})
+		if planted, ok := f.Runtime.(runtime.Freezer); ok {
+			freezer = planted
+		}
 	}
 	ctx := testwait.Context(t)
 	first := spawn(t, ctx, f, backend, claim.RoleTester, 1)

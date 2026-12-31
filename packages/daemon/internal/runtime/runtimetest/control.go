@@ -25,6 +25,9 @@ const (
 	StaleStop    Fault = "stale-stop"
 	StaleReport  Fault = "stale-report"
 	WrongHarness Fault = "wrong-harness"
+	// Unfrozen plants a Freezer that answers each freeze and thaw without reaching the place. Use
+	// it only with a runtime that implements runtime.Freezer.
+	Unfrozen Fault = "unfrozen"
 )
 
 type control struct {
@@ -39,6 +42,7 @@ var controls = []control{
 	{StaleStop, runtime.BackendOmp, "a stop of the replaced incarnation ended", func(r trackedRuntime) runtime.Runtime { return &staleStopRuntime{trackedRuntime: r} }},
 	{StaleReport, runtime.BackendOmp, "observe reported the wrong live incarnation", func(r trackedRuntime) runtime.Runtime { return &staleReportRuntime{r} }},
 	{WrongHarness, runtime.BackendClaude, "started harness omp, want claude", func(r trackedRuntime) runtime.Runtime { return &wrongHarnessRuntime{r} }},
+	{Unfrozen, runtime.BackendOmp, "did not freeze", func(r trackedRuntime) runtime.Runtime { return &unfrozenRuntime{r} }},
 }
 
 const staleReportDelay = 20 * time.Millisecond
@@ -224,3 +228,9 @@ func (r *wrongHarnessRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 	}
 	return r.trackedRuntime.Spawn(ctx, spec)
 }
+
+type unfrozenRuntime struct{ trackedRuntime }
+
+func (r *unfrozenRuntime) Freeze(context.Context, runtime.Locator) error { return nil }
+
+func (r *unfrozenRuntime) Thaw(context.Context, runtime.Locator) error { return nil }

@@ -48,6 +48,7 @@ type Session struct {
 	resumesBySession bool
 	ReadsWorkspace   bool
 	CredentialWait   bool
+	freezes          bool
 	agentPrograms    []string
 	orders           []string
 	sequence         uint64
@@ -73,7 +74,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, freezes: hello.Freezes, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -137,6 +138,8 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			s.mu.Unlock()
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStopResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherFreezeResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherRefreshGitHubResult:
 			s.deliver(value.ID, value)
@@ -465,6 +468,31 @@ func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, 
 			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
 		}
 		session.mu.Unlock()
+	}
+	return nil
+}
+
+var errNoFreeze = errors.New("the launcher does not say in its hello that it takes a freeze")
+
+// Freeze sends a freeze or a thaw to the launcher of token in pod podUID and waits for its answer.
+func (d *Launchers) Freeze(ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) error {
+	session := d.forPod(token, podUID)
+	if session == nil {
+		return fmt.Errorf("no launcher of pod %s is connected", podUID)
+	}
+	if !session.freezes {
+		return fmt.Errorf("launcher %s: %w", session.id, errNoFreeze)
+	}
+	answer, _, err := d.RequestSession(ctx, session, frame, id)
+	if err != nil {
+		return err
+	}
+	result, ok := answer.(shimwire.LauncherFreezeResult)
+	switch {
+	case !ok:
+		return fmt.Errorf("answered by a %s frame", answer.FrameType())
+	case !result.OK:
+		return errors.New(result.Error)
 	}
 	return nil
 }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A task start that waits for its pod's update round now starts after the round, for every kind
+  of local task. Before, only a production task had its issue read again. Any other task stayed
+  queued with no process after the round ended.
+time: 2026-12-30T18:52:58Z
+custom:
+    Issue: INFRA-6469

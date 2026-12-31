@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Legion now fences the send of a queued start's task with the claim's stop
+  mark. A start that a park stopped after it was queued no longer reaches its
+  worker.
+time: 2026-12-30T18:43:11Z
+custom:
+  Issue: INFRA-6469

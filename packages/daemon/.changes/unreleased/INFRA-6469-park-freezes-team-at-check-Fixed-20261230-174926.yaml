@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A stop now freezes the local processes of the team it reaches before its transaction, so a
+  disconnected team starts no new write after the daemon's first check that shows the stop. The
+  launcher stops and continues the role's process tree on the daemon's request, a stop of a frozen
+  tree continues it after its SIGTERM, and a freeze ends with the stop's decision, the launcher's
+  bound, or the end of the daemon connection.
+time: 2026-12-30T17:49:26Z
+custom:
+  Issue: INFRA-6469

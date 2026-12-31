@@ -47,7 +47,68 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+# Each test of these lists starts a whole daemon rig of its own under the race detector, which
+# holds up to about 9.6 GiB, so each test runs in a part of its own.
+_SESSION_PARK_WRITERS = [
+    "TestAFirstAssignmentHeldAcrossASessionsParkAssignsNothing",
+    "TestAQueuedStartHeldAcrossASessionsParkStartsNothing",
+    "TestAResumeAfterASessionsParkServesTheHeldAssignmentOnce",
+    "TestARetryHeldAcrossASessionsParkStartsNothing",
+    "TestASessionsParkStopsAConnectedTeamsWritesWithinTenSeconds",
+    "TestASessionsParkStopsADisconnectedTeamsWritesAtTheFirstCheck",
+    "TestAWaitWakeHeldAcrossASessionsParkStartsNothing",
+    "TestParkWriterProcess",
+]
+
+_SESSION_PARK_PROTECTED_REFUSALS = [
+    "TestAProtectedProjectKeepsAWithheldControllerParksAuthorityAtCommitment",
+    "TestAProtectedProjectRefusesAWorkersRemovalOfTheLegionLabel",
+    "TestAProtectedProjectRefusesAnArchitectsParkOfAChildItDoesNotManage",
+    "TestAProtectedProjectRefusesAnOrdinarySessionsPark",
+    "TestAProtectedProjectRefusesTheManagingArchitectsDeferralOfItsChild",
+    "TestAProtectedProjectsParentCannotUndoAPersonsStop",
+    "TestAProtectedProjectsParentCannotUndoTheControllersStop",
+]
+
+_SESSION_PARK_PROTECTED_RESUMES = [
+    "TestACompatibilityProjectEndsAVerificationOnAnOrdinarySessionsPark",
+    "TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark",
+    "TestAProtectedProjectsManagingParentParksItsActiveChild",
+    "TestAProtectedProjectsManagingParentResumesTheChildItParked",
+    "TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo",
+    "TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo",
+]
+
+_SESSION_PARK_ADMITTED_TREES = [
+    "TestACompatibilityModeSessionParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcessAndReplaysOnce",
+    "TestAParkReplayedAfterALawfulResumeStopsNothing",
+    "TestAPersonsParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess",
+    "TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess",
+    "TestASessionsParkWhoseChildNoticeArrivesFirstEndsTheChildOnce",
+    "TestATaskAddedAfterItsIssuePodWasBuiltStartsAfterThePodsUpdateRound",
+]
+
+_SESSION_PARK_KEPT_STOPS = [
+    "TestAMoveBetweenParkedStatesKeepsTheStop",
+    "TestAPersonsRetitleOfAParkedRootKeepsItsStop",
+    "TestASessionsParkIsRefusedWhereTheProjectHasProvenSessions",
+    "TestASessionsRetitleOfAParkedRootKeepsItsStop",
+    "TestASessionsTitleEditOfAnAdmittedRootStopsNothing",
+    "TestAWithheldParkIsRecoveredFromDispatchHistoryAcrossARestart",
+]
+
+_SESSION_PARK = _SESSION_PARK_WRITERS + _SESSION_PARK_PROTECTED_REFUSALS + _SESSION_PARK_PROTECTED_RESUMES + _SESSION_PARK_ADMITTED_TREES + _SESSION_PARK_KEPT_STOPS
+
+def _session_park_part(test):
+    words = ""
+    for c in test[len("Test"):].elems():
+        if c.isupper():
+            words += ("_" if words else "") + c.lower()
+        else:
+            words += c
+    return "daemon_session_park_%s_test" % words
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _SESSION_PARK
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
@@ -121,6 +182,31 @@ def daemon_test_parts(daemon_test_env):
             "tmux",
         ],
     )
+
+    for test in _SESSION_PARK:
+        go_test_part(
+            name = _session_park_part(test),
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.parallel",
+                "1",
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            shared = True,
+            tags = [
+                "cpu:10",
+                "resources:memory:9600",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
 
     go_test_part(
         name = "daemon_worker_stream_tls_test",
