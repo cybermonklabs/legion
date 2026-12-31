@@ -78,7 +78,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 			window.commitStop = func() error {
 				stops.arm(seed.key)
 				r.board.refuseWorkflowReads(seed.key, true)
-				r.board.refuseListings(true)
+				r.board.refuseProjectListings(true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
 					commits <- stop
@@ -130,7 +130,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		first, found = stops.first()
 		return found
 	})
-	rig.board.refuseListings(false)
+	rig.board.refuseProjectListings(false)
 	if first.held != stop.seq || !first.delivered(stop.id) {
 		t.Fatalf("the transaction that first marked %s stopped held its stop at revision %d, marked %q processed and ran through %s: want the delivered notification's application of %s at revision %d, through (*taskIssueQueue).applyLifecycle",
 			issue.key, first.held, first.marked, strings.Join(first.route, " < "), stop.id, stop.seq)
