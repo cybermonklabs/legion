@@ -476,9 +476,9 @@ func (conflict *ParentStatusConflict) Error() string {
 	return text.String()
 }
 
-func (conflict *ParentStatusConflict) Body(code string) ParentStatusConflictBody {
+func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody {
 	return ParentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}
@@ -597,7 +597,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *Server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, joined *IssueWriteTransaction,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, scope issueWriteScope,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -612,7 +612,7 @@ func (s *Server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		joined.explain(&payload)
+		scope.explain(&payload)
 		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err

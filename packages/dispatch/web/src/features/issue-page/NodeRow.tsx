@@ -999,7 +999,8 @@ function NodeReference({
           : text !== undefined && named
             ? chipName(target, text.text)
             : "";
-  const words = ambiguous ? chip.ref : (word ?? name);
+  const asWritten = ambiguous || target === undefined;
+  const words = asWritten ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   const opening =
@@ -1013,7 +1014,7 @@ function NodeReference({
       <EditedMark at={chip.editedAt} marks={pageChrome} />
     );
   const shown =
-    ambiguous || word !== undefined ? (
+    asWritten || word !== undefined ? (
       words
     ) : deletedLine !== undefined && citation === undefined ? (
       <span className="italic" data-post-deleted="" {...pageChrome}>
@@ -1048,7 +1049,7 @@ function NodeReference({
       {gone ? (
         <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
       ) : href === undefined ? (
-        <span className={ambiguous ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
+        <span className={asWritten ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
           {shown}
         </span>
       ) : (

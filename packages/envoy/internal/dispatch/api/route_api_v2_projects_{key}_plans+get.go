@@ -3,9 +3,12 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var projectPlansWindowRefusal = apicode.Refusal{Condition: apicode.ProjectPlansWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
@@ -33,8 +36,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&server{Server: s}).listProjectPlansV2,
 		Resource: "plans", Kind: core.KindCollectionForAPI, TimeFields: []string{"closed_at"},
-		Query:    projectPlansV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
-		Refusals: core.ListRefusals(core.ProjectMissingRefusal),
+		Query:       projectPlansV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
+		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
