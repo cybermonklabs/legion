@@ -79,7 +79,10 @@ export interface SessionMailOpening {
   readonly start: SessionMailOptions;
 }
 
-export type TakeOrder = (order: Uint8Array, reply?: (answer: Uint8Array) => boolean) => void | Promise<void>;
+export type TakeOrder = (
+  order: Uint8Array,
+  reply?: (answer: Uint8Array) => boolean
+) => void | Promise<void>;
 
 export interface Ended {
   readonly handled: readonly string[];
