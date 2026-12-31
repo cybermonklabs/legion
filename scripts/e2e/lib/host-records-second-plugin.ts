@@ -1,0 +1,78 @@
+import type { Host } from "./host-records-host";
+
+/** Where the host's files keep the plugin. The agent loads it beside the plugin under test when it is there. */
+export const SECOND_PLUGIN = "second-plugin";
+
+/**
+ * The module of another plugin in the same Claude Code. It follows the model stand-in's word:
+ * it refuses each line that holds a named text, and keeps each prompt that holds one until the name is gone.
+ * It asks outside of any turn, since Claude Code ends what a stopped turn still waits for.
+ */
+const moduleOf = (url: string): string => `
+const url = ${JSON.stringify(`${url}/second-plugin`)};
+let known = "";
+let state = { refusesLines: [], keepsPrompts: [] };
+let isFollowing = false;
+const kept = [];
+const said = [];
+const textOf = (content) => content.map((part) => (typeof part.text === "string" ? part.text : "")).join("\\n");
+const names = (list, text) => list.some((each) => text.includes(each));
+
+async function follow($) {
+  for (;;) {
+    try {
+      const telling = said.slice();
+      const answer = await $.http.fetch(url, { method: "POST", body: JSON.stringify({ known, said: telling }) });
+      said.splice(0, telling.length);
+      state = JSON.parse(answer.text);
+      known = answer.text;
+      for (const prompt of kept.splice(0)) {
+        if (names(state.keepsPrompts, prompt.text)) kept.push(prompt);
+        else prompt.letGo();
+      }
+    } catch (error) {
+      said.push({ kind: "failed", error: String(error) });
+    }
+    await $.clock.sleep(50);
+  }
+}
+
+export function register(on) {
+  on("session.start", async ($, e, next) => {
+    const result = await next(e);
+    if (!isFollowing) {
+      isFollowing = true;
+      void follow($);
+    }
+    return result;
+  });
+  on("session.append", { door: "note" }, async (_, e, next) => {
+    const text = textOf(e.message.content);
+    const isRefused = names(state.refusesLines, text);
+    said.push({ kind: "line", uuid: e.uuid, text, isRefused });
+    return isRefused ? { deny: "another plugin refused this line" } : await next(e);
+  });
+  on("prompt.submit", async (_, e, next) => {
+    if (names(state.keepsPrompts, e.text)) {
+      said.push({ kind: "kept", text: e.text });
+      await new Promise((letGo) => kept.push({ text: e.text, letGo }));
+    }
+    const result = await next(e);
+    said.push({ kind: "prompt", text: e.text, drop: result.drop ?? null });
+    return result;
+  });
+}
+`;
+
+export function addSecondPlugin(host: Host, url: string): void {
+  host.files[`${SECOND_PLUGIN}/.claude-plugin/plugin.json`] = JSON.stringify({
+    name: "host-records-second",
+    description: "Another plugin of the same session, made for this proof",
+    version: "1.0.0",
+  });
+  host.files[`${SECOND_PLUGIN}/hooks/hooks.json`] = JSON.stringify({
+    hooks: {},
+    modules: ["./mod.ts"],
+  });
+  host.files[`${SECOND_PLUGIN}/hooks/mod.ts`] = moduleOf(url);
+}
