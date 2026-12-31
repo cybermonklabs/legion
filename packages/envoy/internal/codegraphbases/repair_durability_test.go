@@ -119,6 +119,44 @@ func TestInstalledBaseRetriesBasesDirectorySync(t *testing.T) {
 	}
 }
 
+type visibleDirectorySyncProbe struct {
+	fail     string
+	attempts int
+	durable  map[string]bool
+}
+
+func observeVisibleDirectorySyncs(t *testing.T, before func() bool, paths ...string) *visibleDirectorySyncProbe {
+	t.Helper()
+	probe := &visibleDirectorySyncProbe{durable: make(map[string]bool)}
+	previous := directorySyncForTest
+	t.Cleanup(func() { directorySyncForTest = previous })
+	directorySyncForTest = func(dir *os.File) error {
+		var visible []string
+		for _, path := range paths {
+			if dir.Name() != filepath.Dir(path) {
+				continue
+			}
+			if _, err := os.Lstat(path); err != nil {
+				continue
+			}
+			if path == probe.fail {
+				probe.attempts++
+				return errDirectorySync
+			}
+			visible = append(visible, path)
+		}
+		early := len(visible) > 0 && before()
+		if err := dir.Sync(); err != nil {
+			return err
+		}
+		for _, path := range visible {
+			probe.durable[path] = probe.durable[path] || early
+		}
+		return nil
+	}
+	return probe
+}
+
 func TestMarksRequiresDurableTombstoneBeforeGenerationFlag(t *testing.T) {
 	const bucket = "fixture-west"
 	const repoKey = "v1/forge.example/team/project/repositories/123456789"
@@ -130,12 +168,14 @@ func TestMarksRequiresDurableTombstoneBeforeGenerationFlag(t *testing.T) {
 			identity := prepareContractIdentity(1000)
 			engine := identity.index.Hash
 			repoDir := filepath.Join(root, engine, lifecycleRepo)
-			tombstone := filepath.Join(repoDir, "withdrawn", lifecycleGeneration)
+			scoped := filepath.Join(repoDir, "withdrawn", "by-repository", "123456789", lifecycleGeneration)
+			legacy := filepath.Join(repoDir, "withdrawn", lifecycleGeneration)
 			flag := filepath.Join(repoDir, "bases", lifecycleGeneration, "withdrawn")
 			marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
 			lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"`+repoKey+`":{"fixture-west":1234}}`)
-			lifecycleExists(t, tombstone, false)
-			lifecycleExists(t, flag, false)
+			for _, path := range []string{scoped, legacy, flag} {
+				lifecycleExists(t, path, false)
+			}
 			var reads atomic.Int32
 			indexPath := "/storage/v1/b/" + bucket + "/o/" + repoKey + "/engines/" + engine + "/index.json"
 			client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -148,48 +188,47 @@ func TestMarksRequiresDurableTombstoneBeforeGenerationFlag(t *testing.T) {
 				writeMarksIndex(w, engine, lifecycleGeneration)
 			})
 			c := Consumer{Root: root, Objects: Store{Client: client}}
-			fault := name == "retry_after_sync_failure"
-			probe := observeDirectorySync(t, tombstone, fault)
-			observeSync := directorySyncForTest
-			directorySyncForTest = func(dir *os.File) error {
-				if dir.Name() == filepath.Dir(tombstone) && probe.attempts == 0 {
-					if _, err := os.Lstat(flag); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("generation flag %s was visible or unreadable before tombstone directory sync: %v", flag, err)
-					}
-				}
-				return observeSync(dir)
-			}
+			probe := observeVisibleDirectorySyncs(t, func() bool {
+				_, err := os.Lstat(flag)
+				return errors.Is(err, os.ErrNotExist)
+			}, scoped, legacy)
 
 			wantReads := int32(1)
-			if fault {
-				for _, phase := range []string{"first marks", "marks retry"} {
+			if name == "retry_after_sync_failure" {
+				for _, faulted := range []string{scoped, legacy} {
+					probe.fail = faulted
 					priorAttempts := probe.attempts
 					err := c.Marks(t.Context())
 					clock := marksClock(t, root, engine)[repoKey][bucket]
-					if !errors.Is(err, errDirectorySync) || probe.attempts <= priorAttempts || probe.succeeded != 0 || reads.Load() != wantReads || clock != previousRead {
-						t.Fatalf("%s did not stop at tombstone directory sync of %s: err=%v clock=%d reads=%d (want %d) syncs=%+v", phase, filepath.Dir(tombstone), err, clock, reads.Load(), wantReads, probe)
+					if !errors.Is(err, errDirectorySync) || probe.attempts <= priorAttempts || reads.Load() != wantReads || clock != previousRead {
+						t.Fatalf("marks did not stop at the directory sync of %s: err=%v clock=%d reads=%d (want %d) probe=%+v", faulted, err, clock, reads.Load(), wantReads, probe)
 					}
-					lifecycleExists(t, tombstone, true)
+					lifecycleExists(t, faulted, true)
 					if _, err := os.Lstat(flag); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("%s left the generation flag visible or unreadable after failed tombstone directory sync: %s: %v", phase, flag, err)
+						t.Errorf("generation flag %s was visible or unreadable after the failed directory sync of %s: %v", flag, faulted, err)
 					}
 					wantReads++
 				}
-				probe.fail = false
+				probe.fail = ""
 			}
 			before := time.Now().UnixMilli()
 			err := c.Marks(t.Context())
 			clock := marksClock(t, root, engine)[repoKey][bucket]
-			if err != nil || probe.succeeded == 0 || reads.Load() != wantReads || clock <= previousRead || clock < before || clock > time.Now().UnixMilli() {
-				t.Fatalf("marks did not persist a withdrawal and a fresh supplier clock: err=%v clock=%d reads=%d (want %d) syncs=%+v", err, clock, reads.Load(), wantReads, probe)
+			if err != nil || reads.Load() != wantReads || clock <= previousRead || clock < before || clock > time.Now().UnixMilli() {
+				t.Fatalf("marks did not persist a withdrawal and a fresh supplier clock: err=%v clock=%d reads=%d (want %d) probe=%+v", err, clock, reads.Load(), wantReads, probe)
 			}
-			for _, path := range []string{tombstone, flag} {
+			for _, path := range []string{scoped, legacy} {
+				if !probe.durable[path] {
+					t.Errorf("no sync of %s ran after %s was visible and before the generation flag was written", filepath.Dir(path), path)
+				}
+			}
+			for _, path := range []string{scoped, legacy, flag} {
 				info, err := os.Lstat(path)
 				if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
 					t.Fatalf("withdrawal mark %s = %v, %v, want an empty regular file", path, info, err)
 				}
 			}
-			t.Logf("synced tombstone directory %s, found both withdrawal marks and supplier clock %d", filepath.Dir(tombstone), clock)
+			t.Logf("synced both tombstone directories before the generation flag, supplier clock %d", clock)
 		})
 	}
 }
@@ -206,10 +245,12 @@ func TestMarksSyncsRepositoryBeforeRecordingAbsentWithdrawal(t *testing.T) {
 			engine := identity.index.Hash
 			repoDir := filepath.Join(root, engine, lifecycleRepo)
 			tombstoneDir := filepath.Join(repoDir, "withdrawn")
-			tombstone := filepath.Join(tombstoneDir, lifecycleOtherGeneration)
+			scoped := filepath.Join(tombstoneDir, "by-repository", "123456789", lifecycleOtherGeneration)
+			legacy := filepath.Join(tombstoneDir, lifecycleOtherGeneration)
 			absentBase := filepath.Join(repoDir, "bases", lifecycleOtherGeneration)
+			clockPath := filepath.Join(root, engine, "marks-read")
 			marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
-			lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"`+repoKey+`":{"fixture-west":1234}}`)
+			lifecycleWrite(t, clockPath, `{"`+repoKey+`":{"fixture-west":1234}}`)
 			lifecycleExists(t, absentBase, false)
 			lifecycleExists(t, tombstoneDir, false)
 			var reads atomic.Int32
@@ -224,31 +265,40 @@ func TestMarksSyncsRepositoryBeforeRecordingAbsentWithdrawal(t *testing.T) {
 				writeMarksIndex(w, engine, lifecycleOtherGeneration)
 			})
 			c := Consumer{Root: root, Objects: Store{Client: client}}
-			fault := name == "retry_after_sync_failure"
-			probe := observeDirectorySync(t, tombstoneDir, fault)
+			probe := observeVisibleDirectorySyncs(t, func() bool {
+				clock, err := readJSONFile[map[string]map[string]int64](clockPath)
+				return err == nil && clock[repoKey][bucket] == previousRead
+			}, tombstoneDir, scoped, legacy)
 			wantReads := int32(1)
-			if fault {
+			if name == "retry_after_sync_failure" {
+				probe.fail = tombstoneDir
 				for _, phase := range []string{"first marks", "marks retry"} {
 					priorAttempts := probe.attempts
 					err := c.Marks(t.Context())
 					clock := marksClock(t, root, engine)[repoKey][bucket]
-					lifecycleExists(t, tombstone, true)
+					lifecycleExists(t, scoped, true)
 					lifecycleExists(t, absentBase, false)
-					if !errors.Is(err, errDirectorySync) || probe.attempts <= priorAttempts || probe.succeeded != 0 || reads.Load() != wantReads || clock != previousRead {
-						t.Errorf("%s did not stop at repository sync for absent withdrawal: err=%v clock=%d (want %d) reads=%d (want %d) syncs=%+v", phase, err, clock, previousRead, reads.Load(), wantReads, probe)
+					if !errors.Is(err, errDirectorySync) || probe.attempts <= priorAttempts || reads.Load() != wantReads || clock != previousRead {
+						t.Errorf("%s did not stop at repository sync for absent withdrawal: err=%v clock=%d (want %d) reads=%d (want %d) probe=%+v", phase, err, clock, previousRead, reads.Load(), wantReads, probe)
 					}
 					wantReads++
 				}
-				probe.fail = false
+				probe.fail = ""
 			}
 			err := c.Marks(t.Context())
 			clock := marksClock(t, root, engine)[repoKey][bucket]
-			if err != nil || reads.Load() != wantReads || clock <= previousRead || (fault && probe.succeeded == 0) {
-				t.Fatalf("marks did not record an absent withdrawal after recovery: err=%v clock=%d reads=%d (want %d) syncs=%+v", err, clock, reads.Load(), wantReads, probe)
+			if err != nil || reads.Load() != wantReads || clock <= previousRead {
+				t.Fatalf("marks did not record an absent withdrawal after recovery: err=%v clock=%d reads=%d (want %d) probe=%+v", err, clock, reads.Load(), wantReads, probe)
 			}
-			lifecycleExists(t, tombstone, true)
+			for _, path := range []string{tombstoneDir, scoped, legacy} {
+				if !probe.durable[path] {
+					t.Errorf("no sync of %s ran after %s was visible and before marks recorded its read", filepath.Dir(path), path)
+				}
+			}
+			lifecycleExists(t, scoped, true)
+			lifecycleExists(t, legacy, true)
 			lifecycleExists(t, absentBase, false)
-			t.Logf("recorded absent withdrawal with %d repository sync attempts, %d succeeded, supplier clock %d", probe.attempts, probe.succeeded, clock)
+			t.Logf("recorded absent withdrawal after %d injected repository sync failures, supplier clock %d", probe.attempts, clock)
 		})
 	}
 }
@@ -645,13 +695,7 @@ func (f *repositoryAncestorFixture) assertOrdinary(t *testing.T, a repositoryAnc
 	if f.withdrawn != "" {
 		legacy := filepath.Join(repoDir, "withdrawn", f.withdrawn)
 		scoped := filepath.Join(repoDir, "withdrawn", "by-repository", "123456789", f.withdrawn)
-		markers := []string{legacy}
-		if f.route == marksListedWithdrawal {
-			lifecycleExists(t, scoped, false)
-		} else {
-			markers = append(markers, scoped)
-		}
-		for _, path := range markers {
+		for _, path := range []string{legacy, scoped} {
 			info, err := os.Lstat(path)
 			if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
 				t.Fatalf("withdrawal mark %s = %v, %v, want an empty regular file", path, info, err)

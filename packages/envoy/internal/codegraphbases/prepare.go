@@ -634,7 +634,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			c.log("%v", failure)
 			failures = append(failures, failure)
 		}
-		if err := c.markFromIndex(ctx, repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
+		if err := c.markFromIndex(ctx, repo, repositoryID, engine, index, nil); err != nil {
 			return Prepared{}, err
 		}
 		indices[bucket] = index
@@ -728,9 +728,6 @@ func bucketUnavailable(err error) bool {
 	return false
 }
 
-// Selection must honor a withdrawal it has read from either index.
-const allWithdrawalSuppliers = ""
-
 func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	for _, id := range index.Withdrawn {
 		withdrawn[id] = true
@@ -742,7 +739,7 @@ func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	}
 }
 
-func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID int64, engine, onlyFromBucket string, index Index) error {
+func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID int64, engine string, index Index, recorded func(generation string)) error {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	withdrawn := make(map[string]bool)
 	addIndexWithdrawals(withdrawn, index)
@@ -758,16 +755,21 @@ func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID i
 			}
 			ready = true
 		}
-		failures = append(failures, markWithdrawal(repoDir, repo, engine, id, repositoryID, onlyFromBucket))
+		prior, err := storeRegularFile(repositoryWithdrawalPath(repoDir, id, repositoryID))
+		if err == nil {
+			err = markWithdrawal(repoDir, repo, engine, id, repositoryID)
+		}
+		if err == nil && prior == nil && recorded != nil {
+			recorded(id)
+		}
+		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
 
-func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64, supplier string) error {
-	if supplier == allWithdrawalSuppliers {
-		if err := writeWithdrawalTombstone(repoDir, repositoryWithdrawalPath(repoDir, generation, repositoryID)); err != nil {
-			return err
-		}
+func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64) error {
+	if err := writeWithdrawalTombstone(repoDir, repositoryWithdrawalPath(repoDir, generation, repositoryID)); err != nil {
+		return err
 	}
 	legacy := filepath.Join(repoDir, "withdrawn", generation)
 	base := filepath.Join(repoDir, "bases", generation)
@@ -787,12 +789,6 @@ func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64
 	}
 	if manifest.RepositoryID != repositoryID {
 		return nil
-	}
-	if supplier != allWithdrawalSuppliers {
-		source, err := readSourceBucket(filepath.Join(base, "source-bucket"))
-		if err != nil || source != supplier {
-			return err
-		}
 	}
 	if err := writeWithdrawalTombstone(repoDir, legacy); err != nil {
 		return err

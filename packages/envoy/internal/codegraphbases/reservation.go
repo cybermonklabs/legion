@@ -346,7 +346,7 @@ func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, re
 		}
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, initializedIndexError(err))
 	}
-	if err := c.markFromIndex(ctx, repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
+	if err := c.markFromIndex(ctx, repo, repositoryID, engine, index, nil); err != nil {
 		return Prepared{}, false, err
 	}
 	withdrawn, err := withdrawalStatus(repoDir, best.id, repositoryID)
@@ -532,7 +532,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
 				return Prepared{}, errors.Join(withdrawnErr, err)
 			}
-			err = markWithdrawal(filepath.Join(c.Root, engine, repo), repo, engine, generation, source.RepositoryID, allWithdrawalSuppliers)
+			err = markWithdrawal(filepath.Join(c.Root, engine, repo), repo, engine, generation, source.RepositoryID)
 			return Prepared{}, errors.Join(withdrawnErr, err)
 		}
 		if !complete {
@@ -641,7 +641,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		return Prepared{}, fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
 	}
 	if indexWithdraws(index, entry.Generation) {
-		err := markWithdrawal(repoDir, repo, engine, entry.Generation, repositoryID, allWithdrawalSuppliers)
+		err := markWithdrawal(repoDir, repo, engine, entry.Generation, repositoryID)
 		return Prepared{}, errors.Join(fmt.Errorf("%w: %w: generation %s was withdrawn during download from %s", ErrBaseMissing, errNamedWithdrawal, entry.Generation, bucket), err)
 	}
 	if !complete {
@@ -676,7 +676,7 @@ func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, re
 		return fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
 	}
 	if indexWithdraws(index, generation) {
-		err := markWithdrawal(repoDir, repo, engine, generation, repositoryID, allWithdrawalSuppliers)
+		err := markWithdrawal(repoDir, repo, engine, generation, repositoryID)
 		return errors.Join(fmt.Errorf("%w: %w: generation %s is withdrawn in installed supplier %s", ErrBaseMissing, errNamedWithdrawal, generation, supplier), err)
 	}
 	if !complete {

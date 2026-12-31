@@ -44,7 +44,7 @@ type repoMarksResult struct {
 	err         error
 }
 
-// Marks refreshes withdrawals from the bucket that supplied each installed base.
+// Marks reads the index of each bucket that supplied an installed base, then the other configured indexes, and applies every withdrawal that any of them lists.
 func (c Consumer) Marks(ctx context.Context) error {
 	engines, inventoryErr := storeEngines(c.Root)
 	if len(engines) == 0 {
@@ -278,11 +278,13 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 					failures = append(failures, failure)
 				}
 			}
-			onlyFromBucket := bucket
-			if pass == selectionMarks {
-				onlyFromBucket = allWithdrawalSuppliers
+			object, err := IndexObjectName(repo, id, engine)
+			if err == nil {
+				err = c.markFromIndex(ctx, repo, id, engine, index, func(generation string) {
+					c.log("recorded withdrawal of generation %s listed by gs://%s/%s", generation, bucket, object)
+				})
 			}
-			if err := c.markFromIndex(ctx, repo, id, engine, onlyFromBucket, index); err != nil {
+			if err != nil {
 				failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 				continue
 			}

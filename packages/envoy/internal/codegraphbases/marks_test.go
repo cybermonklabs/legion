@@ -38,6 +38,45 @@ func writeMarksIndex(w http.ResponseWriter, engine, withdrawn string) {
 	fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[],"withdrawn":[%q],"retired":[]}`, engine, withdrawn)
 }
 
+func writeMarksWithdrawals(w http.ResponseWriter, engine string, withdrawn []string) {
+	quoted := make([]string, len(withdrawn))
+	for i, generation := range withdrawn {
+		quoted[i] = fmt.Sprintf("%q", generation)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Goog-Generation", "42")
+	fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[],"withdrawn":[%s],"retired":[]}`, engine, strings.Join(quoted, ","))
+}
+
+type marksWithdrawalRecord struct {
+	index, generation string
+}
+
+func assertMarksWithdrawalLog(t *testing.T, log string, records []marksWithdrawalRecord, unlisted ...string) {
+	t.Helper()
+	lines := strings.Split(log, "\n")
+	for _, record := range records {
+		named := 0
+		for _, line := range lines {
+			if strings.Contains(line, record.index) && strings.Contains(line, record.generation) {
+				named++
+			}
+		}
+		if named != 1 {
+			t.Errorf("marks logged %d lines naming %s and generation %s, want 1; log %q", named, record.index, record.generation, log)
+		}
+	}
+	for _, generation := range unlisted {
+		if strings.Contains(log, generation) {
+			t.Errorf("marks logged generation %s that no index lists as withdrawn; log %q", generation, log)
+		}
+	}
+}
+
+func marksScopedTombstone(repoDir, generation string) string {
+	return filepath.Join(repoDir, "withdrawn", "by-repository", "123456789", generation)
+}
+
 func marksClock(t *testing.T, root, engine string) map[string]map[string]int64 {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, engine, "marks-read"))
@@ -335,22 +374,26 @@ func marksInstalledBase(t *testing.T, root string, engine prepareContractEngine,
 }
 
 func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	const absentGeneration = "00000000-0000-4000-8000-000000000099"
 	root := t.TempDir()
 	identity := prepareContractIdentity(1000)
 	engine := identity.index.Hash
-	primary := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration)
-	fallback := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleOtherGeneration)
+	indexObject := repoKey + "/engines/" + engine + "/index.json"
+	repoDir := filepath.Join(root, engine, lifecycleRepo)
+	primary := filepath.Join(repoDir, "bases", lifecycleGeneration)
+	fallback := filepath.Join(repoDir, "bases", lifecycleOtherGeneration)
 	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
 	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleOtherGeneration, "fixture-central", objectTestRepositoryID)
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json") || r.Method != http.MethodGet {
+		if !strings.HasSuffix(r.URL.Path, "/o/"+indexObject) || r.Method != http.MethodGet {
 			t.Errorf("unexpected index request %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected index", http.StatusBadRequest)
 			return
 		}
 		switch {
 		case strings.Contains(r.URL.Path, "/b/fixture-west/"):
-			writeMarksIndex(w, engine, "00000000-0000-4000-8000-000000000099")
+			writeMarksIndex(w, engine, absentGeneration)
 		case strings.Contains(r.URL.Path, "/b/fixture-central/"):
 			writeMarksIndex(w, engine, lifecycleGeneration)
 		default:
@@ -358,23 +401,35 @@ func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 			http.Error(w, "unexpected bucket", http.StatusBadRequest)
 		}
 	})
-	c := Consumer{Root: root, Objects: Store{Client: client}}
+	var log bytes.Buffer
+	c := Consumer{Root: root, Objects: Store{Client: client}, Log: &log}
 	before := time.Now().UnixMilli()
 	if err := c.Marks(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleExists(t, filepath.Join(primary, "withdrawn"), false)
+	lifecycleExists(t, filepath.Join(primary, "withdrawn"), true)
+	lifecycleExists(t, marksScopedTombstone(repoDir, lifecycleGeneration), true)
+	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleGeneration), true)
+	lifecycleExists(t, marksScopedTombstone(repoDir, absentGeneration), true)
 	lifecycleExists(t, filepath.Join(fallback, "withdrawn"), false)
-	clock := marksClock(t, root, engine)["v1/forge.example/team/project/repositories/123456789"]
+	lifecycleExists(t, marksScopedTombstone(repoDir, lifecycleOtherGeneration), false)
+	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleOtherGeneration), false)
+	assertMarksWithdrawalLog(t, log.String(), []marksWithdrawalRecord{
+		{"gs://fixture-central/" + indexObject, lifecycleGeneration},
+		{"gs://fixture-west/" + indexObject, absentGeneration},
+	}, lifecycleOtherGeneration)
+	clock := marksClock(t, root, engine)[repoKey]
 	for _, bucket := range []string{"fixture-west", "fixture-central"} {
 		if clock[bucket] < before || clock[bucket] > time.Now().UnixMilli() {
 			t.Errorf("%s clock = %d, want a recent Unix millisecond timestamp", bucket, clock[bucket])
 		}
 	}
 
+	log.Reset()
+
 	client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "/b/fixture-central/") {
-			writeMarksIndex(w, engine, "00000000-0000-4000-8000-000000000099")
+			writeMarksIndex(w, engine, absentGeneration)
 			return
 		}
 		writeMarksIndex(w, engine, lifecycleOtherGeneration)
@@ -388,10 +443,145 @@ func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 	if err := c.applyMarks(context.Background(), engine, lifecycleRepo, objectTestRepositoryID); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleExists(t, filepath.Join(primary, "withdrawn"), false)
+	lifecycleExists(t, filepath.Join(primary, "withdrawn"), true)
 	lifecycleExists(t, filepath.Join(fallback, "withdrawn"), true)
-	if after := marksClock(t, root, engine)["v1/forge.example/team/project/repositories/123456789"]; after["fixture-west"] != clock["fixture-west"] || after["fixture-central"] != clock["fixture-central"] {
+	lifecycleExists(t, marksScopedTombstone(repoDir, lifecycleOtherGeneration), true)
+	assertMarksWithdrawalLog(t, log.String(), []marksWithdrawalRecord{{"gs://fixture-central/" + indexObject, lifecycleOtherGeneration}}, lifecycleGeneration)
+	if after := marksClock(t, root, engine)[repoKey]; after["fixture-west"] != clock["fixture-west"] || after["fixture-central"] != clock["fixture-central"] {
 		t.Fatalf("selection read advanced the repository clock from %v to %v", clock, after)
+	}
+}
+
+func TestMarksHonoursWithdrawalFromEveryIndex(t *testing.T) {
+	const west, central = "fixture-west", "fixture-central"
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	const absentGeneration = "00000000-0000-4000-8000-000000000003"
+	const priorRead = 1234
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	for _, tc := range []struct {
+		name       string
+		suppliers  map[string]string
+		buckets    BucketPair
+		unreadable string
+		listed     map[string][]string
+	}{
+		{
+			name:      "west_lists_central_supplied_generation",
+			suppliers: map[string]string{lifecycleGeneration: west, lifecycleOtherGeneration: central},
+			listed:    map[string][]string{west: {lifecycleOtherGeneration}, central: {}},
+		},
+		{
+			name:       "central_lists_west_supplied_generation_while_west_is_unreadable",
+			suppliers:  map[string]string{lifecycleGeneration: west},
+			buckets:    BucketPair{"us-west1": west, "us-central1": central},
+			unreadable: west,
+			listed:     map[string][]string{central: {lifecycleGeneration}},
+		},
+		{
+			name:      "withdrawn_generation_absent_from_store",
+			suppliers: map[string]string{lifecycleGeneration: west, lifecycleOtherGeneration: central},
+			listed:    map[string][]string{west: {absentGeneration}, central: {}},
+		},
+		{
+			name:      "no_index_lists_a_generation",
+			suppliers: map[string]string{lifecycleGeneration: west, lifecycleOtherGeneration: central},
+			listed:    map[string][]string{west: {}, central: {}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			repoDir := filepath.Join(root, engine, lifecycleRepo)
+			indexObject := repoKey + "/engines/" + engine + "/index.json"
+			prior := make(map[string]int64)
+			for generation, bucket := range tc.suppliers {
+				marksInstalledBase(t, root, identity, lifecycleRepo, generation, bucket, objectTestRepositoryID)
+				prior[bucket] = priorRead
+			}
+			if err := writeJSONFile(filepath.Join(root, engine, "marks-read"), map[string]map[string]int64{repoKey: prior}); err != nil {
+				t.Fatal(err)
+			}
+			client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				bucket, object, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
+				switch {
+				case !ok || r.Method != http.MethodGet:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				case object == "v1/sources.json":
+					w.Header().Set("X-Goog-Generation", "42")
+					fmt.Fprintf(w, `{"revision":1,"sources":[{"repo":%q,"repositoryId":%d,"defaultBranch":"main"}]}`, lifecycleRepo, objectTestRepositoryID)
+				case object != indexObject:
+					t.Errorf("unexpected object request %s", r.URL.Path)
+					http.NotFound(w, r)
+				case bucket == tc.unreadable:
+					storageTestHTTPError(w, http.StatusForbidden, "supplying index unreadable")
+				default:
+					withdrawn, known := tc.listed[bucket]
+					if !known {
+						t.Errorf("unexpected index request %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					writeMarksWithdrawals(w, engine, withdrawn)
+				}
+			})
+			var log bytes.Buffer
+			c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: tc.buckets, Log: &log}
+			before := time.Now().UnixMilli()
+			err := c.Marks(t.Context())
+			after := time.Now().UnixMilli()
+			if tc.unreadable == "" && err != nil {
+				t.Fatalf("marks returned %v", err)
+			}
+			if tc.unreadable != "" && (err == nil || !strings.Contains(err.Error(), tc.unreadable)) {
+				t.Errorf("marks hid the unreadable supplying index in %s: %v", tc.unreadable, err)
+			}
+
+			listed := make(map[string]bool)
+			var records []marksWithdrawalRecord
+			for bucket, generations := range tc.listed {
+				for _, generation := range generations {
+					listed[generation] = true
+					records = append(records, marksWithdrawalRecord{"gs://" + bucket + "/" + indexObject, generation})
+				}
+			}
+			for generation := range listed {
+				lifecycleExists(t, marksScopedTombstone(repoDir, generation), true)
+				lifecycleExists(t, filepath.Join(repoDir, "withdrawn", generation), true)
+				if _, held := tc.suppliers[generation]; held {
+					lifecycleExists(t, filepath.Join(repoDir, "bases", generation, "withdrawn"), true)
+				} else {
+					lifecycleExists(t, filepath.Join(repoDir, "bases", generation), false)
+				}
+			}
+			var unlisted []string
+			for generation := range tc.suppliers {
+				if listed[generation] {
+					continue
+				}
+				unlisted = append(unlisted, generation)
+				lifecycleExists(t, marksScopedTombstone(repoDir, generation), false)
+				lifecycleExists(t, filepath.Join(repoDir, "withdrawn", generation), false)
+				lifecycleExists(t, filepath.Join(repoDir, "bases", generation, "withdrawn"), false)
+			}
+			assertMarksWithdrawalLog(t, log.String(), records, unlisted...)
+
+			clock := marksClock(t, root, engine)[repoKey]
+			if len(clock) != len(prior) {
+				t.Errorf("repository clock = %v, want one entry for each supplying bucket in %v", clock, prior)
+			}
+			for bucket := range prior {
+				got := clock[bucket]
+				if bucket == tc.unreadable {
+					if got != priorRead {
+						t.Errorf("unreadable %s clock = %d, want unchanged %d", bucket, got, priorRead)
+					}
+				} else if got <= priorRead || got < before || got > after {
+					t.Errorf("%s clock = %d, want a fresh observation in [%d, %d]", bucket, got, before, after)
+				}
+			}
+		})
 	}
 }
 
@@ -844,8 +1034,18 @@ func TestMarksDistinguishesMissingSupplierAuthorityFromOptionalIndex(t *testing.
 				t.Errorf("initial optional index 404 should be silent: %v, %q", runErr, log.String())
 			}
 			if state == "healthy" {
-				if runErr != nil || log.Len() != 0 {
-					t.Errorf("healthy suppliers with an initial optional 404: %v, %q", runErr, log.String())
+				if runErr != nil {
+					t.Errorf("healthy suppliers with an initial optional 404: %v", runErr)
+				}
+				records := []marksWithdrawalRecord{
+					{"gs://" + objectTestBucket + "/" + supplierKey + indexSuffix, generation},
+					{"gs://" + objectTestBucket + "/" + healthyKey + indexSuffix, lifecycleGeneration},
+				}
+				assertMarksWithdrawalLog(t, log.String(), records)
+				for line := range strings.SplitSeq(strings.TrimSuffix(log.String(), "\n"), "\n") {
+					if line != "" && !strings.Contains(line, records[0].index) && !strings.Contains(line, records[1].index) {
+						t.Errorf("healthy marks logged %q, want only withdrawal records", line)
+					}
 				}
 				return
 			}
