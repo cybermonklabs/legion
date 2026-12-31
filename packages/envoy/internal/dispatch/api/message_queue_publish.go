@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -47,13 +48,16 @@ func (s *server) queueForUnknownSession(
 			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
 	}
 	envelope.Topic = placed.Topic
+	sentAt := time.Now()
 	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	if errors.Is(err, bus.ErrTooLarge) {
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
 		envelope.Payload = model.StandInFrame(envelope.Payload)
+		sentAt = time.Now()
 		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	}
+	roundTrip := time.Since(sentAt)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
@@ -64,9 +68,9 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 }
 
 var (

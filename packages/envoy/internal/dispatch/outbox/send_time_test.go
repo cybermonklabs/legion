@@ -153,7 +153,7 @@ func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func([]string) {})
 	}()
 	return done
 }
@@ -657,6 +657,8 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
+			fake.Set(begin.Add(3 * time.Second))
 			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 				fake.Set(begin.Add(8 * time.Second))
 				return rolesend.Answer{Outcome: outcome}
@@ -670,6 +672,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
 					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+				label := `{destination="` + series + `"}`
+				if count, sum := metricValue(t, rig.registry, RoundTripMetric+"_count"+label), metricValue(t, rig.registry, RoundTripMetric+"_sum"+label); count != want || sum != want*5 {
+					t.Errorf("%s took %v round trips summing %v s, want %v of 5 s", series, count, sum, want)
 				}
 			}
 		})
@@ -720,6 +726,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(begin)
 				rig := newTimedRig(fake)
+				rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
 				event := eventCreated(1, begin)
 				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1)), EventCreatedAt: &begin}
 				sent, release := make(chan struct{}), make(chan struct{})
@@ -735,6 +742,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
+					fence.Acknowledged(250 * time.Millisecond)
 					fence.Answered()
 					close(sent)
 					<-release
@@ -756,6 +764,9 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != 1 || sum != 1 {
 					t.Fatalf("after settlement %s observed %v sends summing %v s, want once at 1 s", kind, count, sum)
+				}
+				if count := metricValue(t, rig.registry, RoundTripMetric+`_count{destination="delivery_intent"}`); count != 1 {
+					t.Fatalf("the intent's round trip was observed %v times, want once however it settled", count)
 				}
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())

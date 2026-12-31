@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch stores event delivery values in a narrow table keyed by event id, with separate
+  outstanding schedules and publication keys. The outbox, mention copy ordering, recipient
+  catch-up, answers cursors and delivery audit read that state. A leased boot repair seeds older
+  events in bounded pages below the safe event horizon, and a transactional bridge copies older
+  publishers' writes.
+
+  This release keeps legacy delivery columns synchronized for rolling builds and image rollback.
+  State-only settlement is prepared behind a later release gate; it is not activated by this
+  release. The store README records the required release spacing, rollback reconciliation and
+  external PostgreSQL measurements.
+time: 2026-12-29T08:58:19Z

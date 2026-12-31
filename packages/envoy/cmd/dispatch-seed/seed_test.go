@@ -1194,6 +1194,7 @@ var checksums = []struct {
 	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
+	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
@@ -1599,7 +1600,7 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from events e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
+	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from event_delivery e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
 	if err != nil {
 		t.Fatalf("count the deliveries by type: %v", err)
 	}

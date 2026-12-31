@@ -66,6 +66,8 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 const DefaultCredentialCheckForTest = defaultCredentialCheck
 
+var DeleteUnlistedRecipientsForTest = deleteUnlistedRecipients
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink

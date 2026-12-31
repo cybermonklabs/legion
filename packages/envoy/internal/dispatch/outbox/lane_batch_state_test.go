@@ -258,7 +258,7 @@ func TestAStoppedPassDrainsItsLaneBatchBeforeReturning(t *testing.T) {
 		c := laneStateChain("T-1")
 		done := make(chan struct{})
 		go func() {
-			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func([]string) {})
 			close(done)
 		}()
 		synctest.Wait()
@@ -319,7 +319,7 @@ func TestAStoppedPassRecordsEveryAnswerItsLaneBatchGives(t *testing.T) {
 				c := laneStateChain("T-1")
 				done := make(chan struct{})
 				go func() {
-					sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+					sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func([]string) {})
 					close(done)
 				}()
 				synctest.Wait()
@@ -585,7 +585,11 @@ func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			sendChains(context.Background(), Deps{}, unfenced{}, uuid.Nil, sender,
-				[]*chain{laneStateChain("T-1"), laneStateChain("T-2")}, func(owner string) { finished <- owner })
+				[]*chain{laneStateChain("T-1"), laneStateChain("T-2")}, func(owners []string) {
+					for _, owner := range owners {
+						finished <- owner
+					}
+				})
 			close(done)
 		}()
 		synctest.Wait()
@@ -636,7 +640,7 @@ func TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself(t *testing.T) {
 		return model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, nil
 	}}
 
-	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func(string) {})
+	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func([]string) {})
 
 	if second.state != held || second.heldBy != event {
 		t.Fatalf("setup: the second copy settled in state %d, want it held by its own event's first copy", second.state)
@@ -717,7 +721,7 @@ func TestTheFastBatchWarningFollowsTheNewestGateRead(t *testing.T) {
 						chains[lane] = laneStateChain(fmt.Sprintf("T-%d-%d", window+1, lane+1))
 					}
 					passes.Go(func() {
-						sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[window], chains, func(string) {})
+						sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[window], chains, func([]string) {})
 					})
 					synctest.Wait()
 					for range lanes {

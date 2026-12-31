@@ -161,6 +161,13 @@ embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
 embeddings_write_counts none content
+event_delivery asker content
+event_delivery_outstanding asker content
+event_delivery_publications server content
+event_delivery_published asker content
+event_delivery_queue server content
+event_delivery_rollout none content
+event_delivery_state server content
 event_horizon none content
 event_recipients server content
 event_recipients_catch_up server content

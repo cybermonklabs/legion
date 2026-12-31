@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,11 +17,12 @@ func (s *server) throughRoleService(d resolvedDelivery) bool {
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
+	sentAt := time.Now()
 	answer := s.Deps.RoleSender.Send(ctx, rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
-	outcome := sendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent}
+	outcome := sendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent, roundTrip: time.Since(sentAt)}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"

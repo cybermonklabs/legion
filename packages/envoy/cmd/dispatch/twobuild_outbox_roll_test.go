@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,13 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
-
-// outboxMarkLock is the advisory lock the test's trigger holds an outbox's marks behind.
-const outboxMarkLock int64 = 0x4F5554424F584D4B
 
 func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) int64 {
 	t.Helper()
@@ -78,71 +74,11 @@ func requireStoredOnce(t *testing.T, js natsgo.JetStreamContext, event int64) {
 	}
 }
 
-func holdOutboxMarks(t *testing.T, builds *twoBuilds, issue string) (held pgx.Tx, backend int32) {
-	t.Helper()
-	if _, err := builds.database.Pool.Exec(t.Context(), `
-		create function outbox_mark_boundary() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock(`+fmt.Sprint(outboxMarkLock)+`); return new; end $$;
-		create trigger outbox_mark_boundary before update of published_at on events
-		for each row when (old.issue_key = '`+issue+`' and old.published_at is null and new.published_at is not null)
-		execute function outbox_mark_boundary()`); err != nil {
-		t.Fatal(err)
-	}
-	held, err := builds.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, outboxMarkLock).Scan(&backend); err != nil {
-		t.Fatal(err)
-	}
-	return held, backend
-}
-
-// killBeforeMark kills publisher once its record waits on the held mark, and ends that record's
-// backend, which goes on waiting after its client is gone and would commit the mark once the lock
-// is let go.
-func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess, blocker int32) {
-	t.Helper()
-	waiting := func() int {
-		var count int
-		if err := builds.database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-		`, blocker).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	testwait.Until(t, "the "+builds.buildName(publisher)+"'s record waiting on the held mark", func() (int, bool) {
-		count := waiting()
-		return count, count != 0
-	})
-	if err := publisher.Cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the killed publisher's exit", publisher.Exited)
-	if _, err := builds.database.Pool.Exec(t.Context(), `
-		select pg_terminate_backend(pid, 5000) from pg_stat_activity
-		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
-	`, blocker); err != nil {
-		t.Fatalf("end the killed publisher's waiting record: %v", err)
-	}
-	testwait.Until(t, "no record left waiting on the held mark", func() (int, bool) {
-		count := waiting()
-		return count, count == 0
-	})
-}
-
 func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string) int64 {
 	t.Helper()
-	held, blocker := holdOutboxMarks(t, builds, issue)
+	held, blocker := holdOutboxMarks(t, builds.database, issue)
 	event := commentEvent(t, builds, writer, issue, body)
-	testwait.Until(t, fmt.Sprintf("the stream storing event %d on both issue subjects", event), func() (map[string]int, bool) {
-		stored := storedTopicSends(t, js, event)
-		return stored, len(stored) == 2
-	})
-	killBeforeMark(t, builds, publisher, blocker)
+	killBeforeMark(t, builds.database, publisher, blocker)
 	var marked bool
 	if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event).Scan(&marked); err != nil {
 		t.Fatal(err)
@@ -150,6 +86,7 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 	if marked {
 		t.Fatalf("setup: the killed %s marked event %d", builds.buildName(publisher), event)
 	}
+	requireStoredOnce(t, js, event)
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -175,17 +112,114 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	project := uniqueProjectKey(t, "ROLL")
 	previous.createProject(t, project, "The outbox across a roll")
 	issue, _ := previous.createIssueIn(t, project, "Across the roll", "")
+	session := "ses_" + strings.ToLower(project)
+	previous.call(t, http.MethodPatch, "/api/v1/issues/"+issue, fmt.Sprintf(`{"route":"session:%s"}`, session), http.StatusOK)
 	waitForEveryEventPublished(t, builds.database)
+	head := streamHead(t, js)
+	route := commentDestination{session: session}
 
 	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.")
 	current.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByPrevious)
+	requireStoredComments(t, js, head, builds.database, issue, 1, route)
+	requireFaultCompatibility(t, builds.database, issue)
 
 	previous = builds.startPrevious(t, nil)
 	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.")
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByCurrent)
+	requireStoredComments(t, js, head, builds.database, issue, 2, route)
+	requireFaultCompatibility(t, builds.database, issue)
+	stop(t, previous)
+}
+
+func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject string, source int64) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []string
+	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
+		message, err := js.GetMsg(bus.Stream, sequence)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Subject != subject {
+			continue
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil {
+			t.Fatalf("decode the wake at sequence %d: %v: %s", sequence, err, message.Data)
+		}
+		stored = append(stored, item.SourceEventID+" under "+message.Header.Get(natsgo.MsgIdHdr))
+	}
+	want := fmt.Sprintf("%d under %s", source, bus.StoredMsgID(contracts.Envelope{EventID: events.EnvelopeEventID(source), Topic: subject}))
+	if len(stored) != 1 || stored[0] != want {
+		t.Fatalf("the stream holds the wakes %q on %s, want %q alone", stored, subject, want)
+	}
+}
+
+func TestThePreviousBuildFinishesThisBuildsTaskWakeUnderItsMessageID(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	conn := testnats.Connect(t, builds.nats)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := builds.startCurrent(t, nil)
+	current.awaitLoggedLine(t, outboxHoldTookLine)
+	from, to := uniqueProjectKey(t, "WSR"), uniqueProjectKey(t, "WTG")
+	current.createProject(t, from, "A project with the work to finish")
+	current.createProject(t, to, "A project with a waiting issue")
+	blocker, _ := current.createIssueIn(t, from, "The work to finish first", "")
+	waiting, _ := current.createIssueIn(t, to, "The work that waits", "")
+	current.call(t, http.MethodPatch, "/api/v1/issues/"+waiting, jsonBody(t, map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
+	waitForEveryEventPublished(t, builds.database)
+	held, holder := holdOutboxMarks(t, builds.database, blocker)
+	var source model.Event
+	if err := pgx.BeginFunc(t.Context(), builds.database.Pool, func(tx pgx.Tx) error {
+		source, err = events.NewBroker().Append(t.Context(), tx, model.Event{IssueKey: &blocker, Type: "issue.updated",
+			Actor: model.Actor{Kind: "system", ID: "wake-source"}, Payload: model.IssueEventPayload{Changed: []string{"status"}}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	killBeforeMark(t, builds.database, current, holder)
+	wake := contracts.DispatchIssueSubject(to, waiting, "workflow.task.dependency_changed")
+	recorded := func() (finished, completed bool) {
+		t.Helper()
+		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from events where id = $1`,
+			source.ID, wake).Scan(&finished, &completed); err != nil {
+			t.Fatal(err)
+		}
+		return finished, completed
+	}
+	if finished, completed := recorded(); finished || completed {
+		t.Fatalf("setup: the killed publisher recorded its source event: published %t, wake %t", finished, completed)
+	}
+	requireOneStoredWake(t, js, wake, source.ID)
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `drop function outbox_mark_boundary() cascade`); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := builds.startPrevious(t, nil)
+	previous.awaitLoggedLine(t, outboxHoldTookLine)
+	waitForEveryEventPublished(t, builds.database)
+	if finished, completed := recorded(); !finished || !completed {
+		t.Fatalf("the previous build left the source event with published %t, wake %t, want both", finished, completed)
+	}
+	requireOneStoredWake(t, js, wake, source.ID)
 	stop(t, previous)
 }

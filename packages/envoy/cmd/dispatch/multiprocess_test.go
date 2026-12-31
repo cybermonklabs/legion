@@ -1725,6 +1725,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 				comment.name, comment.event, after.Round(time.Millisecond), restartedPublishesWithin)
 		}
 	}
+	requireStoredComments(t, js, head, pair.database, key, 2)
 }
 
 func commentEventID(t *testing.T, database *store.Store, commentID string) string {

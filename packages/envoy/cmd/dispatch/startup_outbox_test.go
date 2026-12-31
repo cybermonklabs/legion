@@ -72,7 +72,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	const sample = "envoy_dispatch_outbox_publish_round_trip_seconds_count 1"
+	const sample = `envoy_dispatch_outbox_publish_round_trip_seconds_count{destination="owner_topic"} 1`
 	if body := scrape(); !slices.Contains(strings.Split(body, "\n"), sample) {
 		t.Fatalf("startup's histogram did not observe the real acknowledgement:\n%s", body)
 	}

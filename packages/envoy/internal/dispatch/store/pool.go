@@ -761,8 +761,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
 //     follows the BM25 counts fill in one job on one caller.
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes
+//     and seed-event-delivery-state: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
@@ -822,7 +822,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and the search word counts' walk one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds and
+// delivery resume one more, the five sequential boot repairs one more, the three CI intake holds and
 // renewals six more, the push sender's hold and renewal two more, and the search coverage report one
 // more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
 // hold one hold each and renew it: four more, all of the worker role.

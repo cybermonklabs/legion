@@ -258,6 +258,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
 		"20261229230807_workflow_step_aggregate_views": {},
+		// Only rights of functions change, so a writer of events waits for neither.
+		"20261230085000_delivery_trigger_functions_closed": {},
+		"20261230085001_delivery_trigger_owners":           {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

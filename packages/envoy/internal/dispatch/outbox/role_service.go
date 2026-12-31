@@ -52,6 +52,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 	}
 	answer := make(chan error, 1)
 	go func() {
+		sentAt := deps.now()
 		answered := deps.RoleSender.Send(ctx, rolesend.Request{
 			Role: send.role, Envelope: item, PublicationID: publicationID,
 			Projects: send.projects, ConnectedOnly: send.connectedOnly, Deadline: deps.holdDeadline,
@@ -61,8 +62,10 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 		switch answered.Outcome {
 		case rolesend.Delivered:
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleForward, at.Sub(sentAt))
 		case rolesend.Stored:
 			deps.observeSend(sendRoleKept, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleKept, at.Sub(sentAt))
 		}
 		answer <- send.judge(ctx, answered)
 	}()
@@ -166,8 +169,12 @@ func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event mode
 			return holderWrite{}, err
 		}
 		_, err = tx.Exec(ctx, `
-			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-			where id = $1
+			with legacy as (
+				update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+				where id = $1 and (select legacy_writes from event_delivery_rollout where one)
+			)
+			update event_delivery_state set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+			where id = $1 and not (select legacy_writes from event_delivery_rollout where one)
 		`, event.ID, dest.subject, ended.Error())
 		return holderWrite{commitComment: commit}, err
 	})

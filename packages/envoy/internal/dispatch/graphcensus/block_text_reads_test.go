@@ -38,7 +38,7 @@ func TestTheGrowthReportTakesNoTextOfABlock(t *testing.T) {
 		t.Fatalf("read the form of the versions: %v", err)
 	}
 	var counts, names []string
-	for _, kind := range storeKinds() {
+	for _, kind := range storeKinds("event_delivery") {
 		if slices.Contains([]string{"block", "block_restored", "block_gone", "block_text"}, kind.Name) {
 			counts, names = append(counts, kind.count), append(names, kind.Name)
 		}

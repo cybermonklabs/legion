@@ -527,7 +527,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	return rig
 }
 
-func seedRoleHolders(t *testing.T, client *envoybustest.Client, holders map[string]string) {
+func seedRoleHolders(t testing.TB, client *envoybustest.Client, holders map[string]string) {
 	t.Helper()
 	stamp := fixtureTime.UnixMilli()
 	claims := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.RoleClaimBucket, Storage: natsgo.FileStorage})

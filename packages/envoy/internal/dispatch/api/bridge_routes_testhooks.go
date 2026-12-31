@@ -236,8 +236,6 @@ var ServerWithinGoingRunForTest = (*server).withinGoingRun
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
-const SessionAnswersOldestForTest = sessionAnswersOldest
-
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge

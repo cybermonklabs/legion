@@ -993,6 +993,9 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_database_size(current_database())",
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.event_delivery limit 1",
+		"select * from public.event_delivery_outstanding limit 1",
+		"select * from public.event_delivery_published limit 1",
 		"select * from public.issues limit 1",
 		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
 		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
@@ -1012,6 +1015,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
+		"select xmin, ctid from public.events limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
