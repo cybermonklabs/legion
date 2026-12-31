@@ -6,8 +6,10 @@ import (
 	"cmp"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +115,7 @@ var readsWithoutASource = map[string]string{
 	"/api/v2/repositories/{owner}/{repo}/forward-merge":    readOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/app-installation": "whether the GitHub App is installed on one repository: " + readOfCounts,
 	"/api/v2/projects":                                     "the list of projects, which the read's offer judges: it records each listed project its reader saw",
+	"/api/v2/reference-reads":                              "single reads answered at once, each member made from what its single read is made from (TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom): a built answer names no single read",
 	"/api/v2/reference-row-count":                          "the number of links to one node: " + readOfCounts,
 	"/api/v2/references":                                   "nodes, each recorded by its kind, which TestAReadSaysWhatAnAnswerFromItIsMadeFrom feeds one by one: a built answer names no node's kind",
 	"/api/v2/related-check-stats":                          "related-check offers by outcome: " + readOfCounts,
@@ -182,6 +185,51 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 	for _, class := range []string{readOfEveryCaller, readOfThePerson, "records"} {
 		if walked[class] == 0 {
 			t.Errorf("the walk met no read of the class %q, so it read nothing it could judge", class)
+		}
+	}
+}
+
+func TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom(t *testing.T) {
+	t.Parallel()
+	const one, two, three = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	sources := api.GoingReadSourcesForTest()
+	madeFrom := func(members ...string) map[string][]string {
+		t.Helper()
+		query := url.Values{}
+		for _, member := range members {
+			var read struct {
+				Read string `json:"read"`
+			}
+			if err := json.Unmarshal([]byte(member), &read); err != nil {
+				t.Fatal(err)
+			}
+			query.Add("read", read.Read)
+		}
+		made := make(core.GoingSourcesForTest)
+		core.GoingSourcesReadFromForTest(made, sources, "/api/v2/reference-reads", "/api/v2/reference-reads?"+query.Encode(),
+			[]byte(`{"items":[`+strings.Join(members, ",")+`],"total":`+strconv.Itoa(len(members))+`,"limit":10,"offset":0}`))
+		recorded, err := json.Marshal(made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var byKind map[string][]string
+		if err := json.Unmarshal(recorded, &byKind); err != nil {
+			t.Fatal(err)
+		}
+		return byKind
+	}
+	made := madeFrom(`{"read":"/api/v1/agents/legion-ferry-1/artifacts/notes","status":200,"body":{"id":"`+one+`","name":"notes"}}`,
+		`{"read":"/api/v1/comments/`+two+`","status":200,"body":{"id":"`+two+`","body":"Tides"}}`,
+		`{"read":"/api/v1/asks/`+three+`","status":404,"body":{"code":"NOT_FOUND","error":"no such ask"}}`)
+	if !slices.Contains(made[core.SourceSessionForTest], "legion-ferry-1") || !slices.Contains(made[core.SourceCommentForTest], two) ||
+		slices.Contains(made[core.SourceAskForTest], three) {
+		t.Errorf("the members are made from %v, want the session whose file one reads and the comment another reads, and nothing of the refused ask", made)
+	}
+	for _, name := range api.ReferenceReadRoutesForTest {
+		pattern := strings.TrimPrefix(name, http.MethodGet+" ")
+		path := filledPath(pattern, one)
+		if unknown := madeFrom(`{"read":"` + path + `","status":200,"body":{}}`)["unknown"]; len(unknown) != 0 {
+			t.Errorf("a member that reads %s is made from what nobody can judge (%v): goingReadRowsOf decides nothing for %s", path, unknown, pattern)
 		}
 	}
 }

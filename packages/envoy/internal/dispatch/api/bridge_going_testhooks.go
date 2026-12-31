@@ -113,6 +113,8 @@ func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
+var ReferenceReadRoutesForTest = referenceReadRoutes
+
 var ReleaseShortCardForTest = releaseShortCard
 
 func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
