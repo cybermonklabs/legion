@@ -100,7 +100,7 @@ func requestPoolOfAPlainOwner(t *testing.T, system *Store) *Pool {
 	t.Cleanup(func() { dropRoleAfterTestDatabase(t, system, owner) })
 	execFixture(t, t.Context(), system, "let the owner take the request role", "grant "+RequestRole+" to "+owner+" with set true, inherit false")
 	execFixture(t, t.Context(), system, "give the owner the schema", strings.ReplaceAll(everythingOfPublicToTheOwner, "the_owner", owner))
-	return asLogin(t, request, owner)
+	return poolAsLogin(t, request, owner)
 }
 
 // TestARequestAndAnOwnerRuleKeepWholeValuesOnOneConnection writes through a login that is no superuser, because PostgreSQL
