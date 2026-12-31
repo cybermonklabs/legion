@@ -101,9 +101,10 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
 			ask(apitest.ScopedToken, apitest.PrivateTestProject), ask(apitest.ScopedToken, apitest.MissingProject))
 		apitest.RequireTaken(t, "the question of the token that names the private project", ask(apitest.NamingToken, apitest.PrivateTestProject)(), http.StatusCreated)
-		apitest.RequireTaken(t, "a person's question of a project that does not exist", rig.AsPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{
-			"words": "What is going on there?", "project": apitest.MissingProject,
-		}), http.StatusCreated)
+		missing := rig.AsPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is going on there?", "project": apitest.MissingProject})
+		if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
+			t.Errorf("a person's question of a project that does not exist: %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body.String())
+		}
 	})
 }
 
