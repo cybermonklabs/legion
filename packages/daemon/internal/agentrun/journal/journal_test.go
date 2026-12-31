@@ -578,14 +578,14 @@ func TestAMessageThatWasTakenBackNeverStartsAgain(t *testing.T) {
 	r.end(proven, launcherwire.EndReasonCompleted)
 	r.at = start.Add(messageLife)
 	failed := r.begin("message-2")
-	r.must(r.Steer("message-3"))
+	r.must(r.Steer("message-3", "", "words"))
 	r.fail(failed, r.at.Add(time.Minute))
 	r.must(r.TakeBack("message-1", "message-2", "message-3", "message-4"))
 	r.at = r.at.Add(messageLife)
 	r.must(r.Save())
 	for message, turn := range map[string]string{"message-1": proven, "message-2": failed, "message-3": failed, "message-4": "message-4"} {
 		r.wantMessage("after it was taken back", message, Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, TakenBack: true})
-		if _, err := r.BeginTurn(KindWork, message); !errors.Is(err, ErrStarted) {
+		if _, err := r.BeginTurn(KindWork, message, "", ""); !errors.Is(err, ErrStarted) {
 			t.Errorf("BeginTurn for %s = %v, want ErrStarted", message, err)
 		}
 	}
