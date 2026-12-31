@@ -8,6 +8,7 @@ import { listedFacts } from "./lists";
 import { rowsAfter } from "./overtaken";
 import { lacksHeard } from "./projects";
 import { refusalsAfter } from "./refusals";
+import { savedSoon } from "./restoration";
 import { hostQuestionOf, takesIn } from "./taking";
 import { answeredIn } from "./too-large";
 import type { ListRequest, SessionAnswer } from "./types";
@@ -75,8 +76,8 @@ export function takesListAnswer(
   }
   if (result.status !== "changed") return next;
   const { gap, list } = result;
-  const question = hostQuestionOf(request, list, host, next.lost);
-  const { at, changes, isAsked, topics } = host;
+  const { at, changes, isAsked, topics } = savedSoon(next, host);
+  const question = hostQuestionOf(request, list, { at, isAsked }, next.lost);
   const observed: Facts = {
     ...next,
     mayAsk: next.mayAsk || question === "mark",
