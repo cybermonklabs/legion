@@ -211,10 +211,6 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the native path a session takes its mail straight from Envoy, without the listener's relay; no session is on it yet.
   What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
   So a step that changes what the session follows is inside its `follow-change` record.
-  A store can hold one record twice, when a host appends it again after an append that got no answer.
-  The projection applies it once and keeps only the bytes of the second copy, so no reader of `view.records` applies it again.
-  An older build's projection applies it once too, but keeps the second copy whole, so what reads `view.records` there, such as `savedFollows`, applies it twice and could bring back a topic that was ended in between.
-  So a host looks in its store for the id before it appends a record again.
   The projection refuses a record that names another session, whatever its kind.
   A fork copies the first session's entries, so its store leaves those out before projecting them.
   So no list, change or notice of the first session counts for the fork, and a host that lets it go on with the follows saves them in a record of the fork's own.
@@ -227,6 +223,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It makes no message handled, and a completion of the message ends it.
   Only the native host answers a copy of such a message as handled, since its start sends the answer without the copy.
   It notes `oldestOpenStoredAt` and `listConfirmedAt` as a completion does, since it can be the last record before a kill.
+
+- A store can hold one record twice, when a host appends it again after an append that got no answer.
+  The projection applies it once and keeps only the bytes of the second copy, so no reader of `view.records` applies it again.
+  An older build's projection applies it once too, but keeps the second copy whole, so what reads `view.records` there, such as `savedFollows`, applies it twice and could bring back a topic that was ended in between.
+  So a host looks in its store for the id before it appends a record again.
 
 - On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
