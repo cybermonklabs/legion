@@ -36,7 +36,11 @@ func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	return s.LoadComment(ctx, tx, id)
+	comment, err := s.LoadComment(ctx, tx, id)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	return comment, core.ClaimCommented(tx, comment)
 }
 
 func (s *Server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
@@ -58,6 +62,9 @@ func (s *Server) beginCommentCorrection(
 	var comment model.Comment
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		if err == nil {
+			err = s.claimMarked(ctx, tx, comment)
+		}
 		if err == nil && verb == "delete" {
 			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
 		}
@@ -773,11 +780,11 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.PublishFirst(r.Context(), ledger, events...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
 		accepted := core.AcceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}
