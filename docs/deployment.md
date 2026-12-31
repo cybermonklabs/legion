@@ -1111,6 +1111,9 @@ To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp
 `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
 With `pane_user`, run these commands as that user.
 
+A role that you put into `acp_roles` goes on in its conversation.
+When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
+
 ## Run exact Bazel test labels at a fixed commit
 
 `test-target.yaml` runs only the requested main-repository Bazel test rules on `ubuntu-24.04`, with the isolated Docker daemon that CI uses.
