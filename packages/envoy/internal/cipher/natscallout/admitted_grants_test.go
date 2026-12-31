@@ -62,7 +62,7 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 		}
 		return admitted
 	}
-	admit(ownerOf(entry), serviceGrant(entry))
+	admit(ownerOf(entry), serviceGrant(entry, inventory.Projects()))
 	return admitted
 }
 

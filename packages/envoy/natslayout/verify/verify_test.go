@@ -58,6 +58,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	require.NoError(t, err)
 	proof, err := natsgrant.ProofFrontier([]string{"P1"})
 	require.NoError(t, err)
+	age, err := natsgrant.ConsumerAge([]string{"P1"})
+	require.NoError(t, err)
 	grants := Grants{}
 	for _, p := range l.Placements {
 		var grant natsgrant.Permissions
@@ -99,7 +101,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
-			grant = natsgrant.ConsumerAge()
+			grant = age
 		case natsgrant.KindConsumerDrill:
 			grant = natsgrant.ConsumerDrill()
 		case natsgrant.KindCaptureRead:

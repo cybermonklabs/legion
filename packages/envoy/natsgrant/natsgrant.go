@@ -923,6 +923,12 @@ func OSSVFindConsumers() Permissions {
 	})
 }
 
+// SessionWatchDurable is the one durable consumer of the notification stream that the session watch
+// creates and reads, with the shared wake subject (bus.LegionWakeTopic) as its one filter. It has one
+// fixed name because one watch serves each hub: two readers of one durable would each take a share
+// of the wakes, and a staging hub and a production hub each have a watch of their own.
+const SessionWatchDurable = "theorem-session-watch-wake"
+
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -946,7 +952,17 @@ func ClickHouse() Permissions {
 
 const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 
-func ConsumerAge() Permissions {
+// ConsumerAge is the grant of the consumer-age job, which reads the age of the oldest message that
+// each durable it lists has not acknowledged. It reads the info (CONSUMER.INFO) of ClickHouse's two
+// durables, of each wake reader of each Legion project in projects (DaemonWakeReaders), and of
+// theorem-session's watch (SessionWatchDurable), and the stored messages of those durables' streams
+// one at a time (STREAM.MSG.GET). It subscribes only ConsumerAgeInbox. It creates, pulls, acknowledges
+// and deletes no consumer. projects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS); an
+// invalid project key refuses the grant. It reads each reader by its fixed name: a daemon with
+// consumer_names: fresh opens its -wake reader under a new physical name (<name>~<random>), whose
+// info this grant does not read, so the job reads that reader as unreadable. Its -private-wake and
+// -wake-project readers keep their fixed names in both naming modes.
+func ConsumerAge(projects []string) (Permissions, error) {
 	var publish []string
 	for _, d := range clickHouseDurables() {
 		publish = append(publish,
@@ -954,7 +970,43 @@ func ConsumerAge() Permissions {
 			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
-	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
+	for _, project := range projects {
+		readers, err := DaemonWakeReaders(project)
+		if err != nil {
+			return Permissions{}, err
+		}
+		for _, reader := range readers {
+			publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+reader)
+		}
+	}
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+SessionWatchDurable)
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}), nil
+}
+
+// DaemonWakeReaders names the wake readers of project's daemon: each consumer of DaemonConsumers whose
+// one filter is a wake subject, the shared one (bus.LegionWakeTopic) or the project's own public or
+// private one (listenerwire.ProjectWakeSubject). A consumer that DaemonConsumers gains with such a
+// filter is a wake reader here with no second list.
+func DaemonWakeReaders(project string) ([]string, error) {
+	rows, err := DaemonConsumers(project)
+	if err != nil {
+		return nil, err
+	}
+	wakes := []string{bus.LegionWakeTopic}
+	for _, private := range []bool{false, true} {
+		subject, err := listenerwire.ProjectWakeSubject(project, private)
+		if err != nil {
+			return nil, err
+		}
+		wakes = append(wakes, subject)
+	}
+	var readers []string
+	for _, row := range rows {
+		if slices.Contains(wakes, row.Filter) {
+			readers = append(readers, row.Name)
+		}
+	}
+	return readers, nil
 }
 
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"

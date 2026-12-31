@@ -20,6 +20,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
+	age, err := ConsumerAge(projects)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -33,7 +37,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"OSSVFindConsumers()": OSSVFindConsumers(),
 		"Topology()":          Topology(),
 		"ClickHouse()":        ClickHouse(),
-		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CatchupStore()":      CatchupStore(),
 		"CatchupAnswer()":     CatchupAnswer(),
@@ -59,6 +62,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["ProofFrontier("+list+")"] = frontier
+	grants["ConsumerAge("+list+")"] = age
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
 		return nil, err

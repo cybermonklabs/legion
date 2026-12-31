@@ -224,7 +224,7 @@ func TestTwoAccountsOfOneDispatchLoadAndEachGetsItsRights(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, services, 2)
 	for _, entry := range services {
-		require.Equal(t, dispatchAnswer("dispatch"), serviceGrant(entry), entry.Text)
+		require.Equal(t, dispatchAnswer("dispatch"), serviceGrant(entry, nil), entry.Text)
 	}
 }
 
@@ -298,7 +298,7 @@ func TestDispatchReceivesItsOwnRoleRepliesAlone(t *testing.T) {
 func TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant(t *testing.T) {
 	t.Parallel()
 	entry := config.NATSService{Kind: config.NATSDispatch, MachineID: "example.dispatch", AllProjects: true}
-	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
+	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()), serviceGrant(entry, nil))
 }
 
 func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {
@@ -787,8 +787,8 @@ func TestOnlyAnAllProjectListenerEntryHoldsTheHandOver(t *testing.T) {
 	pass := native.RolePassSubject + " " + native.RolePassQueue
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener} {
 		entry := config.NATSService{Kind: kind, MachineID: "example-hub"}
-		require.NotContains(t, serviceGrant(entry).Subscribe, pass, kind)
+		require.NotContains(t, serviceGrant(entry, nil).Subscribe, pass, kind)
 		entry.AllProjects = true
-		require.Contains(t, serviceGrant(entry).Subscribe, pass, kind)
+		require.Contains(t, serviceGrant(entry, nil).Subscribe, pass, kind)
 	}
 }

@@ -72,7 +72,7 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()
-			grant := serviceGrant(config.NATSService{Kind: row.kind, MachineID: "m", AllProjects: true})
+			grant := serviceGrant(config.NATSService{Kind: row.kind, MachineID: "m", AllProjects: true}, nil)
 			require.Equal(t, row.answer, grant)
 			require.Equal(t, row.calls, grant.Publish[len(row.static.Publish):], "what the answer publishes beside the static grant")
 			require.Empty(t, reachedPrivateProjectsSubjects(row.static), "the static grant of %s reaches the bucket", row.kind)

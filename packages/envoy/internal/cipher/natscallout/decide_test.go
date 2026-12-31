@@ -467,7 +467,7 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 				Kind: config.NATSProofFrontier, Account: inCluster(proofFrontierAccount),
 				AllProjects: test.allProjects, Projects: test.projects,
 			}
-			grant, err := scopeGrant(entry, serviceGrant(entry))
+			grant, err := scopeGrant(entry, serviceGrant(entry, nil))
 			require.NoError(t, err)
 			require.Equal(t, natsgrant.Permissions{}, grant)
 			refusal := guard(config.GlobalNATSAccount, Decision{Grant: grant})
@@ -571,7 +571,7 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 	for raw, token := range tokens {
 		t.Run(raw, func(t *testing.T) {
 			entry := listedEntry(t, services, token)
-			scoped, scopeErr := scopeGrant(entry, serviceGrant(entry))
+			scoped, scopeErr := scopeGrant(entry, serviceGrant(entry, deps.legionProjects))
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
 			if scopeErr != nil {
 				require.Error(t, err, "%s was admitted where scopeGrant refuses it", entry.Name())
@@ -616,7 +616,7 @@ func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
 	withStreamCalls := 0
 	for raw, token := range tokens {
 		entry := listedEntry(t, exampleServices, token)
-		grant, err := scopeGrant(entry, serviceGrant(entry))
+		grant, err := scopeGrant(entry, serviceGrant(entry, nil))
 		require.NoError(t, err, "scopeGrant refused %s", entry.Name())
 		scoped[raw] = grant
 		if len(streamWriters(grant)) > 0 {
@@ -1013,7 +1013,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
-			grant := serviceGrant(services[0])
+			grant := serviceGrant(services[0], nil)
 			durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
 			require.False(t, strings.ContainsAny(durable, ".*> "), "the durable %q is not one token", durable)
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
@@ -1067,7 +1067,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
+	grant := serviceGrant(services[0], nil)
 	want, err := natsgrant.Edge(machineID, services[0].Projects)
 	require.NoError(t, err)
 	require.Equal(t, want, grant)
@@ -1082,7 +1082,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 	t.Parallel()
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
+	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}}, nil)
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(config.GlobalNATSAccount, Decision{Grant: grant})
 	require.NotNil(t, refused)

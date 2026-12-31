@@ -554,6 +554,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.NoError(t, err)
 	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
+	age, err := natsgrant.ConsumerAge([]string{"EXAMPLE"})
+	require.NoError(t, err)
 	rows := []struct {
 		name         string
 		grant        natsgrant.Permissions
@@ -577,7 +579,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		{"broker-wake", natsgrant.BrokerWake(), bus.BrokerWakeInbox, nil},
-		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"consumer-age", age, natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},

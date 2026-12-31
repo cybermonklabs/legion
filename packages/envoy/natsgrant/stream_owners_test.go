@@ -232,8 +232,10 @@ func TestCaptureReadOnTheBroker(t *testing.T) {
 		notice     = contracts.AgentTopicPrefix + "capture-read"
 		body       = "stored notification"
 	)
+	age, err := natsgrant.ConsumerAge([]string{"ACME"})
+	require.NoError(t, err)
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{
-		"baseline": natsgrant.ConsumerAge(),
+		"baseline": age,
 		"capture":  natsgrant.CaptureRead(),
 	})
 	for _, name := range []string{durable, other} {
@@ -290,6 +292,78 @@ func TestCaptureReadOnTheBroker(t *testing.T) {
 	intakePublishRefused(t, capture, captureErrors, messageGet+ci, map[string]uint64{"seq": ciStored.Sequence})
 	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX_envoy._consumer_age.probe", hub.admin)
 	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX.capture-read", hub.admin)
+}
+
+// The consumer-age job, under its own grant on a server, reads the info of each of a project's three
+// wake readers and of theorem-session's watch while a wake waits for each, and each stored wake by its
+// sequence. It is refused the info of the project's dispatch reader and the pull of a wake reader.
+// A read fails the test as soon as the server refuses it, and a refusal has its own short wait, so a
+// grant that lacks a read or holds a refused call fails in seconds and not at the test's deadline.
+func TestConsumerAgeReadsAWaitingWakeOnTheBroker(t *testing.T) {
+	t.Parallel()
+	const (
+		stream   = "ENVOY_NOTIFICATIONS"
+		dispatch = "legion-go-ACME-dispatch"
+	)
+	// Each reader's filter is the wake subject that it reads for ACME, written out.
+	wakes := []string{"notifications.legion.wake", "private.ACME.notifications.legion.wake", "notifications.legion.acme.wake"}
+	filters := map[string]string{
+		"legion-go-ACME-wake":         wakes[0],
+		"legion-go-ACME-private-wake": wakes[1],
+		"legion-go-ACME-wake-project": wakes[2],
+		"theorem-session-watch-wake":  wakes[0],
+		dispatch:                      wakes[0],
+	}
+	readers := []string{"legion-go-ACME-wake", "legion-go-ACME-private-wake", "legion-go-ACME-wake-project", "theorem-session-watch-wake"}
+	age, err := natsgrant.ConsumerAge([]string{"ACME"})
+	require.NoError(t, err)
+	hub := startProbeHub(t, map[string]natsgrant.Permissions{"age": age})
+	info, err := hub.js.StreamInfo(stream)
+	require.NoError(t, err)
+	config := info.Config
+	config.Subjects = append(config.Subjects, wakes...)
+	_, err = hub.js.UpdateStream(&config)
+	require.NoError(t, err)
+	for name, filter := range filters {
+		_, err := hub.js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: natsgo.AckExplicitPolicy})
+		require.NoError(t, err)
+	}
+	stored := map[string]uint64{}
+	for _, wake := range wakes {
+		ack, err := hub.js.Publish(wake, []byte("stored wake on "+wake))
+		require.NoError(t, err)
+		require.Equal(t, stream, ack.Stream)
+		stored[wake] = ack.Sequence
+	}
+
+	conn, errs := streamNamesConnection(t, hub.server.URL(), hub.seeds["age"], "age", natsgo.CustomInboxPrefix(natsgrant.ConsumerAgeInbox))
+	for _, name := range readers {
+		var consumer struct {
+			natsgo.ConsumerInfo
+			Error *natsgo.APIError `json:"error"`
+		}
+		answer := requestUnrefused(t, testnats.Context(t), conn, errs, "$JS.API.CONSUMER.INFO."+stream+"."+name, nil, "consumer-age")
+		require.NoError(t, json.Unmarshal(answer.Data, &consumer), "the info of %s: %s", name, answer.Data)
+		require.Nil(t, consumer.Error, "the info of %s: %s", name, answer.Data)
+		require.Equal(t, name, consumer.Name)
+		require.EqualValues(t, 1, consumer.NumPending, "the wake that waits for %s", name)
+	}
+	for _, wake := range wakes {
+		var got struct {
+			Message struct {
+				Subject string `json:"subject"`
+				Data    []byte `json:"data"`
+			} `json:"message"`
+			Error *natsgo.APIError `json:"error"`
+		}
+		answer := requestUnrefused(t, testnats.Context(t), conn, errs, "$JS.API.STREAM.MSG.GET."+stream, []byte(`{"seq":`+strconv.FormatUint(stored[wake], 10)+`}`), "consumer-age")
+		require.NoError(t, json.Unmarshal(answer.Data, &got), "the stored wake on %s: %s", wake, answer.Data)
+		require.Nil(t, got.Error, "the stored wake on %s: %s", wake, answer.Data)
+		require.Equal(t, wake, got.Message.Subject)
+		require.Equal(t, "stored wake on "+wake, string(got.Message.Data))
+	}
+	intakePublishRefused(t, conn, errs, "$JS.API.CONSUMER.INFO."+stream+"."+dispatch, nil)
+	intakePublishRefused(t, conn, errs, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+readers[0], map[string]int{"batch": 1})
 }
 
 func (h probeHub) subscribe(t *testing.T, subject string) *natsgo.Subscription {

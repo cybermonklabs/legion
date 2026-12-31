@@ -1990,6 +1990,30 @@
   {
     "kind": "consumer-age",
     "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PROJ-wake",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PROJ-private-wake",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PROJ-wake-project",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-age",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "crosses": true
   },

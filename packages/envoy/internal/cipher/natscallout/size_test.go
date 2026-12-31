@@ -158,7 +158,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	}
 	req := r.request(t, occupant, tags)
 	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
-	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
+	decision, err := Decide(t.Context(), hubDeps(settings, r.deps), settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
 	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now())
 	require.Nil(t, refused, "%+v", subject)
@@ -327,13 +327,16 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	require.Greater(t, over, largestAllowed)
 
 	every := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
+	age := answerSubject{kind: string(config.NATSConsumerAge)}
+	one := atAnyStep(every.measured(t, every.listing(t, 1)))[age]
 	for _, held := range []bool{false, true} {
 		if held {
 			every.holdDaemon(longest, map[string]bool{"": true})
 		}
 		measured := every.measured(t, every.listing(t, longest))
-		t.Logf("the answers of %d projects: %d bytes to an edge listener, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
+		t.Logf("the answers of %d projects: %d bytes to an edge listener, %d to a daemon held to its projects %t, %d to consumer-age", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held, atAnyStep(measured)[age])
 		require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
+		require.Greater(t, atAnyStep(measured)[age], one, "consumer-age's answer does not grow with the wake readers of each listed project")
 	}
 
 	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)

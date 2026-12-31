@@ -62,6 +62,9 @@ Malformed selected JSON is refused without printing its value.
 The first list includes each `proof-frontier` entry's projects; the second includes every listener,
 webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
+The `consumer-age` grant reads the info of each wake reader of each project in the first list
+(`legion-go-<project>-wake`, `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project`)
+and of `theorem-session-watch-wake`; it permits no read of the wake readers of a project that the list omits.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.

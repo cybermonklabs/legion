@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -36,7 +37,7 @@ func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.Pr
 
 func fixtureInventory(t testing.TB) *natsgrant.ProtectedConsumers {
 	t.Helper()
-	return protectedInventory(t, []string{"INFRA", "AB2", "EXAMPLE", "SECOND", "PRIV", "PRIVA", "PRIVB", "ACME", "FIXTURE"},
+	return protectedInventory(t, []string{"INFRA", "AB2", "EXAMPLE", "SECOND", "PRIV", "PRIVA", "PRIVB", "ACME", "FIXTURE", reviewedProject},
 		[]string{"example-machine", "other-machine", "example-hub", "example-webhook", "example-dispatch", "edge-a", "fixture-listener"})
 }
 
@@ -53,7 +54,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"listed": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
+	}), legionProjects: inventory.Projects()}
 	_, userKey := testnats.User(t)
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
@@ -140,7 +141,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				}
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
-				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
+				require.NotContains(t, serviceGrant(entry, deps.legionProjects).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
 				denied = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-other-machine",
@@ -162,12 +163,33 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSConsumerAge:
+				// Each wake reader is a protected consumer. theorem-session's watch reader joins the
+				// inventory with the watch's own grant (legion #17373). No protected form is an info, so
+				// the grant issued from the decision admits each read: its allow matches it and no deny
+				// does (checked after Decide below).
+				kept = []string{
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-private-wake",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-AB2-wake",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-AB2-private-wake",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-AB2-wake-project",
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+				}
 			}
 			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)
-			require.Equal(t, serviceGrant(entry), decision.Grant)
+			require.Equal(t, serviceGrant(entry, deps.legionProjects), decision.Grant)
 			check(t, Request{}, decision, denied, kept, unchanged)
 			require.Equal(t, owner, decision.Owner)
+			if kind == config.NATSConsumerAge {
+				grant := issued(inventory, decision)
+				for _, read := range kept {
+					require.True(t, matchesAny(grant.Publish, read, true) && !matchesAny(grant.PublishDeny, read, false), "the issued grant refuses %s", read)
+				}
+			}
 		})
 	}
 	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
@@ -361,7 +383,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	var services []config.NATSService
 	tokens := map[string]platformToken{}
 	now := time.Now()
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch, config.NATSDaemon, config.NATSTopology, config.NATSOperator} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch, config.NATSDaemon, config.NATSTopology, config.NATSOperator, config.NATSConsumerAge} {
 		account := "system:serviceaccount:example-ns:" + string(kind)
 		entry := config.NATSService{Kind: kind, Account: inCluster(account), AllProjects: true}
 		if slices.Contains([]config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch}, kind) {
@@ -391,6 +413,8 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			inbox = natsgrant.OperatorInbox
 		} else if kind == "topology" {
 			inbox = natsgrant.TopologyInbox
+		} else if kind == "consumer-age" {
+			inbox = natsgrant.ConsumerAgeInbox
 		}
 		start := time.Now()
 		client := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, kind), inbox)
@@ -485,6 +509,30 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			require.NoError(t, err)
 		}
 	})
+	t.Run("consumer-age", func(t *testing.T) {
+		client := connect(t, "consumer-age")
+		stored, err := adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.fixture", []byte("a message no reader took"))
+		require.NoError(t, err)
+		js, err := client.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		// Each read ends at the server's refusal of its publish, if one comes, and not at the test's
+		// deadline, so a grant that lacks the read fails this subtest in seconds and leaves the later
+		// subtests their time.
+		var reader *nats.ConsumerInfo
+		client.answers(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", func(ctx context.Context) (err error) {
+			reader, err = js.ConsumerInfo(bus.Stream, "legion-go-INFRA-wake-project", nats.Context(ctx))
+			return err
+		})
+		require.Positive(t, reader.NumPending)
+		var message *nats.RawStreamMsg
+		client.answers(t, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", func(ctx context.Context) (err error) {
+			message, err = js.GetMsg(bus.Stream, stored.Sequence, nats.Context(ctx))
+			return err
+		})
+		require.Equal(t, "a message no reader took", string(message.Data))
+		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-dispatch", nil)
+		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", map[string]any{"batch": 1, "no_wait": true})
+	})
 	for index, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 		t.Run("operator/"+string(phase), func(t *testing.T) {
 			stub.set(rowOf(signer.reading(t, uint64(index+2), phase, "example-hold")))
@@ -507,5 +555,20 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project"))
 		_, err = adminJS.Consumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project")
 		require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+	})
+	t.Run("inventory without INFRA leaves consumer-age no read of INFRA's wake readers", func(t *testing.T) {
+		// The service of the subtest before closed with it, so this subtest starts one of its own.
+		settings.Protected = protectedInventory(t, projects[1:], machines)
+		startServiceWith(t, settings, deps, Decide)
+		client := connect(t, "consumer-age")
+		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", nil)
+		const listed = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PA-wake-project"
+		var answer apiAnswer
+		client.answers(t, listed, func(ctx context.Context) (err error) {
+			answer, err = requestAnswer(ctx, t, client.Conn, listed, nil)
+			return err
+		})
+		require.NotNil(t, answer.Error, "a listed project's reader that does not exist: %s", answer.raw)
+		require.Equal(t, 10014, answer.Error.ErrCode, "a listed project's reader that does not exist: %s", answer.raw)
 	})
 }

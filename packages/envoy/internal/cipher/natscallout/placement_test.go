@@ -703,8 +703,8 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // session or daemon lane, and no service import carries one out of its account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
-// durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
-// the grant check then names each.
+// durable, which crosses, from the edge listener's its project's role lanes, which do not, and from
+// consumer-age's the info of a wake reader, which crosses, and the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := hubServiceKinds(t)
@@ -781,6 +781,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		for kind, dropped := range map[string]string{
 			natsgrant.KindProofFrontier: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + reviewedProject,
 			natsgrant.KindEdgeListener:  "notifications.role." + reviewedEdgeProject + ".r1",
+			natsgrant.KindConsumerAge:   "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + reviewedProject + "-wake-project",
 		} {
 			narrowed := maps.Clone(grants)
 			narrowed[kind] = nil

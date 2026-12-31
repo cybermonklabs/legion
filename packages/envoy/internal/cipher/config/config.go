@@ -1200,10 +1200,12 @@ type Config struct {
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
 	// id and refuses -;
-	// consumer-age, the job that measures the age of the oldest message each of ClickHouse's
-	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
-	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
-	// takes no machine id and refuses -;
+	// consumer-age, the job that measures the age of the oldest message that each durable it lists
+	// has not acknowledged. Its grant permits the infos of ClickHouse's two durables, of each wake
+	// reader of each project of BROKER_NATS_LEGION_PROJECTS and of theorem-session's watch, and
+	// their streams' stored messages one at a time; the job lists the durables that are active. Its
+	// grant subscribes its own inbox (natsgrant.ConsumerAge): its entry takes no machine id and
+	// refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
 	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
