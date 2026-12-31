@@ -77,6 +77,42 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 	})
 }
 
+func TestCheckEditsLetsAWithdrawnMigrationGoAndKeepsItsNumberTaken(t *testing.T) {
+	t.Parallel()
+	const first, second, third = "0001_first.up.sql", "0002_second.up.sql", "0003_third.up.sql"
+	gone := Withdrawn{Version: 3, Identity: Identity{Name: third, Checksum: sha256Hex("select 3")}}
+	before := map[string]string{first: "select 1", second: "select 2", third: "select 3"}
+	after := map[string]string{first: "select 1", second: "select 2"}
+	const isTaken = "is of version 3, which stays taken by "
+	for name, tc := range map[string]struct {
+		base, head map[string]string
+		withdrawn  int
+		refused    string
+	}{
+		"the named file missing":                {base: before, head: after, withdrawn: 1},
+		"another file missing beside it":        {base: before, head: map[string]string{first: "select 1"}, withdrawn: 1, refused: "this head has no migration of version 2"},
+		"another text under its number missing": {base: withFile(before, third, "select 4"), head: after, refused: "this head has no migration of version 3"},
+		"a new file under its number":           {base: after, head: withFile(after, "0003_new.up.sql", "select 5"), refused: "0003_new.up.sql " + isTaken + gone.Identity.String()},
+		"a new file in its place":               {base: before, head: withFile(after, "0003_new.up.sql", "select 5"), refused: "0003_new.up.sql " + isTaken + gone.Identity.String()},
+		"the named file kept":                   {base: before, head: before, refused: third + " " + isTaken + gone.Identity.String()},
+		"a new file under the next number":      {base: after, head: withFile(after, "0004_new.up.sql", "select 5")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := CheckEdits("broker", loadSet(t, tc.base), loadSet(t, tc.head), gone)
+			var report strings.Builder
+			check.Write(&report)
+			t.Logf("report:\n%s", report.String())
+			refusals := 0
+			if tc.refused != "" {
+				refusals = 1
+			}
+			if len(check.Withdrawn) != tc.withdrawn || len(check.Refusals) != refusals || !strings.Contains(report.String(), tc.refused) {
+				t.Errorf("withdrawn %v, refusals %v; want %d withdrawn and %d refusal(s) saying %q", check.Withdrawn, check.Refusals, tc.withdrawn, refusals, tc.refused)
+			}
+		})
+	}
+}
+
 func TestCheckEditsAcceptsAnAddedBaselineThatKeepsItsFiles(t *testing.T) {
 	t.Parallel()
 	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)

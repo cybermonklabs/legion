@@ -252,10 +252,15 @@ func (r *edgeRig) personToken(session string, projects ...string) string {
 }
 
 func (r *edgeRig) namedToken(session, project string) string {
+	return r.namedTokenAt(session, time.Now().UnixMilli(), project)
+}
+
+func (r *edgeRig) namedTokenAt(session string, checked int64, project string) string {
 	token := "named-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
 	answer.ProjectScope = ciphertoken.ProjectScopeNamed
 	answer.Projects = []string{project}
+	answer.ProjectsCheckedAt = checked
 	r.broker.Says(token, answer)
 	return token
 }

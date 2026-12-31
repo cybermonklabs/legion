@@ -1,0 +1,17 @@
+# nats-sweep-waits-for-a-held-row: the sweep waits for a row that another transaction holds.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/another_broker
+# must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/a_request
+# package: ./internal/cipher/oauth/
+# must fail: TestTheSweepKeepsAHoldThatIsBeingRegistered
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -71,7 +71,7 @@
+ 		same[i] = "t." + column + " = spent." + column
+ 	}
+ 	return `with spent as materialized (select ` + strings.Join(key, ", ") + ` from ` + table + `
+-		where ` + spent + ` order by expires_at limit $1 for update skip locked)
++		where ` + spent + ` order by expires_at limit $1 for update)
+ 		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
+ }
+ 
