@@ -23,7 +23,7 @@ export interface RowsBesidePane {
   readonly noteScroll: (scroller: HTMLElement) => void;
   readonly openRow: (event: KeyboardEvent, target?: "copy-ref" | "reply") => void;
   readonly opensRow: () => boolean;
-  readonly ownPage: () => string | undefined;
+  readonly ownPage?: () => string | undefined;
   readonly reply: {
     readonly box: string;
     readonly opensRow: boolean;
@@ -169,11 +169,11 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       keys: "o",
       label: "Open the row's ask or thread on its own page",
       run: () => {
-        const address = page.ownPage();
+        const address = page.ownPage?.();
         if (address === undefined) inHand(ROW_OWNER_SELECTOR)?.click();
         else loadWholePage(address);
       },
-      when: () => inHand(ROW_OWNER_SELECTOR) !== null || page.ownPage() !== undefined,
+      when: () => inHand(ROW_OWNER_SELECTOR) !== null || page.ownPage?.() !== undefined,
     },
     copyRef: {
       get effect(): ShortcutEffect {

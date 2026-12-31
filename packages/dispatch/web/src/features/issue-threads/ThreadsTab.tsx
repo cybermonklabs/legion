@@ -27,7 +27,7 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
-import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/row-pane-keys";
+import { rowPaneKeys } from "../../components/row-pane-keys";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
@@ -37,6 +37,7 @@ import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { focusAnswerField } from "../inbox/answer-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { useAskCardKeys } from "../inbox/ask-card-keys";
 import { InAskRowContext } from "../inbox/ask-writes";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
@@ -46,8 +47,16 @@ import { inOwnCard } from "../inbox/option-digits";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
-import { INBOX_REPLY_BOX, PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
+import {
+  INBOX_REPLY_BOX,
+  landingIn,
+  PANE_SCROLLER_SELECTOR,
+  READING_VIEW_SCROLLER,
+  type ReadingViewTarget,
+} from "../inbox/ReadingView";
+import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { type InboxSection, sectionOf } from "../inbox/sections";
+import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import {
@@ -60,7 +69,7 @@ import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
-import { isEditableTarget, type KeyBinding, useKeymap } from "../shell/keymap";
+import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
@@ -200,7 +209,7 @@ function useSingleView(
   shown: boolean,
   rowOf: (threadId: string) => string | undefined
 ): {
-  readonly land: (threadId: string, onto?: string) => void;
+  readonly land: (threadId: string, target?: ReadingViewTarget) => void;
   readonly openedBy: (opener: HTMLElement | undefined) => void;
   readonly remember: (threadId?: string) => void;
 } {
@@ -217,13 +226,18 @@ function useSingleView(
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
   const landing = useRef<
-    | { readonly from: Element | null; readonly onto: string | undefined; readonly record: string }
+    | {
+        readonly from: Element | null;
+        readonly record: string;
+        readonly target: ReadingViewTarget;
+      }
     | undefined
   >(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
     const was = left.current;
     left.current = record;
+    if (was !== record && landing.current?.record !== record) landing.current = undefined;
     if (record === undefined) {
       placed.current = undefined;
       const back = listPlace.current;
@@ -253,6 +267,9 @@ function useSingleView(
           ? null
           : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ?? listOf(box);
       row?.focus({ preventScroll: true });
+      if (back !== undefined && id !== undefined && back.row !== id) {
+        row?.scrollIntoView({ block: "nearest" });
+      }
       return;
     }
     if (phone && placed.current !== record) {
@@ -263,17 +280,19 @@ function useSingleView(
   useLayoutEffect(() => {
     const want = landing.current;
     if (box === null || want === undefined) return;
-    if (want.record !== record || !shown || (!single && want.onto === undefined)) return;
+    if (want.record !== record || !shown) return;
     const land = (): boolean => {
       const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (scroller === null) return false;
       if (single && focusFell()) scroller.focus({ preventScroll: true });
-      const field = want.onto === undefined ? null : box.querySelector<HTMLElement>(want.onto);
+      const place = landingIn(box, want.record, want.target);
       const waits =
         document.activeElement === scroller || (!single && document.activeElement === want.from);
-      if (want.onto !== undefined && field === null && waits) return false;
+      if (place === null && waits) return false;
       landing.current = undefined;
-      if (waits) field?.focus({ preventScroll: true });
+      if (!waits || place === null) return true;
+      if ("press" in place) place.press.click();
+      else place.focus.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;
@@ -284,11 +303,8 @@ function useSingleView(
     return () => observer.disconnect();
   }, [box, record, shown, single]);
   return {
-    land: (threadId, onto) => {
-      landing.current =
-        single || onto !== undefined
-          ? { from: document.activeElement, onto, record: threadId }
-          : undefined;
+    land: (threadId, target = READING_VIEW_SCROLLER) => {
+      landing.current = { from: document.activeElement, record: threadId, target };
     },
     openedBy: (element) => {
       opener.current =
@@ -705,13 +721,13 @@ export default function ThreadsTab({
   useLayoutEffect(() => {
     if (record === undefined) fromList.current = false;
   }, [record]);
-  const open = (threadId: string | undefined, replace = columns, onto?: string) => {
+  const open = (threadId: string | undefined, replace = columns, target?: ReadingViewTarget) => {
     if (threadId !== undefined && record === undefined && !replace) {
       single.remember(threadId);
-      single.land(threadId, onto);
+      single.land(threadId, target);
       fromList.current = true;
-    } else if (threadId !== undefined && onto !== undefined) {
-      single.land(threadId, onto);
+    } else if (threadId !== undefined && target !== undefined) {
+      single.land(threadId, target);
     }
     navigate(
       `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}${location.search}`,
@@ -729,6 +745,11 @@ export default function ThreadsTab({
       open(undefined, true);
     }
   };
+  const openAt = record === undefined ? -1 : shownRecords.indexOf(record);
+  const stoodAt = useRef(-1);
+  useLayoutEffect(() => {
+    if (record === undefined || openAt >= 0) stoodAt.current = openAt;
+  }, [openAt, record]);
   const tabShown = use(PanelShown);
   const reading = record !== undefined && !composing;
   const at = useRef(record);
@@ -744,7 +765,7 @@ export default function ThreadsTab({
     const entry = list.rows.find((each) => entryRecord(each) === threadId);
     return entry === undefined ? undefined : threadsRowId(entry.row);
   };
-  const focusInList = () => listElement?.contains(document.activeElement) === true;
+  const focusInList = () => inBox(LIST)?.contains(document.activeElement) === true;
   const rowAround = () =>
     focusInList() ? closestMatching(document.activeElement, ROW_SELECTOR) : null;
   const focusedRow = () => (focusInList() ? focusedMatching(ROW_SELECTOR) : null);
@@ -762,12 +783,11 @@ export default function ThreadsTab({
   };
   const searchField = () => {
     const field = inBox("[data-issue-threads-head] input[type='search']");
-    return field?.checkVisibility() === true ? field : null;
+    return field?.checkVisibility?.() === false ? null : field;
   };
-  const rowInHand = () =>
-    entryOf.get((reading ? rowIdOf(record) : focusedRow()?.dataset.inboxRow) ?? "")?.row;
+  const rowInFocus = () => entryOf.get(focusedRow()?.dataset.inboxRow ?? "")?.row;
   const answerBox = () =>
-    columns && openedAsk !== undefined
+    reading && openedAsk !== undefined
       ? inOwnCard(
           openPane()?.querySelector(`[data-ask-card="${CSS.escape(openedAsk)}"]`) ?? null,
           "[data-ask-answer]"
@@ -792,11 +812,16 @@ export default function ThreadsTab({
           if (outsideAskCard()) back();
           else paneScroller()?.focus({ preventScroll: true });
         },
-        when: () => !columns && (inOpenPane() || (reading && focusFell())),
+        when: () =>
+          !columns &&
+          !(document.activeElement !== null && takesText(document.activeElement)) &&
+          (inOpenPane() || (reading && focusFell())),
       },
       leaveSearch: {
         run: () => {
-          const id = rowIdOf(record) ?? shown.map(threadsRowId)[0];
+          const ids = shown.map(threadsRowId);
+          const opened = rowIdOf(record);
+          const id = opened !== undefined && ids.includes(opened) ? opened : ids[0];
           if (id !== undefined) focusRow(id);
         },
         when: () => {
@@ -813,8 +838,8 @@ export default function ThreadsTab({
         when: () => searchField() !== null,
       },
     },
-    backFromText: false,
-    copyOpensRow: () => false,
+    backFromText: true,
+    copyOpensRow: () => !reading && rowInFocus()?.kind === "ask",
     focusInList,
     focusedRow,
     hand: () => (reading ? openPane() : focusedRow()),
@@ -822,22 +847,23 @@ export default function ThreadsTab({
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
-      if (threadId !== undefined) {
-        open(threadId, columns, target === "reply" ? INBOX_REPLY_BOX : undefined);
-      }
+      if (threadId === undefined) return;
+      const row = rowInFocus();
+      const asks = row?.kind === "ask" && row.ask.state === "open" && row.ask.kind !== "approval";
+      const kind = target ?? (asks && !columns ? "answer" : undefined);
+      open(threadId, columns, kind === undefined ? undefined : { kind });
     },
     opensRow: () => {
       const id = focusedRow()?.dataset.inboxRow;
       return id !== undefined && (!reading || id !== rowIdOf(record));
     },
-    ownPage: () => {
-      const owner = reading ? null : focusedRow()?.querySelector(ROW_OWNER_SELECTOR);
-      return owner instanceof HTMLAnchorElement ? owner.href : undefined;
-    },
     reply: {
       box: INBOX_REPLY_BOX,
       opensRow: !reading,
-      takes: () => rowInHand()?.kind === "thread",
+      takes: () =>
+        reading
+          ? openedThread !== undefined && openedThread.kind !== "ask"
+          : rowInFocus()?.kind === "thread",
     },
     scroller: paneScroller,
     searchLabel: "Search threads",
@@ -845,8 +871,14 @@ export default function ThreadsTab({
     step: (delta) => {
       const ids = shown.map(threadsRowId);
       const opened = reading ? at.current : undefined;
-      const from = opened === undefined ? rowAround()?.dataset.inboxRow : rowIdOf(opened);
-      const next = ids[roveIndex(ids.length, from === undefined ? -1 : ids.indexOf(from), delta)];
+      const openRow = ids.indexOf(rowIdOf(opened) ?? "");
+      const around = rowAround()?.dataset.inboxRow;
+      const inHand = around === undefined ? -1 : ids.indexOf(around);
+      const left = opened !== undefined && openRow < 0;
+      const stood = left && inHand < 0 ? stoodAt.current : inHand;
+      const from =
+        opened !== undefined && !left ? openRow : left && delta === 1 ? stood - 1 : stood;
+      const next = ids[roveIndex(ids.length, from, delta)];
       if (next === undefined) return;
       if (opened === undefined && !columns) {
         focusRow(next);
@@ -869,8 +901,40 @@ export default function ThreadsTab({
     run: () => focusAnswerField(answerBox()),
     when: () =>
       answerBox() !== null &&
-      (focusFell() || (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
+      (focusFell() ||
+        document.activeElement === paneScroller() ||
+        (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
   };
+  const snoozable = () => {
+    const row = rowInFocus();
+    return row?.kind === "ask" && row.ask.state === "open" && !isSnoozed(row.ask);
+  };
+  const snooze: KeyBinding = {
+    effect: "moves the reader",
+    id: "snooze",
+    keys: "h",
+    label: `Snooze the ${reading ? "open" : "focused"} question`,
+    run: () => {
+      if (reading) {
+        openPane()?.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR)?.focus();
+        return;
+      }
+      const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
+      if (threadId !== undefined) open(threadId, columns, { kind: "snooze" });
+    },
+    when: () =>
+      reading
+        ? openPane()?.querySelector(ROW_SNOOZE_SELECTOR) != null && outsideAskCard()
+        : snoozable(),
+  };
+  useAskCardKeys(
+    () =>
+      tabShown && reading && openedAsk !== undefined && (focusInList() || focusFell())
+        ? (openPane()?.querySelector(`[data-ask-card="${CSS.escape(openedAsk)}"]`) ?? null)
+        : null,
+    [],
+    "threads"
+  );
   useKeymap(
     "threads",
     tabShown && !composing
@@ -882,8 +946,8 @@ export default function ThreadsTab({
           keys.openRow,
           answer,
           keys.reply,
-          keys.open,
           keys.copyRef,
+          snooze,
           keys.back,
           keys.leaveReading,
           keys.readPane,

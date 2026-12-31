@@ -204,16 +204,19 @@ Otherwise they act on the **focused** row.
 | --- | --- |
 | `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
 | `↓` / `↑` | Next / previous thread while the focus is in the list |
-| `Enter` | Open the focused row, or move the caret into the open question's answer box |
+| `Enter` | Open the focused row. On an open question, move the caret into its answer box |
 | `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
 | `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
 | `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
 | `r` | Move the caret into the thread's reply box |
-| `o` | Open the thread on its own page |
+| `h` | Move the focus to **Snooze** on the open question |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
-| `Escape` | Leave the open thread for its row, or the search box for the list. In the single-item layout, return to the list. A text field in the open thread keeps its own Escape |
+| `Escape` | Leave the open thread or its answer box for the row, or the search box for the list. In the single-item layout, return to the list, unless the caret is in a text field. A reply box keeps the caret |
 
+The keys of an open question, such as `n` to decline it, also work with the focus in the list.
+The exception is `1`–`9`: outside the question, `0`–`3` set the issue's priority.
+The Inbox's `o` has no use here, because the tab is the thread's own page.
 The other [Issue](#issue) keys work on this tab as they do on every other tab.
 
 ## Conversation tree
