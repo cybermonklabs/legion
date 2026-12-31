@@ -389,6 +389,14 @@ fn a_look_right_after_a_write_is_none_by_which_a_file_goes_unread() {
                 assert_ne!(now, Some(look), "LOST FILE: {name} would go unread by this look, in turn {turn}");
             }
         }
+        // Some systems give each change after a look a time of its own. Somebody who has it open can write at any time everywhere.
+        let held = fs::File::options().write(true).open(&written).expect("to write");
+        let stands = world.stands(&at);
+        assert_eq!(
+            stands.look, None,
+            "LOST FILE: {name}, which somebody has open for writing, would go unread by this look"
+        );
+        drop(held);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(world.stands(&at), by_both(&at), "{name}, later");
     }
