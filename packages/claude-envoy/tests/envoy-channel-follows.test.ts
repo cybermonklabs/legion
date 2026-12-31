@@ -1458,3 +1458,58 @@ test("a topic that a build without names removed and followed again goes with it
     expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE], kept: [] })
   })
 })
+
+test.each([
+  ["while the first save still runs", true],
+  ["after the first save", false],
+] as const)(
+  "a follow made again %s keeps its own time, so a removal from before it does not end it after a restart",
+  async (_, isHeld) => {
+    const { directory, registry, options } = unsubscribing(async () => [])
+    const saves = heldFollowSaves(directory)
+    const real = Date.now
+    let ahead = 0
+    const clock = spyOn(Date, "now").mockImplementation(() => real() + ahead)
+    try {
+      const session = await startChannelSession({
+        ...options(new FakeNats()),
+        hostRecords: saves.hostRecords,
+      })
+      let removedAt = 0
+      try {
+        await session.unfollow([ISSUE, ISSUE_WIDE])
+        if (isHeld) saves.hold()
+        const first = session.follow([ISSUE_WIDE])
+        if (isHeld) await saves.reached("the save of the first follow")
+        else await first
+        const ended = session.unfollow([ISSUE, ISSUE_WIDE])
+        if (!isHeld) await ended
+        ahead = 60_000
+        removedAt = Date.now()
+        ahead = 120_000
+        const again = session.follow([ISSUE_WIDE])
+        await settled()
+        saves.open()
+        await Promise.all([first, ended, again])
+        expect(issueTopics(session.topics())).toEqual(ISSUE_TOPICS)
+      } finally {
+        saves.open()
+        await session.shutdown()
+      }
+      const nats = new FakeNats()
+      const next = await startChannelSession(options(nats))
+      try {
+        expect(issueTopics(next.topics())).toEqual(ISSUE_TOPICS)
+        nats.emitRelay(SESSION, removalAt(removedAt))
+        expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
+        await settled()
+        expect(issueTopics(next.topics())).toEqual(ISSUE_TOPICS)
+        expect(issueTopics(registry.holds(SESSION))).toEqual(ISSUE_TOPICS)
+      } finally {
+        await next.shutdown()
+      }
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
