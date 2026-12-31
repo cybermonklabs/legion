@@ -215,7 +215,12 @@ fn an_output_that_is_put_back_while_a_unit_runs_counts_as_changed() {
 /// looks, that of `b` lies there. From nothing it would find its own. So its record is not used, and the next run starts it.
 #[test]
 fn a_unit_that_began_while_the_file_of_another_came_back_runs_again() {
-    use std::os::unix::fs::MetadataExt as _;
+    // On a busy machine `a` may begin only once that file is whole.
+    assert!((0..10).any(began_while_a_file_came_back), "--> UNKNOWN: `a` never saw the file of `b`");
+}
+
+/// Whether `a` saw the file of `b`, if it begins so many milliseconds after the engine said that this one comes back.
+fn began_while_a_file_came_back(after: u64) -> bool {
     use std::time::Duration;
     let scratch = Scratch::new();
     let place = scratch.path("r/x");
@@ -226,7 +231,7 @@ fn a_unit_that_began_while_the_file_of_another_came_back_runs_again() {
         let input = format!("{name}.in");
         vec![got(file(&input), &incremental::world::digest(scratch.read(&input).as_bytes()))]
     };
-    let sees = |text: &str| scratch.write("out/a", &format!("it saw {}", &text[..8]));
+    let sees = |text: &str| scratch.write("out/a", &format!("it saw {}", &text[..text.len().min(8)]));
     let does = |name: &str| {
         let ran = done(name, asks(name));
         match name {
@@ -257,33 +262,37 @@ fn a_unit_that_began_while_the_file_of_another_came_back_runs_again() {
         assert_eq!(unit, "b");
         let place = place.clone();
         *ran.lock().unwrap() = Some(std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(after));
             let began = SystemTime::now();
             std::fs::create_dir_all(place.parent().unwrap()).unwrap();
             std::fs::write(&place, "mine now").unwrap();
-            let is_mine = || std::fs::metadata(&place).is_ok_and(|there| there.size() == 8);
-            while is_mine() && began.elapsed().unwrap() < Duration::from_secs(60) {
+            let looks = || std::fs::read_to_string(&place).unwrap_or_default();
+            let mut seen = looks();
+            while !seen.starts_with("b's text") && began.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3)) {
                 std::thread::sleep(Duration::from_millis(1));
+                seen = looks();
             }
-            (std::fs::read_to_string(&place).unwrap(), began, SystemTime::now())
+            (seen, began, SystemTime::now())
         }));
     }));
     plugin.takes = 2;
     plugin.slowest = Some("a".to_owned());
     plugin.at_last = Some(Box::new(|ran_a| {
         let (seen, began, ended) = ran.lock().unwrap().take().expect("b comes back").join().unwrap();
-        assert!(seen.starts_with("b's text"), "--> UNKNOWN: it did not see the file of `b`: {}", &seen[..8]);
         sees(&seen);
         let own = ran_a.own.as_mut().unwrap();
         (own.began, own.ended) = (Some(nanos(began)), Some(nanos(ended)));
     }));
     let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(ends["b"], RESTORED, "{ends:?}");
-    assert_eq!(scratch.read("out/a"), "it saw b's text");
+    if scratch.read("out/a") != "it saw b's text" {
+        return false;
+    }
     (plugin.comes_back, plugin.at_last, plugin.slowest) = (None, None, None);
     let next = scratch.drive(&mut plugin);
     assert_eq!(scratch.read("out/a"), "it saw mine now", "--> WRONG KEEP: {next:?}");
     assert_eq!(later, BTreeMap::from([("a".to_owned(), why("b", "r/x"))]));
+    true
 }
 
 /// The engine writes for a while. A unit that began and looked within that time can have found what was there before, or what came.
