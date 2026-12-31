@@ -489,6 +489,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID); err != nil {
 			return false, failed(err)
 		}
+		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
+			return false, failed(err)
+		}
 	} else {
 		sameHead := sourceSHA == survivorSHA && sourceRef == survivorRef && sourceBase == survivorBase
 		restoreCredit := !keepStored && out.refusedID == 0 && keptIssue == nil && droppedIssue != nil &&
@@ -569,6 +572,17 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 	return true, nil
 }
 
+// moveCommitReadMark keys the mark of a row whose IDs only a result's commit read gave
+// (pull_request_commit_read_heads) under the repository the row moved to, so the moved row still
+// gives no identity until an event of its pull request.
+const moveCommitReadMark = `
+	with moved as (
+		delete from pull_request_commit_read_heads where repo = lower($1) and number = $2 returning number
+	)
+	insert into pull_request_commit_read_heads (repo, number)
+	select lower($3), number from moved
+	on conflict do nothing`
+
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, requireUnread bool) ([]model.Event, error) {
 	var moved []model.Event
 	if broker != nil {
@@ -588,6 +602,11 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 		from dropped where kept.repo = $2 and kept.number = $3 and dropped.unread_marks > kept.unread_marks
 			and (not $4::boolean or dropped.checked_at is null)`,
 		dropped, survivingRepo, number, requireUnread); err != nil {
+		return nil, err
+	}
+	// The kept row's IDs are its own, so only its own mark says whether they came from a commit
+	// read: the dropped row's mark goes with the row.
+	if _, err := tx.Exec(ctx, endCommitReadMark, dropped, number); err != nil {
 		return nil, err
 	}
 	return moved, nil
