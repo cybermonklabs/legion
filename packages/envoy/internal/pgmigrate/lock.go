@@ -756,7 +756,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
 			}
-			_, err = conn.Exec(statementCtx, migration.SQL)
+			_, err = conn.Exec(statementCtx, strings.Replace(migration.SQL, "unique index concurrently", "unique index", 1))
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
 				answered()
 			}

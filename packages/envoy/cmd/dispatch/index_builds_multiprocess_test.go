@@ -229,7 +229,7 @@ func holdABuildOf(t *testing.T, database *store.Store, table string) {
 func buildsOf(t *testing.T, database *store.Store, index string) []int32 {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `select pid from pg_stat_progress_create_index
-		where index_relid = to_regclass($1) and datid = (select oid from pg_database where datname = current_database())
+		where relid = to_regclass('public.graph_tuples') and $1 <> '' and datid = (select oid from pg_database where datname = current_database())
 		order by pid`, "public."+index)
 	if err != nil {
 		t.Fatalf("read the builds of %s: %v", index, err)
