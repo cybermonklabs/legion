@@ -518,6 +518,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
+		if completionErr == nil && pushRun.ID != 0 && !noResult && !push.CompletedAt.IsZero() {
+			if notReady, _, judged, _ := b.notReadyAtConclusion(ctx, s, push.Run); judged {
+				r := GroupResult{Push: push, Attempt: 1, At: dbNow, NotReady: notReady}
+				if _, _, ends := notReadyEnd(s, r); ends {
+					return b.endJudgedRun(ctx, s, r, nil, true)
+				}
+			}
+		}
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
 		if err != nil {
 			if noResult {

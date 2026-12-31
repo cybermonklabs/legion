@@ -186,6 +186,10 @@ func (b *Bot) endTestedRun(ctx context.Context, s Staging, r GroupResult, readCa
 		return false, nil
 	}
 	r.NotReady = notReady
+	return b.endJudgedRun(ctx, s, r, readCause, recordCause)
+}
+
+func (b *Bot) endJudgedRun(ctx context.Context, s Staging, r GroupResult, readCause func() (Cause, error), recordCause bool) (bool, error) {
 	_, _, ends := notReadyEnd(s, r)
 	failed := !ends && !r.Passed && !r.NoResult
 	if failed {
