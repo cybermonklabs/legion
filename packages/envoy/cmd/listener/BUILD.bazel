@@ -909,6 +909,7 @@ go_test(
     name = "listener_test",
     size = "medium",  # keep
     srcs = [
+        "followup_tester2_probe_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
