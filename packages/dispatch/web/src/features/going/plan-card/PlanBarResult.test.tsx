@@ -18,7 +18,7 @@ import {
   startRun,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
-import type { PlanRow, UndoAnswer } from "./run-api";
+import type { ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -228,6 +228,51 @@ test("an Undo that restored one value of a change and kept another says which wa
     expect(planRowElement(0).textContent).toContain(
       "Status stays: it changed after this run, by ben@example.com."
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a screen reader hears each change that fails as it lands, and again in the result", async () => {
+  const bar = openBar();
+  const rows = [
+    planRow(0),
+    planRow(1, { issue: "DEMO-16", item: "DEMO-16" }),
+    planRow(2, { issue: "DEMO-17", item: "DEMO-17" }),
+  ];
+  const landing = (states: readonly Partial<PlanRow>[], shape: Partial<ChangeRun> = {}) =>
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        rows.map((row, at) => ({ ...row, state: "approved" as const, ...states[at] })),
+        { state: shape.state === "done" ? "done" : "approved" }
+      ),
+      ...shape,
+    });
+  const failed = { reason: "The issue is closed", state: "failed" as const };
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(
+      rows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  try {
+    await planSeen(bar, changePlan(rows));
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(spoken()).toBe("Making the changes");
+    landing([{ state: "done" }, failed]);
+    await give(bar, "run-1", "row", { plan: 1, row: 1 });
+    expect(spoken()).toStartWith("Making the changes. Not made: ");
+    expect(spoken()).toContain("DEMO-16");
+    expect(spoken()).not.toContain("DEMO-17");
+    landing([{ state: "done" }, failed, failed]);
+    await give(bar, "run-1", "row", { plan: 1, row: 2 });
+    expect(spoken()).toContain("DEMO-17");
+    landing([{ state: "done" }, failed, failed], { state: "done", undoable: true });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(spoken()).toStartWith("Made 1 of 3 changes. Not made, 2 changes: ");
+    expect(spoken()).toContain("DEMO-17");
   } finally {
     bar.restore();
   }

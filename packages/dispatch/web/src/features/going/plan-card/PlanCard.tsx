@@ -691,7 +691,7 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
   }
 }
 
-function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
+export function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
   const failed = rows.filter((row) => row.state === "failed");
   if (failed.length === 0) return undefined;
   const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));

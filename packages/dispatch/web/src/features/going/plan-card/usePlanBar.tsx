@@ -18,6 +18,7 @@ import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
 import {
   type KeptRun,
+  notMadeSentence,
   PLAN_TICK_ATTRIBUTE,
   READING_AGAIN,
   type RunModel,
@@ -242,11 +243,13 @@ function statusOf(
         .filter(Boolean)
         .join(". ");
     case "landing":
-      return "Making the changes";
+      return plan === undefined
+        ? "Making the changes"
+        : ["Making the changes", notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ");
     case "result":
       if (plan === undefined) return "";
       return local.undo === undefined
-        ? resultWords(plan)
+        ? [resultWords(plan), notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ")
         : undoneWords(plan.rows ?? [], plan, local.undo);
     case "rejected":
       return "Nothing changed";
