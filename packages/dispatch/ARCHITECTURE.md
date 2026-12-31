@@ -83,6 +83,8 @@ Each concern goes through one module (paths under `web/src/`):
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
+- Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines, as around the Agents page's list and the Conversation's turns.
+
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
@@ -145,6 +147,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
@@ -165,6 +169,10 @@ Each concern goes through one module (paths under `web/src/`):
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
   Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
+  An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
+  Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
+  In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
@@ -230,6 +238,9 @@ The first script runs `web/src/first-route.ts` before any other module.
 It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
+
+`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only Search, which loads after the first draw, and the pages use them.
+A file that is not in the list goes to the scripts of the pages that share it, and those have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.

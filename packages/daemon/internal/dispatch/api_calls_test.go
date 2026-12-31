@@ -143,6 +143,20 @@ var documentedCalls = map[string]documentedCall{
 		refusals: eventRefusals,
 		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
+	"ListChildren": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ListChildren(ctx, callIssue))
+		},
+		refusals: []string{"PAGE_TOKEN_EXPIRED"},
+		routes:   []string{"GET /api/v2/issues"},
+	},
+	"ListIssues": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ListIssues(ctx, callProject, []string{"todo"}))
+		},
+		refusals: []string{"PAGE_TOKEN_EXPIRED"},
+		routes:   []string{"GET /api/v2/issues"},
+	},
 	"NoticeBodiesSince": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
@@ -167,6 +181,13 @@ var documentedCalls = map[string]documentedCall{
 		refusals: eventRefusals,
 		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
+	"ParkedLabelled": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ParkedLabelled(ctx, callProject))
+		},
+		refusals: []string{"PAGE_TOKEN_EXPIRED"},
+		routes:   []string{"GET /api/v2/issues"},
+	},
 	"PlanDocument": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.PlanDocument(ctx, callUUID, 1))
@@ -174,6 +195,13 @@ var documentedCalls = map[string]documentedCall{
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
 		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
 		routes:   []string{"GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"},
+	},
+	"ProjectDefaultRepo": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ProjectDefaultRepo(ctx, callProject))
+		},
+		answer: map[string]any{"items.key": callProject},
+		routes: []string{"GET /api/v2/projects"},
 	},
 	"ProjectEvent": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -321,7 +349,7 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_"}),
+		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_", "RUN_REPORT_CONFLICT"}),
 		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
@@ -378,6 +406,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer: map[string]any{"grants.issue": "OTHER-1", "grants.team_issue": callIssue},
 		routes: []string{"GET /api/v2/projects/{key}/outside-task-grants"},
+	},
+	"Whoami": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Whoami(ctx))
+		},
+		routes: []string{"GET /api/v2/me"},
 	},
 	"WorkflowSnapshot": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -436,8 +470,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput")))
 		},
-		answer: map[string]any{"task": "build"},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		answer:   map[string]any{"task": "build"},
+		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		refusals: []string{dispatch.IssueClosedCode},
 	},
 	"ImportTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -459,6 +494,42 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import/continuation"},
 	},
+	"PostComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostComment(ctx, callIssue, "body", "key")
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyInThread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyOnAsk": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyOnAsk(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyToComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToComment(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/replies"},
+	},
+	"ReplyToMessage": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/messages/{id}/replies"},
+	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -469,6 +540,8 @@ var rawValues = map[string]reflect.Type{
 	"LogPageOfEvent.items[]":                    reflect.TypeFor[dispatch.Event](),
 	"PageOfScopedEvent.items[]":                 reflect.TypeFor[dispatch.Event](),
 	"IssueCloseState.close_request_id":          reflect.TypeFor[*string](),
+	"IssueListItemV2.created_at":                timeType,
+	"IssueListItemV2.resolved_priority":         reflect.TypeFor[*int](),
 	"IssueReadV2.created_at":                    timeType,
 	"IssueReadV2.resolved_priority":             reflect.TypeFor[*int](),
 	"TaskImportContinuation":                    reflect.TypeFor[dispatch.TaskImportContinuation](),
@@ -492,10 +565,11 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
-			"TaskImportLaunch ended_at report_write_route scope_ended_at",
+			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
 		},
 		"one Go type reads the asks and waits of an issue and those of its people": {
 			"WorkflowAskRead wait",
@@ -514,10 +588,11 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactV2 approval role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
-			"AttemptLaunch agent_key binding_id placement report_write_route result scope_ended_at session",
+			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
 			"AttemptPlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
+			"IssueListItemV2 cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
 			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
@@ -525,13 +600,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type team_issue team_project team_run",
+			"ProjectV2 default_repository",
+			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
 			"TaskPull base_commit github_readiness merge pull_id repository_id",
 			"TaskRelease closed_at retired_without_end scope_end_census",
-			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required team_run",
+			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
@@ -540,13 +616,15 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
-		"one of the two answers of the route has it": {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
+		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"one of the two answers of the route has it":                                {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
 	},
 	nullReadsAsZero: {
-		"no close is refused with an empty code": {"IssueCloseRecord code"},
-		"no disposition is empty":                {"IssueCloseState disposition"},
-		"no issue has an empty key":              {"Event issue_key", "ScopedEvent issue_key"},
-		"no version has the number 0":            {"ArtifactV2 latest_version"},
+		"no close is refused with an empty code":               {"IssueCloseRecord code"},
+		"no disposition is empty":                              {"IssueCloseState disposition"},
+		"no issue has an empty key":                            {"Event issue_key", "ScopedEvent issue_key"},
+		"no version has the number 0":                          {"ArtifactV2 latest_version"},
+		"the total is null only for a read with changed_after": {"IssueListPageV2 total"},
 	},
 	neverNil: {
 		"the daemon makes the list before it fills it":         {"TaskOpenInput ended"},
@@ -586,6 +664,7 @@ var ownStructs = map[string][]string{
 		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
 		"dispatch.issueResponse",
+		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
 		"dispatch.reviewResponse",
 		"dispatch.roleHoldersWrite",
@@ -596,9 +675,12 @@ var ownStructs = map[string][]string{
 		"unnamed AskThread",
 		"unnamed AskV2",
 		"unnamed CommentReadV2",
+		"unnamed CommentReplyInput",
+		"unnamed CreateCommentInput",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
+		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
@@ -651,6 +733,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowTaskSlot",
 	},
 	untilExported: {
+		"dispatch.Caller",
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
@@ -671,6 +754,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowNotice",
 		"dispatch.outageAnswer",
 		"dispatch.outageBody",
+		"dispatch.projectResponse",
 		"unnamed IssueCloseState",
 		"unnamed OutsideTaskGrants",
 		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
@@ -930,6 +1014,13 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		s.takeBody(operation, r)
 		status, schema := operation.success()
 		w.Header().Set(dispatch.IdempotencyKeyHeader, r.Header.Get(dispatch.IdempotencyKeyHeader))
+		continued := query.Get("continuation") == "true"
+		if continued {
+			next := r.URL.Query()
+			next.Del("continuation")
+			next.Set("page_token", "sample")
+			w.Header().Add("Link", "<"+r.URL.Path+"?"+next.Encode()+`>; rel="next"`)
+		}
 		w.WriteHeader(status)
 		if path == "/api/v2/openapi" {
 			_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
@@ -940,6 +1031,9 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		value, _ := s.document.sample(schema)
 		for at, member := range s.call.answer {
 			s.placed[at] = put(value, at, member) || s.placed[at]
+		}
+		if continued || query.Has("page_token") {
+			put(value, "total", 2)
 		}
 		if s.call.fullPage && !s.filled {
 			s.filled = true

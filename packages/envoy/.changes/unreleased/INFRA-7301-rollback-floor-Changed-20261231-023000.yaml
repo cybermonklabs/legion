@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's rollback floor rises to legion-envoy-v65.6.0 (14607803e07e), the first release whose search upkeep queues embeddings after the commit and keeps text that returns current (#6816, #16141, #17232, #17650). An earlier build can leave text without its vector on the new schema. The two-build tests run the new floor beside this tree, and `build-dispatch-build.sh` builds no earlier release.
+time: 2026-12-31T02:30:00Z
+custom:
+  Issue: INFRA-7301

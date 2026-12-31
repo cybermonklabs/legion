@@ -46,32 +46,17 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-type stampedText struct {
-	before, loaded DocumentStamp
-	markdown       string
-	blocks         []pmdoc.BlockOffset
-	hasState       bool
-}
-
-func (s *Service) stampedText(ctx context.Context, artifactID string) (text stampedText, err error) {
-	if text.before, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
-		return text, err
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, rendered renderedDocument, hasState bool, err error) {
+	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
+		return read, renderedDocument{}, false, err
 	}
-	text.loaded, text.markdown, text.blocks, text.hasState, err = s.loadedRead(ctx, artifactID)
-	return text, err
+	rendered, hasState, err = s.renderedRead(ctx, artifactID)
+	return read, rendered, hasState, err
 }
 
 func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {
 	now, err := readDocumentStamp(ctx, tx, artifactID)
 	return now != read, err
-}
-
-func loadedAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, loaded DocumentStamp, cursor int64) (bool, error) {
-	if loaded.Version == 0 || loaded.Version < cursor {
-		return false, nil
-	}
-	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
-	return !changed, err
 }
 
 const (
@@ -154,6 +139,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	unnamed    bool
 	holdsAsk   bool
 	weight     int64
 }
@@ -343,7 +329,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, unnamed: content.unnamed, holdsAsk: holdsAsk}, nil
 }
 
 type coldFold struct {
